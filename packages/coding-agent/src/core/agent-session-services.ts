@@ -191,6 +191,7 @@ export async function createAgentSessionServices(
 		}
 	}
 	extensionsResult.runtime.pendingVirtualModelRegistrations = [];
+	modelRuntime.setProxyResolvers(extensionsResult.runtime.proxyResolvers);
 	await modelRuntime.refresh({ allowNetwork: false });
 	// A warning, like invalid settings: the runtime keeps working without the file's models, and an error would
 	// make the CLI exit.
