@@ -33,7 +33,7 @@ describe("portable persistence client (ADR 17)", () => {
 	const address = { projectId: "test-project", stem: "test-session" };
 
 	const openHandle = async (h: PersistenceHarness) => {
-		const persistence = createPersistenceClient(h.client, { openTimeoutMs: 2000 });
+		const persistence = createPersistenceClient(h.client);
 		const reply = persistence.fetchSession(address);
 		await h.flushAsync();
 		const handle = await reply;

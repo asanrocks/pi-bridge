@@ -142,6 +142,7 @@ export class BridgeClient {
 	private codec = new CompactCodec();
 	private _onPush: ((msg: ServerPushMessage) => void) | null = null;
 	private readonly pushListeners = new Set<(msg: ServerPushMessage) => void>();
+	private readonly disconnectListeners = new Set<() => void>();
 
 	constructor(transport: BridgeTransport) {
 		this.mirror = new DocumentMirror();
@@ -227,6 +228,22 @@ export class BridgeClient {
 		return this.call(
 			cursor ? { verb: "openSession", projectId, stem, cursor } : { verb: "openSession", projectId, stem },
 		);
+	}
+
+	/** Atomically select a session (ADR 17). The reply's `outcome` reports what
+	 * committed; the address-bearing initial-sync barrier carries the same
+	 * `selectionId` and is what the persistence client commits on. */
+	selectSession(projectId: string, stem: string, operationId: string, cursor?: PrefixCursor): Promise<RpcReply> {
+		return this.call(
+			cursor
+				? { verb: "selectSession", operationId, projectId, stem, cursor }
+				: { verb: "selectSession", operationId, projectId, stem },
+		);
+	}
+
+	/** Cancel one selection attempt (ADR 17). Idempotent and operation-scoped. */
+	cancelSelection(operationId: string): Promise<RpcReply> {
+		return this.call({ verb: "cancelSelection", operationId });
 	}
 
 	/** Create a new unflushed session in a Project (ADR 11). The first
@@ -370,6 +387,20 @@ export class BridgeClient {
 			pending.reject(new Error("Disconnected"));
 		}
 		this.pending.clear();
+		for (const listener of [...this.disconnectListeners]) {
+			try {
+				listener();
+			} catch {
+				// A listener must never break the client.
+			}
+		}
+	}
+
+	/** Register a transport-close listener. The persistence instance uses it to
+	 * stop claiming live coverage and to mark a lost selection unconfirmed. */
+	addDisconnectListener(listener: () => void): () => void {
+		this.disconnectListeners.add(listener);
+		return () => this.disconnectListeners.delete(listener);
 	}
 
 	// ── Internal ─────────────────────────────────────────────────────────
@@ -377,10 +408,17 @@ export class BridgeClient {
 	private call(body: RpcRequestBody): Promise<RpcReply> {
 		const id = String(++this.nextId);
 		const request: Record<string, unknown> = { id, ...body };
-		this.transport.send(JSON.stringify(request));
-
+		// Register before sending: an in-process transport can deliver the reply
+		// synchronously, and a reply that arrives before the pending entry exists
+		// would be dropped and hang the caller.
 		return new Promise<RpcReply>((resolve, reject) => {
 			this.pending.set(id, { resolve, reject });
+			try {
+				this.transport.send(JSON.stringify(request));
+			} catch (error) {
+				this.pending.delete(id);
+				reject(error instanceof Error ? error : new Error(String(error)));
+			}
 		});
 	}
 

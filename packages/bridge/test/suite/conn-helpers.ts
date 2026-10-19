@@ -104,6 +104,11 @@ export const mockDaemonVerbs: DaemonVerbs = {
 	resolveSession: () => {
 		throw new Error("resolveSession not wired in mock");
 	},
+	selectSession: async (_projectId, _stem, _conn, operationId) => ({
+		ok: true,
+		outcome: { state: "selected", session: mockSessionRef, selectionId: operationId },
+	}),
+	cancelSelection: async () => ({ state: "stale" }),
 	openSession: async () => ({ ok: true, session: mockSessionRef }),
 	newSession: async () => ({ ok: true, session: mockSessionRef }),
 	detach: () => {},

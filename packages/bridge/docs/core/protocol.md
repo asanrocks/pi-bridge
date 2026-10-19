@@ -57,6 +57,17 @@ order.
 
 ### Conversation verbs (ADR 17)
 
+`selectSession` atomically selects one `(projectId, stem)`: the host prepares
+the activation while the current attachment stays live, then commits — unless
+the attempt's `cancelSelection` won the race — and answers with a
+`SelectionOutcome` (`selected`, `cancelled` with its `stage`, or `stale`). The
+committed attach emits the ordinary address-bearing initial-sync frame with
+the attempt's `selectionId` added; that barrier is what a client commits on.
+`cancelSelection` is operation-scoped, idempotent, and never detaches a newer
+selection. Attached-session verbs accept an optional `selectionId`; a command
+carrying an id that no longer owns the attachment is refused before it can have
+any effect.
+
 `fetchSession` resolves or activates a `(projectId, stem)` **for reading**
 without attaching: it returns `{ session, metadata, index, version }`, one
 coherent snapshot of the complete index at the publisher version. A dormant

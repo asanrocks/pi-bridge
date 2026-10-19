@@ -1,9 +1,8 @@
 # ADR 17 landing plan
 
-Baseline: `e73c84e47` plus the commit landing this step. **Eight
-implementation commits have landed. Six remain (9–14)**; documentation-only
-commits are outside that count. This is a proposed sequence, not permission
-to commit.
+Baseline: `8110faaf9` plus the commit landing this step. **Nine implementation
+commits have landed. Five remain (10–14)**; documentation-only commits are
+outside that count. This is a proposed sequence, not permission to commit.
 
 The behavioral authority is [ADR 17](0017-conversation-persistence.md).
 Existing implementations and tests establish a foundation, not completion of
@@ -21,7 +20,8 @@ inspection; it records no new test execution.
 | `ee57126ea` | Session-scoped reads, observation, live watches, portable client |
 | `b90f317d9` | Sealed local records, shared-memory storage, cache-first content reads |
 | `e73c84e47` | IndexedDB adapter with transaction and multi-connection coverage |
-| step 8 | Baseline-before-validation authorization, stale-snapshot protection, reply revision/representation validation, final records for already-persisted references, and buffered seals |
+| `8110faaf9` | Baseline-before-validation authorization, stale-snapshot protection, reply revision/representation validation, final records for already-persisted references, and buffered seals |
+| step 9 | Atomic selection and cancellation (`selectSession`/`cancelSelection`, barrier-committed swap, handle suspension/resume, unconfirmed outcomes, `selectionId`-bound commands) |
 
 Do not repeat these implementations. Extend their tests through the public
 API and fix gaps before application cutover.
@@ -91,7 +91,7 @@ Acceptance:
 
 ADR acceptance: 1–6, 8–10, 12, 13, 15 as applicable to the portable boundary.
 
-### 9. Implement atomic selection, cancellation, and reconnect
+### 9. Implement atomic selection, cancellation, and reconnect — landed
 
 Scope: Daemon/Connection selection operations, client queue, handle ownership,
 live-demand suspension, reconnect, and command validation.

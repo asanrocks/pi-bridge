@@ -217,6 +217,10 @@ export interface PersistenceHarness {
 	attach(cursor?: PrefixCursor | null): void;
 	detach(): void;
 
+	/** Hold the host's selection preparation open (a test-only seam), so a
+	 * cancellation or a command can be interleaved with the commit. */
+	holdSelection(): { release(): void };
+
 	/** Stop/resume delivery on the current link. */
 	hold(): void;
 	resume(): void;
@@ -264,9 +268,17 @@ export async function createPersistenceHarness(options: PersistenceHarnessOption
 	});
 	const sessionRef = (): SessionRef => refOf(manager);
 
+	let selectionGate: Promise<void> | null = null;
+	let selectionGateRelease: (() => void) | null = null;
+
 	let link = createSerializedLink(metrics, !held);
 	let client = new BridgeClient(link.clientTransport);
-	let connection = new Connection(link.serverSocket, daemonVerbs(manager, sessionRef), null, false);
+	let connection = new Connection(
+		link.serverSocket,
+		daemonVerbs(manager, sessionRef, () => selectionGate),
+		null,
+		false,
+	);
 
 	const watchRegistry = createWatchRegistry({
 		async start(entryId, key) {
@@ -302,6 +314,20 @@ export async function createPersistenceHarness(options: PersistenceHarnessOption
 			connection.detach();
 		},
 
+		holdSelection() {
+			const gate = new Promise<void>((resolve) => {
+				selectionGateRelease = resolve;
+			});
+			selectionGate = gate;
+			return {
+				release: () => {
+					selectionGate = null;
+					selectionGateRelease?.();
+					selectionGateRelease = null;
+				},
+			};
+		},
+
 		hold() {
 			held = true;
 			link.hold();
@@ -324,7 +350,12 @@ export async function createPersistenceHarness(options: PersistenceHarnessOption
 			connection.dispose();
 			link = createSerializedLink(metrics, !held);
 			client = new BridgeClient(link.clientTransport);
-			connection = new Connection(link.serverSocket, daemonVerbs(manager, sessionRef), null, false);
+			connection = new Connection(
+				link.serverSocket,
+				daemonVerbs(manager, sessionRef, () => selectionGate),
+				null,
+				false,
+			);
 			return client;
 		},
 		seedClient(records, hint) {
@@ -369,10 +400,27 @@ export async function createPersistenceHarness(options: PersistenceHarnessOption
 
 /** Daemon verbs for the harness: openSession attaches the production Manager
  * to the supplied Connection; unrelated daemon queries reuse the mock verbs. */
-function daemonVerbs(manager: Manager, ref: () => SessionRef): DaemonVerbs {
+function daemonVerbs(manager: Manager, ref: () => SessionRef, selectionGate: () => Promise<void> | null): DaemonVerbs {
 	return {
 		...mockDaemonVerbs,
 		resolveSession: async () => ({ session: ref(), manager }),
+		selectSession: async (_projectId, _stem, conn, operationId, cursor) => {
+			if (!conn.beginSelection(operationId)) return { ok: false, error: "Selection operation already used" };
+			// Preparation is where the real host verifies history and builds the
+			// snapshot; the gate lets a test interleave a cancel or a command.
+			await selectionGate();
+			if (conn.commitSelection(operationId) === "cancelled") {
+				return { ok: true, outcome: { state: "cancelled", stage: "before_commit" } };
+			}
+			conn.attach(manager, ref(), cursor ?? null, operationId);
+			return { ok: true, outcome: { state: "selected", session: ref(), selectionId: operationId } };
+		},
+		cancelSelection: async (conn, operationId) => {
+			const stage = conn.cancelSelection(operationId);
+			if (stage === "after_commit") conn.detach();
+			return stage === "stale" ? { state: "stale" } : { state: "cancelled", stage };
+		},
+		detach: (conn) => conn.detach(),
 		openSession: async (_projectId, _stem, conn, cursor) => {
 			conn.attach(manager, ref(), cursor ?? null);
 			return { ok: true, session: ref() };

@@ -1,5 +1,6 @@
 import type {
 	ArchiveSessionRequest,
+	CancelSelectionRequest,
 	ClientMessage,
 	CloseSessionRequest,
 	DirectoryListing,
@@ -32,6 +33,8 @@ import type {
 	PullRequest,
 	ReadFileRequest,
 	RenameSessionRequest,
+	SelectionOutcome,
+	SelectSessionRequest,
 	SessionInfo,
 	SessionListCursor,
 	SessionRef,
@@ -96,6 +99,18 @@ export interface DaemonVerbs {
 	 * dormant session becomes an Activation with no Connections, so normal idle
 	 * collection applies. */
 	resolveSession: (projectId: string, stem: string) => Promise<{ session: SessionRef; manager: Manager }>;
+	/** Atomically select `(projectId, stem)` (ADR 17): prepare the activation
+	 * while the current attachment stays live, then commit the swap — unless a
+	 * cancel won the race. */
+	selectSession: (
+		projectId: string,
+		stem: string,
+		conn: Connection,
+		operationId: string,
+		cursor?: PrefixCursor | null,
+	) => Promise<{ ok: boolean; error?: string; outcome?: SelectionOutcome }>;
+	/** Cancel one selection attempt (ADR 17), serialized with its commitment. */
+	cancelSelection: (conn: Connection, operationId: string) => Promise<SelectionOutcome>;
 	/** Resolve-or-activate `(projectId, stem)` and attach this Connection. */
 	openSession: (
 		projectId: string,
@@ -203,6 +218,17 @@ export class Connection {
 	>();
 	private watchCounter = 0;
 	private observeCounter = 0;
+	/** The selection operation that committed the current attachment (ADR 17).
+	 * Attachment-bound mutations carry it, so a command issued from a
+	 * superseded view is rejected before it can affect the new attachment. */
+	private _attachedSelectionId: string | null = null;
+	/**
+	 * Selection attempts on this Connection. `preparing` until the host either
+	 * commits (the attach) or a cancel wins; entries are retained as tombstones
+	 * so a late cancel can report the stage it reached and can never detach a
+	 * newer selection. Per-connection state, cleared on dispose.
+	 */
+	private readonly selections = new Map<string, "preparing" | "committed" | "cancelled">();
 
 	constructor(ws: ConnectionSocket, daemonVerbs: DaemonVerbs, logger: TrafficLogger | null, devMode: boolean) {
 		this.ws = ws;
@@ -223,7 +249,14 @@ export class Connection {
 			},
 			onInitialSync: (frame) => {
 				this.subscriptions.clear();
-				this.send(frame as unknown as Record<string, unknown>);
+				// The address-bearing initial sync is the selection barrier: the id
+				// lets the client commit exactly the attempt it started.
+				const selectionId = this._attachedSelectionId;
+				this.send(
+					selectionId === null
+						? (frame as unknown as Record<string, unknown>)
+						: { ...(frame as unknown as Record<string, unknown>), selectionId },
+				);
 			},
 		};
 
@@ -257,10 +290,13 @@ export class Connection {
 		return this._disposed;
 	}
 
-	attach(manager: Manager, session: SessionRef, cursor?: PrefixCursor | null): void {
+	attach(manager: Manager, session: SessionRef, cursor?: PrefixCursor | null, selectionId?: string): void {
 		this.detach();
 		this._attachedManager = manager;
 		this._attachedSession = session;
+		// The barrier must carry the id, so it is set before addConnection emits
+		// the initial-sync frame synchronously.
+		this._attachedSelectionId = selectionId ?? null;
 		// A stale remembered append path must not survive an attach (ADR 11):
 		// initial-sync frames carry `session` and are never compacted.
 		this.codec.reset();
@@ -268,10 +304,58 @@ export class Connection {
 	}
 
 	detach(): void {
+		this._attachedSelectionId = null;
 		if (!this._attachedManager) return;
 		this._attachedManager.removeConnection(this.handle);
 		this._attachedManager = null;
 		this._attachedSession = null;
+	}
+
+	// ── Selection (ADR 17) ────────────────────────────────────────────────
+
+	/** Register an attempt. False for an id already seen: a duplicate request
+	 * must not start a second swap. */
+	beginSelection(operationId: string): boolean {
+		if (this.selections.has(operationId)) return false;
+		this.selections.set(operationId, "preparing");
+		return true;
+	}
+
+	/** Commit unless a cancel arrived while preparation was in flight. The
+	 * check and the caller's attach happen with no await between them. */
+	commitSelection(operationId: string): "committed" | "cancelled" {
+		const state = this.selections.get(operationId);
+		if (state === "cancelled") return "cancelled";
+		this.selections.set(operationId, "committed");
+		return "committed";
+	}
+
+	/** Forget an attempt that failed before committing. */
+	abandonSelection(operationId: string): void {
+		if (this.selections.get(operationId) === "preparing") this.selections.delete(operationId);
+	}
+
+	/** Cancel one attempt. Idempotent, and it never detaches a newer selection:
+	 * `after_commit` only when this operation still owns the attachment. */
+	cancelSelection(operationId: string): "before_commit" | "after_commit" | "stale" {
+		const state = this.selections.get(operationId);
+		if (state === "preparing") {
+			this.selections.set(operationId, "cancelled");
+			return "before_commit";
+		}
+		if (state === "committed" && this._attachedSelectionId === operationId) return "after_commit";
+		return "stale";
+	}
+
+	/** The Manager for an attached-session verb. A command carrying a
+	 * selection id that no longer owns the attachment is rejected before it
+	 * has any effect. */
+	private attachedFor(selectionId?: unknown): Manager {
+		if (!this._attachedManager) throw new Error("no session attached");
+		if (typeof selectionId === "string" && selectionId !== this._attachedSelectionId) {
+			throw new Error("Selection changed");
+		}
+		return this._attachedManager;
 	}
 
 	dispose(): void {
@@ -281,6 +365,7 @@ export class Connection {
 		this.feeds.clear();
 		this.observeIds.clear();
 		this.watches.clear();
+		this.selections.clear();
 	}
 
 	/** Push a daemon-originated frame (sessions_changed / active_sessions_changed). */
@@ -297,7 +382,7 @@ export class Connection {
 			switch (verb) {
 				// ── Attached session verbs ─────────────────────────────────
 				case "prompt": {
-					if (!this._attachedManager) throw new Error("no session attached");
+					const manager = this.attachedFor(msg.selectionId);
 					const m = msg as unknown as PromptRequest;
 					if (typeof m.text !== "string") throw new Error("Missing `text`");
 					// Light shape validation: images are opaque base64 blobs relayed
@@ -319,67 +404,69 @@ export class Connection {
 					) {
 						throw new Error("Invalid `images`");
 					}
-					await this._attachedManager.prompt(m.text, images);
+					await manager.prompt(m.text, images);
 					this.sendReply(id, true);
 					break;
 				}
 				case "abort": {
-					if (!this._attachedManager) throw new Error("no session attached");
-					await this._attachedManager.abort();
+					const manager = this.attachedFor(msg.selectionId);
+					await manager.abort();
 					this.sendReply(id, true);
 					break;
 				}
 				case "discardSteer": {
-					if (!this._attachedManager) throw new Error("no session attached");
-					await this._attachedManager.discardSteer();
+					const manager = this.attachedFor(msg.selectionId);
+					await manager.discardSteer();
 					this.sendReply(id, true);
 					break;
 				}
 				case "setModel": {
-					if (!this._attachedManager) throw new Error("no session attached");
+					const manager = this.attachedFor(msg.selectionId);
 					const m = msg as unknown as SetModelRequest;
-					await this._attachedManager.setModel(m.provider, m.model);
+					await manager.setModel(m.provider, m.model);
 					this.sendReply(id, true);
 					break;
 				}
 				case "setThinkingLevel": {
-					if (!this._attachedManager) throw new Error("no session attached");
+					const manager = this.attachedFor(msg.selectionId);
 					const m = msg as unknown as SetThinkingLevelRequest;
-					await this._attachedManager.setThinkingLevel(m.level);
+					await manager.setThinkingLevel(m.level);
 					this.sendReply(id, true);
 					break;
 				}
 				case "renameSession": {
-					if (!this._attachedManager || !this._attachedSession) throw new Error("no session attached");
+					const manager = this.attachedFor(msg.selectionId);
+					const session = this._attachedSession;
+					if (!session) throw new Error("no session attached");
 					const m = msg as unknown as RenameSessionRequest;
 					if (typeof m.name !== "string") throw new Error("Missing `name`");
-					await this._attachedManager.renameSession(m.name);
+					await manager.renameSession(m.name);
 					this.sendReply(id, true);
-					this.daemonVerbs.sessionsChanged(this._attachedSession.projectId);
+					this.daemonVerbs.sessionsChanged(session.projectId);
 					break;
 				}
 				case "setLabel": {
-					if (!this._attachedManager) throw new Error("no session attached");
+					const manager = this.attachedFor(msg.selectionId);
 					const m = msg as unknown as SetLabelRequest;
 					if (typeof m.entryId !== "string") throw new Error("Missing `entryId`");
 					if (typeof m.label !== "string") throw new Error("Missing `label`");
-					await this._attachedManager.setLabel(m.entryId, m.label);
+					await manager.setLabel(m.entryId, m.label);
 					this.sendReply(id, true);
 					break;
 				}
 				case "navigate": {
-					if (!this._attachedManager) throw new Error("no session attached");
+					const manager = this.attachedFor(msg.selectionId);
 					const m = msg as unknown as NavigateRequest;
 					if (m.entryId !== null && typeof m.entryId !== "string") throw new Error("Missing `entryId`");
-					await this._attachedManager.navigate(m.entryId);
+					await manager.navigate(m.entryId);
 					this.sendReply(id, true);
 					break;
 				}
 				case "recoverTurn": {
-					if (!this._attachedManager) throw new Error("no session attached");
+					const manager = this.attachedFor(msg.selectionId);
 					// The Manager re-derives the boundary and refuses when the tail
 					// is not recoverable; `action` reports which repair ran.
-					const action = await this._attachedManager.recoverTurn();
+					const action = await manager.recoverTurn();
 					this.send({ id, ok: true, action: action as unknown as JsonValue });
 					break;
 				}
@@ -392,6 +479,33 @@ export class Connection {
 					const result = await this.daemonVerbs.openSession(m.projectId, m.stem, this, m.cursor ?? null);
 					if (result.ok) this.send({ id, ok: true, session: (result.session ?? null) as unknown as JsonValue });
 					else this.sendReply(id, false, result.error);
+					break;
+				}
+				case "selectSession": {
+					const m = msg as unknown as SelectSessionRequest;
+					if (typeof m.operationId !== "string" || m.operationId === "") {
+						throw new Error("Missing `operationId`");
+					}
+					if (typeof m.projectId !== "string" || m.projectId === "") throw new Error("Missing `projectId`");
+					if (typeof m.stem !== "string" || m.stem === "") throw new Error("Missing `stem`");
+					const result = await this.daemonVerbs.selectSession(
+						m.projectId,
+						m.stem,
+						this,
+						m.operationId,
+						m.cursor ?? null,
+					);
+					if (result.ok) this.send({ id, ok: true, outcome: result.outcome as unknown as JsonValue });
+					else this.sendReply(id, false, result.error);
+					break;
+				}
+				case "cancelSelection": {
+					const m = msg as unknown as CancelSelectionRequest;
+					if (typeof m.operationId !== "string" || m.operationId === "") {
+						throw new Error("Missing `operationId`");
+					}
+					const outcome = await this.daemonVerbs.cancelSelection(this, m.operationId);
+					this.send({ id, ok: true, outcome: outcome as unknown as JsonValue });
 					break;
 				}
 				case "newSession": {
@@ -517,8 +631,8 @@ export class Connection {
 					if (typeof m.commit !== "string" || m.commit === "") throw new Error("Missing `commit`");
 					// Requires an attachment: the recorded commit belongs to the
 					// attached session's repository, so its cwd is the query base.
-					if (!this._attachedManager) throw new Error("no session attached");
-					const result = await this.daemonVerbs.gitShow(m.commit, this._attachedManager.cwd);
+					const manager = this.attachedFor(msg.selectionId);
+					const result = await this.daemonVerbs.gitShow(m.commit, manager.cwd);
 					this.send({ id, ok: true, ...result });
 					break;
 				}
@@ -681,12 +795,12 @@ export class Connection {
 
 				// ── Connection-local verb ──────────────────────────────────
 				case "pull": {
-					if (!this._attachedManager) throw new Error("no session attached");
+					const manager = this.attachedFor(msg.selectionId);
 					const m = msg as unknown as PullRequest;
 					if (!m.requests || !Array.isArray(m.requests)) throw new Error("Missing `requests` array");
 					const values: { entryId: string; fieldPath: string; value: JsonValue }[] = [];
 					for (const req of m.requests) {
-						const entry = this._attachedManager.document.entries[req.entryId];
+						const entry = manager.document.entries[req.entryId];
 						if (!entry) continue;
 						const value = resolveFieldPath(entry as unknown as Record<string, unknown>, req.fieldPath);
 						if (value !== undefined) {
@@ -698,8 +812,7 @@ export class Connection {
 							// seal later replaces or removes.
 							if (entry.ord === undefined) {
 								const key = payloadKeyOfFieldPath(req.fieldPath);
-								if (key)
-									this._attachedManager.persistence.recordDelivered(req.entryId, key, value as JsonValue);
+								if (key) manager.persistence.recordDelivered(req.entryId, key, value as JsonValue);
 							}
 						}
 					}

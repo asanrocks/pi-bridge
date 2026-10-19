@@ -70,6 +70,7 @@ interface StubOptions {
 function stubClient(options: StubOptions): BridgeClient {
 	return {
 		addPushListener: () => () => {},
+		addDisconnectListener: () => () => {},
 		fetchSession: async () => {
 			options.onFetchSession?.();
 			return { ok: true, session: SESSION_REF, metadata: metadata(), index: options.index, version: 1 };

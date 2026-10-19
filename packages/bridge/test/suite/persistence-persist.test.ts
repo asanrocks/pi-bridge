@@ -37,7 +37,7 @@ describe("persisted conversation (ADR 17)", () => {
 	};
 
 	const clientWithStorage = (h: PersistenceHarness, storage: ReturnType<typeof createMemoryPersistenceStorage>) =>
-		createPersistenceClient(h.client, { openTimeoutMs: 2000, storage });
+		createPersistenceClient(h.client, { storage });
 
 	const openHandle = async (persistence: ReturnType<typeof clientWithStorage>, h: PersistenceHarness) => {
 		const reply = persistence.fetchSession(ADDRESS);

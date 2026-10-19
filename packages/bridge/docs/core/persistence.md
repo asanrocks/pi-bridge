@@ -130,11 +130,35 @@ attachment. `fetchPayload` reads one stated revision without subscribing;
 `watchPayload` owns independently releasable demand. Releasing one handle
 preserves other owners.
 
-Only `selectSession` changes attachment, and it is serialized and atomic:
-preparation completes before the swap, a failed preparation preserves the
-previous selection, and a cancellation after commitment leaves nothing
-selected (never an automatic restore). `SelectionResult` records those
-outcomes.
+Only `selectSession` changes attachment, and it is serialized and atomic. The
+client reads the target through `fetchSession` first (no live coverage), then
+the host prepares the activation — verified history, snapshot boundary — while
+the current attachment stays live. Commitment is the address-bearing
+initial-sync frame carrying the attempt's `selectionId`; the client commits
+its own state on that barrier and never on the reply alone. A failed
+preparation preserves the previous selection.
+
+Switching suspends the previous handle rather than releasing it: observation
+and server watches are dropped, queued and later frames are ignored, retained
+demand is remembered, and its metadata becomes `suspended`. `resume()`
+re-registers observation against a fresh snapshot and re-acquires retained
+demand under a new baseline, so content sealed meanwhile resolves to its final
+value. Releasing the selected handle detaches without cancelling the run;
+`selectSession(null)` suspends and detaches, keeping the handle readable.
+
+Cancellation is operation-scoped, idempotent, and serialized with commitment:
+`before_commit` prevents the swap (the previous handle is untouched),
+`after_commit` detaches the committed target and selects nothing (the previous
+attachment stays stale and suspended, never automatically restored), and a
+cancelled attempt can never detach a newer selection. The client cancels an
+attempt whose target handle is released while it is in flight.
+
+An outcome lost to transport failure is `unconfirmed`: `selection()` reports
+it, attachment-bound mutations must not run, and further selections are
+refused until `resolveSelection()` re-establishes authority. A transport close
+also marks the selected handle `disconnected` and drops its live demand.
+Attachment-bound mutations carry the expected `selectionId`; the host rejects a
+command whose id no longer owns the attachment before it has any effect.
 
 `createSession` returns a `CreationOperation` whose outcome is pi's
 first-prompt admission — independent of selection, never retracted by later

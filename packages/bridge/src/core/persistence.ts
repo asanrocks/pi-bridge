@@ -328,6 +328,8 @@ export interface SessionHandle {
 	readonly address: SessionAddress;
 	/** Durable identity resolved by fetchSession. */
 	readonly ref: SessionRef;
+	/** True once released: a released handle starts and receives no further work. */
+	readonly released: boolean;
 
 	/** The atomic current coherent local snapshot. Never mutates. */
 	snapshot(): ObservationSnapshot;
@@ -349,6 +351,12 @@ export interface SessionHandle {
 	): ReleaseWatch;
 
 	observe(listener: ObservationListener): Unsubscribe;
+
+	/** Re-establish live coverage after a suspension (ADR 17): observation is
+	 * re-registered against a fresh snapshot and retained demand is re-acquired
+	 * under a new baseline. Selection calls it when a suspended handle becomes
+	 * the selected one. */
+	resume(): Promise<void>;
 
 	/** Await queued local persistence writes (tests, ordered shutdown). */
 	settled(): Promise<void>;
@@ -394,6 +402,26 @@ export interface CreationOperation {
 export type CreationResolution = CreationAdmission | { readonly state: "pending" };
 
 /**
+ * The persistence instance's selection state (ADR 17). `active` means the
+ * instance holds a confirmed attachment; `unconfirmed` means an attempt's
+ * outcome was lost — attachment-bound mutations are unsafe and further
+ * selections are blocked until `resolveSelection()` or a new instance.
+ */
+export type SelectionState =
+	| { readonly state: "none" }
+	| {
+			readonly state: "active";
+			readonly session: SessionHandle;
+			readonly generation: number;
+			readonly selectionId: string;
+	  }
+	| {
+			readonly state: "unconfirmed";
+			readonly operationId: string;
+			readonly previous: SessionHandle | null;
+	  };
+
+/**
  * Cancellation outcomes follow ADR 17's selection table. `previous` is the
  * handle that was selected before the attempt: preserved and readable for
  * `failed`/`before_commit`; stale and suspended for `after_commit`/
@@ -424,6 +452,13 @@ export interface ConversationPersistence {
 	resolveCreation(operationId: string): Promise<CreationResolution>;
 
 	selected(): SessionHandle | null;
+
+	/** The current selection state. Attachment-bound mutations must consult it:
+	 * only `active` with the expected `selectionId` may execute commands. */
+	selection(): SelectionState;
+
+	/** Clear an unconfirmed outcome after the caller re-established authority. */
+	resolveSelection(): void;
 
 	/** Serialized, atomically committed selection. A failed preparation
 	 * preserves the previous selection. */

@@ -2009,3 +2009,80 @@ describe("daemon: http static serving", () => {
 		expect(ok.status).toBe(200);
 	});
 });
+
+// ---------------------------------------------------------------------------
+// ADR 17: atomic selection over a real Daemon + WebSocket
+// ---------------------------------------------------------------------------
+
+describe("daemon: atomic selection (ADR 17)", () => {
+	it("prepares without swapping, commits on the barrier, and cancels each stage", async () => {
+		const { agentDir, a } = makeProjectRoots();
+		const projectId = basename(a).toLowerCase();
+		const stemA = writeSessionFile(a, agentDir, "select-a");
+		const stemB = writeSessionFile(a, agentDir, "select-b");
+		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const ws = await openClient(port);
+		const frames = collectFrames(ws);
+
+		// Commit A: the initial-sync barrier carries the operation id.
+		const selectA = send(ws, { verb: "selectSession", operationId: "op-a", projectId, stem: stemA });
+		const replyA = (await waitForReply(frames, selectA)) as unknown as {
+			ok: boolean;
+			outcome: { state: string; selectionId?: string };
+		};
+		expect(replyA.ok).toBe(true);
+		expect(replyA.outcome).toMatchObject({ state: "selected", selectionId: "op-a" });
+		const barrierA = await waitFor(frames, (f) => f.kind === "replace" && f.selectionId === "op-a");
+		expect(barrierA).toBeDefined();
+
+		// A command carrying A's selection id is accepted.
+		const okPrompt = send(ws, { verb: "prompt", text: "hello", selectionId: "op-a" });
+		expect(((await waitForReply(frames, okPrompt)) as { ok: boolean }).ok).toBe(true);
+
+		// Commit B, then a command still carrying A's selection id is refused
+		// before it can reach B.
+		const selectB = send(ws, { verb: "selectSession", operationId: "op-b", projectId, stem: stemB });
+		const replyB = (await waitForReply(frames, selectB)) as unknown as {
+			ok: boolean;
+			outcome: { state: string; selectionId?: string };
+		};
+		expect(replyB.outcome).toMatchObject({ state: "selected", selectionId: "op-b" });
+		const stalePrompt = send(ws, { verb: "prompt", text: "stale", selectionId: "op-a" });
+		const staleReply = (await waitForReply(frames, stalePrompt)) as unknown as {
+			ok: boolean;
+			error?: string;
+		};
+		expect(staleReply.ok).toBe(false);
+		expect(staleReply.error).toContain("Selection changed");
+		// The current selection's id still works.
+		const currentPrompt = send(ws, { verb: "prompt", text: "current", selectionId: "op-b" });
+		expect(((await waitForReply(frames, currentPrompt)) as { ok: boolean }).ok).toBe(true);
+
+		// Cancelling a committed operation detaches that target: nothing selected.
+		const cancelB = send(ws, { verb: "cancelSelection", operationId: "op-b" });
+		const cancelReply = (await waitForReply(frames, cancelB)) as unknown as {
+			outcome: { state: string; stage?: string };
+		};
+		expect(cancelReply.outcome).toMatchObject({ state: "cancelled", stage: "after_commit" });
+		const afterCancel = send(ws, { verb: "prompt", text: "gone", selectionId: "op-b" });
+		const afterCancelReply = (await waitForReply(frames, afterCancel)) as unknown as {
+			ok: boolean;
+			error?: string;
+		};
+		expect(afterCancelReply.ok).toBe(false);
+		expect(afterCancelReply.error).toContain("no session attached");
+
+		// A duplicate operation id never starts a second swap.
+		const dupA = send(ws, { verb: "selectSession", operationId: "op-a", projectId, stem: stemB });
+		const dupReply = (await waitForReply(frames, dupA)) as unknown as { ok: boolean };
+		expect(dupReply.ok).toBe(false);
+		// An unknown cancellation is stale, never a detach of a newer selection.
+		const staleCancel = send(ws, { verb: "cancelSelection", operationId: "nope" });
+		const staleCancelReply = (await waitForReply(frames, staleCancel)) as unknown as {
+			outcome: { state: string };
+		};
+		expect(staleCancelReply.outcome.state).toBe("stale");
+
+		ws.close();
+	});
+});

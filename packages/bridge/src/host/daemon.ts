@@ -683,7 +683,12 @@ export class Daemon {
 		activation.connections.clear();
 	}
 
-	private attachConnection(conn: Connection, activation: Activation, cursor: PrefixCursor | null): void {
+	private attachConnection(
+		conn: Connection,
+		activation: Activation,
+		cursor: PrefixCursor | null,
+		selectionId?: string,
+	): void {
 		// A socket that closed while its openSession/newSession RPC was in
 		// flight: the close handler already ran (and released nothing — the
 		// connection was not yet attached), so attaching now would pin the
@@ -694,7 +699,7 @@ export class Daemon {
 			return;
 		}
 		this.releaseConnection(conn);
-		conn.attach(activation.manager, activation.ref, cursor);
+		conn.attach(activation.manager, activation.ref, cursor, selectionId);
 		activation.connections.add(conn);
 		this.connectionActivation.set(conn, activation);
 		this.cancelGc(activation);
@@ -774,6 +779,49 @@ export class Daemon {
 			// but never attaches: observation and reads claim no live coverage.
 			const activation = await this.reserveActivation(project, normalized, abs);
 			return { session: activation.ref, manager: activation.manager };
+		},
+
+		selectSession: async (projectId, stem, conn, operationId, cursor) => {
+			if (!conn.beginSelection(operationId)) return { ok: false, error: "Selection operation already used" };
+			try {
+				const project = this.projects.get(projectId);
+				if (!project) return { ok: false, error: `Unknown project: ${projectId}` };
+				const normalized = normalizeStem(stem);
+				const abs = resolveStemPath(project.sessionDir, normalized);
+				// Prepare only: the current attachment stays live while verification,
+				// activation creation, and the client's candidate seeding happen.
+				const activation = await this.reserveActivation(project, normalized, abs);
+				// No await between the cancel check and the attach: commitment and a
+				// racing cancellation are serialized by this synchronous section.
+				if (conn.commitSelection(operationId) === "cancelled") {
+					// A cancel won while preparation was in flight. The prepared
+					// activation stays registered under its normal idle-GC policy; it
+					// was never attached, so nothing needs detaching.
+					return { ok: true, outcome: { state: "cancelled", stage: "before_commit" } };
+				}
+				this.attachConnection(conn, activation, cursor ?? null, operationId);
+				return {
+					ok: true,
+					outcome: { state: "selected", session: activation.ref, selectionId: operationId },
+				};
+			} catch (err) {
+				conn.abandonSelection(operationId);
+				return { ok: false, error: (err as Error).message };
+			}
+		},
+
+		cancelSelection: async (conn, operationId) => {
+			const stage = conn.cancelSelection(operationId);
+			if (stage === "before_commit") return { state: "cancelled", stage };
+			// After commitment the attachment belongs to this operation: detach it
+			// (select nothing) but never release the activation — the run continues
+			// under normal streaming/GC rules.
+			if (stage === "after_commit") {
+				this.releaseConnection(conn);
+				conn.detach();
+				return { state: "cancelled", stage };
+			}
+			return { state: "stale" };
 		},
 
 		openSession: async (projectId, stem, conn, cursor) => {

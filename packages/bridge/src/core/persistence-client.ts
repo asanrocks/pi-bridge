@@ -8,8 +8,11 @@
 // stripped mirror, so a retained snapshot is a coherent immutable value and a
 // payload carries the revision it belongs to.
 //
-// Full selection cancellation and the creation-receipt lifecycle are later
-// slices; selection here is an attachment pointer (commit 6 makes it atomic).
+// Selection is atomic: the host prepares the target while the current
+// attachment stays live, commits on the address-bearing barrier that carries
+// the operation id, and a cancel that races the attempt either prevents the
+// swap or detaches the committed target. The creation-receipt lifecycle is a
+// later slice.
 // ============================================================================
 
 import type { BridgeClient } from "./client.ts";
@@ -30,6 +33,7 @@ import type {
 	PersistenceStorage,
 	ReleaseWatch,
 	SealedEntryReference,
+	SelectionState,
 	SessionHandle,
 	SessionMetadata,
 	Unsubscribe,
@@ -42,14 +46,11 @@ import type {
 	PayloadPush,
 	PersistencePush,
 	RpcReply,
+	SelectionReply,
 	SessionAddress,
 	SessionRef,
 	SessionSnapshot,
 } from "./types.ts";
-
-type SessionFrame =
-	| { kind: "replace"; session: SessionRef; document: unknown }
-	| { kind: "patch"; session?: SessionRef; ops: unknown[] };
 
 interface ObserveReply extends SessionSnapshot {
 	observeId: string;
@@ -67,27 +68,6 @@ interface WatchReply {
 /** The reply shapes are validated structurally rather than trusted. */
 function errorOf(reply: RpcReply): string {
 	return String((reply as unknown as { error?: unknown }).error ?? "request failed");
-}
-
-function waitForSessionFrame(
-	client: BridgeClient,
-	match: (session: SessionRef) => boolean,
-	timeoutMs: number,
-): Promise<SessionRef> {
-	return new Promise((resolve, reject) => {
-		const timer = setTimeout(() => {
-			release();
-			reject(new Error("Timed out waiting for the session's initial sync"));
-		}, timeoutMs);
-		const release = client.addPushListener((msg) => {
-			const frame = msg as unknown as SessionFrame;
-			if ((frame.kind === "replace" || frame.kind === "patch") && frame.session && match(frame.session)) {
-				clearTimeout(timer);
-				release();
-				resolve(frame.session);
-			}
-		});
-	});
 }
 
 function sameIndex(left: readonly EntryReference[], right: readonly EntryReference[]): boolean {
@@ -144,11 +124,19 @@ class Handle implements SessionHandle {
 	private readonly releasePush: () => void;
 	private observeId: string | null = null;
 	private observePending: Promise<void> | null = null;
-	private released = false;
+	private _released = false;
+	private suspended = false;
 	/** Transactions that arrived before the observe reply was applied. */
 	private readonly queuedTransactions: PersistencePush[] = [];
-	/** Watches we opened, so release() can close them all. */
+	/** Watches we opened, so release()/suspend() can close them all. */
 	private readonly openWatches = new Set<ReleaseWatch>();
+	/** Demand retained across a suspension: re-acquired on resume, which starts
+	 * a fresh baseline even with a cached partial (ADR 17). */
+	private readonly suspendedWatches = new Map<
+		string,
+		{ reference: EntryReference; key: PayloadKey | undefined; listener: (result: PayloadResult) => void }
+	>();
+	private readonly onReleased: () => void;
 
 	constructor(
 		client: BridgeClient,
@@ -157,6 +145,7 @@ class Handle implements SessionHandle {
 		version: number,
 		hub: SessionWatchHub,
 		store: SessionRecordStore | null,
+		onReleased: () => void,
 	) {
 		this.client = client;
 		this.address = address;
@@ -166,6 +155,7 @@ class Handle implements SessionHandle {
 		this.version = version;
 		this.hub = hub;
 		this.store = store;
+		this.onReleased = onReleased;
 		this.releasePush = client.addPushListener((msg) => {
 			const frame = msg as unknown as { kind?: string };
 			if (frame.kind === "persistence") this.ingestPersistence(msg as unknown as PersistencePush);
@@ -179,6 +169,7 @@ class Handle implements SessionHandle {
 	}
 
 	observe(listener: (event: ObservationEvent) => void): Unsubscribe {
+		this.ensureActive();
 		this.listeners.add(listener);
 		if (this.version >= 0) listener({ type: "snapshot", snapshot: this.snapshot() });
 		void this.ensureObserving().then(() => {
@@ -197,19 +188,18 @@ class Handle implements SessionHandle {
 			if (!reply.ok) throw new Error(errorOf(reply));
 			const body = reply as unknown as ObserveReply;
 			this.observeId = body.observeId;
-			// The host snapshot is newer than anything we had; a transaction at or
-			// below its version is already included.
-			if (body.version > this.version) {
-				this.deliverIndex(body.index, body.metadata);
-				this.version = body.version;
-			}
+			// A registration boundary is authoritative even when the version did not
+			// advance (a resume after suspension): adopt it, and keep the version
+			// rule only for later transactions.
+			this.deliverIndex(body.index, body.metadata);
+			if (body.version > this.version) this.version = body.version;
 			for (const queued of this.queuedTransactions.splice(0)) this.ingestPersistence(queued);
 		})();
 		return this.observePending;
 	}
 
 	private ingestPersistence(frame: PersistencePush): void {
-		if (this.released) return;
+		if (this._released || this.suspended) return;
 		if (this.observeId === null) {
 			// Delivered before the observe reply: replay after the snapshot so the
 			// version rule can drop what the snapshot already includes.
@@ -302,6 +292,7 @@ class Handle implements SessionHandle {
 	// ── Entries and payloads ──────────────────────────────────────────────
 
 	async fetchEntries(references: readonly EntryReference[]): Promise<readonly EntrySnapshot[]> {
+		this.ensureActive();
 		// Cache-first: a sealed description is immutable and keyed by its
 		// representation, so it is served locally when present.
 		const local: EntrySnapshot[] = [];
@@ -349,6 +340,7 @@ class Handle implements SessionHandle {
 	}
 
 	async fetchPayload(reference: EntryReference, key?: PayloadKey): Promise<PayloadResult> {
+		this.ensureActive();
 		if (this.store && reference.state === "sealed" && key !== undefined) {
 			const cached = await this.store.readPayload(this.ref.sessionId, reference.id, reference.representation, key);
 			if (cached !== undefined) return { state: "available", revision: 0, value: cached };
@@ -387,13 +379,82 @@ class Handle implements SessionHandle {
 		key: PayloadKey | undefined,
 		listener: (result: PayloadResult) => void,
 	): ReleaseWatch {
+		this.ensureActive();
+		// While suspended the demand is retained but not live: no host watch is
+		// held for a session that is not selected (ADR 17).
+		const slot = `${reference.id}\u0000${key ?? ""}`;
+		if (this.suspended) {
+			const demand = { reference, key, listener };
+			this.suspendedWatches.set(slot, demand);
+			return () => {
+				this.suspendedWatches.delete(slot);
+			};
+		}
+		return this.acquireWatch(slot, reference, key, listener);
+	}
+
+	/** Start (or restart) one host watch and track it for release/suspension. */
+	private acquireWatch(
+		slot: string,
+		reference: EntryReference,
+		key: PayloadKey | undefined,
+		listener: (result: PayloadResult) => void,
+	): ReleaseWatch {
 		const release = this.hub.registry.watch(reference.id, key, listener);
 		const wrapped: ReleaseWatch = () => {
 			this.openWatches.delete(wrapped);
 			release();
 		};
 		this.openWatches.add(wrapped);
+		void slot;
 		return wrapped;
+	}
+
+	private ensureActive(): void {
+		if (this._released) throw new Error("Session handle was released");
+	}
+
+	/** Stop live delivery without releasing the handle (ADR 17): demand stays
+	 * recorded, server watches and observation are dropped, queued and later
+	 * frames are ignored, and the metadata becomes explicitly suspended. */
+	suspend(): void {
+		if (this._released || this.suspended) return;
+		this.suspended = true;
+		this.dropLiveDemand();
+		this.metadata = { ...this.metadata, freshness: "suspended" };
+	}
+
+	/** Release live demand for a transport loss without changing the reason:
+	 * the handle stays selected but no longer claims current data. */
+	markDisconnected(): void {
+		if (this._released) return;
+		this.suspended = true;
+		this.dropLiveDemand();
+		this.metadata = { ...this.metadata, freshness: "disconnected" };
+	}
+
+	private dropLiveDemand(): void {
+		for (const close of [...this.openWatches]) close();
+		this.openWatches.clear();
+		if (this.observeId) void this.client.unobserve(this.observeId);
+		this.observeId = null;
+		this.observePending = null;
+		this.queuedTransactions.length = 0;
+	}
+
+	/** Resume under a fresh generation: re-register observation (whose snapshot
+	 * replaces anything missed) and re-acquire retained demand, which starts a
+	 * new baseline even for a cached partial. */
+	async resume(): Promise<void> {
+		if (this._released || !this.suspended) return;
+		this.suspended = false;
+		const retained = [...this.suspendedWatches];
+		this.suspendedWatches.clear();
+		await this.ensureObserving();
+		for (const [slot, demand] of retained) {
+			if (this._released) return;
+			this.acquireWatch(slot, demand.reference, demand.key, demand.listener);
+		}
 	}
 
 	// ── Lifecycle ─────────────────────────────────────────────────────────
@@ -403,21 +464,25 @@ class Handle implements SessionHandle {
 		await this.store?.flush();
 	}
 
+	get released(): boolean {
+		return this._released;
+	}
+
 	release(): void {
-		if (this.released) return;
-		this.released = true;
+		if (this._released) return;
+		this._released = true;
+		this.suspendedWatches.clear();
 		for (const close of [...this.openWatches]) close();
 		this.openWatches.clear();
 		if (this.observeId) void this.client.unobserve(this.observeId);
 		this.observeId = null;
 		this.listeners.clear();
 		this.releasePush();
+		this.onReleased();
 	}
 }
 
 export interface PersistenceClientOptions {
-	/** Wait for the address-bearing initial sync when selecting. Default 10s. */
-	openTimeoutMs?: number;
 	/** Local record storage (ADR 17). Without it the client is memory-only. */
 	storage?: PersistenceStorage;
 	/** Durable-id lookup for a Session address. With storage, it lets the client
@@ -494,6 +559,72 @@ export function createPersistenceClient(
 	const admissions = new Map<string, CreationAdmission>();
 	let operationCounter = 0;
 
+	// ── Selection state (ADR 17) ──────────────────────────────────────────
+	let selectionId: string | null = null;
+	let selectionState: SelectionState = { state: "none" };
+	let selectionCounter = 0;
+	/** Serializes selection attempts: one swap in flight at a time. */
+	let selectionQueue: Promise<unknown> = Promise.resolve();
+	/** The operation whose address-bearing barrier we are waiting for. Only one
+	 * attempt is in flight, so one slot suffices. */
+	let pendingBarrier: { operationId: string; seen: () => void } | null = null;
+	/** The handle the in-flight attempt targets, so releasing it can cancel the
+	 * attempt before the host commits the swap. */
+	let inFlightSelection: { operationId: string; target: Handle } | null = null;
+
+	const makeHandle = (address: SessionAddress, body: SessionSnapshot, sessionId: string): Handle => {
+		// Handle identity, not the durable id: two handles of one session are
+		// distinct owners, and releasing one must not act for the other.
+		const handle: Handle = new Handle(client, address, body, body.version, hubFor(address, sessionId), store, () => {
+			if (inFlightSelection !== null && inFlightSelection.target === handle) {
+				// Released while its selection was in flight: cancel the attempt. The
+				// host serializes this with commitment, so it either prevents the swap
+				// or detaches the committed target (never a newer selection).
+				void client.cancelSelection(inFlightSelection.operationId);
+			}
+			// Releasing the selected handle detaches without cancelling the run.
+			if (selected === handle) {
+				selected = null;
+				selectionId = null;
+				selectionState = { state: "none" };
+				void client.detach();
+			}
+		});
+		return handle;
+	};
+
+	const serialize = <T>(task: () => Promise<T>): Promise<T> => {
+		const run = selectionQueue.then(task, task);
+		selectionQueue = run.then(
+			() => undefined,
+			() => undefined,
+		);
+		return run;
+	};
+
+	const activeSelection = (handle: Handle): SelectionState =>
+		selectionId === null ? { state: "none" } : { state: "active", session: handle, generation, selectionId };
+
+	// The barrier: the address-bearing initial-sync frame naming our operation.
+	client.addPushListener((msg) => {
+		const frame = msg as unknown as { kind?: string; selectionId?: string };
+		if (frame.kind !== "replace" && frame.kind !== "patch") return;
+		if (frame.selectionId === undefined) return;
+		if (pendingBarrier?.operationId === frame.selectionId) pendingBarrier.seen();
+	});
+
+	// A transport loss ends live coverage. A lost in-flight selection becomes
+	// unconfirmed: the host may have committed while the answer was in flight.
+	client.addDisconnectListener(() => {
+		if (selectionState.state === "active") {
+			selected?.markDisconnected();
+			return;
+		}
+		if (pendingBarrier && selectionState.state === "none") {
+			selectionState = { state: "unconfirmed", operationId: pendingBarrier.operationId, previous: selected };
+		}
+	});
+
 	const open = async (address: SessionAddress): Promise<Handle> => {
 		// The baseline is read before the validation request, so storage that moved
 		// on while the snapshot was in flight is detected rather than adopted.
@@ -507,9 +638,7 @@ export function createPersistenceClient(
 			const reply = await client.fetchSession(address.projectId, address.stem);
 			if (!reply.ok) throw new Error(errorOf(reply));
 			const body = reply as unknown as SessionSnapshot;
-			if (!store) {
-				return new Handle(client, address, body, body.version, hubFor(address, body.session.sessionId), store);
-			}
+			if (!store) return makeHandle(address, body, body.session.sessionId);
 			// A remapped address must not be validated against another session's
 			// baseline.
 			if (baseline && baseline.head.sessionId !== body.session.sessionId) baseline = null;
@@ -518,7 +647,7 @@ export function createPersistenceClient(
 				// Conflict after the bound leaves storage suspended; the handle's
 				// in-memory view is still authoritative and readable.
 				await addressIndex?.set(address, body.session.sessionId);
-				return new Handle(client, address, body, body.version, hubFor(address, body.session.sessionId), store);
+				return makeHandle(address, body, body.session.sessionId);
 			}
 			// Storage advanced after our validation baseline: reload the winning
 			// baseline and obtain fresh server validation.
@@ -535,40 +664,122 @@ export function createPersistenceClient(
 			return selected;
 		},
 
-		async selectSession(session) {
-			const previous = selected;
-			if (session === null) {
-				selected = null;
-				previous?.release();
-				const reply = await client.detach();
-				void reply;
-				return { state: "detached", previous };
-			}
-			if (session.ref.projectId !== undefined) {
-				// Attach the selected session so live patches carry its address. The
-				// atomic switch (prepare-then-commit) is a later slice.
-				const frame = waitForSessionFrame(
-					client,
-					(ref) => ref.sessionId === session.ref.sessionId,
-					options.openTimeoutMs ?? 10_000,
-				);
-				const reply = await client.openSession(session.ref.projectId, session.ref.stem);
-				if (!reply.ok) {
-					return { state: "failed", error: errorOf(reply), previous };
-				}
-				try {
-					await frame;
-				} catch (error) {
+		selection() {
+			return selectionState;
+		},
+
+		resolveSelection() {
+			// Only an explicit reconciliation clears uncertainty; a missing
+			// acknowledgement is never silently treated as success.
+			if (selectionState.state !== "unconfirmed") return;
+			selectionState = selected ? activeSelection(selected) : { state: "none" };
+		},
+
+		selectSession(session) {
+			return serialize(async () => {
+				if (selectionState.state === "unconfirmed") {
 					return {
-						state: "failed",
+						state: "unconfirmed" as const,
+						error: "Selection outcome is unconfirmed; resolve it first",
+						previous: selectionState.previous,
+					};
+				}
+				const previous = selected;
+				if (session === null) {
+					// Detach without cancelling the run: retained handles stay readable
+					// but suspended.
+					previous?.suspend();
+					selected = null;
+					selectionId = null;
+					selectionState = { state: "none" };
+					await client.detach();
+					return { state: "detached" as const, previous };
+				}
+				if (previous === (session as Handle) && selectionState.state === "active") {
+					return { state: "selected" as const, session, generation };
+				}
+				const operationId = `select-${++selectionCounter}`;
+				let barrierSeen = false;
+				pendingBarrier = {
+					operationId,
+					seen: () => {
+						barrierSeen = true;
+					},
+				};
+				inFlightSelection = { operationId, target: session as Handle };
+				// The client commits only on its own barrier; a reply without one is
+				// an unconfirmed outcome, never an implicit selection.
+				const restorePrevious = (): void => {
+					selectionState =
+						previous === null || selectionId === null
+							? { state: "none" }
+							: { state: "active", session: previous, generation, selectionId };
+				};
+				let reply: RpcReply;
+				try {
+					reply = await client.selectSession(session.address.projectId, session.address.stem, operationId);
+				} catch (error) {
+					pendingBarrier = null;
+					selectionState = { state: "unconfirmed", operationId, previous };
+					return {
+						state: "unconfirmed" as const,
 						error: error instanceof Error ? error.message : String(error),
 						previous,
 					};
 				}
-			}
-			selected = session as Handle;
-			generation++;
-			return { state: "selected", session, generation };
+				pendingBarrier = null;
+				inFlightSelection = null;
+				if (!reply.ok) {
+					selectionState = { state: "unconfirmed", operationId, previous };
+					return { state: "unconfirmed" as const, error: errorOf(reply), previous };
+				}
+				const outcome = (reply as unknown as SelectionReply).outcome;
+				if (outcome.state === "cancelled") {
+					if (outcome.stage === "after_commit") {
+						// A committed target was detached: nothing is selected and the
+						// previous attachment is stale, never automatically restored.
+						previous?.suspend();
+						selected = null;
+						selectionId = null;
+						selectionState = { state: "none" };
+					} else {
+						restorePrevious();
+					}
+					return { state: "cancelled" as const, stage: outcome.stage, previous };
+				}
+				if (outcome.state === "stale") {
+					restorePrevious();
+					return { state: "failed" as const, error: "Selection was superseded", previous };
+				}
+				// Committed. The barrier carries the seed; without it the client
+				// cannot claim a current view.
+				if (!barrierSeen) {
+					selectionState = { state: "unconfirmed", operationId, previous };
+					return {
+						state: "unconfirmed" as const,
+						error: "Selection committed without its initial sync",
+						previous,
+					};
+				}
+				if (session.released) {
+					// Released while the swap was committing: detach the target and
+					// select nothing (the ADR's after-commit outcome).
+					const cleared = await client.cancelSelection(operationId);
+					void cleared;
+					previous?.suspend();
+					selected = null;
+					selectionId = null;
+					selectionState = { state: "none" };
+					return { state: "cancelled" as const, stage: "after_commit", previous };
+				}
+				await previous?.suspend();
+				await session.resume();
+				selected = session as Handle;
+				generation++;
+				selectionId = operationId;
+				selectionState = { state: "active", session, generation, selectionId };
+				return { state: "selected" as const, session, generation };
+			});
 		},
 
 		createSession(projectId: string, firstPrompt: FirstPrompt, createOptions?: CreateSessionOptions) {

@@ -349,6 +349,10 @@ export interface ReplaceMessage {
 	kind: "replace";
 	/** Session reference (ADR 11). Always present: a replace is an initial sync. */
 	session: SessionRef;
+	/** The selection operation that committed this attachment (ADR 17). Absent
+	 * for an attach that is not a selection (reconnect, `openSession`). The
+	 * initial-sync frame bearing it is the barrier the client commits on. */
+	selectionId?: string;
 	document: Document;
 }
 
@@ -359,6 +363,8 @@ export interface PatchMessage {
 	 * A patch without it is a live Document patch and carries no address.
 	 */
 	session?: SessionRef;
+	/** The selection operation whose barrier this cursor-aware patch is. */
+	selectionId?: string;
 	ops: PatchOp[];
 }
 
@@ -528,6 +534,28 @@ export interface OpenSessionRequest {
 	stem: string;
 	/** Optional client cache prefix cursor (ADR 09). */
 	cursor?: PrefixCursor;
+}
+
+/**
+ * Atomically select one session (ADR 17). `operationId` scopes the attempt so a
+ * cancel can race it: the host prepares the activation while the current
+ * attachment stays live, then either commits (the address-bearing
+ * initial-sync barrier carries this id) or reports the cancellation stage.
+ */
+export interface SelectSessionRequest {
+	verb: "selectSession";
+	operationId: string;
+	projectId: string;
+	stem: string;
+	cursor?: PrefixCursor;
+}
+
+/** Cancel one selection attempt (ADR 17). Serialized with commitment: before
+ * the swap it prevents it, after it detaches that target, and it never
+ * detaches a newer selection. Idempotent. */
+export interface CancelSelectionRequest {
+	verb: "cancelSelection";
+	operationId: string;
 }
 
 /** Create a new (initially unflushed) session in a Project (ADR 11). The
@@ -865,6 +893,8 @@ export type RpcRequestBody =
 	| NavigateRequest
 	| RecoverTurnRequest
 	| OpenSessionRequest
+	| SelectSessionRequest
+	| CancelSelectionRequest
 	| NewSessionRequest
 	| ListSessionsRequest
 	| ListActiveSessionsRequest
@@ -902,6 +932,22 @@ export interface SessionSnapshot {
 
 export interface ObserveSessionReply extends SessionSnapshot {
 	observeId: string;
+}
+
+/** What one selection attempt or cancellation committed (ADR 17). `selected`
+ * means the barrier bearing this `selectionId` was sent; `cancelled`
+ * distinguishes a prevented swap from a committed one that was undone;
+ * `stale` means the operation is unknown or a newer selection owns the
+ * Connection. */
+export type SelectionOutcome =
+	| { readonly state: "selected"; readonly session: SessionRef; readonly selectionId: string }
+	| { readonly state: "cancelled"; readonly stage: "before_commit" | "after_commit" }
+	| { readonly state: "stale" };
+
+export interface SelectionReply {
+	id: string;
+	ok: true;
+	outcome: SelectionOutcome;
 }
 
 /** Session metadata (ADR 11). `stem` is always present, including for an

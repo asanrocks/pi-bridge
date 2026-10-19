@@ -239,7 +239,7 @@ describe("persistence harness: serialized delivery", () => {
 
 	it("opens a portable session handle, observes, and reads entries", async () => {
 		const h = await create({ responses: [fauxAssistantMessage("client turn")] });
-		const persistence = createPersistenceClient(h.client, { openTimeoutMs: 2000 });
+		const persistence = createPersistenceClient(h.client);
 		const handlePromise = persistence.fetchSession({ projectId: "test-project", stem: "test-session" });
 		await h.flushAsync();
 		const handle = await handlePromise;

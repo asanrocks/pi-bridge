@@ -636,6 +636,17 @@ every acceptance regression has passed.
   authorize/seal/restore path. Cold-boot address resolution stays with the
   browser cutover. Remaining write-authorization, revision-validation, and
   public offline-restoration gates are tracked in the landing plan.
+- [x] **Selection, cancellation, and reconnect.** `selectSession`/`cancelSelection`
+  are operation-scoped and serialized with commitment: the host prepares the
+  target while the current attachment stays live, commits on the
+  address-bearing barrier carrying the operation id, and reports
+  `before_commit`/`after_commit`/`stale`; a released target cancels the
+  attempt, and a superseded `selectionId` is refused before an attached-session
+  verb has any effect. The client suspends the previous handle (dropped
+  observation and watches, retained demand re-acquired on a fresh baseline) and
+  marks a lost outcome `unconfirmed` until `resolveSelection()`. A transport
+  close marks the selection `disconnected`. See
+  [docs/core/persistence.md](../core/persistence.md).
 - [ ] **5. Lifecycle migration.** Preserve regression intent through public
   reads/observations; cover exact payloads, UI continuity, multiple consumers,
   delayed/stale delivery, history edits, abandonment, and creation outcomes.
