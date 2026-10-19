@@ -655,6 +655,18 @@ every acceptance regression has passed.
   a failed handle read after admission stays admitted with a null handle, and
   the portable client asks the host instead of resending. See
   [docs/core/persistence.md](../core/persistence.md).
+- [x] **Projection readiness and the read-only Document.** `src/viewmodel/projection.ts`
+  declares the three requirement sets and reports loading/failed/ready;
+  `historyRows` builds previews and labels from descriptions without bodies;
+  `projectRecovery` derives the ADR 16 boundary from description facts (one
+  shape logic, shared with the Document path via `recoverableTurnFromFacts`);
+  and `buildSessionDocument` decodes references + descriptions + payloads into
+  the read-only Document the existing ViewModel consumes, returning null with
+  the missing ids rather than fabricating bodies. Descriptions now carry the
+  entry's non-body `fields` (decode authority, round-trip tested per kind) and
+  `SessionMetadata` names the `leafId`. See
+  [docs/web/architecture.md](../web/architecture.md) and
+  [docs/core/persistence.md](../core/persistence.md).
 - [ ] **5. Lifecycle migration.** Preserve regression intent through public
   reads/observations; cover exact payloads, UI continuity, multiple consumers,
   delayed/stale delivery, history edits, abandonment, and creation outcomes.

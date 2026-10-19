@@ -1,8 +1,9 @@
 # ADR 17 landing plan
 
-Baseline: `daa06ad49` plus the commit landing this step. **Ten implementation
-commits have landed. Four remain (11–14)**; documentation-only commits are
-outside that count. This is a proposed sequence, not permission to commit.
+Baseline: `ac9276ae6` plus the commit landing this step. **Eleven
+implementation commits have landed. Three remain (12–14)**; documentation-only
+commits are outside that count. This is a proposed sequence, not permission
+to commit.
 
 The behavioral authority is [ADR 17](0017-conversation-persistence.md).
 Existing implementations and tests establish a foundation, not completion of
@@ -22,6 +23,7 @@ inspection; it records no new test execution.
 | `e73c84e47` | IndexedDB adapter with transaction and multi-connection coverage |
 | `8110faaf9` | Baseline-before-validation authorization, stale-snapshot protection, reply revision/representation validation, final records for already-persisted references, and buffered seals |
 | `daa06ad49` | Atomic selection and cancellation (`selectSession`/`cancelSelection`, barrier-committed swap, handle suspension/resume, unconfirmed outcomes, `selectionId`-bound commands) |
+| `ac9276ae6` | Daemon-owned creation receipts (operation id reserved before creation, repeats join, conflicting input fails, admission without attachment, query-not-resend) |
 
 Do not repeat these implementations. Extend their tests through the public
 API and fix gaps before application cutover.
@@ -148,10 +150,11 @@ Acceptance:
 
 ADR acceptance: 14, daemon and portable-client portion.
 
-### 11. Adapt projections to explicit data readiness
+### 11. Adapt projections to explicit data readiness — landed
 
-Scope: transcript, history/labels, recovery, git stamps, and description
-requirements for every existing entry kind.
+Scope achieved: the pure readiness layer and the read-only compat Document
+(requirement sets, history rows without bodies, facts-native recovery, decode
+round-trip per entry kind). Feeding the web store from it is commit 12.
 
 Acceptance:
 

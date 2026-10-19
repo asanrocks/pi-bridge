@@ -215,6 +215,17 @@ export function payloadKeysOf(entry: Entry): PayloadKey[] {
 
 /** Resolve one payload from the canonical entry. `undefined` means the key is
  * not part of this entry; a JSON null is a loaded value. */
+/** Every payload value of one canonical entry, keyed by its slot. A complete
+ * map decodes back into the entry (the round-trip contract). */
+export function payloadsOf(entry: Entry): Map<PayloadKey, JsonValue> {
+	const map = new Map<PayloadKey, JsonValue>();
+	for (const key of payloadKeysOf(entry)) {
+		const value = payloadAt(entry, key);
+		if (value !== undefined) map.set(key, value);
+	}
+	return map;
+}
+
 export function payloadAt(entry: Entry, key: PayloadKey): JsonValue | undefined {
 	if (entry.kind === "message" && entry.role === "system" && key === SYSTEM_SECTIONS_PAYLOAD_KEY) {
 		return (entry.sections ?? null) as JsonValue;
@@ -268,6 +279,31 @@ function hasAssistantText(entry: Entry): boolean | undefined {
 }
 
 /**
+ * The entry's kind-specific non-body fields, JSON-safe. This is the decode
+ * authority: `decodeEntry` overlays payload bodies onto exactly this record, so
+ * a new entry field is carried automatically, and the round-trip test fails
+ * loudly if a body field is not excluded. Structural keys (identity, ancestry,
+ * position, kind) come from the reference instead.
+ */
+export function fieldsOf(entry: Entry): JsonValue {
+	const out: Record<string, JsonValue> = {};
+	for (const [key, value] of Object.entries(entry)) {
+		if (key === "id" || key === "parentId" || key === "timestamp" || key === "ord" || key === "kind") continue;
+		// Body fields travel as payloads, never as description fields.
+		if (
+			key === "content" &&
+			(entry.kind === "message" || entry.kind === "tool_result" || entry.kind === "custom_message")
+		) {
+			continue;
+		}
+		if (key === "details" && entry.kind === "tool_result") continue;
+		if (key === "sections" && entry.kind === "message" && entry.role === "system") continue;
+		out[key] = value as JsonValue;
+	}
+	return out;
+}
+
+/**
  * Kind-specific metadata and layout, without bodies. `state` and `revision`
  * mirror the reference the description belongs to.
  */
@@ -285,6 +321,7 @@ export function descriptionOf(
 		revision,
 		representation,
 		layout: layoutOf(entry),
+		fields: fieldsOf(entry),
 	} satisfies EntryDescription;
 
 	if (entry.kind === "message") {

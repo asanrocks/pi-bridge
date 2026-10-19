@@ -178,6 +178,13 @@ export interface EntryDescription {
 	// Summary / internal entries.
 	readonly summary?: string | null;
 	readonly sourceType?: string | null;
+
+	/** The entry's kind-specific non-body fields (ADR 17): everything a derived,
+	 * read-only entry snapshot needs besides the reference and the payload
+	 * bodies. Produced by the same derivation as `layout`, and the authority
+	 * for decoding — the convenience facts above serve readiness, not
+	 * reconstruction. Opaque to the wire. */
+	readonly fields?: JsonValue;
 }
 
 export interface EntrySnapshot {
@@ -240,6 +247,8 @@ export type Freshness = "cached" | "current" | "disconnected" | "suspended" | "u
 
 export interface SessionMetadata {
 	readonly ref: SessionRef;
+	/** The selected leaf. Leaf selection is metadata, not index membership. */
+	readonly leafId: string | null;
 	readonly name: string;
 	readonly model: ModelRef;
 	readonly thinkingLevel: string;

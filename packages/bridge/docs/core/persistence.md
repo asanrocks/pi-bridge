@@ -55,12 +55,17 @@ fingerprint.
 
 ## Descriptions and payloads
 
-`EntryDescription` carries what a projection needs before it needs bodies:
+`EntryDescription` carries the entry's non-body fields (`fields`) as well as
+what a projection needs before it needs bodies:
 recovery facts (stop reason, tool linkage, error flag, whether text is
 nonempty), labels, names, summaries, usages, and a `layout` of content slots.
 Each slot has a `PayloadKey`; positional keys identify positions, not block
 identity, so a reordered layout replaces keys even at retained indices.
 Tool-result `content`/`details` and system-prompt `sections` have fixed keys.
+`fields` is the decode authority: reference + `description.fields` + the layout
+payloads reconstruct the entry exactly, and the round trip is tested for every
+entry kind. `SessionMetadata` names the selected `leafId`, so leaf selection
+travels as metadata rather than index membership.
 
 `PayloadResult` distinguishes `unavailable`, `loading`, `available`,
 `failed`, and `removed`. Empty strings, empty arrays, and JSON null are

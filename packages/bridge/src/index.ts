@@ -296,3 +296,29 @@ export {
 	turnKeyOf,
 	viewModelCacheKey,
 } from "./viewmodel/index.ts";
+export type {
+	HistoryProjection,
+	HistoryRow,
+	IndexedSession,
+	ProjectionKind,
+	ProjectionReadiness,
+	RecoveryProjection,
+	SessionView,
+	SessionViewInput,
+} from "./viewmodel/projection.ts";
+export {
+	ancestryPath,
+	buildSessionDocument,
+	decodeEntry,
+	factsOf,
+	historyRows,
+	payloadSlot,
+	pendingDescriptionIds,
+	projectionReadiness,
+	projectRecovery,
+	requiredEntryIds,
+	requiredPayloadKeys,
+	statusOf,
+	tailRun,
+	transcriptEntries,
+} from "./viewmodel/projection.ts";

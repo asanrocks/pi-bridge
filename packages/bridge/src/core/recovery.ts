@@ -32,15 +32,7 @@
 // All functions are browser-safe: no Node, no fs, no DOM.
 // ============================================================================
 
-import type {
-	Content,
-	Document,
-	Entry,
-	MessageEntry,
-	RecoverableTurnKind,
-	ToolCallBlock,
-	ToolResultEntry,
-} from "./types.ts";
+import type { Content, Document, Entry, RecoverableTurnKind, ToolCallBlock, ToolResultEntry } from "./types.ts";
 
 const MAX_RELAY_CHARS = 12_000;
 const MAX_TOOL_RECORDS = 8;
@@ -68,40 +60,6 @@ function leafPath(doc: Document): Entry[] {
 		cursor = entry.parentId;
 	}
 	return path.reverse();
-}
-
-/** Starts a fresh LLM context run: a user message, a context custom message,
- * a branch summary, or a compaction boundary. Tool calls left dangling
- * before this point belong to a run the conversation already moved past —
- * and moving past them is safe: pi's request-time transform
- * (pi-ai transform-messages) answers any unresolved call with a synthetic
- * "No result provided" error result, so a later prompt over a dangling
- * batch is served, not rejected. Recovery stays tail-scoped so it never
- * discards that newer work to re-orient an interruption the provider never
- * sees. */
-function isRunStart(entry: Entry): boolean {
-	if (entry.kind === "message") return entry.role === "user";
-	return entry.kind === "custom_message" || entry.kind === "branch_summary" || entry.kind === "compaction";
-}
-
-/** Enters LLM context. Metadata appended after a failure (git stamps, labels,
- * model switches) does not move the tail; context-bearing entries do. */
-function isContextBearing(entry: Entry): boolean {
-	return (
-		entry.kind === "message" ||
-		entry.kind === "tool_result" ||
-		entry.kind === "bash_execution" ||
-		entry.kind === "custom_message" ||
-		entry.kind === "branch_summary" ||
-		entry.kind === "compaction"
-	);
-}
-
-/** Whether an assistant message produced transcript work — streamed text
- * or tool calls. Error/abort markers are synthesized empty; a marker with
- * work means the run had moved past its last tool when it died. */
-function producedWork(message: MessageEntry): boolean {
-	return message.content.some((block) => (block.type === "text" && block.text !== "") || block.type === "toolCall");
 }
 
 function capText(value: string, maxChars: number): string {
@@ -222,17 +180,70 @@ export function buildInterruptedToolsRelay(doc: Document, info: RecoverableTurnI
 }
 
 /**
- * Derive the recoverable tail boundary of a Document. Pure: reads
- * `status.leafId` and the entry map, computes over the leaf path.
+ * The facts recovery reads from one entry, with no bodies: streamed text is
+ * reduced to whether it is nonempty and a tool call to its id. Descriptions
+ * carry exactly these facts (ADR 17), so recovery can be derived from an index
+ * plus descriptions without fetching a single payload.
  */
-export function computeRecoverableTurn(doc: Document): RecoverableTurnInfo | null {
-	const path = leafPath(doc);
+export interface RecoverableFacts {
+	readonly id: string;
+	readonly parentId: string | null;
+	readonly kind: Entry["kind"];
+	readonly role: "user" | "assistant" | "system" | null;
+	/** Assistant: a nonempty text block or a tool call. */
+	readonly producedWork?: boolean;
+	readonly stopReason?: string | null;
+	readonly toolCallIds?: readonly string[];
+	/** Tool result. */
+	readonly toolCallId?: string;
+	readonly isError?: boolean;
+}
+
+/** Adapt one canonical entry to the fact set. */
+export function recoverableFactsOf(entry: Entry): RecoverableFacts {
+	const toolCallIds =
+		entry.kind === "message"
+			? entry.content.filter((block): block is ToolCallBlock => block.type === "toolCall").map((block) => block.id)
+			: undefined;
+	const producedWork =
+		entry.kind === "message" && entry.role === "assistant"
+			? entry.content.some((block) => (block.type === "text" && block.text !== "") || block.type === "toolCall")
+			: undefined;
+	const stopReason = entry.kind === "message" ? (entry.stopReason ?? null) : undefined;
+	if (entry.kind === "tool_result") {
+		return {
+			id: entry.id,
+			parentId: entry.parentId,
+			kind: entry.kind,
+			role: null,
+			toolCallId: entry.toolCallId,
+			isError: entry.isError,
+		};
+	}
+	return {
+		id: entry.id,
+		parentId: entry.parentId,
+		kind: entry.kind,
+		role: entry.kind === "message" ? entry.role : null,
+		producedWork,
+		stopReason,
+		toolCallIds: toolCallIds && toolCallIds.length > 0 ? toolCallIds : undefined,
+	};
+}
+
+/**
+ * Derive the recoverable tail boundary from fact-only entries, the leaf path
+ * ordered root → leaf. One shape logic serves both the canonical Document and
+ * the persistence descriptions.
+ */
+export function recoverableTurnFromFacts(path: readonly RecoverableFacts[]): RecoverableTurnInfo | null {
 	if (path.length === 0) return null;
 
 	// The tail run: entries after the last run start.
 	let start = 0;
 	for (let i = 0; i < path.length; i++) {
-		if (isRunStart(path[i])) start = i + 1;
+		const entry = path[i] as RecoverableFacts;
+		if (isRunStartFacts(entry)) start = i + 1;
 	}
 	const suffix = path.slice(start);
 
@@ -240,8 +251,8 @@ export function computeRecoverableTurn(doc: Document): RecoverableTurnInfo | nul
 	// lands before the next assistant streams, so whatever is still open
 	// belongs to the last tool-bearing assistant.
 	const open = new Set<string>();
-	let danglingAssistant: MessageEntry | undefined;
-	let lastAssistant: MessageEntry | undefined;
+	let danglingAssistant: RecoverableFacts | undefined;
+	let lastAssistant: RecoverableFacts | undefined;
 	// Whether the run's last tool result was an error. An abort kills the
 	// in-flight tool first, so its abort result lands last — that is the
 	// mid-execution-termination signature. A failed tool followed by
@@ -250,17 +261,12 @@ export function computeRecoverableTurn(doc: Document): RecoverableTurnInfo | nul
 	for (const entry of suffix) {
 		if (entry.kind === "message" && entry.role === "assistant") {
 			lastAssistant = entry;
-			let hasToolCalls = false;
-			for (const block of entry.content) {
-				if (block.type === "toolCall") {
-					open.add(block.id);
-					hasToolCalls = true;
-				}
-			}
-			if (hasToolCalls) danglingAssistant = entry;
-		} else if (entry.kind === "tool_result") {
+			const calls = entry.toolCallIds ?? [];
+			for (const id of calls) open.add(id);
+			if (calls.length > 0) danglingAssistant = entry;
+		} else if (entry.kind === "tool_result" && entry.toolCallId !== undefined) {
 			open.delete(entry.toolCallId);
-			lastToolResultError = entry.isError;
+			lastToolResultError = entry.isError === true;
 		}
 	}
 
@@ -292,7 +298,7 @@ export function computeRecoverableTurn(doc: Document): RecoverableTurnInfo | nul
 		lastAssistant !== undefined &&
 		(lastAssistant.stopReason === "error" || lastAssistant.stopReason === "aborted") &&
 		lastToolResultError &&
-		!producedWork(lastAssistant)
+		lastAssistant.producedWork !== true
 	) {
 		return { kind: "interruptedTools", entryId: lastAssistant.id };
 	}
@@ -312,8 +318,8 @@ export function computeRecoverableTurn(doc: Document): RecoverableTurnInfo | nul
 		// may follow). Context-bearing work done after it is not ours to
 		// discard — the boundary becomes unrecoverable instead.
 		for (let i = path.length - 1; i >= 0; i--) {
-			const entry = path[i];
-			if (!isContextBearing(entry)) continue;
+			const entry = path[i] as RecoverableFacts;
+			if (!isContextBearingFacts(entry)) continue;
 			return entry === lastAssistant ? { kind: "failedTurn", entryId: lastAssistant.id } : null;
 		}
 		return null;
@@ -324,9 +330,37 @@ export function computeRecoverableTurn(doc: Document): RecoverableTurnInfo | nul
 	// terminated it, the same shape; an explicit retry is legitimate intent
 	// either way. No branch, no message: the tail is already continuable, so
 	// nothing needs repairing or discarding.
-	if (lastAssistant?.content.some((b) => b.type === "toolCall")) {
+	if (lastAssistant !== undefined && (lastAssistant.toolCallIds?.length ?? 0) > 0) {
 		return { kind: "unfinishedTurn", entryId: lastAssistant.id };
 	}
 
 	return null;
+}
+
+/** Fact-native run start: a user message, a context custom message, a branch
+ * summary, or a compaction boundary. */
+function isRunStartFacts(entry: RecoverableFacts): boolean {
+	if (entry.kind === "message") return entry.role === "user";
+	return entry.kind === "custom_message" || entry.kind === "branch_summary" || entry.kind === "compaction";
+}
+
+/** Fact-native context bearing: a message, tool result, user bash run, context
+ * custom message, branch summary, or compaction. */
+function isContextBearingFacts(entry: RecoverableFacts): boolean {
+	return (
+		entry.kind === "message" ||
+		entry.kind === "tool_result" ||
+		entry.kind === "bash_execution" ||
+		entry.kind === "custom_message" ||
+		entry.kind === "branch_summary" ||
+		entry.kind === "compaction"
+	);
+}
+
+/**
+ * Derive the recoverable tail boundary of a Document. Pure: reads
+ * `status.leafId` and the entry map, computes over the leaf path.
+ */
+export function computeRecoverableTurn(doc: Document): RecoverableTurnInfo | null {
+	return recoverableTurnFromFacts(leafPath(doc).map(recoverableFactsOf));
 }

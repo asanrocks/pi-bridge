@@ -111,9 +111,11 @@ export {
 	canonicalJson,
 	deriveIndex,
 	descriptionOf,
+	fieldsOf,
 	layoutOf,
 	payloadAt,
 	payloadKeysOf,
+	payloadsOf,
 	pendingReference,
 	prefixFingerprint,
 	REPRESENTATION_VERSION,
@@ -138,8 +140,8 @@ export type {
 export { createSessionRecordStore } from "./persistence-record.ts";
 export type { PayloadListener, PersistenceWatchRegistry, WatchSource } from "./persistence-watch.ts";
 export { createWatchRegistry } from "./persistence-watch.ts";
-export type { RecoverableTurnInfo } from "./recovery.ts";
-export { computeRecoverableTurn } from "./recovery.ts";
+export type { RecoverableFacts, RecoverableTurnInfo } from "./recovery.ts";
+export { computeRecoverableTurn, recoverableFactsOf, recoverableTurnFromFacts } from "./recovery.ts";
 export { buildInitialSync, validateCursor } from "./sync.ts";
 export type {
 	AbortRequest,

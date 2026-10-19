@@ -250,6 +250,42 @@ beside the projection: the apply-patch module parses Codex-style
 sections for the web card, and feeds the action summary/header (`patch: <file>
 +N`), the `edit` kind (mutate hue), and the group summary's file list.
 
+### Projection readiness (ADR 17)
+
+`src/viewmodel/projection.ts` is the pure readiness layer above the
+persistence contracts. Each projection kind declares the descriptions it
+requires: the **transcript** needs the rendered leaf path, **recovery** the
+tail run, and **history** every user message and every label entry —
+including off-path ones, because ancestry alone cannot tell which label
+currently applies. `projectionReadiness` reports `loading` while a required
+description is absent or in flight and `failed` when one failed or no longer
+matches the reference it was requested for; `pendingDescriptionIds` lists
+what to fetch next. A withheld description therefore never becomes an absent
+label, an empty assistant, or a healthy recovery result.
+
+`historyRows` builds topology from the complete index and text from
+descriptions only: previews use the first-line/80-character rule the
+description already applies, so opening history fetches no bodies. Label
+entries are folded chronologically (last write wins, matching pi), and while
+any label description is unresolved every row reports `labelResolved: false`
+— unknown, not "no label".
+
+`projectRecovery` derives the ADR 16 tail boundary from index plus
+descriptions, without a single payload: `recoverableTurnFromFacts` is the one
+shape logic, fed either by `recoverableFactsOf` over canonical entries or by
+description facts (`hasText`, `toolCalls`, `stopReason`, `toolResult`). A turn
+in flight reports `streaming` (recovery does not apply), and an unresolved
+fact reports `loading`/`failed` rather than "not recoverable".
+
+`buildSessionDocument` decodes references + descriptions + payloads into the
+read-only Document the existing ViewModel consumes. Descriptions carry the
+entry's non-body fields (`fields`), and payload bodies are overlaid per layout
+key; the decode round trip is tested for every entry kind, so a new entry
+field cannot silently drop. The result is null — with the missing description
+or payload keys listed — until the projection is complete, so no body is ever
+fabricated. The decoded Document is derived value only: it is never written
+back, and the persistence client remains the single conversation owner.
+
 ## Network Layer
 
 ### Connection lifecycle

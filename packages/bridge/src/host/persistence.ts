@@ -32,6 +32,7 @@ export function sessionMetadataOf(ref: SessionRef, document: Document): SessionM
 	const status = document.status;
 	return {
 		ref,
+		leafId: status.leafId,
 		name: status.name,
 		model: status.model,
 		thinkingLevel: status.thinkingLevel,
