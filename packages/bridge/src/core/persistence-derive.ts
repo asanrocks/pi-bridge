@@ -215,6 +215,22 @@ export function payloadKeysOf(entry: Entry): PayloadKey[] {
 
 /** Resolve one payload from the canonical entry. `undefined` means the key is
  * not part of this entry; a JSON null is a loaded value. */
+/** Every payload key a description's complete representation needs: its layout
+ * slots plus the fixed non-content fields (tool-result content/details,
+ * system-prompt sections). */
+export function requiredPayloadKeys(description: {
+	readonly kind: Entry["kind"];
+	readonly role?: EntryRole | null;
+	readonly layout: readonly { readonly key: PayloadKey }[];
+}): PayloadKey[] {
+	const keys = description.layout.map((slot) => slot.key);
+	if (description.kind === "tool_result") {
+		keys.push(TOOL_RESULT_CONTENT_PAYLOAD_KEY, TOOL_RESULT_DETAILS_PAYLOAD_KEY);
+	}
+	if (description.kind === "message" && description.role === "system") keys.push(SYSTEM_SECTIONS_PAYLOAD_KEY);
+	return keys;
+}
+
 /** Every payload value of one canonical entry, keyed by its slot. A complete
  * map decodes back into the entry (the round-trip contract). */
 export function payloadsOf(entry: Entry): Map<PayloadKey, JsonValue> {

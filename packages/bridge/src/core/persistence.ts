@@ -333,6 +333,22 @@ export type Unsubscribe = () => void;
 /** A handle owns local reads, listeners, and demand — not attachment.
  * Releasing one handle preserves other owners; releasing the last handle does
  * not cancel a run. */
+/** The storage key of one payload slot: `entryId\u0000key`, shared by the
+ * local view, the browser demand loop, and the decode input. */
+export function payloadSlot(entryId: string, key: PayloadKey): string {
+	return `${entryId}\u0000${key}`;
+}
+
+/** Everything held locally for one session, with no network access. A cached
+ * projection paints from this before the wire answers (ADR 17). */
+export interface LocalSessionView {
+	readonly metadata: SessionMetadata;
+	readonly index: readonly EntryReference[];
+	readonly descriptions: ReadonlyMap<string, DescriptionAvailability>;
+	/** Keyed by `payloadSlot`. */
+	readonly payloads: ReadonlyMap<string, PayloadResult>;
+}
+
 export interface SessionHandle {
 	readonly address: SessionAddress;
 	/** Durable identity resolved by fetchSession. */
@@ -342,6 +358,10 @@ export interface SessionHandle {
 
 	/** The atomic current coherent local snapshot. Never mutates. */
 	snapshot(): ObservationSnapshot;
+
+	/** The local, network-free view: the current index plus whatever
+	 * descriptions and payloads are stored. Used to paint before the wire. */
+	localView(): Promise<LocalSessionView>;
 
 	/** Fetch descriptions explicitly, in batches. Sealed descriptions are
 	 * immutable; pending descriptions may be superseded. */
@@ -464,6 +484,12 @@ export type SelectionResult =
 export interface ConversationPersistence {
 	fetchSession(address: SessionAddress): Promise<SessionHandle>;
 
+	/** Build a handle from local records plus the metadata hint, without
+	 * touching the network. Null when the address has no remembered session id
+	 * or nothing usable is stored. The handle's data is `cached` freshness
+	 * until observation or selection establishes a boundary. */
+	restoreSession(address: SessionAddress): Promise<SessionHandle | null>;
+
 	createSession(projectId: string, firstPrompt: FirstPrompt, options?: CreateSessionOptions): CreationOperation;
 
 	resolveCreation(operationId: string): Promise<CreationResolution>;
@@ -560,6 +586,11 @@ export interface PersistenceStorage {
 		representation: RepresentationFingerprint,
 	): Promise<EntryDescription | null>;
 	putDescription(record: DescriptionRecord): Promise<void>;
+
+	/** Mutable metadata is a hint (ADR 17): the last observed current values,
+	 * readable without the network and always superseded by a server snapshot. */
+	readMetadata(sessionId: string): Promise<SessionMetadata | null>;
+	putMetadata(metadata: SessionMetadata): Promise<void>;
 
 	/** `undefined` means the key is absent; JSON null is a loaded value. */
 	readPayload(

@@ -28,8 +28,10 @@ import type {
 } from "../core/index.ts";
 import {
 	contentPayloadKey,
+	payloadSlot,
 	type RecoverableFacts,
 	recoverableTurnFromFacts,
+	requiredPayloadKeys,
 	SYSTEM_SECTIONS_PAYLOAD_KEY,
 	TOOL_RESULT_CONTENT_PAYLOAD_KEY,
 	TOOL_RESULT_DETAILS_PAYLOAD_KEY,
@@ -316,20 +318,6 @@ export interface DecodedEntry {
 	readonly missingPayloads: readonly PayloadKey[];
 }
 
-/** Every payload key an entry reference's complete representation needs. */
-export function requiredPayloadKeys(description: {
-	readonly layout: readonly { readonly key: PayloadKey }[];
-	readonly role?: EntryRole | null;
-	readonly kind: Entry["kind"];
-}): readonly PayloadKey[] {
-	const keys = description.layout.map((slot) => slot.key);
-	if (description.kind === "tool_result") {
-		keys.push(TOOL_RESULT_CONTENT_PAYLOAD_KEY, TOOL_RESULT_DETAILS_PAYLOAD_KEY);
-	}
-	if (description.kind === "message" && description.role === "system") keys.push(SYSTEM_SECTIONS_PAYLOAD_KEY);
-	return keys;
-}
-
 /**
  * Rebuild one entry from its reference, description, and payload bodies. The
  * description's `fields` are the non-body authority; the bodies are overlaid
@@ -416,9 +404,7 @@ export interface SessionView {
 	readonly missingPayloads: readonly string[];
 }
 
-export function payloadSlot(entryId: string, key: PayloadKey): string {
-	return `${entryId}\u0000${key}`;
-}
+export function payloadSlotPlaceholder(): void {}
 
 /**
  * Decode the read-only Document the existing pure ViewModel consumes. The
@@ -476,6 +462,6 @@ export function statusOf(metadata: SessionMetadata): Status {
 	};
 }
 
-/** A content-block payload key for one layout slot (re-exported for callers
- * building demand from a decoded description). */
-export { contentPayloadKey };
+/** Payload keys and slot keys are core concepts; re-exported for projection
+ * callers building demand from a description. */
+export { contentPayloadKey, payloadSlot, requiredPayloadKeys };

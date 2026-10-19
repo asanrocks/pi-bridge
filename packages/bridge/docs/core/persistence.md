@@ -103,6 +103,22 @@ grants permission to execute commands.
 
 ## The portable client
 
+Storage also carries the session **metadata hint**: mutable current values
+(name, model, thinking level, streaming flags, usage, leaf), written
+best-effort on each index change and readable without the network. It is never
+index membership, and a server snapshot always supersedes it.
+
+`restoreSession(address)` builds a handle from local records plus that hint and
+never touches the network: the address index resolves the durable id, the
+persisted sealed index supplies membership, and the hint supplies status. It
+returns null when the address is unknown or no hint exists, because without
+metadata there is no renderable Document. The handle's `localView()` returns
+everything held locally — the index plus whatever descriptions and payloads
+are stored, keyed by `payloadSlot` — for the projection layer to paint before
+the wire answers. A cached handle reports `cached` freshness; observation or
+selection is what establishes a boundary, and an offline `fetchPayload`
+reports the retrieval failure rather than fabricating a body.
+
 `createPersistenceClient(client)` is the application's conversation-data
 boundary over a `BridgeClient`. `fetchSession` opens/attaches the address and
 waits for its address-bearing initial sync, then returns a `SessionHandle`.

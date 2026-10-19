@@ -667,6 +667,12 @@ every acceptance regression has passed.
   `SessionMetadata` names the `leafId`. See
   [docs/web/architecture.md](../web/architecture.md) and
   [docs/core/persistence.md](../core/persistence.md).
+- [x] **Local restore and metadata hints.** `PersistenceStorage` carries the
+  mutable metadata hint (memory + IndexedDB), and `restoreSession` builds a
+  network-free cached handle whose `localView()` serves the persisted index,
+  descriptions, and payloads for the projection layer. `cached` freshness is
+  explicit and a server snapshot always supersedes the hint. See
+  [docs/core/persistence.md](../core/persistence.md).
 - [ ] **5. Lifecycle migration.** Preserve regression intent through public
   reads/observations; cover exact payloads, UI continuity, multiple consumers,
   delayed/stale delivery, history edits, abandonment, and creation outcomes.

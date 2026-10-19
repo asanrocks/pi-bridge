@@ -1,9 +1,16 @@
 # ADR 17 landing plan
 
-Baseline: `ac9276ae6` plus the commit landing this step. **Eleven
-implementation commits have landed. Three remain (12–14)**; documentation-only
+Baseline: `89839ae29` plus the commit landing this step. **Twelve
+implementation commits have landed. Three remain (12b–14)**; documentation-only
 commits are outside that count. This is a proposed sequence, not permission
 to commit.
+
+Commit 12 is split: the browser cutover needs two things the plan did not name,
+discovered while wiring it. A cached offline Document needs session
+**metadata** (the record store held only references, descriptions, and
+payloads), and boot needs a **network-free local restore** on the persistence
+client. Step 12a lands both plus the IndexedDB metadata store; step 12b swaps
+the store and `useConnection` onto them.
 
 The behavioral authority is [ADR 17](0017-conversation-persistence.md).
 Existing implementations and tests establish a foundation, not completion of
@@ -24,6 +31,7 @@ inspection; it records no new test execution.
 | `8110faaf9` | Baseline-before-validation authorization, stale-snapshot protection, reply revision/representation validation, final records for already-persisted references, and buffered seals |
 | `daa06ad49` | Atomic selection and cancellation (`selectSession`/`cancelSelection`, barrier-committed swap, handle suspension/resume, unconfirmed outcomes, `selectionId`-bound commands) |
 | `ac9276ae6` | Daemon-owned creation receipts (operation id reserved before creation, repeats join, conflicting input fails, admission without attachment, query-not-resend) |
+| `89839ae29` | Projection readiness, facts-native recovery, description `fields` decode authority, read-only session Document |
 
 Do not repeat these implementations. Extend their tests through the public
 API and fix gaps before application cutover.
@@ -174,7 +182,15 @@ Acceptance:
 
 ADR acceptance: 16; navigation/recovery/git-stamp/ViewModel regressions.
 
-### 12. Switch browser boot, reading, and creation to persistence
+### 12a. Browser persistence runtime: local restore and metadata hints — landed
+
+Scope: `SessionMetadata` hints in the storage contract (memory + IndexedDB),
+`ConversationPersistence.restoreSession(address)` and `SessionHandle.localView()`
+(the network-free local half of boot), and hint write-through on the wire path.
+Headless tests prove the local path issues no request and that the projection
+layer renders a cached Document from it.
+
+### 12b. Switch browser boot, reading, and creation to persistence
 
 Scope: transport/connection/URL wiring, store integration, payload demand,
 composer, address lookup, and draft persistence. The production browser now

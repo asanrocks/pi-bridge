@@ -26,6 +26,7 @@ import type {
 	PayloadRecord,
 	PersistenceStorage,
 	SealedEntryReference,
+	SessionMetadata,
 } from "./persistence.ts";
 import { absentIndexHead } from "./persistence.ts";
 import type { JsonValue, PrefixCursor } from "./types.ts";
@@ -114,6 +115,11 @@ export interface SessionRecordStore {
 
 	head(sessionId: string): IndexHead | null;
 	isSuspended(sessionId: string): boolean;
+	/** Metadata is a hint (ADR 17): best-effort, network-free reads, never part
+	 * of the index. A storage error is swallowed, not propagated. */
+	readMetadataHint(sessionId: string): Promise<SessionMetadata | null>;
+	putMetadataHint(metadata: SessionMetadata): Promise<void>;
+
 	/** Await every queued write (tests and ordered shutdown). */
 	flush(): Promise<void>;
 	stats(): RecordStoreStats;
@@ -434,6 +440,18 @@ export function createSessionRecordStore(options: SessionRecordStoreOptions): Se
 				}
 				return sealInner(sessionId, state, seal);
 			});
+		},
+
+		async readMetadataHint(sessionId) {
+			return storage.readMetadata(sessionId);
+		},
+
+		async putMetadataHint(metadata) {
+			try {
+				await storage.putMetadata(metadata);
+			} catch {
+				// Hints are best-effort; authoritative state is the server snapshot.
+			}
 		},
 
 		async readDescription(sessionId, entryId, representation) {

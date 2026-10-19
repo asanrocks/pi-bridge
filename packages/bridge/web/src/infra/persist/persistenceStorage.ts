@@ -25,14 +25,16 @@ import type {
 	PrefixFingerprint,
 	RepresentationFingerprint,
 	SealedEntryReference,
+	SessionMetadata,
 } from "../../../../src/core/index.ts";
 
 const DB_NAME = "pi-bridge-records";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const HEADS = "heads";
 const INDEX = "index";
 const DESCRIPTIONS = "descriptions";
 const PAYLOADS = "payloads";
+const METADATA = "metadata";
 
 interface IndexRecord {
 	sessionId: string;
@@ -106,6 +108,7 @@ function openDatabase(factory: IDBFactory, name: string): Promise<IDBDatabase> {
 			if (!db.objectStoreNames.contains(PAYLOADS)) {
 				db.createObjectStore(PAYLOADS, { keyPath: ["sessionId", "entryId", "representation", "key"] });
 			}
+			if (!db.objectStoreNames.contains(METADATA)) db.createObjectStore(METADATA, { keyPath: "sessionId" });
 		};
 		open.onblocked = () => fail(new Error("IndexedDB upgrade blocked by another open connection"));
 		open.onerror = () => fail(open.error ?? new Error("IndexedDB open failed"));
@@ -199,6 +202,21 @@ export async function createIndexedDbPersistenceStorage(
 				}
 				throw error;
 			}
+		},
+
+		async readMetadata(sessionId) {
+			const tx = db.transaction(METADATA, "readonly");
+			const row = (await request(tx.objectStore(METADATA).get(sessionId))) as
+				| { sessionId: string; metadata: SessionMetadata }
+				| undefined;
+			await done(tx);
+			return row?.metadata ?? null;
+		},
+
+		async putMetadata(metadata) {
+			const tx = db.transaction(METADATA, "readwrite");
+			await request(tx.objectStore(METADATA).put({ sessionId: metadata.ref.sessionId, metadata }));
+			await done(tx);
 		},
 
 		async readDescription(sessionId, entryId, representation) {

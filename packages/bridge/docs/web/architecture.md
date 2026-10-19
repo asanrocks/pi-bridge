@@ -250,6 +250,17 @@ beside the projection: the apply-patch module parses Codex-style
 sections for the web card, and feeds the action summary/header (`patch: <file>
 +N`), the `edit` kind (mutate hue), and the group summary's file list.
 
+### Browser persistence runtime (ADR 17 step 12)
+
+`restoreSession` + `localView` are the browser's offline half: at boot the
+route address resolves through the localStorage address index to a durable id,
+the persisted records and metadata hint produce a cached handle, and
+`buildSessionDocument` paints the read-only Document before any request. The
+wire half then authorizes history, takes the selection barrier, and drives
+description and payload demand from `pendingDescriptionIds` and the document's
+`missingPayloads`. `restoreSession` returning null (unknown address, no hint)
+is the ordinary cold-boot path, not an error: the wire supplies everything.
+
 ### Projection readiness (ADR 17)
 
 `src/viewmodel/projection.ts` is the pure readiness layer above the

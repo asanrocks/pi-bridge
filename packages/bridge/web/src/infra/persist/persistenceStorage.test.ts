@@ -214,6 +214,37 @@ describe("IndexedDB persistence storage", () => {
 		});
 	});
 
+	it("round-trips a metadata hint and keeps it after reopen", async () => {
+		const name = freshName();
+		const storage = await createIndexedDbPersistenceStorage({ databaseName: name });
+		const hint = {
+			ref: { projectId: "p", sessionId: "s1", stem: "s" },
+			leafId: "e0",
+			name: "session",
+			model: { provider: "x", modelId: "y" },
+			thinkingLevel: "medium",
+			isStreaming: true,
+			isCompacting: false,
+			stats: {
+				tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				cost: { total: 0 },
+				messages: 0,
+			},
+			contextUsage: null,
+			pendingSteer: [],
+			recoverableTurn: null,
+			freshness: "current" as const,
+		};
+		expect(await storage.readMetadata("s1")).toBeNull();
+		await storage.putMetadata(hint);
+
+		const reopened = await createIndexedDbPersistenceStorage({ databaseName: name });
+		expect(await reopened.readMetadata("s1")).toEqual(hint);
+		// Rewriting supersedes the hint in place.
+		await reopened.putMetadata({ ...hint, name: "renamed", isStreaming: false });
+		expect((await reopened.readMetadata("s1"))?.name).toBe("renamed");
+	});
+
 	it("reports an unavailable database instead of failing per operation", async () => {
 		const broken = {
 			open() {

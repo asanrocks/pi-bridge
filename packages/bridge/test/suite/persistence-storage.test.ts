@@ -103,6 +103,36 @@ describe("memory persistence storage: conditional writes", () => {
 		expect((await storage.readIndex(SESSION))?.head.present).toBe(false);
 	});
 
+	it("stores metadata hints independently of the index", async () => {
+		const storage = createMemoryPersistenceStorage(createMemoryPersistenceDatabase());
+		const store = createSessionRecordStore({ storage });
+		expect(await store.readMetadataHint(SESSION)).toBeNull();
+
+		const hint = {
+			ref: { projectId: "p", sessionId: SESSION, stem: "s" },
+			leafId: "e0",
+			name: "session",
+			model: { provider: "x", modelId: "y" },
+			thinkingLevel: "medium",
+			isStreaming: false,
+			isCompacting: false,
+			stats: {
+				tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				cost: { total: 0 },
+				messages: 0,
+			},
+			contextUsage: null,
+			pendingSteer: [],
+			recoverableTurn: null,
+			freshness: "current" as const,
+		};
+		await store.putMetadataHint(hint);
+		expect(await store.readMetadataHint(SESSION)).toEqual(hint);
+
+		// A hint is not index membership: the cursor still reports nothing stored.
+		expect(await store.restore(SESSION)).toBeNull();
+	});
+
 	it("distinguishes an absent payload from a loaded JSON null", async () => {
 		const db = createMemoryPersistenceDatabase();
 		const storage = createMemoryPersistenceStorage(db);

@@ -20,10 +20,12 @@ import type {
 	ConversationPersistence,
 	CreateSessionOptions,
 	CreationAdmission,
+	DescriptionAvailability,
 	EntryReference,
 	EntrySnapshot,
 	FirstPrompt,
 	IndexBaseline,
+	LocalSessionView,
 	ObservationChange,
 	ObservationEvent,
 	ObservationSnapshot,
@@ -38,7 +40,8 @@ import type {
 	SessionMetadata,
 	Unsubscribe,
 } from "./persistence.ts";
-
+import { payloadSlot } from "./persistence.ts";
+import { requiredPayloadKeys } from "./persistence-derive.ts";
 import { createSessionRecordStore, type SessionRecordStore } from "./persistence-record.ts";
 import { createWatchRegistry, type PersistenceWatchRegistry } from "./persistence-watch.ts";
 import type {
@@ -169,13 +172,44 @@ class Handle implements SessionHandle {
 		return { metadata: this.metadata, index: this.index };
 	}
 
+	async localView(): Promise<LocalSessionView> {
+		this.ensureActive();
+		const descriptions = new Map<string, DescriptionAvailability>();
+		const payloads = new Map<string, PayloadResult>();
+		for (const reference of this.index) {
+			if (reference.state !== "sealed" || !this.store) {
+				descriptions.set(reference.id, { state: "loading" });
+				continue;
+			}
+			const description = await this.store.readDescription(
+				this.ref.sessionId,
+				reference.id,
+				reference.representation,
+			);
+			if (!description) {
+				descriptions.set(reference.id, { state: "loading" });
+				continue;
+			}
+			descriptions.set(reference.id, { state: "available", description });
+			for (const key of requiredPayloadKeys(description)) {
+				const value = await this.store.readPayload(this.ref.sessionId, reference.id, reference.representation, key);
+				if (value !== undefined) {
+					payloads.set(payloadSlot(reference.id, key), { state: "available", revision: 0, value });
+				}
+			}
+		}
+		// A cached view never claims current coverage (ADR 17).
+		return { metadata: { ...this.metadata, freshness: "cached" }, index: this.index, descriptions, payloads };
+	}
+
 	observe(listener: (event: ObservationEvent) => void): Unsubscribe {
 		this.ensureActive();
 		this.listeners.add(listener);
 		if (this.version >= 0) listener({ type: "snapshot", snapshot: this.snapshot() });
-		void this.ensureObserving().then(() => {
-			// The reply was applied above; replay nothing, the listeners already
-			// received the snapshot.
+		void this.ensureObserving().catch(() => {
+			// Offline or the transport dropped: the cached snapshot stands, and the
+			// metadata no longer claims current coverage.
+			this.metadata = { ...this.metadata, freshness: "disconnected" };
 		});
 		return () => this.listeners.delete(listener);
 	}
@@ -193,6 +227,7 @@ class Handle implements SessionHandle {
 			// advance (a resume after suspension): adopt it, and keep the version
 			// rule only for later transactions.
 			this.deliverIndex(body.index, body.metadata);
+			if (this.store) void this.store.putMetadataHint(this.metadata);
 			if (body.version > this.version) this.version = body.version;
 			for (const queued of this.queuedTransactions.splice(0)) this.ingestPersistence(queued);
 		})();
@@ -267,7 +302,12 @@ class Handle implements SessionHandle {
 		const indexChanged = !sameIndex(this.index, index);
 		const metadataChanged = metadata !== null && metadata !== this.metadata;
 		this.index = index;
-		if (metadata !== null) this.metadata = metadata;
+		if (metadata !== null) {
+			this.metadata = metadata;
+			// Index changes are seal-driven, so the hint is written at a bounded
+			// rate rather than per streaming token.
+			if (this.store) void this.store.putMetadataHint(metadata);
+		}
 		for (const listener of [...this.listeners]) {
 			try {
 				if (indexChanged) listener({ type: "index", index });
@@ -346,7 +386,18 @@ class Handle implements SessionHandle {
 			const cached = await this.store.readPayload(this.ref.sessionId, reference.id, reference.representation, key);
 			if (cached !== undefined) return { state: "available", revision: 0, value: cached };
 		}
-		const reply = await this.client.fetchPayload(reference.id, key, this.ref);
+		let reply: RpcReply;
+		try {
+			reply = await this.client.fetchPayload(reference.id, key, this.ref);
+		} catch (error) {
+			// Offline (a cached handle): report the retrieval failure rather than
+			// throwing, and never serve a fabricated body.
+			return {
+				state: "failed",
+				revision: revisionOf(reference),
+				error: error instanceof Error ? error.message : String(error),
+			};
+		}
 		if (!reply.ok) return { state: "failed", revision: revisionOf(reference), error: errorOf(reply) };
 		const body = reply as unknown as FetchPayloadReply;
 		const result = body.result ?? { state: "removed" };
@@ -640,6 +691,7 @@ export function createPersistenceClient(
 			if (!reply.ok) throw new Error(errorOf(reply));
 			const body = reply as unknown as SessionSnapshot;
 			if (!store) return makeHandle(address, body, body.session.sessionId);
+			void store.putMetadataHint(body.metadata);
 			// A remapped address must not be validated against another session's
 			// baseline.
 			if (baseline && baseline.head.sessionId !== body.session.sessionId) baseline = null;
@@ -659,6 +711,41 @@ export function createPersistenceClient(
 	return {
 		async fetchSession(address) {
 			return open(address);
+		},
+
+		async restoreSession(address) {
+			const addressIndex = options.addressIndex;
+			if (!store || !addressIndex) return null;
+			let sessionId: string | null = null;
+			try {
+				sessionId = await addressIndex.get(address);
+			} catch {
+				return null;
+			}
+			if (!sessionId) return null;
+			let stored: Awaited<ReturnType<SessionRecordStore["restore"]>> = null;
+			try {
+				stored = await store.restore(sessionId);
+			} catch {
+				return null;
+			}
+			if (!stored || stored.references.length === 0) return null;
+			let hint = null;
+			try {
+				hint = await store.readMetadataHint(sessionId);
+			} catch {
+				hint = null;
+			}
+			// Without a metadata hint there is no renderable Document; the wire
+			// path is the only way to get one.
+			if (!hint) return null;
+			const body: SessionSnapshot = {
+				session: { projectId: address.projectId, sessionId, stem: address.stem },
+				metadata: { ...hint, freshness: "cached" },
+				index: [...stored.references],
+				version: 0,
+			};
+			return makeHandle(address, body, sessionId);
 		},
 
 		selected() {

@@ -22,6 +22,7 @@ import type {
 	PrefixFingerprint,
 	RepresentationFingerprint,
 	SealedEntryReference,
+	SessionMetadata,
 } from "./persistence.ts";
 import type { JsonValue, SessionAddress } from "./types.ts";
 
@@ -32,6 +33,8 @@ interface Stored {
 
 export interface MemoryPersistenceDatabase {
 	readonly indexes: Map<string, Stored>;
+	/** Metadata hints by session id (ADR 17): mutable, network-free reads. */
+	readonly metadata: Map<string, SessionMetadata>;
 	readonly descriptions: Map<string, EntryDescription>;
 	/** JSON null is a loaded value, so payload presence is tracked separately. */
 	readonly payloads: Map<string, JsonValue>;
@@ -40,7 +43,7 @@ export interface MemoryPersistenceDatabase {
 }
 
 export function createMemoryPersistenceDatabase(): MemoryPersistenceDatabase {
-	return { indexes: new Map(), descriptions: new Map(), payloads: new Map(), tokens: 0 };
+	return { indexes: new Map(), metadata: new Map(), descriptions: new Map(), payloads: new Map(), tokens: 0 };
 }
 
 /** Reference address-index adapter: the browser's localStorage map, without
@@ -156,6 +159,13 @@ export function createMemoryPersistenceStorage(db: MemoryPersistenceDatabase): P
 			if ("problem" in applied) throw new Error(applied.problem);
 			db.indexes.set(expected.sessionId, applied.stored);
 			return { state: "committed", head: { ...applied.stored.head } } satisfies IndexWriteResult;
+		},
+
+		async readMetadata(sessionId) {
+			return db.metadata.get(sessionId) ?? null;
+		},
+		async putMetadata(metadata) {
+			db.metadata.set(metadata.ref.sessionId, metadata);
 		},
 
 		async readDescription(sessionId, entryId, representation) {

@@ -64,6 +64,7 @@ export type {
 	IndexMutation,
 	IndexObservation,
 	IndexWriteResult,
+	LocalSessionView,
 	MetadataObservation,
 	ObservationChange,
 	ObservationEvent,
@@ -100,6 +101,7 @@ export {
 	isPayloadAvailable,
 	isPayloadTerminal,
 	isSealedReference,
+	payloadSlot,
 	SYSTEM_SECTIONS_PAYLOAD_KEY,
 	TOOL_RESULT_CONTENT_PAYLOAD_KEY,
 	TOOL_RESULT_DETAILS_PAYLOAD_KEY,
@@ -121,6 +123,7 @@ export {
 	REPRESENTATION_VERSION,
 	representationFingerprint,
 	representationJson,
+	requiredPayloadKeys,
 	roleOf,
 	sealedReference,
 } from "./persistence-derive.ts";
