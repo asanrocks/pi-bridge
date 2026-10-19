@@ -1,6 +1,6 @@
 # ADR 17 landing plan
 
-Baseline: `fc91f52c5` plus the commit landing this step. **Thirteen
+Baseline: `6258afe80`. **Thirteen
 implementation commits have landed. Five remain (14–18)**;
 documentation-only commits are outside that count. This is a proposed
 sequence, not permission to commit.
@@ -31,7 +31,7 @@ inspection; it records no new test execution.
 | `ac9276ae6` | Daemon-owned creation receipts (operation id reserved before creation, repeats join, conflicting input fails, admission without attachment, query-not-resend) |
 | `89839ae29` | Projection readiness, facts-native recovery, description `fields` decode authority, read-only session Document |
 | `fc91f52c5` | Network-free local restore, metadata hints in memory/IndexedDB, and public local views |
-| (this commit) | Portable ownership, identity, and reconnect hardening (unique creation ids, retained watch demand across suspension, evidence-based `resolveSelection` + `currentSelection`, handle-ownership promotion, listener isolation) |
+| `6258afe80` | Portable ownership, identity, and reconnect hardening (unique creation ids, retained watch demand across suspension, evidence-based `resolveSelection` + `currentSelection`, handle-ownership promotion, listener isolation) |
 
 Do not repeat these implementations. Extend their tests through the public
 API and fix gaps before application cutover.
