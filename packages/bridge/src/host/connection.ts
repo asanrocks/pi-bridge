@@ -45,7 +45,7 @@ import {
 } from "../core/index.ts";
 import type { TrafficLogger } from "./logger.ts";
 import type { ConnectionHandle, Manager } from "./manager.ts";
-import { deriveEntrySnapshots, resolvePayload } from "./persistence.ts";
+import { payloadKeyOfFieldPath } from "./persistence-publisher.ts";
 
 // ============================================================================
 // DaemonVerbs — the Connection → Daemon seam (ADR 11)
@@ -513,11 +513,9 @@ export class Connection {
 					if (!Array.isArray(m.entryIds) || m.entryIds.some((entryId) => typeof entryId !== "string")) {
 						throw new Error("Invalid `entryIds`");
 					}
-					const entries = await deriveEntrySnapshots(
-						this._attachedManager.liveSessionId,
-						Object.values(this._attachedManager.document.entries),
-						new Set(m.entryIds),
-					);
+					// ADR 17: served from the Activation's incremental persistence view,
+					// so a read never rehashes the session history.
+					const entries = await this._attachedManager.persistence.snapshots(m.entryIds);
 					this.send({ id, ok: true, entries: entries as unknown as JsonValue });
 					break;
 				}
@@ -525,8 +523,7 @@ export class Connection {
 					if (!this._attachedManager) throw new Error("no session attached");
 					const m = msg as unknown as FetchPayloadRequest;
 					if (typeof m.entryId !== "string" || m.entryId === "") throw new Error("Missing `entryId`");
-					const entry = this._attachedManager.document.entries[m.entryId];
-					const result = entry ? resolvePayload(entry, m.key) : { state: "removed" as const };
+					const result = await this._attachedManager.persistence.payload(m.entryId, m.key);
 					this.send({ id, ok: true, result: result as unknown as JsonValue });
 					break;
 				}
@@ -545,6 +542,13 @@ export class Connection {
 							values.push({ entryId: req.entryId, fieldPath: req.fieldPath, value: value as JsonValue });
 							if (req.entryId.startsWith("pending:")) {
 								this.subscriptions.add(req.fieldPath);
+							}
+							// ADR 17: a pending payload handed to a subscriber is what a
+							// seal later replaces or removes.
+							if (entry.ord === undefined) {
+								const key = payloadKeyOfFieldPath(req.fieldPath);
+								if (key)
+									this._attachedManager.persistence.recordDelivered(req.entryId, key, value as JsonValue);
 							}
 						}
 					}

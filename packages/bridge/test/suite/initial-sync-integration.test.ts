@@ -22,6 +22,7 @@ import type {
 } from "../../src/core/index.ts";
 import { Connection } from "../../src/host/connection.ts";
 import { type ConnectionHandle, Daemon, type DaemonOptions, type Manager } from "../../src/host/index.ts";
+import { createConversationPublisher } from "../../src/host/persistence-publisher.ts";
 import { collectFrames, createWsPair, mockDaemonVerbs, mockSessionRef, waitFor, waitForFrame } from "./conn-helpers.ts";
 import type { BridgeHarness } from "./harness.ts";
 import { createBridgeHarness } from "./harness.ts";
@@ -273,6 +274,7 @@ describe("initial sync: subscription reset", () => {
 			get document() {
 				return document;
 			},
+			persistence: createConversationPublisher({ sessionId: "s-stub", schedule: null }),
 			liveSessionId: "s-stub",
 			cwd: "/tmp",
 			sessionFile: "/tmp/s-stub.jsonl",

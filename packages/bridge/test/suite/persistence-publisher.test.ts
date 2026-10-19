@@ -1,0 +1,372 @@
+// ADR 17 commit 2: the host's explicit conversation lifecycle. These tests pin
+// the properties later client slices depend on: fingerprints are computed once
+// per sealed representation, the prefix chain is extended rather than rebuilt,
+// pending revisions advance explicitly, a seal publishes final layout plus
+// replacements/removals in one transaction, and delivery is deferred until a
+// drain computes the diff against what was actually delivered.
+
+import { fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
+import { afterEach, describe, expect, it } from "vitest";
+import type { Entry, MessageEntry, ObservationChange } from "../../src/core/index.ts";
+import { contentPayloadKey } from "../../src/core/index.ts";
+import { createConversationPublisher, type PersistenceTransaction } from "../../src/host/persistence-publisher.ts";
+import { createBridgeHarness } from "./harness.ts";
+
+const SESSION_ID = "session-1";
+
+function userEntry(id: string, text: string, ord?: number): MessageEntry {
+	return {
+		id,
+		kind: "message",
+		role: "user",
+		parentId: null,
+		timestamp: "2026-01-01T00:00:00.000Z",
+		content: [{ type: "text", text }],
+		...(ord === undefined ? {} : { ord }),
+	};
+}
+
+function assistantEntry(
+	id: string,
+	blocks: MessageEntry["content"],
+	overrides: Partial<MessageEntry> = {},
+): MessageEntry {
+	return {
+		id,
+		kind: "message",
+		role: "assistant",
+		parentId: null,
+		timestamp: "2026-01-01T00:00:00.000Z",
+		content: blocks,
+		stopReason: "endTurn",
+		...overrides,
+	};
+}
+
+function publisher() {
+	return createConversationPublisher({ sessionId: SESSION_ID, schedule: null });
+}
+
+function collect(p: ReturnType<typeof publisher>): PersistenceTransaction[] {
+	const seen: PersistenceTransaction[] = [];
+	p.subscribe((transaction) => seen.push(transaction));
+	return seen;
+}
+
+function types(transaction: PersistenceTransaction): string[] {
+	return transaction.changes.map((change) => change.type);
+}
+
+describe("conversation publisher: fingerprints", () => {
+	it("hashes each sealed representation once and extends the prefix", async () => {
+		const p = publisher();
+		collect(p);
+		const first = [userEntry("a", "one", 0), userEntry("b", "two", 1)];
+		p.update(first);
+		await p.drain();
+		expect(p.stats().representationHashes).toBe(2);
+		expect(p.stats().prefixLinks).toBe(2);
+		expect(p.stats().prefixRecomputations).toBe(0);
+
+		// An append reuses both cached fingerprints and adds exactly one link.
+		p.update([...first, userEntry("c", "three", 2)]);
+		await p.drain();
+		expect(p.stats().representationHashes).toBe(3);
+		expect(p.stats().prefixLinks).toBe(3);
+		expect(p.stats().prefixRecomputations).toBe(0);
+
+		const references = await p.references();
+		expect(references.filter((reference) => reference.state === "sealed")).toHaveLength(3);
+	});
+
+	it("re-extends from the first divergence when history changes under an id", async () => {
+		const p = publisher();
+		collect(p);
+		const original = [userEntry("a", "one", 0), userEntry("b", "two", 1), userEntry("c", "three", 2)];
+		p.update(original);
+		await p.drain();
+		const before = (await p.references())[1];
+		if (!before || before.state !== "sealed") throw new Error("expected a sealed reference");
+
+		// Same ids and ordinals, different content: only the tail rehashes.
+		const rewritten = [original[0] as Entry, userEntry("b", "changed", 1), original[2] as Entry];
+		p.update(rewritten);
+		await p.drain();
+		const after = (await p.references())[1];
+		if (!after || after.state !== "sealed") throw new Error("expected a sealed reference");
+
+		expect(p.stats().prefixRecomputations).toBe(1);
+		expect(after.representation).not.toBe(before.representation);
+		expect(after.prefix).not.toBe(before.prefix);
+		// The unchanged third entry keeps its identity but not its stale prefix.
+		expect(p.stats().representationHashes).toBe(4);
+	});
+
+	it("reports the index only when membership, order, or a revision changes", async () => {
+		const p = publisher();
+		const seen = collect(p);
+		const entries = [userEntry("a", "one", 0)];
+		p.update(entries);
+		await p.drain();
+		p.update(entries);
+		await p.drain();
+		p.update(entries);
+		await p.drain();
+		expect(seen).toHaveLength(1);
+		expect(seen[0]?.changes.filter((change) => change.type === "index")).toHaveLength(1);
+	});
+});
+
+describe("conversation publisher: pending and seal", () => {
+	it("advances a pending revision only when the entry object changes", async () => {
+		const p = publisher();
+		collect(p);
+		const start = assistantEntry("pending:message", [{ type: "text", text: "Hel" }]);
+		p.update([start]);
+		await p.drain();
+		expect(await p.references()).toMatchObject([{ id: "pending:message", state: "pending", revision: 0 }]);
+
+		// The same object again is not a change.
+		p.update([start]);
+		await p.drain();
+		expect(await p.references()).toMatchObject([{ id: "pending:message", revision: 0 }]);
+
+		const update = assistantEntry("pending:message", [{ type: "text", text: "Hello" }]);
+		p.update([update]);
+		await p.drain();
+		expect(await p.references()).toMatchObject([{ id: "pending:message", revision: 1 }]);
+	});
+
+	it("publishes one atomic seal with final layout, replacement, and removal", async () => {
+		const p = publisher();
+		const seen = collect(p);
+		const pending = assistantEntry("pending:message", [
+			{ type: "thinking", thinking: "old thought" },
+			{ type: "text", text: "Hello" },
+		]);
+		p.update([pending]);
+		await p.drain();
+		// A subscriber asked for both block payloads while pending.
+		p.recordDelivered("pending:message", contentPayloadKey(0), { type: "thinking", thinking: "old thought" });
+		p.recordDelivered("pending:message", contentPayloadKey(1), { type: "text", text: "Hello" });
+
+		// The extension removed block 0 and reordered the remainder.
+		const sealed = assistantEntry("pending:message", [{ type: "text", text: "Hello" }], {
+			parentId: null,
+			ord: 0,
+		});
+		p.update([sealed]);
+		await p.drain();
+
+		const seal = seen
+			.flatMap((transaction) => transaction.changes)
+			.find((change): change is Extract<ObservationChange, { type: "seal" }> => change.type === "seal");
+		if (!seal) throw new Error("expected a seal change");
+		expect(seal.reference.id).toBe("pending:message");
+		expect(seal.description.layout.map((block) => block.type)).toEqual(["text"]);
+		expect(seal.removedKeys).toEqual([contentPayloadKey(1)]);
+		expect(seal.values).toHaveLength(1);
+		expect(seal.values[0]).toMatchObject({
+			entryId: "pending:message",
+			key: contentPayloadKey(0),
+			value: { type: "text", text: "Hello" },
+		});
+
+		// The pending reference is gone: a seal replaces it, it does not coexist.
+		expect(await p.references()).toMatchObject([{ id: "pending:message", state: "sealed", ord: 0 }]);
+	});
+
+	it("does not promote an undelivered pending value into a seal replacement", async () => {
+		const p = publisher();
+		const seen = collect(p);
+		p.update([assistantEntry("pending:message", [{ type: "text", text: "Hel" }])]);
+		await p.drain();
+		// No payload was ever handed out, so nothing needs replacing.
+		p.update([assistantEntry("pending:message", [{ type: "text", text: "Hello" }], { ord: 0 })]);
+		await p.drain();
+		const seal = seen
+			.flatMap((transaction) => transaction.changes)
+			.find((change): change is Extract<ObservationChange, { type: "seal" }> => change.type === "seal");
+		expect(seal?.values).toEqual([]);
+		expect(seal?.removedKeys).toEqual([]);
+	});
+});
+
+describe("conversation publisher: terminal outcomes", () => {
+	it("abandons an exposed pending id without publishing a phantom seal", async () => {
+		const p = publisher();
+		const seen = collect(p);
+		p.update([assistantEntry("pending:message", [{ type: "text", text: "partial" }])]);
+		await p.drain();
+		p.recordDelivered("pending:message", contentPayloadKey(0), { type: "text", text: "partial" });
+
+		p.abandon(["pending:message"]);
+		p.update([]);
+		await p.drain();
+
+		const changes = seen.flatMap((transaction) => transaction.changes);
+		expect(changes.some((change) => change.type === "abandoned")).toBe(true);
+		expect(changes.some((change) => change.type === "seal")).toBe(false);
+		expect(changes.some((change) => change.type === "availability" && change.description === null)).toBe(false);
+		expect(await p.references()).toHaveLength(0);
+	});
+
+	it("reports a source failure once and ends pending descriptions", async () => {
+		const p = publisher();
+		const seen = collect(p);
+		p.update([assistantEntry("pending:message", [{ type: "text", text: "partial" }])]);
+		await p.drain();
+
+		p.fail("disk full");
+		p.update([]);
+		await p.drain();
+		p.update([]);
+		await p.drain();
+
+		const changes = seen.flatMap((transaction) => transaction.changes);
+		expect(changes.filter((change) => change.type === "source_failure")).toHaveLength(1);
+		expect(changes.some((change) => change.type === "availability" && change.description === null)).toBe(true);
+	});
+
+	it("delivers nothing while held, then one coherent transaction", async () => {
+		const p = publisher();
+		const seen = collect(p);
+		const hashesBefore = p.stats().representationHashes;
+
+		p.hold();
+		const start = assistantEntry("pending:message", [{ type: "text", text: "H" }]);
+		p.update([start]);
+		p.update([assistantEntry("pending:message", [{ type: "text", text: "Hello" }])]);
+		p.update([assistantEntry("pending:message", [{ type: "text", text: "Hello" }], { ord: 0 })]);
+		await p.drain();
+
+		// Nothing was computed while delivery was stalled.
+		expect(seen).toHaveLength(0);
+		expect(p.stats().representationHashes).toBe(hashesBefore);
+
+		p.release();
+		await p.drain();
+
+		expect(seen).toHaveLength(1);
+		const changes = seen[0]?.changes ?? [];
+		// No intermediate *pending* delivery survived the burst: the subscriber
+		// was stalled through start, update, and seal, so it must not be told the
+		// entry is pending. The sealed description still arrives (there is no
+		// pending baseline to seal against), which is the coherent final state.
+		const pendingAvailability = changes.filter(
+			(change) =>
+				change.type === "availability" &&
+				change.description !== null &&
+				change.description.state === "available" &&
+				change.description.description.state === "pending",
+		);
+		expect(pendingAvailability).toHaveLength(0);
+		expect(types(seen[0] as PersistenceTransaction)).toEqual(["index", "availability"]);
+		// The sealed representation was hashed exactly once.
+		expect(p.stats().representationHashes).toBe(hashesBefore + 1);
+	});
+});
+
+describe("conversation publisher through the production Manager", () => {
+	const FIXTURE_URL = new URL("../fixtures/aborted-turn.jsonl", import.meta.url);
+	const harnesses: Array<Awaited<ReturnType<typeof createBridgeHarness>>> = [];
+
+	afterEach(() => {
+		while (harnesses.length > 0) harnesses.pop()?.cleanup();
+	});
+
+	it("publishes pending revisions, one seal, and incremental fingerprints", async () => {
+		const h = await createBridgeHarness({
+			fixturePath: FIXTURE_URL.pathname,
+			responses: [fauxAssistantMessage("streamed answer"), fauxAssistantMessage("second answer")],
+			tokensPerSecond: 400,
+		});
+		harnesses.push(h);
+		const transactions: PersistenceTransaction[] = [];
+		h.manager.persistence.subscribe((transaction) => transactions.push(transaction));
+		const hashesBefore = h.manager.persistence.stats().representationHashes;
+		const sealedBefore = (await h.manager.persistence.references()).filter((r) => r.state === "sealed").length;
+
+		await h.manager.prompt("first");
+		await h.manager.persistence.drain();
+		const changes = transactions.flatMap((transaction) => transaction.changes);
+
+		// Streaming produced at least one pending availability with an advancing
+		// revision, and the turn ended in exactly one seal for that entry.
+		const pending = changes.filter(
+			(change) =>
+				change.type === "availability" &&
+				change.description !== null &&
+				change.description.state === "available" &&
+				change.description.description.state === "pending" &&
+				change.description.description.role === "assistant",
+		);
+		expect(pending.length).toBeGreaterThan(0);
+		const revisions = pending.map((change) =>
+			change.type === "availability" && change.description?.state === "available"
+				? change.description.description.revision
+				: -1,
+		);
+		expect(new Set(revisions).size).toBeGreaterThan(0);
+		expect(revisions.every((revision, index) => index === 0 || revision >= (revisions[index - 1] as number))).toBe(
+			true,
+		);
+
+		const seals = changes.filter(
+			(change): change is Extract<ObservationChange, { type: "seal" }> => change.type === "seal",
+		);
+		const assistantSeals = seals.filter((seal) => seal.description.role === "assistant");
+		expect(assistantSeals).toHaveLength(1);
+		expect(assistantSeals[0]?.description.state).toBe("sealed");
+		expect(assistantSeals[0]?.description.stopReason).toBe("stop");
+		// A seal is a real transition: the user message and the assistant each
+		// seal once, from their own pending phase.
+		expect(seals).toHaveLength(2);
+		expect(new Set(seals.map((seal) => seal.reference.id)).size).toBe(2);
+
+		// No subscriber demanded a body, so there was nothing to replace.
+		expect(assistantSeals[0]?.values).toEqual([]);
+		expect(assistantSeals[0]?.removedKeys).toEqual([]);
+
+		// A second turn appends without rehashing the first turn's history.
+		const hashesAfterFirst = h.manager.persistence.stats().representationHashes;
+		const sealsAfterFirst = seals.length;
+		await h.manager.prompt("second");
+		await h.manager.persistence.drain();
+		const allSeals = transactions.flatMap((t) => t.changes).filter((c) => c.type === "seal").length;
+		expect(allSeals).toBe(sealsAfterFirst + 2);
+		const newSealed = (await h.manager.persistence.references()).filter((r) => r.state === "sealed").length;
+		expect(newSealed).toBeGreaterThan(sealedBefore + 1);
+		// One representation hash per newly sealed entry, never per read.
+		expect(h.manager.persistence.stats().representationHashes - hashesAfterFirst).toBeLessThanOrEqual(4);
+		expect(h.manager.persistence.stats().representationHashes).toBeGreaterThan(hashesBefore);
+		expect(h.manager.persistence.stats().prefixRecomputations).toBe(0);
+	});
+
+	it("serves payloads with their pending revision and sealed values", async () => {
+		const h = await createBridgeHarness({
+			fixturePath: FIXTURE_URL.pathname,
+			responses: [fauxAssistantMessage("payload answer")],
+		});
+		harnesses.push(h);
+		await h.manager.prompt("hi");
+		await h.manager.persistence.drain();
+
+		const reference = (await h.manager.persistence.references()).find(
+			(candidate) =>
+				candidate.state === "sealed" &&
+				h.manager.document.entries[candidate.id]?.kind === "message" &&
+				JSON.stringify(h.manager.document.entries[candidate.id]).includes("payload answer"),
+		);
+		if (!reference) throw new Error("expected the sealed assistant reference");
+		const result = await h.manager.persistence.payload(reference.id, contentPayloadKey(0));
+		expect(result.state).toBe("available");
+		if (result.state === "available") {
+			expect(result.value).toMatchObject({ type: "text", text: "payload answer" });
+		}
+		// A key the layout does not contain is removed, not an error.
+		expect((await h.manager.persistence.payload(reference.id, contentPayloadKey(9))).state).toBe("removed");
+		// An unknown entry is removed rather than a throw.
+		expect((await h.manager.persistence.payload("nope")).state).toBe("removed");
+	});
+});

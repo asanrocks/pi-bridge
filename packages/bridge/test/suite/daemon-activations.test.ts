@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import type { Document, Patch, RpcReply, SessionRef } from "../../src/core/index.ts";
 import { type ConnectionHandle, Daemon, type DaemonOptions, type Manager } from "../../src/host/index.ts";
+import { createConversationPublisher } from "../../src/host/persistence-publisher.ts";
 
 // ---------------------------------------------------------------------------
 // Stub Manager
@@ -116,6 +117,7 @@ function makeStubManager(opts: {
 		get document() {
 			return document;
 		},
+		persistence: createConversationPublisher({ sessionId, schedule: null }),
 		liveSessionId: sessionId,
 		cwd,
 		sessionFile,

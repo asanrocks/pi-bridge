@@ -40,6 +40,7 @@ import {
 } from "../core/index.ts";
 import { buildInterruptedToolsRelay } from "../core/recovery.ts";
 import { createGitStampExtensionWithTrigger, type GitStampTrigger } from "./git-stamp-extension.ts";
+import { type ConversationPublisher, createConversationPublisher } from "./persistence-publisher.ts";
 
 // ============================================================================
 // Helpers
@@ -125,6 +126,11 @@ export interface ConnectionHandle {
 export interface Manager {
 	/** The canonical Document — mutated by the Manager, read by Connections. */
 	document: Document;
+
+	/** ADR 17: the authoritative conversation lifecycle for this Activation
+	 * (sealed references with content revisions, pending revisions, abandons,
+	 * source failure). Delivery is coalesced and computed at drain time. */
+	readonly persistence: ConversationPublisher;
 
 	/** The current session id (from SessionManager). */
 	readonly liveSessionId: string;
@@ -230,6 +236,11 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		// repaired (with a recovery copy).
 		sessionManager.setSessionFile(options.sessionPath, { verified: true });
 	}
+
+	// ADR 17: the explicit conversation lifecycle. Created before any event can
+	// arrive; the session id scopes the prefix chain and is fixed for this
+	// Activation's lifetime.
+	const persistence = createConversationPublisher({ sessionId: sessionManager.getSessionId() });
 
 	const patchListeners = new Set<(patch: Patch) => void>();
 	const settledListeners = new Set<() => void>();
@@ -346,6 +357,8 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			document = applyPatch(document, ops);
 			patches.push({ ops });
 			for (const p of patches) emitPatch(p);
+			persistence.fail(event.error);
+			persistence.update(Object.values(document.entries));
 			const error = new Error(event.error);
 			for (const listener of sourceFailureListeners) {
 				try {
@@ -398,6 +411,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		}
 
 		const abandonOps = event.type === "entries_abandoned" ? abandonProvisionalEntries(event.entryIds) : [];
+		if (event.type === "entries_abandoned") persistence.abandon(event.entryIds);
 
 		const eventPatch = orphaned || alreadyProvisional ? null : applyEvent(document, event);
 		const ops = [...(eventPatch?.ops ?? []), ...inFlightOps, ...abandonOps];
@@ -432,6 +446,11 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		) {
 			gitStampTrigger.observe("user_bash_end", { cwd, sessionManager });
 		}
+
+		// ADR 17: record the canonical view after the patch is observable. The
+		// publisher only marks itself dirty here; hashing and diffing happen at
+		// drain time against what was actually delivered.
+		persistence.update(Object.values(document.entries));
 	};
 
 	const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd: runtimeCwd, sessionManager: sm }) => {
@@ -504,6 +523,9 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	// carries the recovery kind, so the affordance is there on first paint.
 	document = setAtPath(document, "/status/recoverableTurn", computeRecoverableTurn(document)?.kind ?? null);
 
+	// ADR 17: seed the persistence view with the bootstrap document.
+	persistence.update(Object.values(document.entries));
+
 	// Subscribe to pi events
 	unsubscribe = session.subscribe(processEvent);
 
@@ -537,6 +559,18 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	 * percentage), bundled into one patch so it is atomic with the seal — and
 	 * at settle boundaries re-derives the recovery kind (mid-run turn_end
 	 * boundaries are unstable: results still arriving). */
+	/** A seal is one `move` from the provisional id to the durable id. Report
+	 * it to the publisher so a seal transaction keeps the pending values it
+	 * delivered (ADR 17); the naming itself goes away at cutover. */
+	const applyPersistenceTransitions = (ops: readonly PatchOp[]): void => {
+		for (const op of ops) {
+			if (op.op !== "move") continue;
+			const from = /^\/entries\/(.+)$/.exec(op.from)?.[1];
+			const to = /^\/entries\/(.+)$/.exec(op.path)?.[1];
+			if (from && to) persistence.transition(from, to);
+		}
+	};
+
 	const boundaryReconcile = (settle: boolean): Patch | null => {
 		const recPatch = reconcile(document, sessionManager.getEntries(), {
 			model: session?.model ? { provider: session.model.provider, modelId: session.model.id } : undefined,
@@ -544,7 +578,11 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			contextUsage: getContextUsageOption(session),
 			...(settle ? { recoverableTurn: recoverableTurnKindOf(document) } : {}),
 		});
-		if (recPatch) document = applyPatch(document, recPatch.ops);
+		if (recPatch) {
+			applyPersistenceTransitions(recPatch.ops);
+			document = applyPatch(document, recPatch.ops);
+			persistence.update(Object.values(document.entries));
+		}
 		return recPatch;
 	};
 
@@ -566,8 +604,10 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			recoverableTurn: recoverableTurnKindOf(document),
 		});
 		if (recPatch) {
+			applyPersistenceTransitions(recPatch.ops);
 			document = applyPatch(document, recPatch.ops);
 			emitPatch(recPatch);
+			persistence.update(Object.values(document.entries));
 		}
 	}
 
@@ -577,6 +617,8 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		get document() {
 			return document;
 		},
+
+		persistence,
 
 		get liveSessionId() {
 			return sessionManager.getSessionId();

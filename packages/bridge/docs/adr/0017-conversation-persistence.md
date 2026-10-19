@@ -572,6 +572,17 @@ work after `cf2a8745a` into ten commits with individual acceptance gates.
   prefix fingerprints, `deriveIndex` (ordered sealed references with revisions
   plus pending references), and `descriptionOf`/`layoutOf`/`payloadAt` over an
   Entry. All browser-safe and covered by the harness's `deriveIndex`.
+- [x] **Host lifecycle publisher (step 3, host half).**
+  `src/host/persistence-publisher.ts` owns the Activation's explicit
+  lifecycle: sealed references with representation and cumulative prefix
+  fingerprints computed once per entry, monotonic pending revisions, and
+  coalesced transactions computed at drain time. A seal publishes final layout
+  plus payload replacements/removals for keys delivered while pending;
+  abandonment and source failure are terminal; `hold`/`release` defers
+  computation rather than queueing computed frames. `fetchEntries`/
+  `fetchPayload` are served from it, and the Manager reports the provisional
+  `move` as `transition(fromId, toId)`. Client consumption (observation, live
+  watches, selection) remains in 3b-ii.
 - [x] **3b-i. Host fetch protocol.** `fetchEntries` (references + descriptions
   with revisions, no bodies) and `fetchPayload` (layout-aware `PayloadResult`)
   over the attached Manager, wired through `Connection` and `BridgeClient`, with

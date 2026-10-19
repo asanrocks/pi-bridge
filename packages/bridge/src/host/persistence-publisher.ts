@@ -1,0 +1,534 @@
+// ============================================================================
+// Conversation publisher (ADR 17) — the host's explicit lifecycle.
+//
+// Owns the authoritative persistence view of one Activation: sealed references
+// with content revisions, pending references with monotonic revisions, and the
+// ordered observation transactions derived from them. Fingerprints are computed
+// once per sealed entry and the prefix chain is extended, never rehashed, so a
+// long session costs one hash per new entry rather than one per read.
+//
+// Delivery is deferred: `update` only marks the view dirty, and a drain
+// computes the diff against what was actually delivered. A burst that starts,
+// updates, and seals an entry before delivery therefore emits one coherent
+// transaction, and a paused publisher computes nothing until released.
+// ============================================================================
+
+import type {
+	Entry,
+	EntryReference,
+	EntrySnapshot,
+	JsonValue,
+	ObservationChange,
+	PayloadKey,
+	PayloadResult,
+	PayloadValue,
+	PrefixFingerprint,
+	RepresentationFingerprint,
+	RepresentationVersion,
+	SealedEntryReference,
+} from "../core/index.ts";
+import {
+	canonicalJson,
+	contentPayloadKey,
+	descriptionOf,
+	payloadAt,
+	payloadKeysOf,
+	pendingReference,
+	prefixFingerprint,
+	REPRESENTATION_VERSION,
+	representationFingerprint,
+	SYSTEM_SECTIONS_PAYLOAD_KEY,
+	sealedReference,
+	TOOL_RESULT_CONTENT_PAYLOAD_KEY,
+	TOOL_RESULT_DETAILS_PAYLOAD_KEY,
+} from "../core/index.ts";
+import { resolvePayload } from "./persistence.ts";
+
+/** One coherent delivery: every change belongs to the same drained state. */
+export interface PersistenceTransaction {
+	readonly changes: readonly ObservationChange[];
+}
+
+/** Work actually performed, so a test can tell deferred computation from a
+ * merely delayed queue of already-computed frames. */
+export interface PersistenceStats {
+	/** Representation hashes computed (one per newly sealed representation). */
+	representationHashes: number;
+	/** Prefix-chain links computed (one per newly sealed entry). */
+	prefixLinks: number;
+	/** Times the cached chain was discarded and rebuilt from an earlier point. */
+	prefixRecomputations: number;
+	/** Computed transactions delivered to at least one subscriber. */
+	transactions: number;
+	/** Changes included in delivered transactions. */
+	changes: number;
+	/** JSON bytes handed to subscribers (an approximation of copied bytes). */
+	emittedBytes: number;
+}
+
+export interface ConversationPublisher {
+	/** Record the canonical entries after a Document change. Cheap: marks the
+	 * view dirty and schedules delivery; computes nothing yet. */
+	update(entries: readonly Entry[]): void;
+	/** Terminal ids that will never seal (ADR 17 abandonment). */
+	abandon(entryIds: readonly string[]): void;
+	/** The source store failed; pending entries end here. */
+	fail(error: string): void;
+	/** The pending entry `fromId` sealed under `toId`. Until the bridge stops
+	 * naming provisionals, the seal is an id transition the publisher cannot
+	 * infer from the entry list alone; this carries it into the delivered
+	 * baseline so the seal transaction keeps its pending values. */
+	transition(fromId: string, toId: string): void;
+	/** Record a payload value handed to a subscriber, so a seal can publish its
+	 * authoritative replacement or removal. */
+	recordDelivered(entryId: string, key: PayloadKey, value: JsonValue): void;
+
+	subscribe(listener: (transaction: PersistenceTransaction) => void): () => void;
+	/** Stop computing until released (a stalled subscriber). Updates still mark
+	 * the view dirty; nothing is hashed or diffed meanwhile. */
+	hold(): void;
+	release(): void;
+	/** Compute and deliver any pending changes. Idempotent and reentrant-safe. */
+	drain(): Promise<void>;
+
+	/** The complete current index (sealed references in file order, then
+	 * pending references). */
+	references(): Promise<readonly EntryReference[]>;
+	/** Descriptions for the requested ids (all when omitted). */
+	snapshots(entryIds?: readonly string[]): Promise<readonly EntrySnapshot[]>;
+	/** One stated revision; never subscribes. */
+	payload(entryId: string, key?: PayloadKey): Promise<PayloadResult>;
+	stats(): PersistenceStats;
+}
+
+interface PendingState {
+	readonly entry: Entry;
+	readonly revision: number;
+}
+
+interface Chain {
+	readonly refs: readonly SealedEntryReference[];
+	/** The exact entry object each reference was derived from, so a content
+	 * change under an unchanged id/ordinal is detected rather than reused. */
+	readonly entries: readonly Entry[];
+}
+
+const EMPTY_CHAIN: Chain = { refs: [], entries: [] };
+
+export interface ConversationPublisherOptions {
+	readonly sessionId: string;
+	readonly version?: RepresentationVersion;
+	/** Schedule delivery after `update`. Default: a microtask. Passing `null`
+	 * leaves scheduling to `drain()` (deterministic tests). */
+	readonly schedule?: ((drain: () => Promise<void>) => void) | null;
+}
+
+export function createConversationPublisher(options: ConversationPublisherOptions): ConversationPublisher {
+	const sessionId = options.sessionId;
+	const version = options.version ?? REPRESENTATION_VERSION;
+	const schedule =
+		options.schedule === null ? null : (options.schedule ?? ((drain) => queueMicrotask(() => void drain())));
+
+	// ── Current view ──────────────────────────────────────────────────────
+	let entries: readonly Entry[] = [];
+	let chain: Chain = EMPTY_CHAIN;
+	const fingerprints = new WeakMap<
+		Entry,
+		{ version: RepresentationVersion; fingerprint: RepresentationFingerprint }
+	>();
+	let pending = new Map<string, PendingState>();
+	let currentIndex: readonly EntryReference[] = [];
+	let currentSealed = new Map<string, SealedEntryReference>();
+	let currentPending = new Map<string, PendingState>();
+
+	// ── Delivered baseline ────────────────────────────────────────────────
+	let deliveredIndex: readonly EntryReference[] | null = null;
+	/** Sealed description revision emitted per entry id. */
+	let deliveredSealed = new Map<string, RepresentationFingerprint>();
+	/** Pending entry object whose description was emitted. */
+	let deliveredPending = new Map<string, Entry>();
+	/** Payload values handed to subscribers, per entry id and key. */
+	const deliveredValues = new Map<string, Map<PayloadKey, JsonValue>>();
+
+	// ── Delivery control ──────────────────────────────────────────────────
+	const subscribers = new Set<(transaction: PersistenceTransaction) => void>();
+	let dirty = false;
+	let more = false;
+	let holdDepth = 0;
+	let inFlight: Promise<void> | null = null;
+	let abandoned = new Set<string>();
+	let failure: string | null = null;
+	let failureDelivered = false;
+	const counters: PersistenceStats = {
+		representationHashes: 0,
+		prefixLinks: 0,
+		prefixRecomputations: 0,
+		transactions: 0,
+		changes: 0,
+		emittedBytes: 0,
+	};
+
+	const markDirty = (): void => {
+		dirty = true;
+		more = true;
+		if (holdDepth === 0 && schedule) schedule(drain);
+	};
+
+	// ── Derivation ────────────────────────────────────────────────────────
+
+	async function fingerprintOf(entry: Entry): Promise<RepresentationFingerprint> {
+		const cached = fingerprints.get(entry);
+		if (cached && cached.version === version) return cached.fingerprint;
+		const fingerprint = await representationFingerprint(entry, version);
+		counters.representationHashes++;
+		fingerprints.set(entry, { version, fingerprint });
+		return fingerprint;
+	}
+
+	/** Extend the cached chain with any newly sealed entries. The cached prefix
+	 * is reused when ids and ordinals still line up; a rewritten history
+	 * truncates to the first divergence and re-extends from there. */
+	async function buildChain(sealedEntries: readonly Entry[]): Promise<Chain> {
+		let keep = 0;
+		const cached = chain.refs;
+		const cachedEntries = chain.entries;
+		while (keep < cached.length && keep < sealedEntries.length) {
+			const known = cached[keep] as SealedEntryReference;
+			const entry = sealedEntries[keep] as Entry;
+			if (known.id !== entry.id || known.ord !== entry.ord) break;
+			// Identity, not just id: a reconcile may replace an entry object with a
+			// different value under the same position.
+			if (cachedEntries[keep] !== entry) break;
+			keep++;
+		}
+		if (keep < cached.length) counters.prefixRecomputations++;
+		const refs: SealedEntryReference[] = cached.slice(0, keep);
+		const keptEntries: Entry[] = cachedEntries.slice(0, keep);
+		let head: PrefixFingerprint | null = keep > 0 ? (refs[keep - 1] as SealedEntryReference).prefix : null;
+		for (let i = keep; i < sealedEntries.length; i++) {
+			const entry = sealedEntries[i] as Entry;
+			const ord = entry.ord as number;
+			const representation = await fingerprintOf(entry);
+			head = await prefixFingerprint(sessionId, head, ord, entry.id, representation, version);
+			counters.prefixLinks++;
+			refs.push(sealedReference(entry, ord, representation, head));
+			keptEntries.push(entry);
+		}
+		chain = { refs, entries: keptEntries };
+		return chain;
+	}
+
+	function pendingRevisions(entriesWithoutOrd: readonly Entry[]): Map<string, PendingState> {
+		const next = new Map<string, PendingState>();
+		for (const entry of entriesWithoutOrd) {
+			const previous = pending.get(entry.id);
+			// Identity is the change signal: a streamed update replaces the
+			// entry object, while an unchanged entry keeps its revision.
+			const revision =
+				previous === undefined ? 0 : previous.entry === entry ? previous.revision : previous.revision + 1;
+			next.set(entry.id, { entry, revision });
+		}
+		return next;
+	}
+
+	function sameIndex(left: readonly EntryReference[] | null, right: readonly EntryReference[]): boolean {
+		if (left === null || left.length !== right.length) return false;
+		for (let i = 0; i < right.length; i++) {
+			const a = left[i] as EntryReference;
+			const b = right[i] as EntryReference;
+			if (a.id !== b.id) return false;
+			if (a.state !== b.state) return false;
+			if (a.state === "sealed" && b.state === "sealed" && (a.ord !== b.ord || a.prefix !== b.prefix)) return false;
+			if (a.state === "pending" && b.state === "pending" && a.revision !== b.revision) return false;
+		}
+		return true;
+	}
+
+	/** Authoritative replacement values and removals for one sealed entry. */
+	function sealPayloads(entry: Entry, entryId: string): { values: PayloadValue[]; removedKeys: PayloadKey[] } {
+		const handed = deliveredValues.get(entryId);
+		deliveredValues.delete(entryId);
+		if (!handed || handed.size === 0) return { values: [], removedKeys: [] };
+		const finalKeys = new Set(payloadKeysOf(entry));
+		const values: PayloadValue[] = [];
+		const removedKeys: PayloadKey[] = [];
+		for (const [key, value] of handed) {
+			if (!finalKeys.has(key)) {
+				removedKeys.push(key);
+				continue;
+			}
+			const final = payloadAt(entry, key);
+			if (final === undefined) {
+				removedKeys.push(key);
+				continue;
+			}
+			if (canonicalJson(final) === canonicalJson(value)) continue;
+			values.push({ entryId, key, value: final });
+		}
+		return { values, removedKeys };
+	}
+
+	async function compute(): Promise<readonly ObservationChange[]> {
+		const changes: ObservationChange[] = [];
+		if (failure !== null && !failureDelivered) {
+			failureDelivered = true;
+			changes.push({ type: "source_failure", error: failure });
+			deliveredValues.clear();
+		}
+
+		const sealedEntries: Entry[] = [];
+		const unsealed: Entry[] = [];
+		for (const entry of entries) {
+			if (entry.ord === undefined) unsealed.push(entry);
+			else sealedEntries.push(entry);
+		}
+		sealedEntries.sort((a, b) => (a.ord as number) - (b.ord as number));
+
+		const built = await buildChain(sealedEntries);
+		const nextPending = pendingRevisions(unsealed);
+		pending = nextPending;
+
+		const index: EntryReference[] = [
+			...built.refs,
+			...unsealed.map((entry) => pendingReference(entry, (nextPending.get(entry.id) as PendingState).revision)),
+		];
+		const previousSealed = currentSealed;
+		const previousPending = currentPending;
+		const deliveredSealedBefore = deliveredSealed;
+		const deliveredPendingBefore = deliveredPending;
+		const sealed = new Map(built.refs.map((reference) => [reference.id, reference]));
+		const sealedEntriesById = new Map(sealedEntries.map((entry) => [entry.id, entry]));
+		const pendingEntriesById = new Map(unsealed.map((entry) => [entry.id, entry]));
+		currentIndex = index;
+		currentSealed = sealed;
+		currentPending = nextPending;
+
+		// Abandonment ends exposed pending ids that will never seal.
+		const gone = [...abandoned].filter((id) => !pendingEntriesById.has(id) && !sealed.has(id));
+		abandoned = new Set<string>();
+		for (const id of gone) deliveredValues.delete(id);
+
+		if (!sameIndex(deliveredIndex, index)) {
+			changes.push({ type: "index", index });
+			deliveredIndex = index;
+		}
+
+		// A pending entry that seals emits one seal transaction instead of an
+		// availability change: final layout, replacements, and removals together.
+		const sealedBySeal = new Set<string>();
+		for (const reference of built.refs) {
+			const entry = sealedEntriesById.get(reference.id);
+			if (!entry) continue;
+			if (deliveredPendingBefore.has(reference.id)) {
+				sealedBySeal.add(reference.id);
+				const { values, removedKeys } = sealPayloads(entry, reference.id);
+				changes.push({
+					type: "seal",
+					reference,
+					description: descriptionOf(entry, "sealed", 0, reference.representation),
+					values,
+					removedKeys,
+				});
+			} else if (deliveredSealedBefore.get(reference.id) !== reference.representation) {
+				changes.push({
+					type: "availability",
+					entryId: reference.id,
+					description: {
+						state: "available",
+						description: descriptionOf(entry, "sealed", 0, reference.representation),
+					},
+				});
+			}
+		}
+
+		for (const entry of unsealed) {
+			if (deliveredPendingBefore.get(entry.id) === entry) continue;
+			if (sealedBySeal.has(entry.id)) continue;
+			const state = nextPending.get(entry.id) as PendingState;
+			changes.push({
+				type: "availability",
+				entryId: entry.id,
+				description: {
+					state: "available",
+					description: descriptionOf(entry, "pending", state.revision, null),
+				},
+			});
+		}
+
+		// Descriptions that ended without a seal (store failure, history rewrite).
+		for (const id of previousPending.keys()) {
+			if (sealed.has(id) || pendingEntriesById.has(id) || gone.includes(id)) continue;
+			if (!deliveredPendingBefore.has(id)) continue;
+			changes.push({ type: "availability", entryId: id, description: null });
+		}
+		for (const id of previousSealed.keys()) {
+			if (sealed.has(id)) continue;
+			if (!deliveredSealedBefore.has(id)) continue;
+			changes.push({ type: "availability", entryId: id, description: null });
+		}
+
+		deliveredSealed = new Map(built.refs.map((reference) => [reference.id, reference.representation]));
+		deliveredPending = new Map(unsealed.map((entry) => [entry.id, entry]));
+
+		if (gone.length > 0) changes.push({ type: "abandoned", entryIds: gone });
+		return changes;
+	}
+
+	async function runOnce(): Promise<void> {
+		if (!dirty && abandoned.size === 0 && !(failure !== null && !failureDelivered)) return;
+		dirty = false;
+		more = false;
+		const changes = await compute();
+		if (changes.length === 0) return;
+		const transaction: PersistenceTransaction = { changes };
+		counters.transactions++;
+		counters.changes += changes.length;
+		counters.emittedBytes += JSON.stringify(changes).length;
+		for (const listener of [...subscribers]) {
+			try {
+				listener(transaction);
+			} catch {
+				// A subscriber must never break the publisher or other subscribers.
+			}
+		}
+	}
+
+	async function drain(): Promise<void> {
+		if (inFlight) {
+			await inFlight;
+			if (more) return drain();
+			return;
+		}
+		if (holdDepth > 0) return;
+		inFlight = (async () => {
+			try {
+				do {
+					more = false;
+					await runOnce();
+				} while (more && holdDepth === 0);
+			} finally {
+				inFlight = null;
+			}
+		})();
+		await inFlight;
+	}
+
+	async function ensureCurrent(): Promise<void> {
+		await drain();
+	}
+
+	return {
+		update(next) {
+			entries = next;
+			markDirty();
+		},
+
+		abandon(entryIds) {
+			if (entryIds.length === 0) return;
+			for (const id of entryIds) abandoned.add(id);
+			markDirty();
+		},
+
+		fail(error) {
+			failure = error;
+			markDirty();
+		},
+
+		transition(fromId, toId) {
+			const entry = deliveredPending.get(fromId);
+			if (!entry) return;
+			deliveredPending.delete(fromId);
+			deliveredPending.set(toId, entry);
+			const values = deliveredValues.get(fromId);
+			if (values) {
+				deliveredValues.delete(fromId);
+				deliveredValues.set(toId, values);
+			}
+			markDirty();
+		},
+
+		recordDelivered(entryId, key, value) {
+			let slot = deliveredValues.get(entryId);
+			if (!slot) {
+				slot = new Map();
+				deliveredValues.set(entryId, slot);
+			}
+			slot.set(key, value);
+		},
+
+		subscribe(listener) {
+			subscribers.add(listener);
+			return () => subscribers.delete(listener);
+		},
+
+		hold() {
+			holdDepth++;
+		},
+
+		release() {
+			if (holdDepth > 0) holdDepth--;
+			if (holdDepth === 0) void drain();
+		},
+
+		drain,
+
+		async references() {
+			await ensureCurrent();
+			return currentIndex;
+		},
+
+		async snapshots(entryIds) {
+			await ensureCurrent();
+			const wanted = entryIds ? new Set(entryIds) : null;
+			const byId = new Map(entries.map((entry) => [entry.id, entry]));
+			const out: EntrySnapshot[] = [];
+			for (const reference of currentIndex) {
+				if (wanted && !wanted.has(reference.id)) continue;
+				if (reference.state === "sealed") {
+					const entry = byId.get(reference.id);
+					if (!entry) continue;
+					out.push({
+						reference,
+						description: descriptionOf(entry, "sealed", 0, reference.representation),
+					});
+				} else {
+					const state = currentPending.get(reference.id);
+					if (!state) continue;
+					out.push({
+						reference,
+						description: descriptionOf(state.entry, "pending", reference.revision, null),
+					});
+				}
+			}
+			return out;
+		},
+
+		async payload(entryId, key) {
+			await ensureCurrent();
+			const entry = entries.find((candidate) => candidate.id === entryId);
+			if (!entry) return { state: "removed" };
+			const reference = currentSealed.get(entryId) ?? currentPending.get(entryId);
+			const revision = reference && "revision" in reference ? reference.revision : 0;
+			const result = resolvePayload(entry, key);
+			return result.state === "available" ? { ...result, revision } : result;
+		},
+
+		stats() {
+			return { ...counters };
+		},
+	};
+}
+
+/**
+ * Map a Document field path used by the lazy `pull` verb to the payload slot it
+ * delivers. A pending value delivered here is what a seal must replace or
+ * remove; an unmapped path (metadata, text) has no payload slot.
+ */
+export function payloadKeyOfFieldPath(fieldPath: string): PayloadKey | undefined {
+	if (fieldPath.endsWith("/content")) return TOOL_RESULT_CONTENT_PAYLOAD_KEY;
+	if (fieldPath.endsWith("/details")) return TOOL_RESULT_DETAILS_PAYLOAD_KEY;
+	if (fieldPath.endsWith("/sections")) return SYSTEM_SECTIONS_PAYLOAD_KEY;
+	const block = /\/content\/(\d+)\/(?:thinking|arguments|text)$/.exec(fieldPath);
+	if (block) return contentPayloadKey(Number(block[1]));
+	return undefined;
+}

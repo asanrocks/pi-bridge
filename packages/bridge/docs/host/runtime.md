@@ -126,6 +126,42 @@ forms carry the supplied `SessionRef`. `removeConnection` removes the handle.
 The Manager sends unfiltered patches; each Connection applies its own lazy
 subscription filtering.
 
+### Conversation lifecycle
+
+Every Manager also owns one conversation publisher (`src/host/persistence-publisher.ts`),
+the ADR 17 authoritative lifecycle for its Activation. It derives the complete
+index from the canonical entries: sealed references in file order, each with
+its representation fingerprint and cumulative prefix fingerprint, then pending
+references with a monotonic revision.
+
+Fingerprints are computed once per sealed entry and reused while the entry
+object is unchanged, so an ordinary append costs one representation hash and
+one prefix link instead of rehashing the session. A content change under an
+unchanged id and file position is detected by entry identity and re-extends the
+chain from the first divergence. `fetchEntries` and `fetchPayload` are served
+from this view, so a read never rehashes history.
+
+Delivery is coalesced and computed at drain time against what was actually
+delivered. A burst that starts, updates, and seals an entry before delivery
+therefore emits one coherent transaction, and `hold()` lets a stalled
+subscriber defer the computation instead of queueing already-computed frames.
+A transaction carries the complete index when membership, order, or a pending
+revision changed; an `availability` change for a description that became
+available; one `seal` change per pending entry that reached its durable id; and
+`abandoned` or `source_failure` terminal outcomes.
+
+A seal is atomic and independent of turn completion. It publishes the final
+metadata and block layout plus authoritative payload replacements and removals
+for the keys the publisher handed to a subscriber while the entry was pending.
+A pending value that was never delivered is not promoted; anything the final
+layout no longer contains is removed. Until the bridge stops naming
+provisionals, the seal is an id transition the publisher cannot infer from the
+entry list alone, so the Manager reports the reconcile `move` op as
+`transition(fromId, toId)`.
+
+The publisher never writes: it is a derived, read-only view of the Document,
+which remains the single writable owner.
+
 Each Manager bundles the hidden `pi-bridge.git-stamp` extension once. The
 bundle remains bound to that Manager's runtime and its host trigger never
 switches to another Session. Git-stamp writing is enabled by default and can
