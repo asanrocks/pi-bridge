@@ -616,7 +616,15 @@ work after `cf2a8745a` into ten commits with individual acceptance gates.
   The portable client persists seals and already-sealed descriptions and
   serves descriptions/payloads cache-first. The IndexedDB adapter and the
   browser cache version remain.
-- [ ] **4. Storage (browser half).** Implement memory/IndexedDB adapters, conditional index
+- [x] **4. Storage (browser half).** The IndexedDB adapter
+  (`web/src/infra/persist/persistenceStorage.ts`) implements the same contract
+  in one transaction per index mutation (head + references), opened eagerly so
+  an unavailable/blocked database degrades explicitly. Covered against a real
+  IndexedDB (`fake-indexeddb`, pinned dev dependency) with two connections,
+  transaction abort, tombstones, immutable inserts, and the record store's
+  authorize/seal/restore path. Cold-boot address resolution stays with the
+  browser cutover.
+ Implement memory/IndexedDB adapters, conditional index
   writes and live-prefix authorization, repair/versioning/offline retrieval.
   Recreated clients reuse final payloads without network requests.
 - [ ] **5. Lifecycle migration.** Preserve regression intent through public

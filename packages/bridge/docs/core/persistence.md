@@ -174,6 +174,14 @@ contiguous prefix. Immutable descriptions and payloads are keyed by the final
 representation, so a changed representation under an unchanged id simply
 misses them; matching records survive a membership repair.
 
+The browser adapter (`web/src/infra/persist/persistenceStorage.ts`) runs each
+mutation in one IndexedDB transaction over the head and reference stores: the
+compare-and-set check, the mutation, and the fresh head commit together, so an
+aborted transaction publishes neither a new head nor partial membership. It
+opens eagerly so an unavailable or blocked database fails once, at creation,
+and the record store degrades to a readable memory-only session. Payload
+absence is `undefined`; a stored JSON null is a loaded value.
+
 `createMemoryPersistenceStorage(db)` is the reference adapter and the test
 seam: several handles over one `MemoryPersistenceDatabase` behave like several
 tabs, with compare-and-set on a never-reused token, contiguous append
