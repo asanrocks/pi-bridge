@@ -55,12 +55,13 @@ import {
 	MAX_IMAGE_BASE64_LENGTH,
 	MAX_IMAGES_PER_MESSAGE,
 	type Patch,
+	payloadKeyOfFieldPath,
 	resolveFieldPath,
 } from "../core/index.ts";
 import type { TrafficLogger } from "./logger.ts";
 import type { ConnectionHandle, Manager } from "./manager.ts";
 import { sessionMetadataOf } from "./persistence.ts";
-import { type PersistenceTransaction, payloadKeyOfFieldPath } from "./persistence-publisher.ts";
+import type { PersistenceTransaction } from "./persistence-publisher.ts";
 
 // ============================================================================
 // DaemonVerbs — the Connection → Daemon seam (ADR 11)

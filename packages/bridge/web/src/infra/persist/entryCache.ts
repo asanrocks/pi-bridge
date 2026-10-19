@@ -18,9 +18,8 @@
 // and is therefore not importable from test/suite.
 // ============================================================================
 
-import type { CacheEntryRecord, EntryCacheStore, PrefixCursor, SessionStatusHint } from "../../../../src/core/index.ts";
-import { computeCursor, InMemoryEntryCacheStore, seedDocument } from "../../../../src/core/index.ts";
-import { beginSessionCandidate } from "../net/sessionCandidate.ts";
+import type { CacheEntryRecord, EntryCacheStore, SessionStatusHint } from "../../../../src/core/index.ts";
+import { InMemoryEntryCacheStore } from "../../../../src/core/index.ts";
 
 const DB_NAME = "pi-bridge-cache";
 const ENTRIES_STORE = "entries";
@@ -130,27 +129,6 @@ export function getEntryCache(): Promise<EntryCacheStore> {
 		});
 	}
 	return cachePromise;
-}
-
-// ---------------------------------------------------------------------------
-// Switch preparation (ADR 09 §Session switch, steps 1–3): load the target
-// session's cache into a candidate mirror, derive its cursor. Returns
-// undefined when there is no usable cache — the switch then falls back to a
-// full replace. A cache read failure degrades the same way.
-// ---------------------------------------------------------------------------
-
-export async function prepareSwitch(sessionId: string): Promise<PrefixCursor | undefined> {
-	let records: CacheEntryRecord[] = [];
-	let hint: SessionStatusHint | null = null;
-	try {
-		({ records, hint } = await (await getEntryCache()).loadSession(sessionId));
-	} catch {
-		// Cache read failure: plain switch, full replace.
-		return undefined;
-	}
-	const cursor = computeCursor(records);
-	if (cursor) beginSessionCandidate(sessionId, seedDocument(records, hint ?? undefined));
-	return cursor ?? undefined;
 }
 
 function open(): Promise<EntryCacheStore> {

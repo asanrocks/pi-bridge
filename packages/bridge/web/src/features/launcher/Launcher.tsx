@@ -162,7 +162,7 @@ export const Launcher = memo(function Launcher({ retry }: { retry: () => void })
 								<button
 									type="button"
 									className={styles.rowMain}
-									onClick={() => rpc.openSession(session.projectId, session.stem, session.sessionId)}
+									onClick={() => rpc.openSession(session.projectId, session.stem)}
 									title={label}
 								>
 									<div className={styles.rowLine1}>

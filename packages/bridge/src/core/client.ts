@@ -176,42 +176,47 @@ export class BridgeClient {
 
 	// ── Verb methods ─────────────────────────────────────────────────────
 
-	prompt(text: string, images?: ImageContent[]): Promise<RpcReply> {
-		return images && images.length > 0
-			? this.call({ verb: "prompt", text, images })
-			: this.call({ verb: "prompt", text });
+	/** Attached-session verbs take the selection identity that authorized them
+	 * (ADR 17): the host rejects a command whose id no longer owns the
+	 * attachment before it can have any effect. Omitted keeps legacy
+	 * compatibility (checked only when present). */
+	prompt(text: string, images?: ImageContent[], selectionId?: string): Promise<RpcReply> {
+		const body: Record<string, unknown> = { verb: "prompt", text };
+		if (images && images.length > 0) body.images = images;
+		if (selectionId !== undefined) body.selectionId = selectionId;
+		return this.call(body as unknown as RpcRequestBody);
 	}
 
-	abort(): Promise<RpcReply> {
-		return this.call({ verb: "abort" });
+	abort(selectionId?: string): Promise<RpcReply> {
+		return this.call(withSelection({ verb: "abort" }, selectionId));
 	}
 
-	discardSteer(): Promise<RpcReply> {
-		return this.call({ verb: "discardSteer" });
+	discardSteer(selectionId?: string): Promise<RpcReply> {
+		return this.call(withSelection({ verb: "discardSteer" }, selectionId));
 	}
 
-	setModel(provider: string, model: string): Promise<RpcReply> {
-		return this.call({ verb: "setModel", provider, model });
+	setModel(provider: string, model: string, selectionId?: string): Promise<RpcReply> {
+		return this.call(withSelection({ verb: "setModel", provider, model }, selectionId));
 	}
 
-	setThinkingLevel(level: string): Promise<RpcReply> {
-		return this.call({ verb: "setThinkingLevel", level });
+	setThinkingLevel(level: string, selectionId?: string): Promise<RpcReply> {
+		return this.call(withSelection({ verb: "setThinkingLevel", level }, selectionId));
 	}
 
 	setModelPinned(provider: string, modelId: string, pinned: boolean): Promise<RpcReply> {
 		return this.call({ verb: "setModelPinned", provider, modelId, pinned });
 	}
 
-	renameSession(name: string): Promise<RpcReply> {
-		return this.call({ verb: "renameSession", name });
+	renameSession(name: string, selectionId?: string): Promise<RpcReply> {
+		return this.call(withSelection({ verb: "renameSession", name }, selectionId));
 	}
 
-	setLabel(entryId: string, label: string): Promise<RpcReply> {
-		return this.call({ verb: "setLabel", entryId, label });
+	setLabel(entryId: string, label: string, selectionId?: string): Promise<RpcReply> {
+		return this.call(withSelection({ verb: "setLabel", entryId, label }, selectionId));
 	}
 
-	navigate(entryId: string | null): Promise<RpcReply> {
-		return this.call({ verb: "navigate", entryId });
+	navigate(entryId: string | null, selectionId?: string): Promise<RpcReply> {
+		return this.call(withSelection({ verb: "navigate", entryId }, selectionId));
 	}
 
 	/** Recover the broken tail turn (ADR 16). The reply's `action` carries
@@ -219,8 +224,8 @@ export class BridgeClient {
 	 * turn is branched past, an unfinished run is bare-continued) or
 	 * "continue" (branch past the dead turn and send a visible "Continue."
 	 * message — dangling or mid-run-terminated tools). */
-	recoverTurn(): Promise<RpcReply> {
-		return this.call({ verb: "recoverTurn" });
+	recoverTurn(selectionId?: string): Promise<RpcReply> {
+		return this.call(withSelection({ verb: "recoverTurn" }, selectionId));
 	}
 
 	/** Query one creation operation's receipt (ADR 17). Queries never resend. */
@@ -369,8 +374,8 @@ export class BridgeClient {
 		return this.call(state === undefined ? { verb: "listDirectory", path } : { verb: "listDirectory", path, state });
 	}
 
-	gitShow(commit: string): Promise<RpcReply> {
-		return this.call({ verb: "gitShow", commit });
+	gitShow(commit: string, selectionId?: string): Promise<RpcReply> {
+		return this.call(withSelection({ verb: "gitShow", commit }, selectionId));
 	}
 
 	/** The comparison base for reviewing one commit (see GitBaseRequest): the
@@ -461,6 +466,12 @@ export class BridgeClient {
 // ---------------------------------------------------------------------------
 // Internal
 // ---------------------------------------------------------------------------
+
+/** Attach the authorizing selection id to an attached-session verb body. */
+function withSelection(body: Record<string, unknown>, selectionId: string | undefined): RpcRequestBody {
+	if (selectionId !== undefined) body.selectionId = selectionId;
+	return body as unknown as RpcRequestBody;
+}
 
 function emptyMirror(): Document {
 	return {

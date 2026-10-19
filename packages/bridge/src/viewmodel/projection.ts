@@ -393,11 +393,18 @@ export interface SessionViewInput {
 	readonly kind?: ProjectionKind;
 	/** Override the rendered leaf (a read-only peek). Defaults to metadata. */
 	readonly leafId?: string | null;
+	/** Decode with null bodies for demanded-but-unfetched payloads (the lazy
+	 * convention the existing ViewModel renders from) instead of withholding
+	 * the Document. The missing slots are reported either way, so the caller
+	 * still drives their demand. Default false: a caller that needs complete
+	 * bodies gets a null Document until they arrive. */
+	readonly allowMissingPayloads?: boolean;
 }
 
 export interface SessionView {
-	/** Null until the projection's required descriptions are usable and every
-	 * required body is loaded: never a Document with fabricated bodies. */
+	/** Null until the projection's required descriptions are usable — and,
+	 * unless `allowMissingPayloads`, until every required body is loaded: never
+	 * a Document with fabricated bodies. */
 	readonly document: Document | null;
 	readonly readiness: ProjectionReadiness;
 	/** `${entryId}\u0000${key}` for bodies the transcript still needs. */
@@ -436,7 +443,7 @@ export function buildSessionDocument(input: SessionViewInput): SessionView {
 		const decoded = decodeEntry(reference, availability, payloads);
 		if (decoded) entries[reference.id] = decoded.entry;
 	}
-	if (missingPayloads.length > 0) {
+	if (missingPayloads.length > 0 && input.allowMissingPayloads !== true) {
 		return {
 			document: null,
 			readiness: { ...readiness, state: "loading", missing: readiness.missing },
@@ -459,6 +466,7 @@ export function statusOf(metadata: SessionMetadata): Status {
 		contextUsage: metadata.contextUsage,
 		pendingSteer: [...metadata.pendingSteer],
 		recoverableTurn: metadata.recoverableTurn,
+		...(metadata.inFlightTools !== undefined ? { inFlightTools: { ...metadata.inFlightTools } } : {}),
 	};
 }
 

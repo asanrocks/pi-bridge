@@ -29,7 +29,6 @@ import type {
 } from "../core/index.ts";
 import {
 	canonicalJson,
-	contentPayloadKey,
 	descriptionOf,
 	payloadAt,
 	payloadKeysOf,
@@ -37,10 +36,7 @@ import {
 	prefixFingerprint,
 	REPRESENTATION_VERSION,
 	representationFingerprint,
-	SYSTEM_SECTIONS_PAYLOAD_KEY,
 	sealedReference,
-	TOOL_RESULT_CONTENT_PAYLOAD_KEY,
-	TOOL_RESULT_DETAILS_PAYLOAD_KEY,
 } from "../core/index.ts";
 import { resolvePayload } from "./persistence.ts";
 
@@ -552,14 +548,7 @@ export function createConversationPublisher(options: ConversationPublisherOption
 
 /**
  * Map a Document field path used by the lazy `pull` verb to the payload slot it
- * delivers. A pending value delivered here is what a seal must replace or
- * remove; an unmapped path (metadata, text) has no payload slot.
+ * delivers — moved to core (`payloadKeyOfFieldPath`); re-exported here for the
+ * host's existing consumers.
  */
-export function payloadKeyOfFieldPath(fieldPath: string): PayloadKey | undefined {
-	if (fieldPath.endsWith("/content")) return TOOL_RESULT_CONTENT_PAYLOAD_KEY;
-	if (fieldPath.endsWith("/details")) return TOOL_RESULT_DETAILS_PAYLOAD_KEY;
-	if (fieldPath.endsWith("/sections")) return SYSTEM_SECTIONS_PAYLOAD_KEY;
-	const block = /\/content\/(\d+)\/(?:thinking|arguments|text)$/.exec(fieldPath);
-	if (block) return contentPayloadKey(Number(block[1]));
-	return undefined;
-}
+export { payloadKeyOfFieldPath } from "../core/index.ts";

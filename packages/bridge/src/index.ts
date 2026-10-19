@@ -212,6 +212,7 @@ export {
 	parseGitStampData,
 	parseGitStampEntry,
 	payloadAt,
+	payloadKeyOfFieldPath,
 	payloadKeysOf,
 	pendingReference,
 	planCacheWrites,

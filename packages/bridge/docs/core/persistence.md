@@ -280,3 +280,23 @@ seam: several handles over one `MemoryPersistenceDatabase` behave like several
 tabs, with compare-and-set on a never-reused token, contiguous append
 validation, and an explicit deletion tombstone (`present: false` with a fresh
 token) that blocks a stale writer from recreating the index.
+
+## The browser's demand model
+
+The web client consumes the contracts through one conversation controller
+(`web/src/infra/state/conversation.ts`), the tab's conversation-data owner.
+Its decoded Document is the read-only projection of `buildSessionDocument`
+with `allowMissingPayloads`: an unfetched body is null — the lazy convention
+the existing ViewModel renders from — and the missing slots are reported so
+demand still drives them. A strict caller (completeness accounting) keeps the
+default and gets a null Document until every required body is loaded.
+
+Demand mirrors the eager/lazy wire split the controller replaced:
+descriptions for every index entry arrive in one cache-first batch (the
+Document carries the whole session — branch graph, git stamps, history);
+text, image, and tool-call block bodies are eager (the transcript, action
+summaries, and recovery facts render from them — the layout's block types
+decide, so thinking stays lazy); thinking, tool-result content/details, and
+system sections arrive through the pull queue's field paths, mapped by
+`payloadKeyOfFieldPath`. A pending entry's slot is a live watch that streams
+and ends at its seal; a sealed slot is a one-shot cache-first read.

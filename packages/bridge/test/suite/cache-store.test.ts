@@ -19,12 +19,6 @@ import {
 	seedDocument,
 	statusHintOfDocument,
 } from "../../src/core/index.ts";
-import {
-	beginSessionCandidate,
-	discardSessionCandidate,
-	promoteSessionCandidate,
-	sessionCandidatePending,
-} from "../../web/src/infra/net/sessionCandidate.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -144,41 +138,6 @@ describe("cacheRecordsOfDocument / statusHintOfDocument", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Candidate mirror registry
-// ---------------------------------------------------------------------------
-
-describe("sessionCandidate", () => {
-	it("tracks a pending candidate and promotes on matching delta", () => {
-		const base = seedDocument(recordsOf("s2", docOf([userEntry("a")])));
-		beginSessionCandidate("s2", base);
-		expect(sessionCandidatePending()).toBe(true);
-
-		const promoted = promoteSessionCandidate("s2", [
-			{
-				op: "add",
-				path: "/entries/new",
-				value: { kind: "message", id: "new", parentId: "a", timestamp: "t", role: "user", content: [] },
-			},
-		]);
-		expect(promoted).not.toBeNull();
-		expect(promoted?.doc.entries.new).toBeDefined();
-		// `before` is the pre-promotion seed — the cache-write base.
-		expect(promoted?.before.entries.new).toBeUndefined();
-		// Promotion clears the candidate — a second switch may start.
-		expect(sessionCandidatePending()).toBe(false);
-		expect(promoteSessionCandidate("s2", [])).toBeNull();
-	});
-
-	it("does not promote on a session mismatch — the candidate survives", () => {
-		beginSessionCandidate("s2", seedDocument([]));
-		expect(promoteSessionCandidate("other", [])).toBeNull();
-		expect(sessionCandidatePending()).toBe(true);
-		discardSessionCandidate();
-		expect(sessionCandidatePending()).toBe(false);
-	});
-});
-
-// ---------------------------------------------------------------------------
 // Client-restore convergence: store → seed → candidate promote == full doc
 // ---------------------------------------------------------------------------
 
@@ -196,22 +155,20 @@ describe("client restore convergence", () => {
 		const cursor = computeCursor(loaded);
 		expect(cursor).toEqual({ sessionId: "s", lastKnownId: "b", entryCount: 2 });
 
-		// prepareSwitch equivalent: seed the candidate.
-		const candidate = seedDocument(loaded, hint ?? undefined);
-		beginSessionCandidate("s", candidate);
+		// Seed a mirror from the cached prefix (the pre-selection paint).
+		const seeded = seedDocument(loaded, hint ?? undefined);
 
 		// The server's delta for the missing suffix + current status.
-		const promoted = promoteSessionCandidate("s", [
+		const applied = applyPatch(seeded, [
 			{ op: "add", path: "/entries/c", value: { ...full.entries.c } as never },
 			{ op: "replace", path: "/status", value: full.status as never },
 		]);
-		expect(promoted).not.toBeNull();
 
 		// Everything but lazy fields (none here) matches the full document.
-		expect(promoted?.doc).toEqual(full);
+		expect(applied).toEqual(full);
 	});
 
-	it("planCacheWrites from the promoted document persists the new suffix", async () => {
+	it("planCacheWrites from the applied document persists the new suffix", async () => {
 		const store = new InMemoryEntryCacheStore();
 		const before = seedDocument(recordsOf("s", docOf([userEntry("a")])));
 		await store.writeEntries("s", cacheRecordsOfDocument("s", before));

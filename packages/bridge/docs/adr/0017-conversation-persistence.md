@@ -691,6 +691,26 @@ every acceptance regression has passed.
   another live owner of the session — same attachment, same selection identity
   — and only the last owner detaches. Watch-registry and observation listener
   exceptions are isolated from the other owners' delivery.
+- [x] **Browser reading cutover (step 14).** The web client reads
+  conversation data through persistence: one conversation controller
+  (`web/src/infra/state/conversation.ts`) per tab, re-bound to each
+  connection's persistence client, is the only writer of conversation state
+  into the store. Opening an address is `fetchSession` + atomic
+  `selectSession`; adoption commits address/id/route and registers
+  observation; republish decodes the read-only Document
+  (`buildSessionDocument` with `allowMissingPayloads` — an unfetched body is
+  null, the lazy convention the ViewModel renders from) behind rAF/1s
+  coalescing. Demand mirrors the eager/lazy wire split: all descriptions in
+  one cache-first batch, text/image/tool-call block bodies eager, thinking
+  and tool-result/section bodies through the pull queue's field paths
+  (`payloadKeyOfFieldPath`, moved to core) — a pending slot is a live watch,
+  a sealed slot a one-shot cache-first read. Boot's local half paints from
+  `restoreSession` + `localView` with zero requests; every attachment-bound
+  verb carries the confirmed `selectionId` and refuses while unconfirmed; the
+  ADR 09 candidate-mirror switch path and pipeline cache write-through are
+  retired from the live path. `SessionMetadata` carries `inFlightTools`. See
+  [docs/web/architecture.md](../web/architecture.md) and
+  [docs/core/persistence.md](../core/persistence.md).
 - [ ] **5. Lifecycle migration.** Preserve regression intent through public
   reads/observations; cover exact payloads, UI continuity, multiple consumers,
   delayed/stale delivery, history edits, abandonment, and creation outcomes.

@@ -1,0 +1,541 @@
+// ============================================================================
+// conversation — the browser's conversation-data owner (ADR 17 step 14).
+//
+// One controller per tab, re-bound to each connection's persistence client.
+// It holds the selected session's conversation state (index, metadata,
+// descriptions, payload bodies), drives description/payload demand, and
+// republishes the decoded read-only Document into the store. Conversation
+// wire frames never reach the store directly: the persistence client is the
+// only writer behind `applyReplace`, and the legacy mirror is not a
+// conversation owner on the reading path.
+//
+// Demand model (parity with the eager/lazy wire split it replaces):
+//   - descriptions for every index entry, fetched in one batch (cache-first);
+//   - bodies of text/image/tool-call blocks eagerly — the blocks the
+//     transcript, action summaries, and recovery facts render from;
+//   - thinking, tool-result content/details, and system sections on demand:
+//     the pull queue's field paths arrive here and map to payload slots.
+// Pending entries are watched (a live watch streams and ends at its seal);
+// sealed slots are one-shot, cache-first reads.
+//
+// computeViewModel reuses previous turn/block VMs by value, so the per-pass
+// decode (fresh entry objects each republish) does not break React identity
+// preservation — only the changed content re-renders.
+// ============================================================================
+
+import type {
+	BlockLayout,
+	ConversationPersistence,
+	DescriptionAvailability,
+	EntryReference,
+	ImageContent,
+	ModelRef,
+	ObservationEvent,
+	PayloadKey,
+	PayloadResult,
+	PullRequestItem,
+	SessionHandle,
+	SessionMetadata,
+} from "../../../../src/core/index.ts";
+import {
+	BridgeClient,
+	createPersistenceClient,
+	payloadKeyOfFieldPath,
+	payloadSlot,
+} from "../../../../src/core/index.ts";
+import { buildSessionDocument } from "../../../../src/viewmodel/projection.ts";
+import { writeRoute } from "../lib/routes.ts";
+import { rememberAddress } from "../persist/addressIndex.ts";
+import { getSharedAddressIndex, getSharedPersistenceStorage } from "../persist/persistenceRuntime.ts";
+import { getStore } from "./store.tsx";
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+interface Conversation {
+	readonly handle: SessionHandle;
+	/** Bumped selection generation: async work captures it implicitly (the
+	 * `current` check) and is dropped when a newer selection or a rebind
+	 * supersedes it. */
+	index: readonly EntryReference[];
+	metadata: SessionMetadata;
+	descriptions: Map<string, DescriptionAvailability>;
+	/** Resolved bodies, keyed `payloadSlot(entryId, key)`. */
+	payloads: Map<string, PayloadResult>;
+	/** Slots with a one-shot fetch in flight (watches are in `watches`). */
+	loadingSlots: Set<string>;
+	/** Live watches this conversation owns, by slot. */
+	watches: Map<string, () => void>;
+	/** `false` while bound to the offline boot client: no demand may cross a
+	 * transport that cannot answer. */
+	wire: boolean;
+	observeUnsubscribe: (() => void) | null;
+}
+
+/** Block types whose bodies the transcript renders without asking: text and
+ * images are the message bodies, tool-call blocks carry the linkage (ids,
+ * names) that summaries and recovery read. Thinking stays lazy. */
+function eagerBlockType(type: BlockLayout["type"]): boolean {
+	return type === "text" || type === "image" || type === "toolCall";
+}
+
+let persistence: ConversationPersistence | null = null;
+let current: Conversation | null = null;
+
+/** Republish coalescing: one store write per animation frame while visible,
+ * ~1s while hidden — the token cadence must not become the render cadence. */
+let republishScheduled = false;
+let republishHideTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** True while a demand pass is running; events observed during a pass
+ * schedule the next one. */
+let demanding = false;
+let demandDirty = false;
+
+// ---------------------------------------------------------------------------
+// Binding
+// ---------------------------------------------------------------------------
+
+/** Bind the controller to a connection's persistence client. A rebind drops
+ * the previous conversation: its handles belong to the closed transport. The
+ * store keeps the last painted document as a stale view until the route
+ * re-opens. */
+export function bindPersistence(next: ConversationPersistence | null): void {
+	persistence = next;
+	dropCurrent();
+}
+
+export function getPersistence(): ConversationPersistence | null {
+	return persistence;
+}
+
+function dropCurrent(): void {
+	if (!current) return;
+	current.observeUnsubscribe?.();
+	for (const release of current.watches.values()) release();
+	current.watches.clear();
+	current.loadingSlots.clear();
+	current = null;
+}
+
+/** The confirmed selection identity (ADR 17): attachment-bound commands carry
+ * it so the host rejects a stale command before it can have any effect. */
+export function currentSelectionId(): string | null {
+	const state = persistence?.selection();
+	return state !== undefined && state.state === "active" ? state.selectionId : null;
+}
+
+/** True while a selection outcome is unconfirmed: attachment-bound mutations
+ * must not run. */
+export function selectionFenced(): boolean {
+	return persistence?.selection().state === "unconfirmed";
+}
+
+/** Reconcile an unconfirmed selection against the host (ADR 17). */
+export function resolveSelectionFence(): Promise<unknown> {
+	return persistence?.resolveSelection() ?? Promise.resolve(null);
+}
+
+// ---------------------------------------------------------------------------
+// Boot: the local, network-free half
+// ---------------------------------------------------------------------------
+
+/** A transport that can never answer: it hosts the offline boot client. */
+const offlineTransport = { send(): void {}, onMessage: null };
+
+/**
+ * Paint the route's session from local records, before and independent of the
+ * wire. No-op when the address is unknown locally or nothing usable is
+ * stored; the Launcher's down states then show while connecting. The handle
+ * is bound to an offline client, so the paint demands nothing — bodies that
+ * are not stored simply render as unfetched.
+ */
+export async function restoreLocalConversation(projectId: string, stem: string): Promise<boolean> {
+	if (persistence !== null) return false; // a live connection owns the wire path
+	const offline = createPersistenceClient(new BridgeClient(offlineTransport), {
+		storage: await getSharedPersistenceStorage(),
+		addressIndex: getSharedAddressIndex(),
+	});
+	let handle: SessionHandle | null = null;
+	try {
+		handle = await offline.restoreSession({ projectId, stem });
+	} catch {
+		return false;
+	}
+	if (!handle) return false;
+
+	const store = getStore();
+	// Race guard: the wire may have advanced while the storage read was in
+	// flight — never let the cache overwrite wire data. Apply only when the
+	// address is still unclaimed and nothing address-bearing has landed.
+	const s = store.getState();
+	if (!(s.currentProjectId === null && s.currentStem === null) || s.activeSessionId !== null) return false;
+
+	const conv = adoptConversation(handle, { wire: false });
+	try {
+		const view = await handle.localView();
+		if (current !== conv) return true; // superseded mid-read
+		conv.index = view.index;
+		conv.metadata = view.metadata;
+		conv.descriptions = new Map(view.descriptions);
+		conv.payloads = new Map(view.payloads);
+	} catch {
+		// A storage read failure leaves the hint-only paint.
+	}
+	republish();
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// Wire: selection, observation, demand
+// ---------------------------------------------------------------------------
+
+/**
+ * Open a session address through the persistence protocol: read it (no
+ * attach), select it (atomic, barrier-committed), and adopt it as the
+ * conversation. Throws when the selection failed or was cancelled — the
+ * caller decides the fallback; in those cases the previous selection was
+ * preserved server-side.
+ */
+export async function openConversation(projectId: string, stem: string): Promise<void> {
+	const p = persistence;
+	if (!p) throw new Error("not connected");
+	const handle = await p.fetchSession({ projectId, stem });
+	const result = await p.selectSession(handle);
+	if (result.state === "selected") {
+		const conv = adoptConversation(handle, { wire: true });
+		scheduleDemand(conv);
+		return;
+	}
+	if (result.state === "cancelled") throw new Error("selection cancelled");
+	throw new Error(result.state === "failed" ? result.error : "selection outcome is unconfirmed");
+}
+
+/** Detach without cancelling the run (Project home, launcher). The previously
+ * selected conversation is suspended server-side; local state is dropped. */
+export async function detachConversation(): Promise<void> {
+	const p = persistence;
+	if (!p) return;
+	await p.selectSession(null);
+	dropCurrent();
+}
+
+export interface CreateAndSelectOptions {
+	images?: ImageContent[];
+	model?: ModelRef;
+	thinkingLevel?: string;
+}
+
+/**
+ * Create a session by admitting its first prompt, then select it (the
+ * Project-home flow). Returns the admission; the draft is the caller's
+ * concern (the full submission lifecycle is a later slice). An admitted run
+ * whose selection failed is still opened by address — admission is never
+ * retracted and the session must not be lost.
+ */
+export async function createAndSelect(
+	projectId: string,
+	text: string,
+	options: CreateAndSelectOptions = {},
+): Promise<{ state: "admitted" | "rejected" | "unknown"; error?: string }> {
+	const p = persistence;
+	if (!p) throw new Error("not connected");
+	const operation = p.createSession(
+		projectId,
+		{ text, images: options.images },
+		{
+			model: options.model,
+			thinkingLevel: options.thinkingLevel,
+		},
+	);
+	const admission = await operation.admission;
+	if (admission.state === "rejected") return { state: "rejected", error: admission.error };
+	if (admission.state === "unknown") return { state: "unknown" };
+	if (admission.session) {
+		const result = await p.selectSession(admission.session);
+		if (result.state === "selected") {
+			const conv = adoptConversation(admission.session, { wire: true });
+			scheduleDemand(conv);
+			return { state: "admitted" };
+		}
+	}
+	await openConversation(admission.ref.projectId, admission.ref.stem);
+	return { state: "admitted" };
+}
+
+// ---------------------------------------------------------------------------
+// Adoption and observation
+// ---------------------------------------------------------------------------
+
+function adoptConversation(handle: SessionHandle, options: { wire: boolean }): Conversation {
+	dropCurrent();
+	const snapshot = handle.snapshot();
+	const conv: Conversation = {
+		handle,
+		index: snapshot.index,
+		metadata: snapshot.metadata,
+		descriptions: new Map(),
+		payloads: new Map(),
+		loadingSlots: new Set(),
+		watches: new Map(),
+		wire: options.wire,
+		observeUnsubscribe: null,
+	};
+	current = conv;
+
+	const store = getStore();
+	const ref = handle.ref;
+	// Address first, then the id: setCurrentSession unbinds a stale id on an
+	// address change, so the pair must land in this order.
+	store.getState().setCurrentSession(ref.projectId, ref.stem);
+	store.getState().setActiveSessionId(ref.sessionId);
+	rememberAddress(ref.projectId, ref.stem, ref.sessionId);
+	if (!store.getState().addressViaAlias) {
+		writeRoute({ kind: "session", projectId: ref.projectId, stem: ref.stem });
+	}
+	// A different session's conversation must not linger under the new address
+	// while its descriptions load; a same-session re-adopt (reconnect) keeps
+	// the painted document as the stale view.
+	if (store.getState().activeSessionId !== ref.sessionId) {
+		store.getState().clearDocument();
+	}
+	if (options.wire) {
+		conv.observeUnsubscribe = handle.observe((event) => onConversationEvent(conv, event));
+	}
+	return conv;
+}
+
+function onConversationEvent(conv: Conversation, event: ObservationEvent): void {
+	// A superseded conversation's events are dropped wholesale.
+	if (current !== conv) return;
+	if (event.type === "snapshot") {
+		conv.index = event.snapshot.index;
+		conv.metadata = event.snapshot.metadata;
+	} else if (event.type === "index") {
+		applyIndex(conv, event.index);
+	} else if (event.type === "metadata") {
+		conv.metadata = event.metadata;
+	} else if (event.type === "availability") {
+		if (event.description === null) {
+			conv.descriptions.delete(event.entryId);
+			dropEntryPayloads(conv, event.entryId);
+		} else {
+			// A revision change alone does not drop the held bodies: the
+			// watch/fetch that demanded them keeps delivering at the new
+			// revision, and a provisional id that seals is invalidated by the
+			// index diff (it leaves the index).
+			conv.descriptions.set(event.entryId, event.description);
+		}
+	} else if (event.type === "seal") {
+		const reference = event.reference;
+		conv.descriptions.set(reference.id, { state: "available", description: event.description });
+		for (const value of event.values) {
+			conv.payloads.set(payloadSlot(reference.id, value.key), {
+				state: "available",
+				revision: 0,
+				value: value.value,
+			});
+		}
+		for (const key of event.removedKeys) conv.payloads.delete(payloadSlot(reference.id, key));
+	} else if (event.type === "abandoned") {
+		for (const id of event.entryIds) {
+			conv.descriptions.delete(id);
+			dropEntryPayloads(conv, id);
+		}
+	}
+	// source_failure: the painted document stands; disposal UX is later work.
+	scheduleDemand(conv);
+	scheduleRepublish();
+}
+
+/** Swap the index, dropping state for ids that left it (a sealed provisional
+ * id vanishes; its durable id arrives in the same transaction). */
+function applyIndex(conv: Conversation, index: readonly EntryReference[]): void {
+	const alive = new Set(index.map((reference) => reference.id));
+	for (const reference of conv.index) {
+		if (!alive.has(reference.id)) {
+			conv.descriptions.delete(reference.id);
+			dropEntryPayloads(conv, reference.id);
+		}
+	}
+	conv.index = index;
+}
+
+function dropEntryPayloads(conv: Conversation, entryId: string): void {
+	const prefix = `${entryId}\u0000`;
+	for (const key of [...conv.payloads.keys()]) {
+		if (key.startsWith(prefix)) conv.payloads.delete(key);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Demand
+// ---------------------------------------------------------------------------
+
+function scheduleDemand(conv: Conversation): void {
+	if (current !== conv || !conv.wire) return;
+	if (demanding) {
+		demandDirty = true;
+		return;
+	}
+	demanding = true;
+	void ensureDemand(conv).finally(() => {
+		demanding = false;
+		if (demandDirty) {
+			demandDirty = false;
+			if (current !== null) scheduleDemand(current);
+		}
+	});
+}
+
+/**
+ * One demand pass: fetch missing descriptions in one batch, then demand the
+ * eager bodies. Slots already held, in flight, or watched are skipped.
+ */
+async function ensureDemand(conv: Conversation): Promise<void> {
+	if (current !== conv || !conv.wire) return;
+	// Descriptions for every index entry: the decoded Document carries the
+	// whole session (branch graph, git stamps, history), like the snapshot it
+	// replaces.
+	const missing: EntryReference[] = [];
+	for (const reference of conv.index) {
+		const held = conv.descriptions.get(reference.id);
+		if (held === undefined || held.state === "loading") missing.push(reference);
+	}
+	if (missing.length > 0) {
+		try {
+			const snapshots = await conv.handle.fetchEntries(missing);
+			if (current !== conv) return;
+			for (const snapshot of snapshots) {
+				conv.descriptions.set(snapshot.reference.id, { state: "available", description: snapshot.description });
+			}
+			// References that no longer match their request are simply absent;
+			// the next pass re-demands them against the current index.
+		} catch {
+			// A failed batch leaves those entries unfetched; the next
+			// transaction or pull tick re-demands.
+		}
+	}
+
+	// Eager bodies: text/image/tool-call blocks of every usable description.
+	for (const reference of conv.index) {
+		const availability = conv.descriptions.get(reference.id);
+		if (availability === undefined || availability.state !== "available") continue;
+		for (const slot of availability.description.layout) {
+			if (eagerBlockType(slot.type)) demandSlot(conv, reference, slot.key);
+		}
+	}
+}
+
+/** Demand one payload slot: a live watch while the entry is pending, a
+ * one-shot (cache-first) fetch once sealed. A failed fetch is recorded so it
+ * is not retried every render; a revision change drops it and re-demands. */
+function demandSlot(conv: Conversation, reference: EntryReference, key: PayloadKey): void {
+	if (current !== conv || !conv.wire) return;
+	const slot = payloadSlot(reference.id, key);
+	if (conv.payloads.has(slot) || conv.loadingSlots.has(slot) || conv.watches.has(slot)) return;
+	const deliver = (result: PayloadResult): void => {
+		if (current !== conv) return;
+		conv.payloads.set(slot, result);
+		scheduleRepublish();
+	};
+	if (reference.state === "pending") {
+		const release = conv.handle.watchPayload(reference, key, (result) => {
+			conv.watches.delete(slot);
+			deliver(result);
+		});
+		conv.watches.set(slot, release);
+	} else {
+		conv.loadingSlots.add(slot);
+		void conv.handle
+			.fetchPayload(reference, key)
+			.then(deliver)
+			.catch(() => {
+				if (current !== conv) return;
+				conv.payloads.set(slot, { state: "failed", revision: 0, error: "fetch failed" });
+				scheduleRepublish();
+			})
+			.finally(() => {
+				conv.loadingSlots.delete(slot);
+			});
+	}
+}
+
+/**
+ * The pull queue's destination (ADR 17): the ViewModel declares lazy demand in
+ * field paths; each maps to one payload slot. Thinking, tool-result bodies,
+ * and system sections arrive here — never through the legacy `pull` verb.
+ */
+export function demandPulls(items: readonly PullRequestItem[]): void {
+	const conv = current;
+	if (!conv || !conv.wire) return;
+	for (const item of items) {
+		const key = payloadKeyOfFieldPath(item.fieldPath);
+		if (key === undefined) continue;
+		const reference = conv.index.find((candidate) => candidate.id === item.entryId);
+		if (!reference) continue;
+		demandSlot(conv, reference, key);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Republish
+// ---------------------------------------------------------------------------
+
+function scheduleRepublish(): void {
+	if (republishScheduled || republishHideTimer !== null) return;
+	if (typeof document !== "undefined" && document.hidden) {
+		republishHideTimer = setTimeout(() => {
+			republishHideTimer = null;
+			republish();
+		}, 1000);
+		return;
+	}
+	republishScheduled = true;
+	requestAnimationFrame(() => {
+		republishScheduled = false;
+		republish();
+	});
+}
+
+function republish(): void {
+	const conv = current;
+	if (!conv) return;
+	const store = getStore();
+	const view = buildSessionDocument({
+		metadata: conv.metadata,
+		index: conv.index,
+		descriptions: conv.descriptions,
+		payloads: conv.payloads,
+		allowMissingPayloads: true,
+		// The rendered-leaf override (a read-only branch peek) re-projects the
+		// same conversation data; null follows the live leaf.
+		leafId: store.getState().renderLeafId,
+	});
+	if (view.document === null) {
+		// Loading (or failed) required descriptions: keep the previous paint
+		// rather than an empty transcript.
+		return;
+	}
+	store.getState().applyReplace(view.document);
+	// Components re-declare their lazy demand against the new document.
+	store.getState().bumpPullTick();
+}
+
+// A rendered-leaf change (branch peek) re-projects the same data.
+let subscribed = false;
+
+/** Subscribe the controller to rendered-leaf changes (branch peeking). Called
+ * once at app mount. */
+export function initConversationController(): () => void {
+	if (subscribed) return () => {};
+	subscribed = true;
+	const unsubscribe = getStore().subscribe((state, prev) => {
+		if (state.renderLeafId !== prev.renderLeafId) scheduleRepublish();
+	});
+	return () => {
+		subscribed = false;
+		unsubscribe();
+	};
+}

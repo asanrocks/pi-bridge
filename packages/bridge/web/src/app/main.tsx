@@ -1,12 +1,17 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { initZoom, installZoomGestures } from "../infra/lib/zoom.ts";
+import { initConversationController } from "../infra/state/conversation.ts";
 import { App } from "./App.tsx";
 import "./index.css";
 
 // Apply the persisted display scale before the first paint so a stored step
 // does not flash at 100% first.
 initZoom();
+
+// The conversation controller reacts to rendered-leaf changes (branch
+// peeking re-projects the same conversation data).
+initConversationController();
 
 createRoot(document.getElementById("root")!).render(
 	<StrictMode>

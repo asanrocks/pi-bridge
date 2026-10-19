@@ -17,23 +17,25 @@ import type {
 	ListFilesReply,
 	ListSessionsReply,
 	ModelRef,
-	PrefixCursor,
 	ReadFileReply,
 	RpcReply,
 	SessionInfo,
-	SessionRef,
 	SnapshotFile,
 	SnapshotState,
 } from "../../../../src/core/index.ts";
 import { projectPath, sessionPath, writeRoute } from "../lib/routes.ts";
 import { rememberAddress } from "../persist/addressIndex.ts";
-import { prepareSwitch } from "../persist/entryCache.ts";
+import {
+	createAndSelect,
+	currentSelectionId,
+	detachConversation,
+	openConversation,
+	selectionFenced,
+} from "../state/conversation.ts";
 import { getStore } from "../state/store.tsx";
 import { selectRenderDiverged } from "../state/ui.ts";
 import { getGlobalClient } from "./client.ts";
 import { resolveLatestSession } from "./latestSession.ts";
-import { openSessionAddress } from "./sessionBoot.ts";
-import { discardSessionCandidate, sessionCandidatePending } from "./sessionCandidate.ts";
 import { projectPageFromReply, SESSION_PAGE_SIZE } from "./sessionList.ts";
 
 // ---------------------------------------------------------------------------
@@ -61,6 +63,18 @@ async function rpc(fn: () => Promise<RpcReply> | undefined, fallback: string): P
 	}
 }
 
+/** The confirmed selection identity for attachment-bound verbs (ADR 17). */
+const sel = (): string | undefined => currentSelectionId() ?? undefined;
+
+/** Attachment-bound verbs refuse to run while a selection outcome is
+ * unconfirmed (ADR 17): the command might land on an attachment this tab no
+ * longer owns, so it is rejected locally before it can have any effect. */
+function fenced(fallback: string): boolean {
+	if (!selectionFenced()) return false;
+	rpcErrorToast(new Error("Selection outcome is unconfirmed"), fallback);
+	return true;
+}
+
 /** Record the address of every returned row so a later cold load can find the
  * cache cursor (ADR 09 keyed by sessionId, ADR 11 addressed by stem). */
 function rememberRows(rows: SessionInfo[] | undefined): void {
@@ -74,21 +88,43 @@ function rememberRows(rows: SessionInfo[] | undefined): void {
 
 export function useRpc() {
 	const prompt = useCallback(
-		(text: string, images?: ImageContent[]) => rpc(() => getGlobalClient()?.prompt(text, images), "prompt failed"),
+		(text: string, images?: ImageContent[]) =>
+			rpc(
+				() => (fenced("prompt failed") ? undefined : getGlobalClient()?.prompt(text, images, sel())),
+				"prompt failed",
+			),
 		[],
 	);
 
-	const abort = useCallback(() => rpc(() => getGlobalClient()?.abort(), "abort failed"), []);
+	const abort = useCallback(
+		() => rpc(() => (fenced("abort failed") ? undefined : getGlobalClient()?.abort(sel())), "abort failed"),
+		[],
+	);
 
-	const discardSteer = useCallback(() => rpc(() => getGlobalClient()?.discardSteer(), "discard steer failed"), []);
+	const discardSteer = useCallback(
+		() =>
+			rpc(
+				() => (fenced("discard steer failed") ? undefined : getGlobalClient()?.discardSteer(sel())),
+				"discard steer failed",
+			),
+		[],
+	);
 
 	const setModel = useCallback(
-		(provider: string, model: string) => rpc(() => getGlobalClient()?.setModel(provider, model), "set model failed"),
+		(provider: string, model: string) =>
+			rpc(
+				() => (fenced("set model failed") ? undefined : getGlobalClient()?.setModel(provider, model, sel())),
+				"set model failed",
+			),
 		[],
 	);
 
 	const setThinkingLevel = useCallback(
-		(level: string) => rpc(() => getGlobalClient()?.setThinkingLevel(level), "set thinking level failed"),
+		(level: string) =>
+			rpc(
+				() => (fenced("set thinking level failed") ? undefined : getGlobalClient()?.setThinkingLevel(level, sel())),
+				"set thinking level failed",
+			),
 		[],
 	);
 
@@ -101,29 +137,45 @@ export function useRpc() {
 	const renameSession = useCallback(async (name: string) => {
 		// The server broadcasts sessions_changed for the Project (ADR 11), so
 		// no client-side refresh is needed.
-		await rpc(() => getGlobalClient()?.renameSession(name), "rename session failed");
+		await rpc(
+			() => (fenced("rename session failed") ? undefined : getGlobalClient()?.renameSession(name, sel())),
+			"rename session failed",
+		);
 	}, []);
 
 	const setLabel = useCallback(
-		(entryId: string, label: string) => rpc(() => getGlobalClient()?.setLabel(entryId, label), "set label failed"),
+		(entryId: string, label: string) =>
+			rpc(
+				() => (fenced("set label failed") ? undefined : getGlobalClient()?.setLabel(entryId, label, sel())),
+				"set label failed",
+			),
 		[],
 	);
 
 	const navigate = useCallback(
-		(entryId: string | null) => rpc(() => getGlobalClient()?.navigate(entryId), "navigate failed"),
+		(entryId: string | null) =>
+			rpc(
+				() => (fenced("navigate failed") ? undefined : getGlobalClient()?.navigate(entryId, sel())),
+				"navigate failed",
+			),
 		[],
 	);
 
 	/** Recover the broken tail turn (ADR 16). The run's first event flips
 	 * streaming state, so — like a prompt — the reply arrives after the turn;
 	 * the client's in-flight treatment is the composer's own isBusy gate. */
-	const recoverTurn = useCallback(() => rpc(() => getGlobalClient()?.recoverTurn(), "recover turn failed"), []);
+	const recoverTurn = useCallback(
+		() =>
+			rpc(
+				() => (fenced("recover turn failed") ? undefined : getGlobalClient()?.recoverTurn(sel())),
+				"recover turn failed",
+			),
+		[],
+	);
 
-	/** Resolve-or-activate a session by address and make it the current one. */
-	const openSession = useCallback(async (projectId: string, stem: string, sessionId?: string) => {
-		// Serial-switch rule (ADR 09): a second open while a candidate is
-		// pending would race the first promotion.
-		if (sessionCandidatePending()) return;
+	/** Resolve-or-activate a session by address and make it the current one
+	 * (ADR 17): the open is an atomic, barrier-committed selection. */
+	const openSession = useCallback(async (projectId: string, stem: string) => {
 		const store = getStore();
 		// An explicit open is a real navigation: it leaves the alias view and
 		// commits a real URL (ADR 13).
@@ -134,29 +186,27 @@ export function useRpc() {
 			sessionId: store.getState().activeSessionId,
 		};
 		// Optimistic address commit: the URL and header update before the
-		// initial-sync push lands.
+		// selection barrier lands.
 		store.getState().setCurrentSession(projectId, stem);
 		writeRoute({ kind: "session", projectId, stem });
-
-		let cursor: PrefixCursor | undefined;
-		if (sessionId) cursor = await prepareSwitch(sessionId);
-		const reply = await rpc(() => getGlobalClient()?.openSession(projectId, stem, cursor), "open session failed");
-		// The initial-sync push already promoted (or the open failed).
-		discardSessionCandidate();
-		if (!reply?.ok) {
-			// A failed open leaves the server's previous attachment untouched, so
-			// restore the previous address instead of clearing to the launcher —
-			// otherwise the client would show no session while the server keeps
-			// the old Manager attached (uncollectable, and a UI/route mismatch).
+		try {
+			await openConversation(projectId, stem);
+		} catch {
+			// A failed selection leaves the server's previous attachment
+			// untouched, so restore the previous address instead of clearing to
+			// the launcher — otherwise the client would show no session while
+			// the server keeps the old Manager attached (uncollectable, and a
+			// UI/route mismatch).
 			const { projectId: prevProjectId, stem: prevStem, sessionId: prevSessionId } = previous;
 			store.getState().setCurrentSession(prevProjectId, prevStem);
 			// Re-bind the previous session id too: the optimistic commit above
 			// unbound it, and without this the restored session's draft slot
-			// would stay gated (null key) until its next initial sync.
+			// would stay gated (null key) until its next selection.
 			store.getState().setActiveSessionId(prevSessionId);
 			if (prevProjectId === null) writeRoute({ kind: "launcher" });
 			else if (prevStem === null) writeRoute({ kind: "project", projectId: prevProjectId });
 			else writeRoute({ kind: "session", projectId: prevProjectId, stem: prevStem });
+			rpcErrorToast(new Error("open session failed"), "open session failed");
 		}
 	}, []);
 
@@ -164,36 +214,44 @@ export function useRpc() {
 	const openProject = useCallback(async (projectId: string) => {
 		const store = getStore();
 		if (store.getState().currentStem !== null) {
-			await rpc(() => getGlobalClient()?.detach(), "detach failed");
-			discardSessionCandidate();
+			// Detach through the selection protocol (ADR 17): the run is never
+			// cancelled, and the previously selected conversation is suspended
+			// server-side.
+			await detachConversation().catch(() => {});
 		}
 		store.getState().setAddressViaAlias(false);
 		store.getState().setCurrentSession(projectId, null);
 		writeRoute({ kind: "project", projectId });
 	}, []);
 
-	/** Create a session in a Project by sending its first prompt. The prompt
-	 * (with optional attachments and a pre-session model choice) is admitted
-	 * server-side before the attach (ADR 12 slice) — the initial sync the
-	 * client navigates into carries the in-flight turn. Returns true on
-	 * success so the caller can clear (or keep) its draft. */
+	/** Create a session in a Project by sending its first prompt. Admission is
+	 * a daemon-retained receipt (ADR 17) and selection is the separate,
+	 * explicit step — the same path any other open takes. Returns true when
+	 * the prompt was admitted (the caller may clear its draft); a rejected or
+	 * unknown outcome keeps the caller's draft. */
 	const newSession = useCallback(
 		async (
 			projectId: string,
 			text: string,
 			options?: { images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string },
 		) => {
-			const reply = await rpc(() => getGlobalClient()?.newSession(projectId, text, options), "new session failed");
-			if (reply?.ok) {
-				const ref = (reply as unknown as { session?: SessionRef }).session;
-				if (ref) {
-					rememberAddress(ref.projectId, ref.stem, ref.sessionId);
-					getStore().getState().setAddressViaAlias(false);
-					getStore().getState().setCurrentSession(ref.projectId, ref.stem);
-					writeRoute({ kind: "session", projectId: ref.projectId, stem: ref.stem });
+			try {
+				const outcome = await createAndSelect(projectId, text, options ?? {});
+				if (outcome.state === "rejected") {
+					rpcErrorToast(new Error(outcome.error ?? "new session failed"), "new session failed");
+					return false;
 				}
+				if (outcome.state === "unknown") {
+					// Confirmation was lost; the receipt resolves it without a
+					// resend. The draft stays until the outcome is known.
+					rpcErrorToast(new Error("Submission unconfirmed"), "new session failed");
+					return false;
+				}
+				return true;
+			} catch (err) {
+				rpcErrorToast(err, "new session failed");
+				return false;
 			}
-			return reply?.ok === true;
 		},
 		[],
 	);
@@ -204,15 +262,15 @@ export function useRpc() {
 	 * navigation rewrites the URL to the real address; a reload re-resolves
 	 * the alias, possibly onto a newer session. */
 	const openLatest = useCallback(async () => {
-		if (sessionCandidatePending()) return;
 		const client = getGlobalClient();
 		if (!client) return;
 		const store = getStore();
 		const target = await resolveLatestSession(client, store.getState().projects, store.getState().activeSessions);
 		if (!target) return;
 		writeRoute({ kind: "alias", alias: "latest" });
+		store.getState().setAddressViaAlias(true);
 		try {
-			await openSessionAddress(client, target.projectId, target.stem, () => false, { viaAlias: true });
+			await openConversation(target.projectId, target.stem);
 		} catch (err) {
 			rpcErrorToast(err, "open latest failed");
 		}
@@ -220,12 +278,9 @@ export function useRpc() {
 
 	/** Back to the Launcher: unbind server-side, then clear local state. */
 	const detach = useCallback(async () => {
-		const reply = await rpc(() => getGlobalClient()?.detach(), "detach failed");
-		if (reply?.ok) {
-			discardSessionCandidate();
-			getStore().getState().clearCurrentSession();
-			writeRoute({ kind: "launcher" });
-		}
+		await detachConversation().catch(() => {});
+		getStore().getState().clearCurrentSession();
+		writeRoute({ kind: "launcher" });
 	}, []);
 
 	/** Terminate a session's live instance (closeSession verb). Destructive
@@ -418,7 +473,7 @@ export async function gitShowRpc(commit: string): Promise<{ output: string; trun
 	const client = getGlobalClient();
 	if (!client) return null;
 	try {
-		const reply = await client.gitShow(commit);
+		const reply = await client.gitShow(commit, sel());
 		if (!reply.ok) return null;
 		const r = reply as unknown as GitShowReply;
 		return { output: r.output, truncated: r.truncated };

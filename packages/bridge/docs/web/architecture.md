@@ -326,65 +326,80 @@ Connection state gates capabilities, never rendering. The store's document
 is always the last known state of the watched session and renders whatever
 the connection says: mutation surfaces (composer, keyboard ring) and RPC
 paths gate on `connected`, while the TopBar chip and the Launcher's down
-states carry the wording. At mount, the local half of boot seeds the document
-from the IndexedDB cache in parallel with the first connect, so a cold boot
-is the same shape as a reconnect that still holds its document in memory.
+states carry the wording. At mount, the local half of boot paints the
+document from the persisted conversation records in parallel with the first
+connect, so a cold boot is the same shape as a reconnect that still holds its
+document in memory.
 
 ### Per-connection modules
 
 `connectionTransport.ts` adapts WebSocket send/receive to the browser-safe
 `BridgeTransport` and owns the backoff calculation. `connectionPipeline.ts`
-receives BridgeClient pushes and is the write boundary for store, route, and
-cache updates:
+receives BridgeClient registry pushes only: a `sessions_changed` push
+refreshes an already loaded Project page (never loading a collapsed one), an
+`active_sessions_changed` push replaces the global active-session snapshot,
+and a `pinned_models_changed` push replaces the pinned list. Conversation
+frames (`replace`, `patch`, `persistence`, `payload`) do not pass through the
+pipeline at all: the connection's persistence client consumes them, and the
+conversation controller is the only writer of conversation state into the
+store. After cleanup the pipeline is frozen — a superseded connection never
+writes.
 
-- live patch operations are coalesced into one store flush per animation frame
-  while visible and approximately one second while hidden — except that a
-  patch touching `/status` flushes synchronously: backgrounded tabs suspend
-  their timers, so a coalesced status write would only land at the resume
-  flush, with a stale `document.hidden` read, losing the turn-completion
-  notification that observes the streaming→idle transition at store level;
-- a replace is an immediate flush barrier;
-- live deltas use `planCacheWrites` against a per-session `cacheBase`, writing
-  committed, ordered cache records through the IndexedDB adapter;
-- a replace repairs the entire session cache, including deleting stale suffix
-  records, and establishes the new cache base; and
-- provisional-to-durable move operations migrate UI expansion and focus keys
-  before the new Document root is published.
-
-The pipeline handles registry pushes without touching the Document. A
-`sessions_changed` push refreshes an already loaded Project page and records
-address identities; it does not fetch a collapsed page. An
-`active_sessions_changed` push replaces the global active-session snapshot.
-
-An address-bearing `replace` or initial-sync `patch` establishes
-`activeSessionId`, `currentProjectId`, `currentStem`, the address index entry,
-and the route. A normal live patch has no SessionRef and only advances the
-current mirror. The address-bearing frame is therefore the synchronization
-barrier at which the target session becomes authoritative. The RPC navigation
-wrapper may stage the requested address while the operation is in flight and
-restores the previous address on failure; the initial-sync handler reasserts
-the committed address and cache identity.
-
-`sessionBoot.ts` is the two halves of boot. The local half,
-`restoreLocalSession`, runs at mount before the wire: it looks up the route's
-remembered `sessionId`, loads the cache records and status hint, and seeds
-the store document — quiescing the volatile status flags, because a cached
-mid-flight turn (streaming, compaction, pending steer) can never progress
-without the daemon — behind a race guard that never lets stale cache
-overwrite wire data. With no remembered id, no records, or a failed read it
-is a no-op and the address stays unclaimed, so the Launcher's down states
-show while connecting. The wire half, `openSessionAddress`, runs at initial
-connection and reconnect: it seeds the BridgeClient mirror — from the
-already-restored store document when present, else from the cache — derives a
-valid prefix cursor, and calls `openSession`. With no usable cache it opens
-without a cursor and receives a full replace. A failed open clears the
-session state and writes the Project route, because the address no longer
-resolves or an unflushed Session disappeared with the daemon.
+Each connection owns one persistence client (ADR 17), created in `useConnection`
+from the tab-shared storage and address index and bound to the conversation
+controller while the socket lives; a rebind drops the previous conversation
+because its handles belong to the closed transport. The store keeps the last
+painted document as a stale view until the route re-opens.
 
 `devConsole.ts` hooks browser `console.log`, `console.warn`, and
 `console.error` only when daemon information reports development mode. It
 relays JSON-safe arguments through the `console` RPC while preserving the
 original console call.
+
+### The conversation controller
+
+`infra/state/conversation.ts` is the browser's conversation-data owner
+(ADR 17). Opening an address is `fetchSession` (read, no attach) then
+`selectSession` (atomic, barrier-committed); adoption commits
+`currentProjectId`/`currentStem`/`activeSessionId`, the address index entry,
+and the route, then registers observation. The handle's observation events —
+snapshot, index, metadata, availability, seal, abandonment — update the
+controller's conversation state (index, metadata, descriptions, payload
+bodies) and schedule a coalesced republish: one store write per animation
+frame while visible and roughly one per second while hidden, so the token
+cadence never becomes the render cadence.
+
+The republish decodes the read-only Document with `buildSessionDocument`
+(`allowMissingPayloads`: an unfetched body is null — the lazy convention the
+ViewModel already renders from) and applies it to the store, bumping
+`pullTick` so components re-declare lazy demand. A rendered-leaf change
+(branch peeking) re-projects the same conversation data. While required
+descriptions are still loading the previous paint stands; a different
+session's adoption first clears the document so the old conversation never
+lingers under the new address.
+
+Demand mirrors the eager/lazy split of the wire projection it replaces:
+descriptions for every index entry are fetched in one cache-first batch (the
+decoded Document carries the whole session — branch graph, git stamps,
+history — like the snapshot it replaced), the bodies of text, image, and
+tool-call blocks are demanded eagerly (the transcript, action summaries, and
+recovery facts render from them), and thinking, tool-result content/details,
+and system sections arrive on demand through the pull queue. A pending
+entry's slot is a live watch that streams and ends at its seal; a sealed slot
+is a one-shot cache-first read. A seal's authoritative replacements land
+directly; ids that leave the index (the provisional id a seal renames away)
+drop their descriptions and bodies.
+
+Boot is two halves. The local half, `restoreLocalConversation`, runs at mount
+before the wire: a persistence client over an offline (no-op) transport reads
+`restoreSession` + `localView` — the persisted sealed index, stored
+descriptions and payloads, and the metadata hint — and paints with zero
+requests, behind a race guard that never lets the cache overwrite wire data.
+The wire half re-opens the route through the controller at initial connection
+and every reconnect; a failed open clears the session state and writes the
+Project route, because the address no longer resolves or an unflushed session
+disappeared with the daemon. Reconnect keeps the painted document as the
+stale view while the fresh selection revalidates.
 
 ### RPC and candidates
 
@@ -408,15 +423,15 @@ commit against the right baseline. All four are attachment-free and absolutely
 addressed; `openFileViewer` resolves a relative entry-point path against the
 current Project cwd (via `infra/lib/paths.ts`) before opening the browser.
 
-A session switch can have old-session patches in flight until the target's
-initial sync arrives. `prepareSwitch` seeds a candidate mirror when it has a
-valid cache cursor. `sessionCandidate.ts` stores at most one candidate keyed
-by `sessionId`; the target address-bearing patch is applied to that candidate
-and then promoted atomically. The old active mirror remains in service until
-promotion. A second switch is ignored while a candidate is pending, and RPC
-failure discards it. This keeps old teardown patches from being applied to the
-target session and makes cache write-through compare against the target seed,
-not the old Document.
+A session switch is the atomic selection of ADR 17: the host prepares the
+target activation while the current attachment stays live, and the client
+commits on the address-bearing barrier that carries the attempt's
+`selectionId`. The RPC wrapper stages the requested address optimistically
+and restores the previous address when the selection fails; the barrier is
+the point where the target becomes authoritative. Attachment-bound verbs
+carry the confirmed `selectionId` (the host rejects a stale id before the
+command can have any effect) and refuse to run while a selection outcome is
+unconfirmed.
 
 `sessionList.ts` converts a `listSessions` reply into a Project page and records
 the address-to-session identity for each row. The first page is ten rows; the
@@ -431,16 +446,14 @@ activates.
 
 Rendered actions enqueue `PullRequestItem` values into `pullQueue.ts` during
 render. The queue schedules a microtask, and `useConnection` installs
-`flushPullQueue` as its drainer. Components never call the `pull` verb
- directly. `pullLoop.ts` deduplicates requests with `planPull`, excludes fields
-already loaded or in `loadingPaths`, sends one batch, ingests values into the
-BridgeClient mirror, and publishes the new root.
-
-A successful non-null value resets the retry delay to one second and bumps
-`pullTick`. Null values and failures evict paths from `loadingPaths` and
-schedule a retry-driven bump with a one-second doubling delay capped at 30
-seconds. Reconnect replace pushes also bump `pullTick`, so visible lazy fields
-register again against the repaired mirror.
+`flushPullQueue` as its drainer. Components never demand a payload directly.
+`pullLoop.ts` hands the drained field paths to the conversation controller,
+which maps each to one payload slot (`payloadKeyOfFieldPath`): a live watch
+for a pending entry, a cache-first one-shot read for a sealed one. There is
+no polling — a pending slot's watch streams, a sealed slot's fetch resolves
+once — and no retry loop: deliveries republish the decoded Document and bump
+`pullTick`, so anything still missing re-declares on the next render, and a
+reconnect's re-adoption does the same against fresh data.
 
 ## Browser Persistence
 
@@ -449,13 +462,16 @@ register again against the repaired mirror.
 address, while the ADR 09 cache uses the durable id. A miss is harmless: the
 client opens without a cursor and receives a correct full replace.
 
-`entryCache.ts` is the DOM-dependent IndexedDB adapter for the ADR 09 cache.
-The core cache policy remains pure. Entries are stored by `[sessionId, ord]`
-and status hints by `sessionId`. Delta writes are one transaction; replace
-repair deletes and reinserts one Session's records in one transaction. The
-adapter falls back to an in-memory cache when IndexedDB is unavailable or
-fails. Cache absence, corruption, a failed read, or a failed write changes
-performance only; the server Document remains authoritative.
+`persistenceRuntime.ts` provides the tab-shared persistence adapters: one
+`PersistenceStorage` (the IndexedDB adapter of `persistenceStorage.ts`,
+degrading explicitly to the in-memory reference adapter when the database is
+unavailable or blocked — the conversation stays usable, only durability
+across reloads is lost) and the address → durable-id index over the existing
+localStorage map. The ADR 09 entry cache (`entryCache.ts`) is no longer on
+the live path: conversation records persist through the record store under
+complete fingerprints, and old stripped-cache records never count as complete
+payloads. Its retirement with the remaining superseded adapters is a later
+ADR 17 step.
 
 `public/sw.js` is the service worker: the notification vehicle (OS-channel
 `showNotification`, which displays while the browser is backgrounded on

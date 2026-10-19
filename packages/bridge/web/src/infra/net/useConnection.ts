@@ -1,22 +1,31 @@
 // ============================================================================
 // useConnection — WebSocket lifecycle + the connection state machine:
 // connecting → connected | init_failed, and on drop → reconnecting →
-// unreachable (after threshold). The URL (ADR 11) is the navigation source
-// of truth: boot and every reconnect re-resolves `/`, `/<projectId>`, or
+// unreachable (after threshold). The URL (ADR 11) is the navigation source of
+// truth: boot and every reconnect re-resolve `/`, `/<projectId>`, or
 // `/<projectId>/<stem>`.
 //
-// The per-connection work lives in sibling modules:
+// Each connection owns one persistence client (ADR 17): the conversation
+// controller is bound to it at open and unbound at close, so conversation
+// state never outlives its transport. The per-connection remainder:
 //   - connectionTransport — WebSocket adapter + reconnect backoff
-//   - connectionPipeline  — push ingestion, patch coalescing, ADR 09 cache
-//                           write-through/repair, candidate promotion
-//   - sessionBoot         — route-driven session open with cache seeding
+//   - connectionPipeline  — registry pushes (sessions/active/pinned) —
+//                           conversation frames belong to persistence
+//   - conversation        — the conversation-data owner (selection, demand)
 //   - devConsole          — dev-mode console relay
 // ============================================================================
 
 import { useCallback, useEffect, useRef } from "react";
-import { BridgeClient, type GetDaemonInfoReply, type ListActiveSessionsReply } from "../../../../src/core/index.ts";
+import {
+	BridgeClient,
+	createPersistenceClient,
+	type GetDaemonInfoReply,
+	type ListActiveSessionsReply,
+} from "../../../../src/core/index.ts";
 import { parseRoute, writeRoute } from "../lib/routes.ts";
 import { rememberAddress } from "../persist/addressIndex.ts";
+import { getSharedAddressIndex, getSharedPersistenceStorage } from "../persist/persistenceRuntime.ts";
+import { bindPersistence, openConversation, restoreLocalConversation } from "../state/conversation.ts";
 import type { ConnectionState } from "../state/store.ts";
 import { getStore } from "../state/store.tsx";
 import { setGlobalClient } from "./client.ts";
@@ -26,7 +35,6 @@ import { hookConsole } from "./devConsole.ts";
 import { resolveLatestSession } from "./latestSession.ts";
 import { flushPullQueue } from "./pullLoop.ts";
 import { setDrainer } from "./pullQueue.ts";
-import { openSessionAddress, restoreLocalSession } from "./sessionBoot.ts";
 
 // After this many failed reconnect attempts, state shifts to "unreachable".
 const UNREACHABLE_THRESHOLD = 5;
@@ -96,7 +104,7 @@ export function useConnection(): { retry: () => void } {
 					store.getState().clearCurrentSession();
 					writeRoute({ kind: "launcher" });
 				} else {
-					await openSessionAddress(client, route.projectId, route.stem, () => clientRef.current !== client);
+					await openRouteSession(route.projectId, route.stem);
 				}
 			} else if (route.kind === "alias") {
 				// ADR 13: resolve the alias once per boot/reconnect — the URL keeps
@@ -114,9 +122,8 @@ export function useConnection(): { retry: () => void } {
 					writeRoute({ kind: "launcher" });
 				} else {
 					rememberAddress(target.projectId, target.stem, target.sessionId);
-					await openSessionAddress(client, target.projectId, target.stem, () => clientRef.current !== client, {
-						viaAlias: true,
-					});
+					store.getState().setAddressViaAlias(true);
+					await openRouteSession(target.projectId, target.stem);
 				}
 			} else if (route.kind === "project") {
 				const known = (info.projects ?? []).some((p) => p.id === route.projectId);
@@ -172,14 +179,22 @@ export function useConnection(): { retry: () => void } {
 			clientRef.current = client;
 			setGlobalClient(client);
 
-			// Push ingestion + coalescing + cache write-through, frozen at cleanup.
+			// Registry pushes (sessions_changed and friends); conversation
+			// frames are consumed by the persistence client (ADR 17).
 			const pipeline = createConnectionPipeline(client);
 			client.onPush = pipeline.onPush;
 			connectionCleanup = pipeline.cleanup;
 
-			// Don't mark connected until the init RPC resolves — the WS being
-			// open is necessary, not sufficient.
-			void initDaemonInfo(client);
+			// One persistence client per connection: the conversation owner.
+			// Its own disconnect listener marks lost selections unconfirmed;
+			// the controller drops the conversation at the rebind.
+			void getSharedPersistenceStorage().then((storage) => {
+				if (clientRef.current !== client) return;
+				bindPersistence(createPersistenceClient(client, { storage, addressIndex: getSharedAddressIndex() }));
+				// Don't mark connected until the init RPC resolves — the WS being
+				// open is necessary, not sufficient.
+				void initDaemonInfo(client);
+			});
 		};
 
 		ws.onclose = () => {
@@ -191,6 +206,7 @@ export function useConnection(): { retry: () => void } {
 			// Disposed or superseded socket: no state writes, no reconnect.
 			if (disposedRef.current || wsRef.current !== ws) return;
 			setGlobalClient(null);
+			bindPersistence(null);
 			clientRef.current?.disconnect();
 			clientRef.current = null;
 
@@ -245,13 +261,13 @@ export function useConnection(): { retry: () => void } {
 		setDrainer(() => {
 			void flushPullQueue();
 		});
-		// Cache-first boot: restore the route's session from the local cache
-		// in parallel with the first connect, so the conversation paints before
+		// Cache-first boot: restore the route's session from local records in
+		// parallel with the first connect, so the conversation paints before
 		// the wire answers. The restore's race guard keeps the wire
 		// authoritative; with no local truth the address stays unclaimed and
 		// the Launcher's down states show while connecting.
 		const route = parseRoute(window.location.pathname);
-		if (route.kind === "session") void restoreLocalSession(route.projectId, route.stem);
+		if (route.kind === "session") void restoreLocalConversation(route.projectId, route.stem);
 		connect();
 		return () => {
 			disposedRef.current = true;
@@ -260,8 +276,23 @@ export function useConnection(): { retry: () => void } {
 			wsRef.current?.close();
 			clientRef.current?.disconnect();
 			setGlobalClient(null);
+			bindPersistence(null);
 		};
 	}, [connect]);
 
 	return { retry };
+}
+
+/** Open the route's session through the conversation controller. A failure
+ * (unknown stem, deleted file, unflushed session after restart) falls back to
+ * the Project page: the server left any previous attachment untouched, so the
+ * client must not claim the new address either. */
+async function openRouteSession(projectId: string, stem: string): Promise<void> {
+	try {
+		await openConversation(projectId, stem);
+	} catch {
+		const store = getStore();
+		store.getState().clearCurrentSession(projectId);
+		writeRoute({ kind: "project", projectId });
+	}
 }

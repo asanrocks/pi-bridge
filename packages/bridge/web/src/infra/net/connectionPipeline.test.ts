@@ -1,45 +1,18 @@
-// connectionPipeline — the live-patch flush policy. Status ops are urgent:
-// they flush the store synchronously, bypassing the coalescing timer.
-// Everything else defers to the rAF/1s schedule. Backgrounded tabs suspend
-// those timers, so a deferred status write would only land at the resume
-// flush — the turn-completion notification (observed at store level by
-// useStatusNotifications) depends on seeing the transition at arrival.
+// connectionPipeline — registry push ingestion. Conversation frames
+// (replace/patch/persistence/payload) are the persistence client's (ADR 17):
+// the pipeline must not write conversation state, and the registry pushes
+// update only their own store fields.
 
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BridgeClient, PatchOp, ServerPushMessage } from "../../../../src/core/index.ts";
-import { initFromEntries } from "../../../../src/core/index.ts";
+import { afterEach, describe, expect, it } from "vitest";
+import type { BridgeClient, ServerPushMessage } from "../../../../src/core/index.ts";
 import { getStore } from "../state/store.tsx";
 import { type ConnectionPipeline, createConnectionPipeline } from "./connectionPipeline.ts";
 
-// Node test env: the pipeline touches DOM scheduling APIs at creation
-// (document.addEventListener) and in scheduleFlush. Stub the minimum
-// surface; rAF never fires, so deferred flushes stay pending for the
-// assertions below.
-const g = globalThis as unknown as {
-	document?: unknown;
-	requestAnimationFrame?: () => number;
-	cancelAnimationFrame?: () => void;
-};
-
-function stubDom(): void {
-	g.document = { hidden: false, addEventListener: () => {}, removeEventListener: () => {} };
-	g.requestAnimationFrame = vi.fn(() => 1);
-	g.cancelAnimationFrame = vi.fn();
+function fakeClient(): BridgeClient {
+	return {} as BridgeClient;
 }
 
-// The pipeline reads client.mirror.document at flush time (the real
-// BridgeClient has already applied the patch to the mirror before onPush
-// fires), so the fake just swaps the mirror document between pushes.
-function fakeClient(): { client: BridgeClient; mirror: { document: ReturnType<typeof initFromEntries> } } {
-	const mirror = { document: initFromEntries([]) };
-	return { client: { mirror } as unknown as BridgeClient, mirror };
-}
-
-function patch(ops: PatchOp[]): ServerPushMessage {
-	return { kind: "patch", ops };
-}
-
-describe("connectionPipeline live-patch flush policy", () => {
+describe("connectionPipeline registry pushes", () => {
 	let pipeline: ConnectionPipeline | null = null;
 
 	afterEach(() => {
@@ -47,49 +20,71 @@ describe("connectionPipeline live-patch flush policy", () => {
 		pipeline = null;
 	});
 
-	it("flushes a status-op patch synchronously", () => {
-		stubDom();
-		const { client, mirror } = fakeClient();
-		pipeline = createConnectionPipeline(client);
-		const next = initFromEntries([]);
-		mirror.document = next;
-
-		pipeline.onPush(patch([{ op: "replace", path: "/status/isStreaming", value: false }]));
-
-		// No rAF/timer yield: the store must already hold the new document.
-		expect(getStore().getState().document).toBe(next);
-		expect(g.requestAnimationFrame).not.toHaveBeenCalled();
+	it("applies the global active snapshot", () => {
+		pipeline = createConnectionPipeline(fakeClient());
+		const sessions = [
+			{ projectId: "p", sessionId: "s1", stem: "a", active: true, isStreaming: false, timestamp: "2026-01-01" },
+		];
+		pipeline.onPush({ kind: "active_sessions_changed", sessions } as unknown as ServerPushMessage);
+		expect(getStore().getState().activeSessions).toEqual(sessions);
 	});
 
-	it("flushes a mixed status + append batch synchronously", () => {
-		stubDom();
-		const { client, mirror } = fakeClient();
-		pipeline = createConnectionPipeline(client);
-		const next = initFromEntries([]);
-		mirror.document = next;
+	it("refreshes a cached folder page but never loads an uncached one", () => {
+		pipeline = createConnectionPipeline(fakeClient());
+		const store = getStore();
+		store.getState().beginSessionPage("p");
+		const sessions = [
+			{ projectId: "p", sessionId: "s1", stem: "a", active: false, isStreaming: false, timestamp: "2026-01-01" },
+		];
 
-		pipeline.onPush(
-			patch([
-				{ op: "append", path: "/entries/e1/content/0/text", value: "hi" },
-				{ op: "replace", path: "/status/isStreaming", value: false },
-			]),
-		);
+		// An uncached (loading) folder is left to its in-flight fetch.
+		pipeline.onPush({
+			kind: "sessions_changed",
+			projectId: "p",
+			sessions,
+			hasMore: false,
+		} as unknown as ServerPushMessage);
+		expect(store.getState().sessionPages.p?.kind).toBe("loading");
 
-		expect(getStore().getState().document).toBe(next);
+		// A cached folder is refreshed in place.
+		store.getState().setSessionPage("p", [], false, null);
+		pipeline.onPush({
+			kind: "sessions_changed",
+			projectId: "p",
+			sessions,
+			hasMore: false,
+		} as unknown as ServerPushMessage);
+		const page = store.getState().sessionPages.p;
+		expect(page?.kind).toBe("ready");
+		if (page?.kind === "ready") expect(page.sessions).toEqual(sessions);
 	});
 
-	it("defers a non-status patch to the coalescing schedule", () => {
-		stubDom();
-		const { client, mirror } = fakeClient();
-		pipeline = createConnectionPipeline(client);
-		const next = initFromEntries([]);
-		mirror.document = next;
+	it("ignores conversation frames — persistence owns them", () => {
+		pipeline = createConnectionPipeline(fakeClient());
+		const store = getStore();
+		const before = store.getState().document;
+		const beforeActive = store.getState().activeSessions;
+		// A replace push is an initial sync of some session: the pipeline must
+		// not commit its address, id, or document.
+		pipeline.onPush({
+			kind: "replace",
+			session: { projectId: "p", sessionId: "s9", stem: "other" },
+			document: before,
+		} as unknown as ServerPushMessage);
+		expect(store.getState().document).toBe(before);
+		expect(store.getState().activeSessionId).toBeNull();
+		expect(store.getState().activeSessions).toBe(beforeActive);
+	});
 
-		pipeline.onPush(patch([{ op: "append", path: "/entries/e1/content/0/text", value: "hi" }]));
-
-		// Scheduled (rAF requested), not applied — the store still holds the
-		// previous document until the coalescing flush fires.
-		expect(getStore().getState().document).not.toBe(next);
-		expect(g.requestAnimationFrame).toHaveBeenCalled();
+	it("freezes after cleanup", () => {
+		pipeline = createConnectionPipeline(fakeClient());
+		const before = getStore().getState().activeSessions;
+		pipeline.cleanup();
+		pipeline.onPush({
+			kind: "active_sessions_changed",
+			sessions: [],
+		} as unknown as ServerPushMessage);
+		// A superseded connection never writes: the previous value stands.
+		expect(getStore().getState().activeSessions).toBe(before);
 	});
 });

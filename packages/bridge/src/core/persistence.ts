@@ -72,6 +72,18 @@ export function contentPayloadKey(index: number): PayloadKey {
 	return `block:${index}` as PayloadKey;
 }
 
+/** Map a lazy field path to the payload slot that carries its body. Browser
+ * demand is declared in field paths (the ViewModel's pull requests); this is
+ * the bridge to payload keys. An unmapped path (metadata) has no slot. */
+export function payloadKeyOfFieldPath(fieldPath: string): PayloadKey | undefined {
+	if (fieldPath.endsWith("/content")) return TOOL_RESULT_CONTENT_PAYLOAD_KEY;
+	if (fieldPath.endsWith("/details")) return TOOL_RESULT_DETAILS_PAYLOAD_KEY;
+	if (fieldPath.endsWith("/sections")) return SYSTEM_SECTIONS_PAYLOAD_KEY;
+	const block = /\/content\/(\d+)\/(?:thinking|arguments|text)$/.exec(fieldPath);
+	if (block) return contentPayloadKey(Number(block[1]));
+	return undefined;
+}
+
 // ---------------------------------------------------------------------------
 // Entry references — complete lightweight index membership
 // ---------------------------------------------------------------------------
@@ -258,6 +270,9 @@ export interface SessionMetadata {
 	readonly contextUsage: ContextUsage | null;
 	readonly pendingSteer: readonly string[];
 	readonly recoverableTurn: RecoverableTurnKind | null;
+	/** Elapsed milliseconds of in-flight tools, keyed by tool call id — the
+	 * host-stamped anchor a reconnecting client rebases onto its own clock. */
+	readonly inFlightTools?: Record<string, number>;
 	readonly freshness: Freshness;
 }
 

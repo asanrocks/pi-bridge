@@ -101,6 +101,7 @@ export {
 	isPayloadAvailable,
 	isPayloadTerminal,
 	isSealedReference,
+	payloadKeyOfFieldPath,
 	payloadSlot,
 	SYSTEM_SECTIONS_PAYLOAD_KEY,
 	TOOL_RESULT_CONTENT_PAYLOAD_KEY,

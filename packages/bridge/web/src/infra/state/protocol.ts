@@ -144,6 +144,11 @@ export interface ProtocolSlice {
 	) => void;
 	setDevMode: (mode: boolean) => void;
 	applyReplace: (doc: Document) => void;
+	/** Reset the document to the empty state without unbinding the address —
+	 * the conversation controller uses it when a different session is adopted
+	 * and its descriptions are still loading, so the previous session's
+	 * transcript never lingers under the new address. */
+	clearDocument: () => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -300,4 +305,6 @@ export const createProtocolSlice: StateCreator<ClientStore, [], [], ProtocolSlic
 	setDevMode: (devMode) => set({ devMode }),
 
 	applyReplace: (document) => set({ document }),
+
+	clearDocument: () => set({ document: emptyDocument() }),
 });

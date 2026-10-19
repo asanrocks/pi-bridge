@@ -1,7 +1,7 @@
 # ADR 17 landing plan
 
-Baseline: `6258afe80`. **Thirteen
-implementation commits have landed. Five remain (14–18)**;
+Baseline: `6258afe80` plus the commit landing this step. **Fourteen
+implementation commits have landed. Four remain (15–18)**;
 documentation-only commits are outside that count. This is a proposed
 sequence, not permission to commit.
 
@@ -244,11 +244,27 @@ Acceptance:
 
 ADR acceptance: 1, 4–7, 9, 11, 13–15 at the portable boundary.
 
-### 14. Switch browser boot, reading, selection, and commands
+### 14. Switch browser boot, reading, selection, and commands — landed
 
 Scope: transport/connection/URL wiring, store integration, projection
 readiness, payload demand, and address lookup. The browser reads conversation
 data through persistence; the store owns UI state and derived snapshots.
+
+Delivered: the conversation controller (`web/src/infra/state/conversation.ts`)
+is the browser's conversation-data owner — selection adoption (address, id,
+route, observation), one-batch cache-first description demand, eager
+text/image/tool-call bodies, pull-path→payload-slot demand for the lazy
+bodies (pending = live watch, sealed = one-shot read), and rAF/1s-coalesced
+republish of the decoded read-only Document; boot's network-free local half
+over an offline persistence client; one persistence client per connection
+bound to the controller; attachment-bound verbs carrying the confirmed
+`selectionId` (refused while unconfirmed); the candidate-mirror switch path,
+pipeline conversation handling, and ADR 09 cache write-through retired from
+the live path; `payloadKeyOfFieldPath` moved to core; `SessionMetadata`
+carries `inFlightTools`. Covered by the controller unit suite, the rewritten
+pipeline suite, and the existing web/store suites; manual browser scenarios
+(focus/send, unread, background completion, offline reload) remain to be
+recorded before the final acceptance audit.
 
 Acceptance:
 

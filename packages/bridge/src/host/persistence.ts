@@ -42,6 +42,7 @@ export function sessionMetadataOf(ref: SessionRef, document: Document): SessionM
 		contextUsage: status.contextUsage,
 		pendingSteer: status.pendingSteer,
 		recoverableTurn: status.recoverableTurn ?? null,
+		...(status.inFlightTools !== undefined ? { inFlightTools: status.inFlightTools } : {}),
 		freshness: "current",
 	};
 }
