@@ -348,9 +348,9 @@ function migrateToCurrentVersion(entries: FileEntry[]): boolean {
 	return true;
 }
 
-/** Exported for testing */
-export function migrateSessionEntries(entries: FileEntry[]): void {
-	migrateToCurrentVersion(entries);
+/** Exported for testing. Returns whether a migration was applied. */
+export function migrateSessionEntries(entries: FileEntry[]): boolean {
+	return migrateToCurrentVersion(entries);
 }
 
 /** Exported for compaction.test.ts */
@@ -713,6 +713,259 @@ export interface VerifiedLoadResult {
 	readonly repair?: SessionRepairReport;
 }
 
+type JsonFragmentClass = "complete" | "incomplete" | "invalid";
+
+const INCOMPLETE = Symbol("incomplete");
+const MAX_FRAGMENT_DEPTH = 512;
+
+function isJsonWhitespace(ch: string): boolean {
+	return ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
+}
+
+/** Recursive-descent scanner over a would-be JSON value. Returns true for a
+ * complete value, `INCOMPLETE` when the input ends somewhere a value could
+ * still continue, and false for a structural violation.
+ *
+ * The distinction matters because a truncated final record is repairable while
+ * a malformed one is evidence of corruption: `{"id":` may still become valid,
+ * `{"id": nope` cannot. */
+class JsonFragmentScanner {
+	private index = 0;
+	private readonly text: string;
+
+	constructor(text: string) {
+		this.text = text;
+	}
+
+	private skipWhitespace(): void {
+		while (this.index < this.text.length && isJsonWhitespace(this.text[this.index] as string)) this.index++;
+	}
+
+	private atEnd(): boolean {
+		return this.index >= this.text.length;
+	}
+
+	private peek(): string {
+		return this.text[this.index] as string;
+	}
+
+	scan(): JsonFragmentClass {
+		const value = this.scanValue(0);
+		if (value === INCOMPLETE) return "incomplete";
+		if (!value) return "invalid";
+		this.skipWhitespace();
+		return this.atEnd() ? "complete" : "invalid";
+	}
+
+	private scanValue(depth: number): boolean | typeof INCOMPLETE {
+		if (depth > MAX_FRAGMENT_DEPTH) return false;
+		this.skipWhitespace();
+		if (this.atEnd()) return INCOMPLETE;
+		const ch = this.peek();
+		if (ch === "{") return this.scanObject(depth + 1);
+		if (ch === "[") return this.scanArray(depth + 1);
+		if (ch === '"') return this.scanString();
+		if (ch === "-" || (ch >= "0" && ch <= "9")) return this.scanNumber();
+		if (ch === "t") return this.scanLiteral("true");
+		if (ch === "f") return this.scanLiteral("false");
+		if (ch === "n") return this.scanLiteral("null");
+		return false;
+	}
+
+	private scanLiteral(literal: string): boolean | typeof INCOMPLETE {
+		for (let i = 0; i < literal.length; i++) {
+			const expected = literal[i] as string;
+			if (this.atEnd()) return INCOMPLETE;
+			if (this.peek() !== expected) return false;
+			this.index++;
+		}
+		return true;
+	}
+
+	private scanObject(depth: number): boolean | typeof INCOMPLETE {
+		this.index++; // {
+		this.skipWhitespace();
+		if (this.atEnd()) return INCOMPLETE;
+		if (this.peek() === "}") {
+			this.index++;
+			return true;
+		}
+		for (;;) {
+			this.skipWhitespace();
+			if (this.atEnd()) return INCOMPLETE;
+			if (this.peek() !== '"') return false;
+			const key = this.scanString();
+			if (key === INCOMPLETE) return INCOMPLETE;
+			if (!key) return false;
+			this.skipWhitespace();
+			if (this.atEnd()) return INCOMPLETE;
+			if (this.peek() !== ":") return false;
+			this.index++;
+			const value = this.scanValue(depth);
+			if (value === INCOMPLETE) return INCOMPLETE;
+			if (!value) return false;
+			this.skipWhitespace();
+			if (this.atEnd()) return INCOMPLETE;
+			if (this.peek() === ",") {
+				this.index++;
+				continue;
+			}
+			if (this.peek() === "}") {
+				this.index++;
+				return true;
+			}
+			return false;
+		}
+	}
+
+	private scanArray(depth: number): boolean | typeof INCOMPLETE {
+		this.index++; // [
+		this.skipWhitespace();
+		if (this.atEnd()) return INCOMPLETE;
+		if (this.peek() === "]") {
+			this.index++;
+			return true;
+		}
+		for (;;) {
+			const value = this.scanValue(depth);
+			if (value === INCOMPLETE) return INCOMPLETE;
+			if (!value) return false;
+			this.skipWhitespace();
+			if (this.atEnd()) return INCOMPLETE;
+			if (this.peek() === ",") {
+				this.index++;
+				continue;
+			}
+			if (this.peek() === "]") {
+				this.index++;
+				return true;
+			}
+			return false;
+		}
+	}
+
+	private scanString(): boolean | typeof INCOMPLETE {
+		this.index++; // opening quote
+		for (;;) {
+			if (this.atEnd()) return INCOMPLETE;
+			const ch = this.text[this.index] as string;
+			if (ch === '"') {
+				this.index++;
+				return true;
+			}
+			if (ch === "\\") {
+				this.index++;
+				if (this.atEnd()) return INCOMPLETE;
+				const escaped = this.text[this.index] as string;
+				if (escaped === "u") {
+					for (let i = 0; i < 4; i++) {
+						this.index++;
+						if (this.atEnd()) return INCOMPLETE;
+						if (!/[0-9a-fA-F]/.test(this.text[this.index] as string)) return false;
+					}
+					this.index++;
+					continue;
+				}
+				if (!'"\\/bfnrt'.includes(escaped)) return false;
+				this.index++;
+				continue;
+			}
+			if (ch.charCodeAt(0) < 0x20) return false;
+			this.index++;
+		}
+	}
+
+	private scanNumber(): boolean | typeof INCOMPLETE {
+		if (this.peek() === "-") {
+			this.index++;
+			if (this.atEnd()) return INCOMPLETE;
+		}
+		if (this.peek() === "0") {
+			this.index++;
+		} else if (this.peek() >= "1" && this.peek() <= "9") {
+			while (!this.atEnd() && this.peek() >= "0" && this.peek() <= "9") this.index++;
+		} else {
+			return false;
+		}
+		if (!this.atEnd() && this.peek() === ".") {
+			this.index++;
+			if (this.atEnd()) return INCOMPLETE;
+			if (!(this.peek() >= "0" && this.peek() <= "9")) return false;
+			while (!this.atEnd() && this.peek() >= "0" && this.peek() <= "9") this.index++;
+		}
+		if (!this.atEnd() && (this.peek() === "e" || this.peek() === "E")) {
+			this.index++;
+			if (this.atEnd()) return INCOMPLETE;
+			if (this.peek() === "+" || this.peek() === "-") {
+				this.index++;
+				if (this.atEnd()) return INCOMPLETE;
+			}
+			if (!(this.peek() >= "0" && this.peek() <= "9")) return false;
+			while (!this.atEnd() && this.peek() >= "0" && this.peek() <= "9") this.index++;
+		}
+		return true;
+	}
+}
+
+/**
+ * Classify an unterminated final record: a truncated JSON value that could
+ * still be completed, or malformed input that repairs must not truncate away.
+ * Exported for testing.
+ */
+export function classifyJsonFragment(text: string): JsonFragmentClass {
+	if (text.trim().length === 0) return "invalid";
+	try {
+		JSON.parse(text);
+		return "complete";
+	} catch {
+		return new JsonFragmentScanner(text).scan();
+	}
+}
+
+/**
+ * Truncate a repaired session file to its last complete record boundary,
+ * refusing when the file no longer matches what the loader read. Exported for
+ * testing the concurrent-modification guard.
+ */
+export function truncateRejectedTail(filePath: string, expected: string, keepLength: number): void {
+	const resolved = normalizePath(filePath);
+	let current: string;
+	try {
+		current = readFileSync(resolved, "utf8");
+	} catch (error) {
+		throw new SessionLoadError("repair_failed", `Could not re-read ${resolved}: ${String(error)}`);
+	}
+	if (current !== expected) {
+		throw new SessionLoadError("repair_failed", `Session file changed during repair: ${resolved}`);
+	}
+	const truncated = expected.slice(0, keepLength);
+	try {
+		writeFileSync(resolved, truncated.endsWith("\n") ? truncated : `${truncated}\n`);
+	} catch (error) {
+		throw new SessionLoadError("repair_failed", `Could not truncate ${resolved}: ${String(error)}`);
+	}
+}
+
+/** Normalize a complete final record's missing newline, refusing when the file
+ * changed since it was read. Exported for testing. */
+export function normalizeFinalDelimiter(filePath: string, expected: string): void {
+	const resolved = normalizePath(filePath);
+	let current: string;
+	try {
+		current = readFileSync(resolved, "utf8");
+	} catch (error) {
+		throw new SessionLoadError("repair_failed", `Could not re-read ${resolved}: ${String(error)}`);
+	}
+	if (current !== expected) {
+		throw new SessionLoadError("repair_failed", `Session file changed during normalization: ${resolved}`);
+	}
+	try {
+		appendFileSync(resolved, "\n");
+	} catch (error) {
+		throw new SessionLoadError("repair_failed", `Could not normalize ${resolved}: ${String(error)}`);
+	}
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -805,25 +1058,22 @@ export function loadEntriesVerified(filePath: string): VerifiedLoadResult {
 
 	let repair: SessionRepairReport | undefined;
 	if (finalFragment.trim().length > 0) {
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(finalFragment);
-		} catch {
-			// Only an incomplete, unterminated final JSON fragment after a verified
-			// prefix is repairable. A complete but structurally invalid record is
-			// refused below, never truncated away.
+		const classification = classifyJsonFragment(finalFragment);
+		if (classification === "invalid") {
+			// A malformed final record is corruption, not a truncated write. Never
+			// truncate evidence away to make the file loadable.
+			throw new SessionLoadError("malformed_fragment", `Malformed unterminated final record: ${resolved}`);
+		}
+		if (classification === "incomplete") {
+			// Only a provably incomplete, unterminated final JSON fragment after a
+			// verified prefix is repairable.
 			const backupPath = `${resolved}.corrupt-${Date.now()}-${randomUUID().slice(0, 8)}`;
 			try {
 				copyFileSync(resolved, backupPath);
 			} catch (error) {
 				throw new SessionLoadError("repair_failed", `Could not back up ${resolved}: ${String(error)}`);
 			}
-			const truncated = raw.slice(0, raw.length - finalFragment.length);
-			try {
-				writeFileSync(resolved, truncated.endsWith("\n") ? truncated : `${truncated}\n`);
-			} catch (error) {
-				throw new SessionLoadError("repair_failed", `Could not truncate ${resolved}: ${String(error)}`);
-			}
+			truncateRejectedTail(resolved, raw, raw.length - finalFragment.length);
 			// Revalidate the repaired content before accepting it.
 			const reverified = loadEntriesVerified(resolved);
 			return {
@@ -835,6 +1085,12 @@ export function loadEntriesVerified(filePath: string): VerifiedLoadResult {
 				},
 			};
 		}
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(finalFragment);
+		} catch {
+			throw new SessionLoadError("malformed_fragment", `Malformed unterminated final record: ${resolved}`);
+		}
 		const problem = validateEnvelope(parsed, requiresIds, records.length);
 		if (problem) {
 			throw new SessionLoadError("invalid_record", `${problem} (final record): ${resolved}`);
@@ -842,10 +1098,25 @@ export function loadEntriesVerified(filePath: string): VerifiedLoadResult {
 		records.push(parsed);
 		// A complete final record without its delimiter is preserved and its
 		// delimiter normalized now, before any later append.
-		appendFileSync(resolved, "\n");
+		normalizeFinalDelimiter(resolved, raw);
 	}
 
 	return { entries: records as FileEntry[], repair };
+}
+
+/**
+ * Validate a migrated entry list's shape and references. The verified loader
+ * checks syntax before migration; this checks the migration's output, so a
+ * broken v1 file can never be rewritten into a broken v2 file.
+ * Exported for testing.
+ */
+export function validateMigratedEntries(entries: FileEntry[]): string | null {
+	for (let i = 1; i < entries.length; i++) {
+		const problem = validateEnvelope(entries[i], true, i);
+		if (problem) return problem;
+	}
+	const sessionEntries = entries.filter((entry): entry is SessionEntry => entry.type !== "session");
+	return validateSessionReferences(sessionEntries);
 }
 
 /**
@@ -870,6 +1141,11 @@ export function validateSessionReferences(entries: SessionEntry[]): string | nul
 		}
 		if (entry.type === "label" && !seen.has(entry.targetId)) {
 			return `label ${entry.id} targets a missing or forward entry ${entry.targetId}`;
+		}
+		if (entry.type === "branch_summary" && !isNonEmptyString(entry.fromId)) {
+			// Exported/branched history may legitimately omit the source target, so
+			// only the shape is enforceable (ADR 17 reference table).
+			return `branch summary ${entry.id} has an empty fromId`;
 		}
 		if (entry.type === "context_edit") {
 			if (!seen.has(entry.targetId)) return `context edit ${entry.id} targets a missing entry ${entry.targetId}`;
@@ -1263,6 +1539,8 @@ export class SessionManager {
 	/** Switch to a different session file (used for resume and branching).
 	 * `verified` selects the ADR 17 strict loader for activation creation. */
 	setSessionFile(sessionFile: string, options?: { verified?: boolean }): void {
+		// A failed store is read-only: refuse before mutating fileEntries/leaf.
+		this._assertWritable();
 		this._setSessionFile(sessionFile, undefined, options);
 	}
 
@@ -1291,11 +1569,19 @@ export class SessionManager {
 				return;
 			}
 
-			this._loadEntries(entries);
 			if (options?.verified) {
-				const problem = validateSessionReferences(this.getEntries());
+				// Migrate in memory and validate the migrated output *before* the
+				// migration rewrite: a refused file must be left as it was.
+				const migrated = migrateSessionEntries(entries);
+				const problem = validateMigratedEntries(entries);
 				if (problem) throw new SessionLoadError("invalid_references", `${problem}: ${this.sessionFile}`);
+				this._loadEntries(entries);
+				if (migrated) this._rewriteFile();
+				this.flushed = true;
+				return;
 			}
+
+			this._loadEntries(entries);
 			this.flushed = true;
 		} else {
 			const explicitPath = this.sessionFile;

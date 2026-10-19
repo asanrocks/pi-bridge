@@ -269,13 +269,24 @@ verified loader parses every complete nonblank record, validates the header,
 supported entry envelopes, unique ids, and references, and accepts a final
 record that lacks its newline (normalizing the delimiter). A complete but
 malformed record, an invalid header, a duplicate id, or a broken parent,
-label, context-edit, or compaction reference refuses the open and leaves the
-file untouched; the failed activation never becomes an empty Session. Only an
-unterminated final JSON fragment after a valid prefix is repaired: the loader
-writes an exact recovery copy next to the file under a name `.jsonl`
-discovery ignores, truncates to the last complete boundary, and revalidates
-before returning. A repair is reported; a failed repair or revalidation is a
-refusal.
+label, context-edit, compaction, or branch-summary reference refuses the open
+and leaves the file untouched; the failed activation never becomes an empty
+Session. Branch-summary `fromId` is checked for shape only, because a branched
+or exported history may legitimately omit its source.
+
+Only a provably **incomplete** unterminated final JSON fragment after a valid
+prefix is repaired: `{"id":` is a truncated write, while `{"id": nope` is
+corruption and refuses. The loader classifies the fragment with a prefix parser
+rather than treating every parse failure as truncation, writes an exact
+recovery copy next to the file under a name `.jsonl` discovery ignores,
+truncates to the last complete boundary, and revalidates before returning. The
+truncation and the delimiter normalization re-read the file and refuse when it
+changed since it was read. A repair is reported; a failed repair or
+revalidation is a refusal.
+
+A supported legacy migration runs in memory and its output is validated
+before the rewritten file is persisted, so a refused v1 file stays exactly as
+it was written.
 
 ### `archiveSession`
 
@@ -292,16 +303,21 @@ moving it back is a manual filesystem operation.
 ### Source failure
 
 A persistence error inside a Manager is terminal (ADR 17). pi-core rolls the
-failed append back and latches the store read-only; the AgentSession publishes
-one `source_failure` and stops processing. The Manager removes every pending
-entry (sealed history stays readable) and invokes its `onSourceFailure`
-listener. The daemon then marks the activation ineligible, cancels its GC,
-detaches every Connection, and disposes it through the shared collection
-reservation using the non-writing path — no ordinary abort/finalize/flush,
-since writing through the failed store is forbidden. The address and session
-id stay reserved for the whole disposal, so a concurrent open waits and then
-creates one fresh activation, which resumes the file through verified
-reopening. A detached Connection keeps its last-received sealed document.
+failed append back — index, ancestry, leaf, and flush bookkeeping — and latches
+the store read-only; a later append, rewrite, or session switch is refused
+before mutating anything. The AgentSession publishes one `source_failure` and
+stops processing, never emitting a seal or a fallback write. The Manager
+removes every pending entry (sealed history stays readable) and invokes its
+`onSourceFailure` listener. The daemon then marks the activation ineligible,
+cancels its GC, detaches every Connection, and disposes it through the shared
+collection reservation using the non-writing path: the session teardown runs
+without `session_shutdown` or the ordinary abort/finalize/flush, since writing
+through the failed store is forbidden. The address and session id stay
+reserved for the whole disposal, so a concurrent open waits and then creates
+one fresh activation, which resumes the file through verified reopening. If
+that disposal itself fails, the activation stays registered and ineligible and
+a later open returns a recovery error instead of reusing it or starting a
+second Manager. A detached Connection keeps its last-received sealed document.
 
 ### `detach`
 

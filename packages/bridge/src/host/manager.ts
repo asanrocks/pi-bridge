@@ -844,11 +844,14 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			// ADR 17: the failing listener already aborted the low-level agent.
 			// Unsubscribe and release resources without a normal abort/finalize/
 			// flush, which would attempt another write through the failed store.
+			// `runtime.dispose()` is skipped because it emits `session_shutdown`,
+			// a write-capable callback; the session teardown is the non-writing
+			// remainder.
 			if (unsubscribe) {
 				unsubscribe();
 				unsubscribe = null;
 			}
-			await runtime.dispose();
+			runtime.session.dispose();
 		},
 	};
 

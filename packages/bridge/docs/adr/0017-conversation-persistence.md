@@ -508,6 +508,8 @@ payloads.
 ## Implementation tracker
 
 Each step includes tests and corresponding docs; no commit is implied.
+The [landing plan](0017-conversation-persistence.spec.md) maps the remaining
+work after `cf2a8745a` into ten commits with individual acceptance gates.
 
 - [x] Investigate source/test seams and specify lifecycle, selection,
   creation, recovery, representation validation, and storage contracts.
@@ -547,9 +549,13 @@ Each step includes tests and corresponding docs; no commit is implied.
   surviving ancestor, and retains the id so a late event cannot resurrect it.
 - [x] **2b-ii. Verified reopening.** pi-core's `loadEntriesVerified` parses
   every complete nonblank record, validates the header, entry envelopes, unique
-  ids, and references, preserves a final record without a newline, and repairs
-  only a provably incomplete unterminated final fragment with an exact recovery
-  copy plus revalidation. The bridge manager resumes with `verified: true`.
+  ids, and references (including branch-summary `fromId` shape), preserves a
+  final record without a newline, and repairs only a provably incomplete
+  unterminated final fragment — a prefix parser distinguishes `{"id":` from
+  `{"id": nope` — with an exact recovery copy plus revalidation. Repair and
+  normalization re-read the file and refuse a concurrent change. A supported
+  legacy migration is validated before the rewritten file is persisted. The
+  bridge manager resumes with `verified: true`.
 - [x] **2b-iii. Store failure.** `SessionManager` rolls a failed append back
   (index, ancestry, leaf, flush bookkeeping) and latches the first error
   read-only, refusing further appends and rewrites. `AgentSession` enters
@@ -559,7 +565,8 @@ Each step includes tests and corresponding docs; no commit is implied.
   invalidates pending entries and exposes `onSourceFailure`; the daemon
   detaches Connections and disposes through `disposeNonWriting` under the
   shared collection reservation, so a later open creates one fresh verified
-  activation. Both 2a and 2b precede cutover.
+  activation; a failed disposal keeps the ineligible reservation and refuses
+  reuse. Both 2a and 2b precede cutover.
 - [x] **3a. Content revisions and derivation.** Lifecycle-free. Canonical JSON,
   representation fingerprints (SHA-256, versioned, `ord`-excluded), cumulative
   prefix fingerprints, `deriveIndex` (ordered sealed references with revisions

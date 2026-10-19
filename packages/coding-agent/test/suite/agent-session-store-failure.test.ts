@@ -3,7 +3,7 @@
 // refuses every further append/publication/reconcile, aborts the run, and
 // publishes exactly one source failure.
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { UserMessage } from "@earendil-works/pi-ai";
@@ -55,6 +55,90 @@ describe("SessionManager store failure (ADR 17)", () => {
 		expect(() => manager.appendMessage(user("third"))).toThrow("disk full");
 		expect(persistCalls).toBe(1);
 		expect(manager.getEntries()).toHaveLength(entriesBefore);
+	});
+
+	it("rolls back an initial write failure and reopens the partial file", () => {
+		const dir = tempDir();
+		const manager = SessionManager.create(dir, join(dir, "sessions"));
+		const path = manager.getSessionFile();
+		if (!path) throw new Error("expected an allocated session file");
+
+		// The initial flush creates the file. Simulate a write that reaches disk
+		// partially, then throws.
+		const headerLine = JSON.stringify({
+			type: "session",
+			version: 3,
+			id: manager.getSessionId(),
+			timestamp: "2026-01-01T00:00:00.000Z",
+			cwd: dir,
+		});
+		(manager as unknown as { _persist: (entry: unknown) => void })._persist = () => {
+			writeFileSync(path, `${headerLine}\n{"type":"message","id":"pending","parentId":null,"timest`);
+			throw new Error("disk full");
+		};
+
+		expect(() => manager.appendMessage(user("hello"))).toThrow("disk full");
+		expect(manager.getEntries()).toHaveLength(0);
+		expect(manager.getLeafId()).toBeNull();
+		expect(manager.isStoreFailed()).toBe(true);
+
+		// Verified reopen repairs the provably incomplete tail and appends again.
+		const reopened = SessionManager.create(dir, join(dir, "sessions"));
+		reopened.setSessionFile(path, { verified: true });
+		expect(reopened.getEntries()).toHaveLength(0);
+		expect(readdirSync(join(dir, "sessions")).some((name) => name.includes(".corrupt-"))).toBe(true);
+
+		const id = reopened.appendMessage(user("recovered"));
+		expect(reopened.getEntries()).toHaveLength(1);
+		expect(reopened.getEntry(id)).toBeDefined();
+	});
+
+	it("rolls back a later append failure and reopens the partial tail", () => {
+		const dir = tempDir();
+		const manager = SessionManager.create(dir, join(dir, "sessions"));
+		const firstId = manager.appendMessage(user("first"));
+		const path = manager.getSessionFile();
+		if (!path) throw new Error("expected an allocated session file");
+
+		(manager as unknown as { _persist: (entry: unknown) => void })._persist = () => {
+			appendFileSync(path, '{"type":"message","id":"tail","parentId":');
+			throw new Error("disk full");
+		};
+
+		expect(() => manager.appendMessage(user("second"))).toThrow("disk full");
+		expect(manager.getEntries()).toHaveLength(1);
+		expect(manager.getLeafId()).toBe(firstId);
+
+		const reopened = SessionManager.create(dir, join(dir, "sessions"));
+		reopened.setSessionFile(path, { verified: true });
+		expect(reopened.getEntries()).toHaveLength(1);
+		expect(reopened.getLeafId()).toBe(firstId);
+		expect(reopened.appendMessage(user("third"))).toBeTruthy();
+	});
+
+	it("keeps a complete record from a failed write only for verified reopen", () => {
+		const dir = tempDir();
+		const manager = SessionManager.create(dir, join(dir, "sessions"));
+		manager.appendMessage(user("first"));
+		const path = manager.getSessionFile();
+		if (!path) throw new Error("expected an allocated session file");
+
+		// The record reaches disk, then the call throws. Memory still rolls back:
+		// what actually persisted is decided by verified reopen.
+		const originalPersist = (manager as unknown as { _persist: (entry: unknown) => void })._persist.bind(manager);
+		(manager as unknown as { _persist: (entry: unknown) => void })._persist = (entry) => {
+			originalPersist(entry);
+			throw new Error("sync failed");
+		};
+
+		expect(() => manager.appendMessage(user("written"))).toThrow("sync failed");
+		expect(manager.getEntries()).toHaveLength(1);
+		expect(readFileSync(path, "utf8")).toContain("written");
+
+		const reopened = SessionManager.create(dir, join(dir, "sessions"));
+		reopened.setSessionFile(path, { verified: true });
+		expect(reopened.getEntries()).toHaveLength(2);
+		expect(reopened.getEntries()[1]?.type).toBe("message");
 	});
 });
 

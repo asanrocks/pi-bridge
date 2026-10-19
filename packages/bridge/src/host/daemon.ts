@@ -492,13 +492,20 @@ export class Daemon {
 			const existingId = this.activationByAddress.get(key);
 			if (existingId !== undefined) {
 				const activation = this.activations.get(existingId);
-				if (activation && activation.collecting === null) {
-					this.cancelGc(activation);
-					return activation;
-				}
 				if (activation?.collecting) {
+					// A collection may reject (a failed manager whose disposal failed).
+					// The reservation stays in place, so report instead of reusing it.
 					await activation.collecting;
 					continue;
+				}
+				if (activation?.failed) {
+					// Cleanup failure keeps the ineligible reservation (ADR 17): never
+					// reuse the failed Manager or silently replace it.
+					throw new Error(`Session activation failed and could not be cleaned up: ${stem}`);
+				}
+				if (activation) {
+					this.cancelGc(activation);
+					return activation;
 				}
 			}
 			const pending = this.pendingActivations.get(key);
@@ -578,7 +585,11 @@ export class Daemon {
 		const delay = durable || empty ? this.idleGcMs : this.unflushedIdleGcMs;
 		activation.gcTimer = setTimeout(() => {
 			activation.gcTimer = null;
-			void this.maybeCollect(activation);
+			void this.maybeCollect(activation).catch((error: unknown) => {
+				// A failed disposal leaves the activation registered; log it rather than
+				// surfacing an unhandled rejection from a timer.
+				this.logger?.log("in", { kind: "gc_failed", error: String(error) });
+			});
 		}, delay);
 	}
 
@@ -636,7 +647,15 @@ export class Daemon {
 		this.logger?.log("in", { kind: "source_failure", error: error.message });
 		// Dispose under the shared reservation: reserveActivation sees the
 		// collecting activation, waits, then creates a fresh one.
-		void this.collectActivation(activation);
+		void this.collectActivation(activation).catch((cleanupError: unknown) => {
+			// Cleanup failure keeps the ineligible reservation: the activation stays
+			// registered and failed, so a later open returns a recovery error instead
+			// of reusing the failed Manager or silently starting a second one.
+			this.logger?.log("in", {
+				kind: "source_failure_cleanup_failed",
+				error: String(cleanupError),
+			});
+		});
 	}
 
 	private async disposeActivation(activation: Activation): Promise<void> {

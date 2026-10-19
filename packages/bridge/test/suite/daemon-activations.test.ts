@@ -91,6 +91,8 @@ function makeStubManager(opts: {
 	admitError?: Error;
 	/** Makes setModel reject — an unknown newSession model. */
 	setModelError?: Error;
+	/** Makes disposeNonWriting reject — a failed cleanup (ADR 17). */
+	disposeNonWritingError?: Error;
 }): StubManager {
 	const cwd = opts.cwd ?? "";
 	const agentDir = opts.agentDir ?? "";
@@ -168,6 +170,7 @@ function makeStubManager(opts: {
 		},
 		async disposeNonWriting() {
 			wasDisposed = true;
+			if (opts.disposeNonWritingError) throw opts.disposeNonWritingError;
 		},
 	};
 
@@ -1083,6 +1086,46 @@ describe("daemon: session activation", () => {
 		expect((await waitForReply(frames, reopen)).ok).toBe(true);
 		await waitForPush(frames, "replace");
 		expect(factories.length).toBe(2);
+
+		ws.close();
+	});
+
+	it("a failed cleanup keeps the ineligible reservation and refuses reuse", async () => {
+		const { agentDir, a } = makeProjectRoots();
+		const factories: StubManager[] = [];
+		const { port } = await startDaemon({
+			agentDir,
+			allow: [a],
+			idleGcMs: 60_000,
+			managerFactory: async (opts) => {
+				const stub = makeStubManager({
+					...(opts ?? {}),
+					disposeNonWritingError: new Error("cleanup failed"),
+				});
+				factories.push(stub);
+				return stub.manager;
+			},
+		});
+		const projectId = basename(a).toLowerCase();
+		const stem = writeSessionFile(a, agentDir, "source-fail-2");
+
+		const ws = await openClient(port);
+		const frames = collectFrames(ws);
+		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
+		await waitForPush(frames, "replace");
+		const failed = factories[0];
+		if (!failed) throw new Error("stub not created");
+
+		failed.handles.failSource(new Error("disk full"));
+		await waitForCondition(() => failed.handles.disposed());
+		await settle(20);
+
+		// Cleanup failure never reuses the failed Manager or silently starts a
+		// second one: the address stays reserved and reports a recovery error.
+		const reply = await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }));
+		expect(reply.ok).toBe(false);
+		expect(String(reply.error)).toMatch(/failed and could not be cleaned up/);
+		expect(factories.length).toBe(1);
 
 		ws.close();
 	});

@@ -33,6 +33,11 @@ export interface BridgeHarnessOptions {
 export interface BridgeHarness {
 	/** The Manager (replaces Host from ADR 02/03). */
 	manager: Manager;
+	/** The Manager's session store, for failure/reopen injection (ADR 17). */
+	sessionManager: SessionManager;
+	/** Create another production Manager over a session file through the same
+	 * injected services (ADR 17 verified reopen). */
+	createManagerFor: (sessionPath: string) => Promise<Manager>;
 	faux: FauxProviderRegistration;
 	/** The harness temp cwd — session files written here are switch targets. */
 	tempCwd: string;
@@ -123,8 +128,21 @@ export async function createBridgeHarness(opts: BridgeHarnessOptions): Promise<B
 		allOps.push(...patch.ops);
 	});
 
+	const createManagerFor = (sessionPath: string): Promise<Manager> =>
+		createManager({
+			cwd: tempCwd,
+			agentDir: tempAgentDir,
+			modelRuntime,
+			settingsManager,
+			sessionPath,
+			model,
+			gitStamps: false,
+		});
+
 	return {
 		manager,
+		sessionManager,
+		createManagerFor,
 		faux,
 		tempCwd,
 		git,
