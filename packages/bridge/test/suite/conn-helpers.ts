@@ -109,6 +109,7 @@ export const mockDaemonVerbs: DaemonVerbs = {
 		outcome: { state: "selected", session: mockSessionRef, selectionId: operationId },
 	}),
 	cancelSelection: async () => ({ state: "stale" }),
+	resolveCreation: async () => null,
 	openSession: async () => ({ ok: true, session: mockSessionRef }),
 	newSession: async () => ({ ok: true, session: mockSessionRef }),
 	detach: () => {},

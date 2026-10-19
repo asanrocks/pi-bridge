@@ -382,7 +382,15 @@ export interface CreateSessionOptions {
  * selection, and never retracted by later execution failure.
  */
 export type CreationAdmission =
-	| { readonly state: "admitted"; readonly ref: SessionRef; readonly session: SessionHandle }
+	| {
+			readonly state: "admitted";
+			readonly ref: SessionRef;
+			/** Initially unselected. Null when the admitted session could not be
+			 * read yet (transport loss right after admission): admission is still
+			 * confirmed by the receipt, and `fetchSession` can open it later. The
+			 * absence of a handle must never be reported as a rejection. */
+			readonly session: SessionHandle | null;
+	  }
 	| { readonly state: "rejected"; readonly error: string }
 	| {
 			readonly state: "unknown";

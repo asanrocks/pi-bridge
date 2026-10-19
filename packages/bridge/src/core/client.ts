@@ -223,6 +223,11 @@ export class BridgeClient {
 		return this.call({ verb: "recoverTurn" });
 	}
 
+	/** Query one creation operation's receipt (ADR 17). Queries never resend. */
+	resolveCreation(operationId: string): Promise<RpcReply> {
+		return this.call({ verb: "resolveCreation", operationId });
+	}
+
 	/** Resolve-or-activate a session by address (ADR 11). */
 	openSession(projectId: string, stem: string, cursor?: PrefixCursor): Promise<RpcReply> {
 		return this.call(
@@ -253,7 +258,7 @@ export class BridgeClient {
 	newSession(
 		projectId: string,
 		text: string,
-		options?: { images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string },
+		options?: { images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string; operationId?: string },
 	): Promise<RpcReply> {
 		return this.call({ verb: "newSession", projectId, text, ...options });
 	}

@@ -166,6 +166,19 @@ execution failure. Admission is `admitted`, `rejected`, or `unknown`;
 `resolveCreation` may later confirm an unknown receipt and never turns a
 missing receipt into a rejection.
 
+The operation id is the daemon's receipt key. `newSession` reserves it before
+creating any activation, so an equal repeat request joins the original attempt
+rather than starting a second one, while conflicting input for the same id
+fails. The receipt is retained for the daemon lifetime: another connection can
+confirm an outcome ours lost, and a missing receipt after a daemon restart is
+`unknown`, never `rejected`. Admission does not attach — selection is the
+separate, explicit step — and an unattached admitted run arms ordinary idle GC,
+so having no viewer cannot leak it. A refused admission disposes the empty
+activation; nothing else can turn an admitted prompt into a rejection. The
+admitted handle is `null` when the session could not be read yet (transport
+loss right after admission); the receipt still confirms admission and
+`fetchSession` can open it later.
+
 ## Storage
 
 `PersistenceStorage` separates the conditional index from immutable

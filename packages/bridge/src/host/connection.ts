@@ -3,6 +3,7 @@ import type {
 	CancelSelectionRequest,
 	ClientMessage,
 	CloseSessionRequest,
+	CreationReceipt,
 	DirectoryListing,
 	EntryReference,
 	FetchEntriesRequest,
@@ -33,6 +34,7 @@ import type {
 	PullRequest,
 	ReadFileRequest,
 	RenameSessionRequest,
+	ResolveCreationRequest,
 	SelectionOutcome,
 	SelectSessionRequest,
 	SessionInfo,
@@ -129,8 +131,11 @@ export interface DaemonVerbs {
 		projectId: string,
 		conn: Connection,
 		text: string,
-		options?: { images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string },
+		options?: { images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string; operationId?: string },
 	) => Promise<{ ok: boolean; error?: string; session?: SessionRef }>;
+	/** Query one creation receipt (ADR 17): null when absent from this daemon
+	 * lifetime. Queries never resend the prompt. */
+	resolveCreation: (operationId: string) => Promise<CreationReceipt | null>;
 	/** Release this Connection's attachment (activation stays alive for GC). */
 	detach: (conn: Connection) => void;
 	/** Terminate the live instance for `(projectId, stem)` — a kill, not a
@@ -481,6 +486,15 @@ export class Connection {
 					else this.sendReply(id, false, result.error);
 					break;
 				}
+				case "resolveCreation": {
+					const m = msg as unknown as ResolveCreationRequest;
+					if (typeof m.operationId !== "string" || m.operationId === "") {
+						throw new Error("Missing `operationId`");
+					}
+					const receipt = await this.daemonVerbs.resolveCreation(m.operationId);
+					this.send({ id, ok: true, receipt: receipt as unknown as JsonValue });
+					break;
+				}
 				case "selectSession": {
 					const m = msg as unknown as SelectSessionRequest;
 					if (typeof m.operationId !== "string" || m.operationId === "") {
@@ -525,10 +539,14 @@ export class Connection {
 					if (m.thinkingLevel !== undefined && typeof m.thinkingLevel !== "string") {
 						throw new Error("Invalid `thinkingLevel`");
 					}
+					if (m.operationId !== undefined && (typeof m.operationId !== "string" || m.operationId === "")) {
+						throw new Error("Invalid `operationId`");
+					}
 					const result = await this.daemonVerbs.newSession(m.projectId, this, m.text, {
 						images: m.images,
 						model: m.model,
 						thinkingLevel: m.thinkingLevel,
+						operationId: m.operationId,
 					});
 					if (result.ok) this.send({ id, ok: true, session: (result.session ?? null) as unknown as JsonValue });
 					else this.sendReply(id, false, result.error);

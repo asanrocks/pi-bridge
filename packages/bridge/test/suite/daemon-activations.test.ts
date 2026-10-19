@@ -2086,3 +2086,111 @@ describe("daemon: atomic selection (ADR 17)", () => {
 		ws.close();
 	});
 });
+
+// ---------------------------------------------------------------------------
+// ADR 17: daemon-owned creation receipts
+// ---------------------------------------------------------------------------
+
+describe("daemon: creation receipts (ADR 17)", () => {
+	it("admits once per operation id, joins equal repeats, and resolves from another connection", async () => {
+		const { agentDir, a } = makeProjectRoots();
+		const projectId = basename(a).toLowerCase();
+		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const ws = await openClient(port);
+		const frames = collectFrames(ws);
+
+		const first = send(ws, { verb: "newSession", projectId, text: "hello", operationId: "create-1" });
+		const reply1 = (await waitForReply(frames, first)) as unknown as { ok: boolean; session: SessionRef };
+		expect(reply1.ok).toBe(true);
+		// Admission only: no attachment exists, so an unbound command is refused.
+		const unbound = send(ws, { verb: "prompt", text: "should fail" });
+		const unboundReply = (await waitForReply(frames, unbound)) as unknown as { ok: boolean; error?: string };
+		expect(unboundReply.ok).toBe(false);
+		expect(unboundReply.error).toContain("no session attached");
+
+		// An equal repeat joins the original: same session, no second activation.
+		const second = send(ws, { verb: "newSession", projectId, text: "hello", operationId: "create-1" });
+		const reply2 = (await waitForReply(frames, second)) as unknown as { ok: boolean; session: SessionRef };
+		expect(reply2.session.sessionId).toBe(reply1.session.sessionId);
+		expect(stubs.size).toBe(1);
+
+		// Conflicting input for the same operation id fails and creates nothing.
+		const conflict = send(ws, { verb: "newSession", projectId, text: "different", operationId: "create-1" });
+		const conflictReply = (await waitForReply(frames, conflict)) as unknown as { ok: boolean; error?: string };
+		expect(conflictReply.ok).toBe(false);
+		expect(conflictReply.error).toContain("conflicts");
+		expect(stubs.size).toBe(1);
+
+		// A different connection resolves the retained receipt without resending.
+		const ws2 = await openClient(port);
+		const frames2 = collectFrames(ws2);
+		const resolve = send(ws2, { verb: "resolveCreation", operationId: "create-1" });
+		const resolved = (await waitForReply(frames2, resolve)) as unknown as {
+			ok: boolean;
+			receipt: { state: string; session?: SessionRef } | null;
+		};
+		expect(resolved.ok).toBe(true);
+		expect(resolved.receipt?.state).toBe("admitted");
+		expect(resolved.receipt?.session?.sessionId).toBe(reply1.session.sessionId);
+
+		// A receipt absent from this daemon lifetime is null (unknown), not rejected.
+		const missing = send(ws2, { verb: "resolveCreation", operationId: "never-issued" });
+		const missingReply = (await waitForReply(frames2, missing)) as unknown as { receipt: unknown };
+		expect(missingReply.receipt).toBeNull();
+
+		// A failed creation is retained as rejected, and re-issuing it is refused
+		// with the same reason (never a second activation attempt).
+		const bad = send(ws, { verb: "newSession", projectId: "nope", text: "hello", operationId: "create-bad" });
+		const badReply = (await waitForReply(frames, bad)) as unknown as { ok: boolean; error?: string };
+		expect(badReply.ok).toBe(false);
+		expect(badReply.error).toContain("Unknown project");
+		const badResolve = send(ws2, { verb: "resolveCreation", operationId: "create-bad" });
+		const badResolved = (await waitForReply(frames2, badResolve)) as unknown as {
+			receipt: { state: string; error?: string } | null;
+		};
+		expect(badResolved.receipt?.state).toBe("rejected");
+		expect(badResolved.receipt?.error).toContain("Unknown project");
+
+		ws.close();
+		ws2.close();
+	});
+
+	it("keeps an admitted run after the creating connection closes, and selects it later", async () => {
+		const { agentDir, a } = makeProjectRoots();
+		const projectId = basename(a).toLowerCase();
+		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const ws = await openClient(port);
+		const frames = collectFrames(ws);
+
+		const create = send(ws, { verb: "newSession", projectId, text: "keep me", operationId: "create-2" });
+		const created = (await waitForReply(frames, create)) as unknown as { session: SessionRef };
+		// Socket loss cannot dispose an admitted run: it is a registered
+		// activation under normal idle-GC rules, still listed as active.
+		ws.close();
+		await settle();
+
+		const ws2 = await openClient(port);
+		const frames2 = collectFrames(ws2);
+		const listId = send(ws2, { verb: "listActiveSessions" });
+		const list = (await waitForReply(frames2, listId)) as unknown as {
+			sessions: Array<{ sessionId: string; active: boolean }>;
+		};
+		expect(list.sessions.some((session) => session.sessionId === created.session.sessionId && session.active)).toBe(
+			true,
+		);
+
+		// Selection is the separate, explicit step.
+		const select = send(ws2, {
+			verb: "selectSession",
+			operationId: "select-2",
+			projectId,
+			stem: created.session.stem,
+		});
+		const selected = (await waitForReply(frames2, select)) as unknown as { outcome: { state: string } };
+		expect(selected.outcome.state).toBe("selected");
+		const prompt = send(ws2, { verb: "prompt", text: "now bound", selectionId: "select-2" });
+		expect(((await waitForReply(frames2, prompt)) as { ok: boolean }).ok).toBe(true);
+
+		ws2.close();
+	});
+});

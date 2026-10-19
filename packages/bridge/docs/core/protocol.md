@@ -57,6 +57,14 @@ order.
 
 ### Conversation verbs (ADR 17)
 
+`newSession` with an `operationId` reserves a creation receipt before
+creating any activation, returns the admitted `SessionRef`, and does **not**
+attach: an equal repeat request joins the original, conflicting input for the
+same id fails, and `resolveCreation { operationId }` queries the retained
+receipt (`admitted`/`rejected`/`pending`, or `null` when absent from this
+daemon lifetime — unknown, never rejected). Without an `operationId` the
+legacy create-and-attach behavior applies.
+
 `selectSession` atomically selects one `(projectId, stem)`: the host prepares
 the activation while the current attachment stays live, then commits — unless
 the attempt's `cancelSelection` won the race — and answers with a
@@ -110,7 +118,7 @@ state channel.
 
 | Verb | Address / binding | Successful reply and effects |
 | --- | --- | --- |
-| `prompt` | Attached Session | `{ ok: true }` after the prompt call is accepted/completed by the Manager; streaming and settle patches follow. Optional images are bounded by the host wire limits. |
+| `prompt` | Attached Session | `{ ok: true }` after the prompt call is accepted/completed by the Manager; streaming and settle patches follow. Optional images are bounded by the host wire limits. Optional `selectionId` must still own the attachment. |
 | `abort` | Attached Session | `{ ok: true }` after abort and its finalization; final document patches precede the reply. |
 | `discardSteer` | Attached Session | `{ ok: true }`; the queue-clear `status.pendingSteer` patch is the effect. |
 | `setModel` | Attached Session | `{ ok: true }`; the Manager reconciles the model and any silent entry while idle. Invalid models fail. |

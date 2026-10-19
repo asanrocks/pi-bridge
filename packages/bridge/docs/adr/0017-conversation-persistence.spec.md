@@ -1,7 +1,7 @@
 # ADR 17 landing plan
 
-Baseline: `8110faaf9` plus the commit landing this step. **Nine implementation
-commits have landed. Five remain (10–14)**; documentation-only commits are
+Baseline: `daa06ad49` plus the commit landing this step. **Ten implementation
+commits have landed. Four remain (11–14)**; documentation-only commits are
 outside that count. This is a proposed sequence, not permission to commit.
 
 The behavioral authority is [ADR 17](0017-conversation-persistence.md).
@@ -21,7 +21,7 @@ inspection; it records no new test execution.
 | `b90f317d9` | Sealed local records, shared-memory storage, cache-first content reads |
 | `e73c84e47` | IndexedDB adapter with transaction and multi-connection coverage |
 | `8110faaf9` | Baseline-before-validation authorization, stale-snapshot protection, reply revision/representation validation, final records for already-persisted references, and buffered seals |
-| step 9 | Atomic selection and cancellation (`selectSession`/`cancelSelection`, barrier-committed swap, handle suspension/resume, unconfirmed outcomes, `selectionId`-bound commands) |
+| `daa06ad49` | Atomic selection and cancellation (`selectSession`/`cancelSelection`, barrier-committed swap, handle suspension/resume, unconfirmed outcomes, `selectionId`-bound commands) |
 
 Do not repeat these implementations. Extend their tests through the public
 API and fix gaps before application cutover.
@@ -122,7 +122,7 @@ Acceptance:
 
 ADR acceptance: 7, 11; reconnect, ownership, and stale-delivery cases.
 
-### 10. Implement daemon-owned creation receipts
+### 10. Implement daemon-owned creation receipts — landed
 
 Scope: attachment-independent first-prompt admission, receipt queries, and
 creation/selection queue integration. Browser draft presentation follows in

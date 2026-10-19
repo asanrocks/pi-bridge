@@ -576,6 +576,12 @@ export interface NewSessionRequest {
 	/** Optional thinking level, applied after the model (pi clamps to the
 	 * model's supported levels). */
 	thinkingLevel?: string;
+	/** Creation operation id (ADR 17). With it the daemon reserves the attempt
+	 * before creating any activation, retains its receipt for the daemon
+	 * lifetime, joins an equal repeat request, and admits the first prompt
+	 * *without* attaching — selection is a separate, explicit step. Without it
+	 * the legacy Project-home behavior (create and attach) applies. */
+	operationId?: string;
 }
 
 /** Paginated history query for one Project (ADR 11). */
@@ -601,6 +607,15 @@ export interface FetchSessionRequest {
 	verb: "fetchSession";
 	projectId: string;
 	stem: string;
+}
+
+/** Query one creation operation's receipt (ADR 17). Receipts live for the
+ * daemon lifetime: another connection can confirm an outcome ours lost, and a
+ * receipt from a previous daemon lifetime is `null` (unknown, never
+ * rejected). Queries never resend the prompt. */
+export interface ResolveCreationRequest {
+	verb: "resolveCreation";
+	operationId: string;
 }
 
 /** Register lifecycle observation of one session (ADR 17). Observation is not
@@ -896,6 +911,7 @@ export type RpcRequestBody =
 	| SelectSessionRequest
 	| CancelSelectionRequest
 	| NewSessionRequest
+	| ResolveCreationRequest
 	| ListSessionsRequest
 	| ListActiveSessionsRequest
 	| GetDaemonInfoRequest
@@ -948,6 +964,20 @@ export interface SelectionReply {
 	id: string;
 	ok: true;
 	outcome: SelectionOutcome;
+}
+
+/** One creation attempt's retained outcome (ADR 17). `pending` means the
+ * attempt is still being admitted; a missing receipt is reported as `null`,
+ * which a client maps to unknown — never to rejection. */
+export type CreationReceipt =
+	| { readonly state: "admitted"; readonly session: SessionRef }
+	| { readonly state: "rejected"; readonly error: string }
+	| { readonly state: "pending" };
+
+export interface ResolveCreationReply {
+	id: string;
+	ok: true;
+	receipt: CreationReceipt | null;
 }
 
 /** Session metadata (ADR 11). `stem` is always present, including for an

@@ -42,6 +42,7 @@ import type {
 import { createSessionRecordStore, type SessionRecordStore } from "./persistence-record.ts";
 import { createWatchRegistry, type PersistenceWatchRegistry } from "./persistence-watch.ts";
 import type {
+	CreationReceipt,
 	FetchPayloadReply,
 	PayloadPush,
 	PersistencePush,
@@ -783,14 +784,22 @@ export function createPersistenceClient(
 		},
 
 		createSession(projectId: string, firstPrompt: FirstPrompt, createOptions?: CreateSessionOptions) {
-			const operationId = `op-${++operationCounter}`;
+			const operationId = `creation-${++operationCounter}`;
 			operations.add(operationId);
 			const admission = (async (): Promise<CreationAdmission> => {
-				const reply = await client.newSession(projectId, firstPrompt.text, {
-					images: firstPrompt.images ? [...firstPrompt.images] : undefined,
-					model: createOptions?.model,
-					thinkingLevel: createOptions?.thinkingLevel,
-				});
+				let reply: RpcReply;
+				try {
+					reply = await client.newSession(projectId, firstPrompt.text, {
+						images: firstPrompt.images ? [...firstPrompt.images] : undefined,
+						model: createOptions?.model,
+						thinkingLevel: createOptions?.thinkingLevel,
+						operationId,
+					});
+				} catch {
+					// The request may still have been admitted; the retained receipt
+					// resolves the uncertainty. Never a rejection.
+					return { state: "unknown", operationId, reason: "transport" };
+				}
 				if (!reply.ok) {
 					const rejected: CreationAdmission = { state: "rejected", error: errorOf(reply) };
 					admissions.set(operationId, rejected);
@@ -798,13 +807,17 @@ export function createPersistenceClient(
 				}
 				const ref = (reply as unknown as { session?: SessionRef }).session;
 				if (!ref) {
-					const unknown: CreationAdmission = { state: "unknown", operationId, reason: "confirmation_lost" };
-					admissions.set(operationId, unknown);
-					return unknown;
+					// The admission reply itself was lost; a later receipt confirms it.
+					return { state: "unknown", operationId, reason: "confirmation_lost" };
 				}
-				// The admitted session is read through the ordinary read path, so its
-				// handle does not depend on this connection's attachment.
-				const handle = await open({ projectId, stem: ref.stem });
+				// Admission is established. Reading the handle is a separate, fallible
+				// step and must never relabel an admitted prompt as rejected.
+				let handle: SessionHandle | null = null;
+				try {
+					handle = await open({ projectId, stem: ref.stem });
+				} catch {
+					handle = null;
+				}
 				const admitted: CreationAdmission = { state: "admitted", ref, session: handle };
 				admissions.set(operationId, admitted);
 				return admitted;
@@ -813,8 +826,36 @@ export function createPersistenceClient(
 		},
 
 		async resolveCreation(operationId) {
-			const admission = admissions.get(operationId);
-			if (admission) return admission;
+			const local = admissions.get(operationId);
+			if (local) return local;
+			// Ask the host: receipts live for the daemon lifetime, so a connection
+			// that lost the reply can still confirm the outcome.
+			let reply: RpcReply;
+			try {
+				reply = await client.resolveCreation(operationId);
+			} catch {
+				return { state: "unknown", operationId, reason: "transport" };
+			}
+			if (reply.ok) {
+				const receipt = (reply as unknown as { receipt?: CreationReceipt | null }).receipt ?? null;
+				if (receipt !== null) {
+					if (receipt.state === "pending") return { state: "pending" };
+					if (receipt.state === "rejected") {
+						const rejected: CreationAdmission = { state: "rejected", error: receipt.error };
+						admissions.set(operationId, rejected);
+						return rejected;
+					}
+					let handle: SessionHandle | null = null;
+					try {
+						handle = await open({ projectId: receipt.session.projectId, stem: receipt.session.stem });
+					} catch {
+						handle = null;
+					}
+					const admitted: CreationAdmission = { state: "admitted", ref: receipt.session, session: handle };
+					admissions.set(operationId, admitted);
+					return admitted;
+				}
+			}
 			if (operations.has(operationId)) return { state: "pending" };
 			return { state: "unknown", operationId, reason: "receipt_missing" };
 		},

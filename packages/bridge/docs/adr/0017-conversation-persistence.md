@@ -647,6 +647,14 @@ every acceptance regression has passed.
   marks a lost outcome `unconfirmed` until `resolveSelection()`. A transport
   close marks the selection `disconnected`. See
   [docs/core/persistence.md](../core/persistence.md).
+- [x] **Creation receipts.** `newSession` with an `operationId` reserves a
+  receipt before creating any activation, joins equal repeat requests, fails
+  conflicting input, returns the admitted `SessionRef` *without* attaching, and
+  retains the receipt for the daemon lifetime; `resolveCreation` queries it
+  (absent means unknown, never rejected). Unattached admitted runs arm idle GC,
+  a failed handle read after admission stays admitted with a null handle, and
+  the portable client asks the host instead of resending. See
+  [docs/core/persistence.md](../core/persistence.md).
 - [ ] **5. Lifecycle migration.** Preserve regression intent through public
   reads/observations; cover exact payloads, UI continuity, multiple consumers,
   delayed/stale delivery, history edits, abandonment, and creation outcomes.

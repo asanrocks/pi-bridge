@@ -18,11 +18,13 @@ import {
 import { type WebSocket, WebSocketServer } from "ws";
 import type {
 	Content,
+	CreationReceipt,
 	DirectoryEntry,
 	DirectoryListing,
 	Document,
 	GitDiffFileStat,
 	GitDiffFileStatus,
+	ImageContent,
 	ModelInfo,
 	ModelRef,
 	PinnedModelInfo,
@@ -118,6 +120,36 @@ interface Activation {
 	failed: boolean;
 }
 
+/**
+ * One creation attempt (ADR 17). The receipt is the daemon's record of the
+ * first-prompt admission, retained for the daemon lifetime; `input` is the
+ * canonical fingerprint of the request that created it.
+ */
+interface CreationRecord {
+	readonly input: string;
+	state: "pending" | "admitted" | "rejected";
+	session: SessionRef | null;
+	error: string | null;
+	/** The in-flight attempt, so a repeat request joins rather than duplicates. */
+	promise: Promise<void>;
+}
+
+/** Canonical fingerprint of a creation request, so a repeat with equal input
+ * joins and any difference fails. */
+function creationInput(
+	projectId: string,
+	text: string,
+	options: { images?: unknown; model?: unknown; thinkingLevel?: unknown },
+): string {
+	return JSON.stringify([
+		projectId,
+		text,
+		options.images ?? null,
+		options.model ?? null,
+		options.thinkingLevel ?? null,
+	]);
+}
+
 interface ScanEntry {
 	stem: string;
 	abs: string;
@@ -138,6 +170,12 @@ export class Daemon {
 	private activationByAddress = new Map<string, string>();
 	private pendingActivations = new Map<string, Promise<Activation>>();
 	private sessionOwnerById = new Map<string, { projectId: string; stem: string }>();
+	/**
+	 * Creation receipts (ADR 17), retained for the daemon lifetime and never
+	 * rebound to another attempt. The input fingerprint makes a repeat request
+	 * with equal input join the original, while conflicting input fails.
+	 */
+	private creations = new Map<string, CreationRecord>();
 	private connectionActivation = new Map<Connection, Activation>();
 	private wss: WebSocketServer | null = null;
 	private httpServer: HttpServer | null = null;
@@ -247,6 +285,7 @@ export class Daemon {
 		this.activationByAddress.clear();
 		this.pendingActivations.clear();
 		this.sessionOwnerById.clear();
+		this.creations.clear();
 		this.connectionActivation.clear();
 		await Promise.all(pendingCollections);
 		for (const mgr of managers) {
@@ -518,6 +557,69 @@ export class Daemon {
 			} finally {
 				this.pendingActivations.delete(key);
 			}
+		}
+	}
+
+	/**
+	 * Create a fresh session and admit its first prompt, without attaching it.
+	 * Pre-session choices are applied before admission. A refused admission (or
+	 * unknown model — no model, no auth) disposes the fresh activation, so no
+	 * empty session survives to idle-collect later. An unattached admitted run
+	 * arms idle GC: having no viewer must not leak it.
+	 */
+	private async createAdmittedActivation(
+		projectId: string,
+		text: string,
+		options: { images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string },
+	): Promise<Activation> {
+		const { images, model, thinkingLevel } = options;
+		const project = this.projects.get(projectId);
+		if (!project) throw new Error(`Unknown project: ${projectId}`);
+		const manager = await this.managerFactory({
+			cwd: project.cwd,
+			agentDir: this.agentDir,
+			modelRuntime: this.modelRuntime,
+		});
+		let stem: string;
+		try {
+			stem = stemFromSessionPath(project.sessionDir, manager.sessionFile);
+		} catch (err) {
+			await manager.dispose();
+			throw err;
+		}
+		const key = addressKey(projectId, stem);
+		if (this.activationByAddress.has(key)) {
+			await manager.dispose();
+			throw new Error(`Session already active: ${stem}`);
+		}
+		const activation = this.registerActivation(manager, { projectId, sessionId: manager.liveSessionId, stem }, key);
+		try {
+			if (model) await manager.setModel(model.provider, model.modelId);
+			if (thinkingLevel) await manager.setThinkingLevel(thinkingLevel);
+			await manager.promptAdmitted(text, images);
+		} catch (err) {
+			await this.collectActivation(activation);
+			throw err;
+		}
+		this.armGc(activation);
+		return activation;
+	}
+
+	/** Run one operation-scoped creation attempt and record its receipt. Failure
+	 * before admission is a rejection; nothing else is ever recorded. */
+	private async createAdmittedSession(
+		projectId: string,
+		text: string,
+		options: { images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string },
+		record: CreationRecord,
+	): Promise<void> {
+		try {
+			const activation = await this.createAdmittedActivation(projectId, text, options);
+			record.state = "admitted";
+			record.session = activation.ref;
+		} catch (err) {
+			record.state = "rejected";
+			record.error = (err as Error).message;
 		}
 	}
 
@@ -839,54 +941,60 @@ export class Daemon {
 		},
 
 		newSession: async (projectId, conn, text, options) => {
-			const { images, model, thinkingLevel } = options ?? {};
+			const { operationId } = options ?? {};
+			if (operationId !== undefined) {
+				// Operation-scoped creation (ADR 17): the receipt is reserved
+				// before any activation exists, an equal repeat request joins the
+				// original, and admission does *not* attach — selection is explicit.
+				const input = creationInput(projectId, text, options ?? {});
+				const existing = this.creations.get(operationId);
+				if (existing) {
+					if (existing.input !== input) {
+						return { ok: false, error: "Creation operation conflicts with its original input" };
+					}
+					await existing.promise;
+					return existing.state === "admitted" && existing.session
+						? { ok: true, session: existing.session }
+						: { ok: false, error: existing.error ?? "Creation was rejected" };
+				}
+				const record: CreationRecord = {
+					input,
+					state: "pending",
+					session: null,
+					error: null,
+					promise: Promise.resolve(),
+				};
+				this.creations.set(operationId, record);
+				record.promise = this.createAdmittedSession(projectId, text, options ?? {}, record);
+				await record.promise;
+				return record.state === "admitted" && record.session
+					? { ok: true, session: record.session }
+					: { ok: false, error: record.error ?? "Creation was rejected" };
+			}
+			// Legacy Project-home flow: create, admit, and attach in one verb.
 			try {
 				const project = this.projects.get(projectId);
 				if (!project) return { ok: false, error: `Unknown project: ${projectId}` };
-				const manager = await this.managerFactory({
-					cwd: project.cwd,
-					agentDir: this.agentDir,
-					modelRuntime: this.modelRuntime,
-				});
-				let stem: string;
-				try {
-					stem = stemFromSessionPath(project.sessionDir, manager.sessionFile);
-				} catch (err) {
-					await manager.dispose();
-					throw err;
-				}
-				const key = addressKey(projectId, stem);
-				if (this.activationByAddress.has(key)) {
-					await manager.dispose();
-					throw new Error(`Session already active: ${stem}`);
-				}
-				const activation = this.registerActivation(
-					manager,
-					{ projectId, sessionId: manager.liveSessionId, stem },
-					key,
-				);
-				// Pre-session choices from the Project home (ADR 12 slice): apply the
-				// picked model and thinking level, then admit the first prompt (with
-				// its attachments) before the attach — the client's initial sync
-				// carries the in-flight turn on the chosen model, and no empty
-				// session exists while the user types. A refused admission or
-				// unknown model (no model, no auth) disposes the fresh activation —
-				// nothing empty survives to idle-collect later. Patches streamed
-				// between admission and attach are covered by the initial sync (the
-				// Document is canonical).
-				try {
-					if (model) await manager.setModel(model.provider, model.modelId);
-					if (thinkingLevel) await manager.setThinkingLevel(thinkingLevel);
-					await manager.promptAdmitted(text, images);
-				} catch (err) {
-					await this.collectActivation(activation);
-					throw err;
-				}
+				const activation = await this.createAdmittedActivation(projectId, text, options ?? {});
 				this.attachConnection(conn, activation, null);
 				return { ok: true, session: activation.ref };
 			} catch (err) {
 				return { ok: false, error: (err as Error).message };
 			}
+		},
+
+		resolveCreation: async (operationId) => {
+			// Query only: never resends the prompt. A receipt absent from this
+			// daemon lifetime is unknown to the caller, never a rejection.
+			const record = this.creations.get(operationId);
+			if (!record) return null;
+			if (record.state === "admitted" && record.session) {
+				return { state: "admitted", session: record.session } satisfies CreationReceipt;
+			}
+			if (record.state === "rejected") {
+				return { state: "rejected", error: record.error ?? "Creation was rejected" } satisfies CreationReceipt;
+			}
+			return { state: "pending" } satisfies CreationReceipt;
 		},
 
 		detach: (conn) => {
