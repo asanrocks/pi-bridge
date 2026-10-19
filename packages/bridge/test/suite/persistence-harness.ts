@@ -275,8 +275,9 @@ export async function createPersistenceHarness(options: PersistenceHarnessOption
 				result?: PayloadResult;
 				error?: string;
 			};
-			if (reply.result) return reply.result;
-			return { state: "failed", revision: 0, error: reply.error ?? "fetchPayload failed" };
+			const pending = manager.document.entries[entryId]?.ord === undefined;
+			if (reply.result) return { result: reply.result, live: pending };
+			return { result: { state: "failed", revision: 0, error: reply.error ?? "fetchPayload failed" }, live: false };
 		},
 		stop: () => {},
 	});
@@ -371,6 +372,7 @@ export async function createPersistenceHarness(options: PersistenceHarnessOption
 function daemonVerbs(manager: Manager, ref: () => SessionRef): DaemonVerbs {
 	return {
 		...mockDaemonVerbs,
+		resolveSession: async () => ({ session: ref(), manager }),
 		openSession: async (_projectId, _stem, conn, cursor) => {
 			conn.attach(manager, ref(), cursor ?? null);
 			return { ok: true, session: ref() };

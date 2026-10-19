@@ -27,6 +27,8 @@ while exposing all pushes to the web store.
 | `sessions_changed` | `{ projectId, sessions, hasMore, nextCursor? }`, the refreshed first page for one Project. |
 | `active_sessions_changed` | `{ sessions }`, the global snapshot of active or streaming Sessions. |
 | `pinned_models_changed` | `{ pinnedModels }`, the daemon-global pinned list after a pin or unpin (ADR 15). |
+| `persistence` | `{ observeId, session, version, changes }`, one coherent conversation-lifecycle transaction (ADR 17). |
+| `payload` | `{ watchId, session, entryId, key?, result, terminal? }`, a live payload delivery for one watch; `terminal` marks the slot's final delivery. |
 
 `replace` always carries a `SessionRef`. A `patch` carries a `SessionRef` only
 when it is the initial-sync delta selected by cursor validation. A live patch
@@ -44,19 +46,44 @@ A push is unsolicited. `sessions_changed`, `active_sessions_changed` and
 socket; the web client updates the relevant Project page or global active
 snapshot.
 
+`persistence` and `payload` pushes belong to a per-connection observation or
+watch, not to the Document mirror, and are sent only to the Connection that
+registered it. `version` is the publisher state a transaction was computed
+from: a client that has applied a snapshot at a version at or above it drops
+the transaction. `changes` are `ObservationChange`s (`index`, `metadata`,
+`availability`, `seal`, `abandoned`, `source_failure`) and are applied in
+order.
 
-### Fetch verbs (ADR 17)
 
-`fetchEntries` and `fetchPayload` serve the conversation persistence contracts
-from the attached Manager's canonical Document. `fetchEntries` takes entry ids
-and returns `EntrySnapshot`s — each an index reference (sealed references carry
-their `RepresentationFingerprint`/`PrefixFingerprint`; pending references carry
-a placeholder revision) plus an `EntryDescription` with layout and
-kind-specific metadata, never bodies. `fetchPayload` takes an entry id and an
-optional payload key and returns a `PayloadResult`: a key present in the
-layout is `available` (the canonical entry always holds real values), a key the
-layout no longer contains is `removed`. Both are attachment-bound and do not
-subscribe. Watching a payload is a later slice.
+### Conversation verbs (ADR 17)
+
+`fetchSession` resolves or activates a `(projectId, stem)` **for reading**
+without attaching: it returns `{ session, metadata, index, version }`, one
+coherent snapshot of the complete index at the publisher version. A dormant
+session becomes an Activation with no Connections, so normal idle collection
+applies; a read never claims live coverage.
+
+`observe` registers lifecycle observation and answers with the same snapshot
+shape plus an `observeId`; subsequent `persistence` pushes carry ordered
+transactions. `unobserve` releases it. Observation is not an attachment.
+
+`fetchEntries` and `fetchPayload` serve the persistence contracts from the
+Activation's incremental publisher, so a read reuses cached fingerprints
+instead of rehashing history. `fetchEntries` takes entry ids and returns
+`EntrySnapshot`s — an index reference (sealed references carry their
+`RepresentationFingerprint`/`PrefixFingerprint`; pending references carry a
+monotonic revision) plus an `EntryDescription` with layout and kind-specific
+metadata, never bodies. `fetchPayload` takes an entry id and an optional
+payload key and returns a `PayloadResult`. Both accept an optional `session`;
+with it they are session-scoped, without it they use the attached session.
+Neither subscribes.
+
+`watchPayload` owns live demand for one `(projectId, stem, entryId, key)` slot
+and replies with `{ watchId, result, live }`; `live` is true while the entry is
+pending, so an `available` result keeps streaming and only a terminal outcome
+ends the watch. A sealed watch is a one-shot ending in its terminal result.
+`unwatchPayload` releases the demand. Owners of the same slot on one
+Connection share a single host watch; the last release cancels it.
 
 ## RPC verb contracts
 

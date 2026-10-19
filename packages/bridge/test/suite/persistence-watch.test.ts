@@ -18,7 +18,7 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 	return { promise, resolve };
 }
 
-function makeSource() {
+function makeSource(live = true) {
 	const starts: Start[] = [];
 	const stops: Start[] = [];
 	let pending = deferred<PayloadResult>();
@@ -26,7 +26,7 @@ function makeSource() {
 		start(entryId: string, key: PayloadKey | undefined) {
 			starts.push({ entryId, key });
 			pending = deferred<PayloadResult>();
-			return pending.promise;
+			return pending.promise.then((result) => ({ result, live }));
 		},
 		stop(entryId: string, key: PayloadKey | undefined) {
 			stops.push({ entryId, key });
@@ -81,17 +81,35 @@ describe("payload watch registry (ADR 17)", () => {
 		expect(registry.size()).toBe(0);
 	});
 
-	it("delivers one terminal result and ignores later frames", () => {
+	it("streams a live slot and ends on an explicit terminal result", async () => {
 		const s = makeSource();
 		const registry = createWatchRegistry(s.source);
 		const seen: PayloadResult[] = [];
 		registry.watch("e1", KEY, (r) => seen.push(r));
+		// The backing watch resolves the initial value before live updates can
+		// arrive (the server replies before it pushes).
+		s.resolve({ state: "available", revision: 0, value: "start" });
+		await Promise.resolve();
+		await Promise.resolve();
 
-		registry.deliver("e1", KEY, { state: "available", revision: 1, value: "final" });
+		registry.deliver("e1", KEY, { state: "available", revision: 1, value: "interim" });
+		registry.deliver("e1", KEY, { state: "available", revision: 2, value: "final" }, true);
 		registry.deliver("e1", KEY, { state: "removed" });
-		expect(seen).toEqual([{ state: "available", revision: 1, value: "final" }]);
+		expect(seen.map((result) => result.state)).toEqual(["available", "available", "available"]);
 		expect(registry.size()).toBe(0);
 		expect(s.stops).toHaveLength(1);
+	});
+
+	it("ends a sealed (one-shot) watch on its first available value", async () => {
+		const s = makeSource(false);
+		const registry = createWatchRegistry(s.source);
+		const seen: PayloadResult[] = [];
+		registry.watch("e1", KEY, (r) => seen.push(r));
+		s.resolve({ state: "available", revision: 0, value: "sealed" });
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(seen).toHaveLength(1);
+		expect(registry.size()).toBe(0);
 	});
 
 	it("starts a fresh baseline when re-watched after a release", () => {

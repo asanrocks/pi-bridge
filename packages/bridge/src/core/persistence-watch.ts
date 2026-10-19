@@ -13,10 +13,18 @@ import { isPayloadTerminal } from "./persistence.ts";
 
 export type PayloadListener = (result: PayloadResult) => void;
 
+/** The initial result of a backing watch. `live` is true while the entry is
+ * pending: an available value keeps streaming, and only a terminal outcome ends
+ * the watch. A sealed entry is one-shot (`live: false`). */
+export interface WatchStart {
+	readonly result: PayloadResult;
+	readonly live: boolean;
+}
+
 /** The registry's backing demand. `start` resolves the initial result once;
  * `stop` cancels delivery (a later result for the same key is ignored). */
 export interface WatchSource {
-	start(entryId: string, key: PayloadKey | undefined): Promise<PayloadResult>;
+	start(entryId: string, key: PayloadKey | undefined): Promise<WatchStart>;
 	stop(entryId: string, key: PayloadKey | undefined): void;
 }
 
@@ -25,8 +33,10 @@ export interface PersistenceWatchRegistry {
 	 * idempotent release. */
 	watch(entryId: string, key: PayloadKey | undefined, listener: PayloadListener): ReleaseWatch;
 	/** Deliver a live result to every owner of the slot. Ignored once terminal
-	 * or after the last owner released. */
-	deliver(entryId: string, key: PayloadKey | undefined, result: PayloadResult): void;
+	 * or after the last owner released. `terminal` marks the final delivery of a
+	 * slot that was live (a seal publishes an available final value, which is
+	 * terminal for a pending entry even though availability alone is not). */
+	deliver(entryId: string, key: PayloadKey | undefined, result: PayloadResult, terminal?: boolean): void;
 	/** Number of live backing watches (test/introspection seam). */
 	size(): number;
 	/** Release every watch. */
@@ -36,6 +46,8 @@ export interface PersistenceWatchRegistry {
 interface WatchEntry {
 	listeners: Set<PayloadListener>;
 	terminal: boolean;
+	/** True while the entry is pending and updates may continue. */
+	live: boolean;
 }
 
 function watchKey(entryId: string, key: PayloadKey | undefined): string {
@@ -62,9 +74,11 @@ export function createWatchRegistry(source: WatchSource): PersistenceWatchRegist
 		key: PayloadKey | undefined,
 		entry: WatchEntry,
 		result: PayloadResult,
+		terminalOverride?: boolean,
 	): void => {
 		if (entry.terminal || watches.get(id) !== entry) return;
-		const terminal = isPayloadTerminal(result);
+		// An available value ends a sealed (one-shot) watch but not a live one.
+		const terminal = terminalOverride ?? (result.state === "available" ? !entry.live : isPayloadTerminal(result));
 		if (terminal) entry.terminal = true;
 		for (const listener of [...entry.listeners]) {
 			listener(result);
@@ -77,11 +91,14 @@ export function createWatchRegistry(source: WatchSource): PersistenceWatchRegist
 			const id = watchKey(entryId, key);
 			let entry = watches.get(id);
 			if (!entry) {
-				entry = { listeners: new Set(), terminal: false };
+				entry = { listeners: new Set(), terminal: false, live: false };
 				watches.set(id, entry);
 				const created = entry;
 				void Promise.resolve(source.start(entryId, key)).then(
-					(result) => fanout(id, entryId, key, created, result),
+					(started) => {
+						created.live = started.live;
+						fanout(id, entryId, key, created, started.result);
+					},
 					(error: unknown) =>
 						fanout(id, entryId, key, created, {
 							state: "failed",
@@ -103,11 +120,11 @@ export function createWatchRegistry(source: WatchSource): PersistenceWatchRegist
 			};
 		},
 
-		deliver(entryId, key, result) {
+		deliver(entryId, key, result, terminal) {
 			const id = watchKey(entryId, key);
 			const entry = watches.get(id);
 			if (!entry) return;
-			fanout(id, entryId, key, entry, result);
+			fanout(id, entryId, key, entry, result, terminal);
 		},
 
 		size() {

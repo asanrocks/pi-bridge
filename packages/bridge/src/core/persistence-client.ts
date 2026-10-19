@@ -3,12 +3,13 @@
 //
 // Implements the conversation-persistence contracts over a BridgeClient:
 // fetchSession/selectSession/createSession plus a SessionHandle that owns
-// entries, payloads, watches, and observation. References and descriptions are
-// derived from the mirror with the pure derivation functions; the index is
-// recomputed on every push.
+// entries, payloads, watches, and observation. All state comes from the host's
+// explicit lifecycle (snapshots + transactions), never from re-deriving a
+// stripped mirror, so a retained snapshot is a coherent immutable value and a
+// payload carries the revision it belongs to.
 //
-// Local storage (a later slice) plugs in behind the same handle; full selection
-// cancellation and the creation-receipt lifecycle are later slices too.
+// Full selection cancellation and the creation-receipt lifecycle are later
+// slices; selection here is an attachment pointer (commit 6 makes it atomic).
 // ============================================================================
 
 import type { BridgeClient } from "./client.ts";
@@ -28,29 +29,29 @@ import type {
 	SessionMetadata,
 	Unsubscribe,
 } from "./persistence.ts";
-import { deriveIndex } from "./persistence-derive.ts";
-import { createWatchRegistry } from "./persistence-watch.ts";
-import type { Document, SessionAddress, SessionRef } from "./types.ts";
+
+import { createWatchRegistry, type PersistenceWatchRegistry } from "./persistence-watch.ts";
+import type { PayloadPush, PersistencePush, RpcReply, SessionAddress, SessionRef, SessionSnapshot } from "./types.ts";
 
 type SessionFrame =
-	| { kind: "replace"; session: SessionRef; document: Document }
+	| { kind: "replace"; session: SessionRef; document: unknown }
 	| { kind: "patch"; session?: SessionRef; ops: unknown[] };
 
-function metadataOf(ref: SessionRef, document: Document): SessionMetadata {
-	const status = document.status;
-	return {
-		ref,
-		name: status.name,
-		model: status.model,
-		thinkingLevel: status.thinkingLevel,
-		isStreaming: status.isStreaming,
-		isCompacting: status.isCompacting,
-		stats: status.stats,
-		contextUsage: status.contextUsage,
-		pendingSteer: status.pendingSteer,
-		recoverableTurn: status.recoverableTurn ?? null,
-		freshness: "current",
-	};
+interface ObserveReply extends SessionSnapshot {
+	observeId: string;
+}
+
+interface WatchReply {
+	watchId: string;
+	result: PayloadResult;
+	/** The watched entry is still pending, so an available value keeps
+	 * streaming rather than ending the watch. */
+	live?: boolean;
+}
+
+/** The reply shapes are validated structurally rather than trusted. */
+function errorOf(reply: RpcReply): string {
+	return String((reply as unknown as { error?: unknown }).error ?? "request failed");
 }
 
 function waitForSessionFrame(
@@ -74,65 +75,177 @@ function waitForSessionFrame(
 	});
 }
 
+function sameIndex(left: readonly EntryReference[], right: readonly EntryReference[]): boolean {
+	if (left === right) return true;
+	if (left.length !== right.length) return false;
+	for (let i = 0; i < left.length; i++) {
+		const a = left[i] as EntryReference;
+		const b = right[i] as EntryReference;
+		if (a.id !== b.id || a.state !== b.state) return false;
+		if (a.state === "pending" && b.state === "pending" && a.revision !== b.revision) return false;
+		if (a.state === "sealed" && b.state === "sealed" && a.ord !== b.ord) return false;
+	}
+	return true;
+}
+
+/** One backing watch per `(session, entry, key)` for the whole persistence
+ * instance: handles are independent owners of the same host watch. */
+interface SessionWatchHub {
+	readonly registry: PersistenceWatchRegistry;
+	/** slot key -> host watch id */
+	readonly watchIds: Map<string, string>;
+	deliver(frame: PayloadPush): void;
+}
+
 class Handle implements SessionHandle {
 	readonly address: SessionAddress;
 	readonly ref: SessionRef;
 
 	private readonly client: BridgeClient;
+	private readonly hub: SessionWatchHub;
 	private index: readonly EntryReference[] = [];
 	private metadata: SessionMetadata;
-	private generation = 0;
+	private version = -1;
+	private readonly listeners = new Set<(event: ObservationEvent) => void>();
 	private readonly releasePush: () => void;
-	private readonly watchers = createWatchRegistry({
-		start: async (entryId, key) => {
-			const reply = (await this.client.fetchPayload(entryId, key)) as unknown as {
-				result?: PayloadResult;
-				error?: string;
-			};
-			return reply.result ?? { state: "failed", revision: 0, error: String(reply.error ?? "fetchPayload failed") };
-		},
-		stop: () => {},
-	});
+	private observeId: string | null = null;
+	private observePending: Promise<void> | null = null;
+	private released = false;
+	/** Transactions that arrived before the observe reply was applied. */
+	private readonly queuedTransactions: PersistencePush[] = [];
+	/** Watches we opened, so release() can close them all. */
+	private readonly openWatches = new Set<ReleaseWatch>();
 
-	constructor(client: BridgeClient, address: SessionAddress, ref: SessionRef) {
+	constructor(
+		client: BridgeClient,
+		address: SessionAddress,
+		snapshot: SessionSnapshot,
+		version: number,
+		hub: SessionWatchHub,
+	) {
 		this.client = client;
 		this.address = address;
-		this.ref = ref;
-		this.metadata = metadataOf(ref, client.mirror.document);
-		this.releasePush = client.addPushListener(() => {
-			void this.refresh();
+		this.ref = snapshot.session;
+		this.index = snapshot.index;
+		this.metadata = snapshot.metadata;
+		this.version = version;
+		this.hub = hub;
+		this.releasePush = client.addPushListener((msg) => {
+			const frame = msg as unknown as { kind?: string };
+			if (frame.kind === "persistence") this.ingestPersistence(msg as unknown as PersistencePush);
 		});
-		void this.refresh();
 	}
 
-	private async refresh(): Promise<void> {
-		const generation = ++this.generation;
-		const document = this.client.mirror.document;
-		const derived = await deriveIndex(this.ref.sessionId, Object.values(document.entries));
-		if (generation !== this.generation) return;
-		this.index = derived.references;
-		this.metadata = metadataOf(this.ref, document);
-	}
+	// ── Observation ───────────────────────────────────────────────────────
 
 	snapshot(): ObservationSnapshot {
 		return { metadata: this.metadata, index: this.index };
 	}
 
+	observe(listener: (event: ObservationEvent) => void): Unsubscribe {
+		this.listeners.add(listener);
+		if (this.version >= 0) listener({ type: "snapshot", snapshot: this.snapshot() });
+		void this.ensureObserving().then(() => {
+			// The reply was applied above; replay nothing, the listeners already
+			// received the snapshot.
+		});
+		return () => this.listeners.delete(listener);
+	}
+
+	/** Register on the host and reconcile the snapshot it returns. Reentrant
+	 * calls share one in-flight registration. */
+	private ensureObserving(): Promise<void> {
+		if (this.observePending) return this.observePending;
+		this.observePending = (async () => {
+			const reply = await this.client.observe(this.address.projectId, this.address.stem);
+			if (!reply.ok) throw new Error(errorOf(reply));
+			const body = reply as unknown as ObserveReply;
+			this.observeId = body.observeId;
+			// The host snapshot is newer than anything we had; a transaction at or
+			// below its version is already included.
+			if (body.version > this.version) {
+				this.deliverIndex(body.index, body.metadata);
+				this.version = body.version;
+			}
+			for (const queued of this.queuedTransactions.splice(0)) this.ingestPersistence(queued);
+		})();
+		return this.observePending;
+	}
+
+	private ingestPersistence(frame: PersistencePush): void {
+		if (this.released) return;
+		if (this.observeId === null) {
+			// Delivered before the observe reply: replay after the snapshot so the
+			// version rule can drop what the snapshot already includes.
+			this.queuedTransactions.push(frame);
+			return;
+		}
+		if (frame.observeId !== this.observeId) return;
+		// A transaction computed at or before the applied state is stale.
+		if (frame.version <= this.version) return;
+		this.version = frame.version;
+		let index: readonly EntryReference[] | null = null;
+		let metadata: SessionMetadata | null = null;
+		for (const change of frame.changes) {
+			if (change.type === "index") index = change.index;
+			else if (change.type === "metadata") metadata = change.metadata;
+		}
+		if (index !== null) this.deliverIndex(index, metadata);
+		else if (metadata !== null) this.deliverMetadata(metadata);
+	}
+
+	private deliverIndex(index: readonly EntryReference[], metadata: SessionMetadata | null): void {
+		const indexChanged = !sameIndex(this.index, index);
+		const metadataChanged = metadata !== null && metadata !== this.metadata;
+		this.index = index;
+		if (metadata !== null) this.metadata = metadata;
+		for (const listener of [...this.listeners]) {
+			try {
+				if (indexChanged) listener({ type: "index", index });
+				if (metadataChanged) listener({ type: "metadata", metadata: this.metadata });
+			} catch {
+				// A listener must never break delivery to the others.
+			}
+		}
+	}
+
+	private deliverMetadata(metadata: SessionMetadata): void {
+		if (metadata === this.metadata) return;
+		this.metadata = metadata;
+		for (const listener of [...this.listeners]) {
+			try {
+				listener({ type: "metadata", metadata });
+			} catch {
+				// Isolated.
+			}
+		}
+	}
+
+	// ── Entries and payloads ──────────────────────────────────────────────
+
 	async fetchEntries(references: readonly EntryReference[]): Promise<readonly EntrySnapshot[]> {
-		const reply = (await this.client.fetchEntries(references.map((reference) => reference.id))) as unknown as {
-			entries?: EntrySnapshot[];
-			error?: string;
-		};
-		if (!reply.entries) throw new Error(String(reply.error ?? "fetchEntries failed"));
-		return reply.entries;
+		const reply = await this.client.fetchEntries(
+			references.map((reference) => reference.id),
+			this.ref,
+		);
+		if (!reply.ok) throw new Error(errorOf(reply));
+		const entries = (reply as unknown as { entries?: EntrySnapshot[] }).entries ?? [];
+		// A stale reply cannot fill a newer revision: drop anything whose
+		// reference no longer matches the requested state.
+		return entries.filter((snapshot) => {
+			const requested = references.find((reference) => reference.id === snapshot.reference.id);
+			if (!requested) return false;
+			if (requested.state === "pending" && snapshot.reference.state === "pending") {
+				return requested.revision === snapshot.reference.revision;
+			}
+			return requested.state === snapshot.reference.state;
+		});
 	}
 
 	async fetchPayload(reference: EntryReference, key?: PayloadKey): Promise<PayloadResult> {
-		const reply = (await this.client.fetchPayload(reference.id, key)) as unknown as {
-			result?: PayloadResult;
-			error?: string;
-		};
-		return reply.result ?? { state: "failed", revision: 0, error: String(reply.error ?? "fetchPayload failed") };
+		const reply = await this.client.fetchPayload(reference.id, key, this.ref);
+		if (!reply.ok) return { state: "failed", revision: 0, error: errorOf(reply) };
+		return (reply as unknown as { result?: PayloadResult }).result ?? { state: "removed" };
 	}
 
 	watchPayload(
@@ -140,43 +253,38 @@ class Handle implements SessionHandle {
 		key: PayloadKey | undefined,
 		listener: (result: PayloadResult) => void,
 	): ReleaseWatch {
-		return this.watchers.watch(reference.id, key, listener);
+		const release = this.hub.registry.watch(reference.id, key, listener);
+		const wrapped: ReleaseWatch = () => {
+			this.openWatches.delete(wrapped);
+			release();
+		};
+		this.openWatches.add(wrapped);
+		return wrapped;
 	}
 
-	observe(listener: (event: ObservationEvent) => void): Unsubscribe {
-		let lastIndex = this.index;
-		let lastMetadata = this.metadata;
-		listener({ type: "snapshot", snapshot: this.snapshot() });
-		const release = this.client.addPushListener(() => {
-			void this.refresh().then(() => {
-				if (this.index !== lastIndex) {
-					lastIndex = this.index;
-					listener({ type: "index", index: this.index });
-				}
-				if (this.metadata !== lastMetadata) {
-					lastMetadata = this.metadata;
-					listener({ type: "metadata", metadata: this.metadata });
-				}
-			});
-		});
-		return release;
-	}
+	// ── Lifecycle ─────────────────────────────────────────────────────────
 
 	release(): void {
-		this.watchers.releaseAll();
+		if (this.released) return;
+		this.released = true;
+		for (const close of [...this.openWatches]) close();
+		this.openWatches.clear();
+		if (this.observeId) void this.client.unobserve(this.observeId);
+		this.observeId = null;
+		this.listeners.clear();
 		this.releasePush();
 	}
 }
 
 export interface PersistenceClientOptions {
-	/** Wait for the address-bearing initial sync when opening. Default 10s. */
+	/** Wait for the address-bearing initial sync when selecting. Default 10s. */
 	openTimeoutMs?: number;
 }
 
 /**
- * The application's conversation-data boundary over one BridgeClient. Selecting
- * a session opens and attaches it; `fetchSession` resolves a handle without
- * changing the tracked selection.
+ * The application's conversation-data boundary over one BridgeClient.
+ * `fetchSession` reads without attaching; only `selectSession` changes the
+ * attachment.
  */
 export function createPersistenceClient(
 	client: BridgeClient,
@@ -184,20 +292,62 @@ export function createPersistenceClient(
 ): ConversationPersistence {
 	let selected: Handle | null = null;
 	let generation = 0;
+	const hubs = new Map<string, SessionWatchHub>();
+
+	/** One hub per session: every handle of that session joins the same host
+	 * watches, so two owners share one initial fetch and the last release
+	 * cancels. */
+	const hubFor = (address: SessionAddress, sessionId: string): SessionWatchHub => {
+		const existing = hubs.get(sessionId);
+		if (existing) return existing;
+		const watchIds = new Map<string, string>();
+		const hub: SessionWatchHub = {
+			watchIds,
+			registry: createWatchRegistry({
+				start: async (entryId, key) => {
+					const reply = await client.watchPayload(address.projectId, address.stem, entryId, key);
+					if (!reply.ok) {
+						return {
+							result: { state: "failed" as const, revision: 0, error: errorOf(reply) },
+							live: false,
+						};
+					}
+					const body = reply as unknown as WatchReply;
+					watchIds.set(entryId + "\u0000" + (key ?? ""), body.watchId);
+					return { result: body.result, live: body.live === true };
+				},
+				stop: (entryId, key) => {
+					const id = watchIds.get(entryId + "\u0000" + (key ?? ""));
+					if (!id) return;
+					watchIds.delete(entryId + "\u0000" + (key ?? ""));
+					void client.unwatchPayload(id);
+				},
+			}),
+			deliver(frame) {
+				const id = watchIds.get(frame.entryId + "\u0000" + (frame.key ?? ""));
+				if (!id || id !== frame.watchId) return;
+				hub.registry.deliver(frame.entryId, frame.key, frame.result, frame.terminal === true);
+			},
+		};
+		hubs.set(sessionId, hub);
+		return hub;
+	};
+
+	client.addPushListener((msg) => {
+		const frame = msg as unknown as { kind?: string };
+		if (frame.kind !== "payload") return;
+		const push = msg as unknown as PayloadPush;
+		hubs.get(push.session.sessionId)?.deliver(push);
+	});
 	const operations = new Set<string>();
 	const admissions = new Map<string, CreationAdmission>();
 	let operationCounter = 0;
 
 	const open = async (address: SessionAddress): Promise<Handle> => {
-		const frame = waitForSessionFrame(
-			client,
-			(session) => session.projectId === address.projectId && session.stem === address.stem,
-			options.openTimeoutMs ?? 10_000,
-		);
-		const reply = await client.openSession(address.projectId, address.stem);
-		if (!reply.ok) throw new Error(String(reply.error ?? "openSession failed"));
-		const ref = await frame;
-		return new Handle(client, address, ref);
+		const reply = await client.fetchSession(address.projectId, address.stem);
+		if (!reply.ok) throw new Error(errorOf(reply));
+		const body = reply as unknown as SessionSnapshot;
+		return new Handle(client, address, body, body.version, hubFor(address, body.session.sessionId));
 	};
 
 	return {
@@ -214,8 +364,31 @@ export function createPersistenceClient(
 			if (session === null) {
 				selected = null;
 				previous?.release();
-				await client.detach();
+				const reply = await client.detach();
+				void reply;
 				return { state: "detached", previous };
+			}
+			if (session.ref.projectId !== undefined) {
+				// Attach the selected session so live patches carry its address. The
+				// atomic switch (prepare-then-commit) is a later slice.
+				const frame = waitForSessionFrame(
+					client,
+					(ref) => ref.sessionId === session.ref.sessionId,
+					options.openTimeoutMs ?? 10_000,
+				);
+				const reply = await client.openSession(session.ref.projectId, session.ref.stem);
+				if (!reply.ok) {
+					return { state: "failed", error: errorOf(reply), previous };
+				}
+				try {
+					await frame;
+				} catch (error) {
+					return {
+						state: "failed",
+						error: error instanceof Error ? error.message : String(error),
+						previous,
+					};
+				}
 			}
 			selected = session as Handle;
 			generation++;
@@ -232,20 +405,19 @@ export function createPersistenceClient(
 					thinkingLevel: createOptions?.thinkingLevel,
 				});
 				if (!reply.ok) {
-					const rejected: CreationAdmission = {
-						state: "rejected",
-						error: String(reply.error ?? "admission failed"),
-					};
+					const rejected: CreationAdmission = { state: "rejected", error: errorOf(reply) };
 					admissions.set(operationId, rejected);
 					return rejected;
 				}
-				const ref = reply.session as unknown as SessionRef | undefined;
+				const ref = (reply as unknown as { session?: SessionRef }).session;
 				if (!ref) {
 					const unknown: CreationAdmission = { state: "unknown", operationId, reason: "confirmation_lost" };
 					admissions.set(operationId, unknown);
 					return unknown;
 				}
-				const handle = new Handle(client, { projectId, stem: ref.stem }, ref);
+				// The admitted session is read through the ordinary read path, so its
+				// handle does not depend on this connection's attachment.
+				const handle = await open({ projectId, stem: ref.stem });
 				const admitted: CreationAdmission = { state: "admitted", ref, session: handle };
 				admissions.set(operationId, admitted);
 				return admitted;

@@ -764,6 +764,18 @@ export class Daemon {
 
 		listActiveSessions: () => this.listActiveSessions(),
 
+		resolveSession: async (projectId, stem) => {
+			const project = this.projects.get(projectId);
+			if (!project) throw new Error(`Unknown project: ${projectId}`);
+			const normalized = normalizeStem(stem);
+			const abs = resolveStemPath(project.sessionDir, normalized);
+			if (!existsSync(abs)) throw new Error(`No such session: ${stem}`);
+			// Resolution activates a dormant session and returns the live Manager,
+			// but never attaches: observation and reads claim no live coverage.
+			const activation = await this.reserveActivation(project, normalized, abs);
+			return { session: activation.ref, manager: activation.manager };
+		},
+
 		openSession: async (projectId, stem, conn, cursor) => {
 			try {
 				const project = this.projects.get(projectId);

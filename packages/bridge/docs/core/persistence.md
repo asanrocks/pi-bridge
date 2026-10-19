@@ -70,22 +70,27 @@ history never fetches payloads solely for previews.
 ## Observation
 
 `observe` registers and delivers exactly one `ObservationSnapshot`
-(metadata plus the complete index), then ordered `ObservationChange`s:
-`index`, `metadata`, `availability`, `seal`, `abandoned`, and
-`source_failure`. A `seal` is one atomic transaction that publishes final
-metadata, layout, authoritative payload replacements, and removals; pending
-values not explicitly replaced are discarded.
+(metadata plus the complete index) at a publisher `version`, then ordered
+`ObservationChange`s: `index`, `metadata`, `availability`, `seal`,
+`abandoned`, and `source_failure`. A `seal` is one atomic transaction that
+publishes final metadata, layout, authoritative payload replacements, and
+removals; pending values not explicitly replaced are discarded. Each
+transaction names the version it was computed from, so a client that applied a
+newer snapshot drops it and no stale index can regress the view.
 
 ### Payload watches
 
 `createWatchRegistry(source)` owns per-`(entryId, key)` demand for one
-persistence instance. The first owner starts the backing watch (an initial
-fetch, then live frames); later owners join it. Releasing one owner leaves the
-others active; the last release stops the backing watch, and late frames for
-that slot are ignored. A terminal result — `available`, `failed`, or
-`removed` — is delivered once and ends the watch, and re-acquiring the slot
-afterwards starts a fresh baseline. A one-shot `fetchPayload` never creates a
-watch.
+persistence instance. The first owner starts the backing watch; later owners
+join it. Releasing one owner leaves the others active; the last release stops
+the backing watch, and late frames for that slot are ignored. The backing
+watch reports whether the slot is `live` (a pending entry): an `available`
+value streams while live and is terminal for a sealed one-shot. A terminal
+result — a seal's authoritative value, `failed`, or `removed` — is delivered
+once and ends the watch, and re-acquiring the slot afterwards starts a fresh
+baseline. A one-shot `fetchPayload` never creates a watch. The portable client
+keeps one registry per session for the whole persistence instance, so two
+handles are independent owners of one host watch.
 
 `Freshness` records how much a local value can be trusted (`cached`,
 `current`, `disconnected`, `suspended`, `unconfirmed`). Observation never

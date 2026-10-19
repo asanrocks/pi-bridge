@@ -179,6 +179,9 @@ function makeStubManager(opts: {
 	const emit = (patch: Patch) => {
 		for (const l of patchListeners) l(patch);
 		for (const h of connectionHandles) h.onPatch(patch);
+		// Keep the publisher in step with the stub document so lifecycle
+		// transactions are observable.
+		manager.persistence.update(Object.values(document.entries));
 	};
 
 	const handles: StubHandles = {
@@ -199,6 +202,7 @@ function makeStubManager(opts: {
 		},
 	};
 
+	manager.persistence.update(Object.values(document.entries));
 	return { manager, handles, sessionId, sessionFile };
 }
 
@@ -1088,6 +1092,57 @@ describe("daemon: session activation", () => {
 		expect((await waitForReply(frames, reopen)).ok).toBe(true);
 		await waitForPush(frames, "replace");
 		expect(factories.length).toBe(2);
+
+		ws.close();
+	});
+
+	it("fetchSession reads a dormant session without attaching", async () => {
+		const { agentDir, a } = makeProjectRoots();
+		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const projectId = basename(a).toLowerCase();
+		const stem = writeSessionFile(a, agentDir, "read-only-1");
+
+		const ws = await openClient(port);
+		const frames = collectFrames(ws);
+		const reply = await waitForReply(frames, send(ws, { verb: "fetchSession", projectId, stem }));
+		expect(reply.ok).toBe(true);
+		expect(reply.session).toBeDefined();
+		expect(Array.isArray(reply.index)).toBe(true);
+		expect(typeof reply.version).toBe("number");
+		// A read is not an attach: no initial sync is pushed.
+		expect(frames.some((f) => (f as { kind?: string }).kind === "replace")).toBe(false);
+
+		ws.close();
+	});
+
+	it("observe streams lifecycle transactions for a session it never attached", async () => {
+		const { agentDir, a } = makeProjectRoots();
+		const stubs: StubManager[] = [];
+		const { port } = await startDaemon({
+			agentDir,
+			allow: [a],
+			managerFactory: async (opts) => {
+				const stub = makeStubManager(opts ?? {});
+				stubs.push(stub);
+				return stub.manager;
+			},
+		});
+		const projectId = basename(a).toLowerCase();
+		const stem = writeSessionFile(a, agentDir, "observed-1");
+
+		const ws = await openClient(port);
+		const frames = collectFrames(ws);
+		const reply = await waitForReply(frames, send(ws, { verb: "observe", projectId, stem }));
+		expect(reply.ok).toBe(true);
+		expect(typeof reply.observeId).toBe("string");
+		expect(frames.some((f) => (f as { kind?: string }).kind === "replace")).toBe(false);
+
+		const stub = stubs[0];
+		if (!stub) throw new Error("stub not created");
+		stub.handles.setStreaming(true);
+		const push = await waitForPush(frames, "persistence");
+		expect(push.observeId).toBe(reply.observeId);
+		expect(Array.isArray(push.changes)).toBe(true);
 
 		ws.close();
 	});

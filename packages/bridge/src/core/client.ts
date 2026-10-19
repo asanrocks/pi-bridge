@@ -20,6 +20,7 @@ import type {
 	RpcRequestBody,
 	ServerPushMessage,
 	SessionListCursor,
+	SessionRef,
 	SnapshotState,
 } from "./types.ts";
 
@@ -259,15 +260,49 @@ export class BridgeClient {
 		return this.call({ verb: "pull", requests });
 	}
 
+	/** Resolve or activate one session for reading (ADR 17). Never attaches. */
+	fetchSession(projectId: string, stem: string): Promise<RpcReply> {
+		return this.call({ verb: "fetchSession", projectId, stem });
+	}
+
+	/** Register lifecycle observation of one session (ADR 17). */
+	observe(projectId: string, stem: string): Promise<RpcReply> {
+		return this.call({ verb: "observe", projectId, stem });
+	}
+
+	unobserve(observeId: string): Promise<RpcReply> {
+		return this.call({ verb: "unobserve", observeId });
+	}
+
 	/** Fetch entry descriptions (ADR 17): references plus kind-specific
-	 * metadata, no bodies. */
-	fetchEntries(entryIds: string[]): Promise<RpcReply> {
-		return this.call({ verb: "fetchEntries", entryIds });
+	 * metadata, no bodies. Scoped by `session` when supplied. */
+	fetchEntries(entryIds: string[], session?: SessionRef): Promise<RpcReply> {
+		return this.call(session ? { verb: "fetchEntries", entryIds, session } : { verb: "fetchEntries", entryIds });
 	}
 
 	/** Fetch one payload slot (ADR 17). Does not subscribe. */
-	fetchPayload(entryId: string, key?: PayloadKey): Promise<RpcReply> {
-		return this.call(key === undefined ? { verb: "fetchPayload", entryId } : { verb: "fetchPayload", entryId, key });
+	fetchPayload(entryId: string, key?: PayloadKey, session?: SessionRef): Promise<RpcReply> {
+		return this.call({
+			verb: "fetchPayload",
+			entryId,
+			...(key === undefined ? {} : { key }),
+			...(session === undefined ? {} : { session }),
+		});
+	}
+
+	/** Own live payload demand for one slot (ADR 17). */
+	watchPayload(projectId: string, stem: string, entryId: string, key?: PayloadKey): Promise<RpcReply> {
+		return this.call({
+			verb: "watchPayload",
+			projectId,
+			stem,
+			entryId,
+			...(key === undefined ? {} : { key }),
+		});
+	}
+
+	unwatchPayload(watchId: string): Promise<RpcReply> {
+		return this.call({ verb: "unwatchPayload", watchId });
 	}
 
 	/** Detach from the attached session (back to the Project home). */

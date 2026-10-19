@@ -1,0 +1,185 @@
+// ADR 17 commit 3: portable reads, coherent observation, and live payload
+// watches over production serialization. These tests pin what the browser
+// slice depends on: reads resolve without attaching, observation registers
+// atomically with a version-tagged snapshot, a seal between fetch and
+// registration is visible in that snapshot, a pending watch streams until its
+// terminal seal, two owners share one host watch, and a one-shot read never
+// subscribes.
+
+import { fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
+import { afterEach, describe, expect, it } from "vitest";
+import type { EntryReference, PayloadResult } from "../../src/core/index.ts";
+import { contentPayloadKey, createPersistenceClient } from "../../src/core/index.ts";
+import {
+	createPersistenceHarness,
+	type PersistenceHarness,
+	type PersistenceHarnessOptions,
+} from "./persistence-harness.ts";
+
+const FIXTURE_URL = new URL("../fixtures/aborted-turn.jsonl", import.meta.url);
+
+describe("portable persistence client (ADR 17)", () => {
+	const harnesses: PersistenceHarness[] = [];
+	afterEach(() => {
+		while (harnesses.length > 0) harnesses.pop()?.cleanup();
+	});
+
+	const create = async (options?: Partial<PersistenceHarnessOptions>): Promise<PersistenceHarness> => {
+		const h = await createPersistenceHarness({ fixturePath: FIXTURE_URL.pathname, ...options });
+		harnesses.push(h);
+		return h;
+	};
+
+	const address = { projectId: "test-project", stem: "test-session" };
+
+	const openHandle = async (h: PersistenceHarness) => {
+		const persistence = createPersistenceClient(h.client, { openTimeoutMs: 2000 });
+		const reply = persistence.fetchSession(address);
+		await h.flushAsync();
+		const handle = await reply;
+		return { persistence, handle };
+	};
+
+	const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+	const assistantReferenceOf = (index: readonly EntryReference[], h: PersistenceHarness) =>
+		index.find((reference) => {
+			const entry = h.manager.document.entries[reference.id];
+			return reference.state === "sealed" && entry?.kind === "message" && entry.role === "assistant";
+		});
+
+	it("reads a session without attaching the connection", async () => {
+		const h = await create();
+		const { handle } = await openHandle(h);
+		expect(handle.ref.sessionId).toBe(h.manager.liveSessionId);
+		// fetchSession resolved and answered; nothing was attached.
+		expect(h.connection.attachedManager).toBeNull();
+		expect(handle.snapshot().index.length).toBeGreaterThan(0);
+	});
+
+	it("observes one coherent snapshot, then version-ordered changes", async () => {
+		const h = await create({ responses: [fauxAssistantMessage("observed")] });
+		const { handle } = await openHandle(h);
+		const events: string[] = [];
+		let latestIndex: readonly EntryReference[] = handle.snapshot().index;
+		handle.observe((event) => {
+			events.push(event.type);
+			if (event.type === "snapshot") latestIndex = event.snapshot.index;
+			if (event.type === "index") latestIndex = event.index;
+		});
+		await h.flushAsync();
+		expect(events[0]).toBe("snapshot");
+
+		await h.manager.prompt("hi");
+		await h.flushAsync();
+		await tick();
+		await h.flushAsync();
+		await tick();
+
+		expect(events).toContain("index");
+		expect(assistantReferenceOf(latestIndex, h)).toBeDefined();
+		// Every sealed reference carries its content revision.
+		const sealed = latestIndex.filter((reference) => reference.state === "sealed");
+		expect(sealed.every((reference) => reference.state === "sealed" && reference.representation.length > 0)).toBe(
+			true,
+		);
+	});
+
+	it("shows a seal that happened between fetch and observe in the snapshot", async () => {
+		const h = await create({ responses: [fauxAssistantMessage("between")] });
+		const { handle } = await openHandle(h);
+		// The turn completes before observation registers.
+		await h.manager.prompt("hi");
+		await h.manager.persistence.drain();
+
+		const snapshots: Array<readonly EntryReference[]> = [];
+		handle.observe((event) => {
+			if (event.type === "snapshot") snapshots.push(event.snapshot.index);
+		});
+		await h.flushAsync();
+		expect(snapshots).toHaveLength(1);
+		const index = snapshots[0] as readonly EntryReference[];
+		expect(index.every((reference) => reference.state !== "pending")).toBe(true);
+		expect(assistantReferenceOf(index, h)).toBeDefined();
+	});
+
+	it("streams a pending payload watch until its seal terminates it", async () => {
+		const h = await create({ responses: [fauxAssistantMessage("streamed text")], tokensPerSecond: 60 });
+		const { handle } = await openHandle(h);
+		// Observe so the handle's index tracks the pending revision.
+		handle.observe(() => {});
+		await h.flushAsync();
+		await tick();
+
+		const observed: PayloadResult[] = [];
+		const pendingAssistant = () =>
+			handle.snapshot().index.find((reference) => {
+				const entry = h.manager.document.entries[reference.id];
+				return reference.state === "pending" && entry?.kind === "message" && entry.role === "assistant";
+			});
+
+		const turn = h.manager.prompt("hi");
+		// Wait for the pending assistant to exist, then watch its first block.
+		let reference: EntryReference | undefined;
+		for (let i = 0; i < 50 && !reference; i++) {
+			await h.flushAsync();
+			await tick();
+			reference = pendingAssistant();
+		}
+		if (!reference) throw new Error("expected a pending assistant entry");
+		const release = handle.watchPayload(reference, contentPayloadKey(0), (result) => observed.push(result));
+
+		// Drive the turn to completion while draining the link.
+		for (let i = 0; i < 200; i++) {
+			await h.flushAsync();
+			await tick();
+			if (!h.manager.document.status.isStreaming && observed.some((r) => r.state === "available")) break;
+		}
+		await turn;
+		await h.flushAsync();
+		await tick();
+		await h.flushAsync();
+		await tick();
+
+		const available = observed.filter((result) => result.state === "available");
+		expect(available.length).toBeGreaterThanOrEqual(1);
+		// The watch ended: the released callback is idempotent, and further
+		// results are ignored.
+		const before = observed.length;
+		release();
+		await h.flushAsync();
+		expect(observed.length).toBe(before);
+	});
+
+	it("shares one host watch between two owners", async () => {
+		const h = await create({ responses: [fauxAssistantMessage("shared")] });
+		await h.manager.prompt("hi");
+		await h.manager.persistence.drain();
+		const { persistence, handle } = await openHandle(h);
+		const second = await persistence.fetchSession(address);
+		const reference = assistantReferenceOf(handle.snapshot().index, h);
+		if (!reference) throw new Error("expected a sealed assistant reference");
+		const key = contentPayloadKey(0);
+
+		const a: PayloadResult[] = [];
+		const b: PayloadResult[] = [];
+		const releaseA = handle.watchPayload(reference, key, (result) => a.push(result));
+		const releaseB = second.watchPayload(reference, key, (result) => b.push(result));
+		const requestsBefore = h.metrics.requests;
+		await h.flushAsync();
+		await tick();
+
+		// One host watch for both owners.
+		expect(h.metrics.requests).toBe(requestsBefore + 1);
+		expect(a).toHaveLength(1);
+		expect(b).toHaveLength(1);
+		expect(a[0]?.state).toBe("available");
+
+		// A one-shot read of the same slot never subscribes.
+		const oneShot = await handle.fetchPayload(reference, key);
+		expect(oneShot.state).toBe("available");
+
+		releaseA();
+		releaseB();
+	});
+});

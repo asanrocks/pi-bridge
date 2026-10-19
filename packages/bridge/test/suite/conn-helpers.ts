@@ -101,6 +101,9 @@ export const mockDaemonVerbs: DaemonVerbs = {
 		devMode: false,
 	}),
 	setModelPinned: async () => {},
+	resolveSession: () => {
+		throw new Error("resolveSession not wired in mock");
+	},
 	openSession: async () => ({ ok: true, session: mockSessionRef }),
 	newSession: async () => ({ ok: true, session: mockSessionRef }),
 	detach: () => {},

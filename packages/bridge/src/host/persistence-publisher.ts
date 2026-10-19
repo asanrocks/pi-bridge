@@ -44,8 +44,11 @@ import {
 } from "../core/index.ts";
 import { resolvePayload } from "./persistence.ts";
 
-/** One coherent delivery: every change belongs to the same drained state. */
+/** One coherent delivery: every change belongs to the same drained state.
+ * `version` names the publisher state the changes were computed from, so a
+ * client that applied a newer snapshot can drop the transaction. */
 export interface PersistenceTransaction {
+	readonly version: number;
 	readonly changes: readonly ObservationChange[];
 }
 
@@ -90,6 +93,8 @@ export interface ConversationPublisher {
 	release(): void;
 	/** Compute and deliver any pending changes. Idempotent and reentrant-safe. */
 	drain(): Promise<void>;
+	/** One coherent snapshot: the complete index and the version it describes. */
+	snapshot(): Promise<{ version: number; index: readonly EntryReference[] }>;
 
 	/** The complete current index (sealed references in file order, then
 	 * pending references). */
@@ -125,7 +130,7 @@ export interface ConversationPublisherOptions {
 
 export function createConversationPublisher(options: ConversationPublisherOptions): ConversationPublisher {
 	const sessionId = options.sessionId;
-	const version = options.version ?? REPRESENTATION_VERSION;
+	const representationVersion = options.version ?? REPRESENTATION_VERSION;
 	const schedule =
 		options.schedule === null ? null : (options.schedule ?? ((drain) => queueMicrotask(() => void drain())));
 
@@ -152,6 +157,9 @@ export function createConversationPublisher(options: ConversationPublisherOption
 
 	// ── Delivery control ──────────────────────────────────────────────────
 	const subscribers = new Set<(transaction: PersistenceTransaction) => void>();
+	/** Monotonic state version. Bumped by every recorded change; a transaction
+	 * names the version it was computed from. */
+	let version = 0;
 	let dirty = false;
 	let more = false;
 	let holdDepth = 0;
@@ -169,6 +177,7 @@ export function createConversationPublisher(options: ConversationPublisherOption
 	};
 
 	const markDirty = (): void => {
+		version++;
 		dirty = true;
 		more = true;
 		if (holdDepth === 0 && schedule) schedule(drain);
@@ -178,10 +187,10 @@ export function createConversationPublisher(options: ConversationPublisherOption
 
 	async function fingerprintOf(entry: Entry): Promise<RepresentationFingerprint> {
 		const cached = fingerprints.get(entry);
-		if (cached && cached.version === version) return cached.fingerprint;
-		const fingerprint = await representationFingerprint(entry, version);
+		if (cached && cached.version === representationVersion) return cached.fingerprint;
+		const fingerprint = await representationFingerprint(entry, representationVersion);
 		counters.representationHashes++;
-		fingerprints.set(entry, { version, fingerprint });
+		fingerprints.set(entry, { version: representationVersion, fingerprint });
 		return fingerprint;
 	}
 
@@ -209,7 +218,7 @@ export function createConversationPublisher(options: ConversationPublisherOption
 			const entry = sealedEntries[i] as Entry;
 			const ord = entry.ord as number;
 			const representation = await fingerprintOf(entry);
-			head = await prefixFingerprint(sessionId, head, ord, entry.id, representation, version);
+			head = await prefixFingerprint(sessionId, head, ord, entry.id, representation, representationVersion);
 			counters.prefixLinks++;
 			refs.push(sealedReference(entry, ord, representation, head));
 			keptEntries.push(entry);
@@ -268,7 +277,7 @@ export function createConversationPublisher(options: ConversationPublisherOption
 		return { values, removedKeys };
 	}
 
-	async function compute(): Promise<readonly ObservationChange[]> {
+	async function compute(view: readonly Entry[]): Promise<readonly ObservationChange[]> {
 		const changes: ObservationChange[] = [];
 		if (failure !== null && !failureDelivered) {
 			failureDelivered = true;
@@ -278,7 +287,7 @@ export function createConversationPublisher(options: ConversationPublisherOption
 
 		const sealedEntries: Entry[] = [];
 		const unsealed: Entry[] = [];
-		for (const entry of entries) {
+		for (const entry of view) {
 			if (entry.ord === undefined) unsealed.push(entry);
 			else sealedEntries.push(entry);
 		}
@@ -376,11 +385,15 @@ export function createConversationPublisher(options: ConversationPublisherOption
 
 	async function runOnce(): Promise<void> {
 		if (!dirty && abandoned.size === 0 && !(failure !== null && !failureDelivered)) return;
+		// Capture the view and its version together: a later `update` during the
+		// awaits below belongs to the next transaction, not this one.
+		const at = version;
+		const view = entries;
 		dirty = false;
 		more = false;
-		const changes = await compute();
+		const changes = await compute(view);
 		if (changes.length === 0) return;
-		const transaction: PersistenceTransaction = { changes };
+		const transaction: PersistenceTransaction = { version: at, changes };
 		counters.transactions++;
 		counters.changes += changes.length;
 		counters.emittedBytes += JSON.stringify(changes).length;
@@ -471,6 +484,12 @@ export function createConversationPublisher(options: ConversationPublisherOption
 		},
 
 		drain,
+
+		async snapshot() {
+			await drain();
+			// Read the version and the index together, after the drain settled.
+			return { version, index: currentIndex };
+		},
 
 		async references() {
 			await ensureCurrent();

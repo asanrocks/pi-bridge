@@ -5,6 +5,7 @@ import type {
 	DirectoryListing,
 	FetchEntriesRequest,
 	FetchPayloadRequest,
+	FetchSessionRequest,
 	GetDaemonInfoReply,
 	GitBaseRequest,
 	GitDiffFileStat,
@@ -18,7 +19,11 @@ import type {
 	ModelRef,
 	NavigateRequest,
 	NewSessionRequest,
+	ObserveSessionRequest,
 	OpenSessionRequest,
+	PayloadKey,
+	PayloadResult,
+	PersistencePush,
 	PinnedModelInfo,
 	PrefixCursor,
 	ProjectInfo,
@@ -34,6 +39,9 @@ import type {
 	SetModelRequest,
 	SetThinkingLevelRequest,
 	SnapshotFile,
+	UnobserveSessionRequest,
+	UnwatchPayloadRequest,
+	WatchPayloadRequest,
 } from "../core/index.ts";
 import {
 	CompactCodec,
@@ -45,7 +53,8 @@ import {
 } from "../core/index.ts";
 import type { TrafficLogger } from "./logger.ts";
 import type { ConnectionHandle, Manager } from "./manager.ts";
-import { payloadKeyOfFieldPath } from "./persistence-publisher.ts";
+import { sessionMetadataOf } from "./persistence.ts";
+import { type PersistenceTransaction, payloadKeyOfFieldPath } from "./persistence-publisher.ts";
 
 // ============================================================================
 // DaemonVerbs — the Connection → Daemon seam (ADR 11)
@@ -81,6 +90,11 @@ export interface DaemonVerbs {
 	) => Promise<{ sessions: SessionInfo[]; hasMore: boolean; nextCursor?: SessionListCursor }>;
 	/** Global active/streaming snapshot. */
 	listActiveSessions: () => SessionInfo[];
+	/** Resolve-or-activate `(projectId, stem)` for reading without attaching.
+	 * Throws on an unknown Project, an invalid stem, or a missing file. A
+	 * dormant session becomes an Activation with no Connections, so normal idle
+	 * collection applies. */
+	resolveSession: (projectId: string, stem: string) => Promise<{ session: SessionRef; manager: Manager }>;
 	/** Resolve-or-activate `(projectId, stem)` and attach this Connection. */
 	openSession: (
 		projectId: string,
@@ -165,6 +179,29 @@ export class Connection {
 	private _attachedManager: Manager | null = null;
 	private _attachedSession: SessionRef | null = null;
 	private _disposed = false;
+	/** ADR 17: one lifecycle subscription per observed/watched session. Keeping
+	 * it separate from the attachment is the point — observing B does not detach
+	 * A and claims no live coverage (no Connections are attached to B). */
+	private readonly feeds = new Map<
+		string,
+		{
+			session: SessionRef;
+			manager: Manager;
+			unsubscribe: () => void;
+			/** Client-visible observation ids sharing this lifecycle feed. */
+			observeIds: Set<string>;
+			/** Live payload demand keeping the feed open without an observation. */
+			watches: number;
+		}
+	>();
+	private readonly observeIds = new Map<string, string>();
+	/** ADR 17 payload demand owned by this Connection. */
+	private readonly watches = new Map<
+		string,
+		{ session: SessionRef; manager: Manager; entryId: string; key?: PayloadKey; ended: boolean }
+	>();
+	private watchCounter = 0;
+	private observeCounter = 0;
 
 	constructor(ws: ConnectionSocket, daemonVerbs: DaemonVerbs, logger: TrafficLogger | null, devMode: boolean) {
 		this.ws = ws;
@@ -239,6 +276,10 @@ export class Connection {
 	dispose(): void {
 		this._disposed = true;
 		this.detach();
+		for (const feed of this.feeds.values()) feed.unsubscribe();
+		this.feeds.clear();
+		this.observeIds.clear();
+		this.watches.clear();
 	}
 
 	/** Push a daemon-originated frame (sessions_changed / active_sessions_changed). */
@@ -508,23 +549,117 @@ export class Connection {
 
 				// ── Conversation persistence (ADR 17) ──────────────────────
 				case "fetchEntries": {
-					if (!this._attachedManager) throw new Error("no session attached");
 					const m = msg as unknown as FetchEntriesRequest;
 					if (!Array.isArray(m.entryIds) || m.entryIds.some((entryId) => typeof entryId !== "string")) {
 						throw new Error("Invalid `entryIds`");
 					}
+					const manager = await this.managerFor(m.session);
 					// ADR 17: served from the Activation's incremental persistence view,
 					// so a read never rehashes the session history.
-					const entries = await this._attachedManager.persistence.snapshots(m.entryIds);
+					const entries = await manager.persistence.snapshots(m.entryIds);
 					this.send({ id, ok: true, entries: entries as unknown as JsonValue });
 					break;
 				}
 				case "fetchPayload": {
-					if (!this._attachedManager) throw new Error("no session attached");
 					const m = msg as unknown as FetchPayloadRequest;
 					if (typeof m.entryId !== "string" || m.entryId === "") throw new Error("Missing `entryId`");
-					const result = await this._attachedManager.persistence.payload(m.entryId, m.key);
+					const manager = await this.managerFor(m.session);
+					const result = await manager.persistence.payload(m.entryId, m.key);
 					this.send({ id, ok: true, result: result as unknown as JsonValue });
+					break;
+				}
+
+				// ── Conversation observation (ADR 17) ──────────────────────
+				case "fetchSession": {
+					const m = msg as unknown as FetchSessionRequest;
+					if (typeof m.projectId !== "string" || typeof m.stem !== "string") {
+						throw new Error("Missing `projectId` or `stem`");
+					}
+					const { session, manager } = await this.daemonVerbs.resolveSession(m.projectId, m.stem);
+					const snapshot = await manager.persistence.snapshot();
+					this.send({
+						id,
+						ok: true,
+						session,
+						metadata: sessionMetadataOf(session, manager.document),
+						index: snapshot.index,
+						version: snapshot.version,
+					});
+					break;
+				}
+				case "observe": {
+					const m = msg as unknown as ObserveSessionRequest;
+					if (typeof m.projectId !== "string" || typeof m.stem !== "string") {
+						throw new Error("Missing `projectId` or `stem`");
+					}
+					const { session, manager } = await this.daemonVerbs.resolveSession(m.projectId, m.stem);
+					const observeId = `observe-${++this.observeCounter}`;
+					const feed = await this.ensureFeed(m.projectId, m.stem, manager, session);
+					feed.observeIds.add(observeId);
+					this.observeIds.set(observeId, session.sessionId);
+					// The feed subscribed before this snapshot: a seal that lands during
+					// the snapshot still reaches the client, which drops transactions at
+					// or below the snapshot version.
+					const snapshot = await manager.persistence.snapshot();
+					this.send({
+						id,
+						ok: true,
+						observeId,
+						session,
+						metadata: sessionMetadataOf(session, manager.document),
+						index: snapshot.index,
+						version: snapshot.version,
+					});
+					break;
+				}
+				case "unobserve": {
+					const m = msg as unknown as UnobserveSessionRequest;
+					if (typeof m.observeId !== "string") throw new Error("Missing `observeId`");
+					const sessionId = this.observeIds.get(m.observeId);
+					this.observeIds.delete(m.observeId);
+					if (sessionId) {
+						const feed = this.feeds.get(sessionId);
+						feed?.observeIds.delete(m.observeId);
+						if (feed) this.releaseFeedIfIdle(feed);
+					}
+					this.sendReply(id, true);
+					break;
+				}
+				case "watchPayload": {
+					const m = msg as unknown as WatchPayloadRequest;
+					if (typeof m.projectId !== "string" || typeof m.stem !== "string") {
+						throw new Error("Missing `projectId` or `stem`");
+					}
+					if (typeof m.entryId !== "string" || m.entryId === "") throw new Error("Missing `entryId`");
+					const { session, manager } = await this.daemonVerbs.resolveSession(m.projectId, m.stem);
+					const feed = await this.ensureFeed(m.projectId, m.stem, manager, session);
+					const watchId = `watch-${++this.watchCounter}`;
+					const watch = { session, manager, entryId: m.entryId, key: m.key, ended: false };
+					this.watches.set(watchId, watch);
+					feed.watches++;
+					const result = await manager.persistence.payload(m.entryId, m.key);
+					// A pending value handed to a subscriber is what a seal replaces.
+					if (result.state === "available") {
+						manager.persistence.recordDelivered(m.entryId, m.key as PayloadKey, result.value);
+					}
+					const { index } = await feed.manager.persistence.snapshot();
+					const live = index.some((reference) => reference.id === m.entryId && reference.state === "pending");
+					this.send({ id, ok: true, watchId, result, live });
+					break;
+				}
+				case "unwatchPayload": {
+					const m = msg as unknown as UnwatchPayloadRequest;
+					if (typeof m.watchId !== "string") throw new Error("Missing `watchId`");
+					const watch = this.watches.get(m.watchId);
+					this.watches.delete(m.watchId);
+					if (watch) {
+						const feed = this.feeds.get(watch.session.sessionId);
+						if (feed) {
+							feed.watches = Math.max(0, feed.watches - 1);
+							this.releaseFeedIfIdle(feed);
+						}
+					}
+					this.sendReply(id, true);
 					break;
 				}
 
@@ -562,6 +697,193 @@ export class Connection {
 		} catch (err) {
 			this.sendReply(id, false, (err as Error).message);
 		}
+	}
+
+	// ── Conversation feeds (ADR 17) ───────────────────────────────────────
+
+	/** Subscribe to one session's lifecycle once, shared by observations and
+	 * payload watches. */
+	private async ensureFeed(
+		projectId: string,
+		stem: string,
+		manager: Manager,
+		session: SessionRef,
+	): Promise<{
+		session: SessionRef;
+		manager: Manager;
+		unsubscribe: () => void;
+		observeIds: Set<string>;
+		watches: number;
+	}> {
+		const existing = this.feeds.get(session.sessionId);
+		if (existing) return existing;
+		const feed = {
+			session,
+			manager,
+			observeIds: new Set<string>(),
+			watches: 0,
+			unsubscribe: () => {},
+		};
+		feed.unsubscribe = manager.persistence.subscribe((transaction) => {
+			this.sendPersistence(feed, transaction);
+			void this.deliverWatches(feed, transaction);
+		});
+		this.feeds.set(session.sessionId, feed);
+		void projectId;
+		void stem;
+		return feed;
+	}
+
+	private releaseFeedIfIdle(feed: {
+		session: SessionRef;
+		unsubscribe: () => void;
+		observeIds: Set<string>;
+		watches: number;
+	}): void {
+		if (feed.observeIds.size > 0 || feed.watches > 0) return;
+		feed.unsubscribe();
+		this.feeds.delete(feed.session.sessionId);
+	}
+
+	/** One transaction per observation, in publisher order. */
+	private sendPersistence(
+		feed: { session: SessionRef; observeIds: Set<string> },
+		transaction: PersistenceTransaction,
+	): void {
+		if (feed.observeIds.size === 0) return;
+		const changes = transaction.changes as unknown as JsonValue;
+		for (const observeId of feed.observeIds) {
+			const frame: PersistencePush = {
+				kind: "persistence",
+				observeId,
+				session: feed.session,
+				version: transaction.version,
+				changes: changes as unknown as PersistencePush["changes"],
+			};
+			this.send(frame as unknown as Record<string, unknown>);
+		}
+	}
+
+	/** Deliver one transaction to this feed's payload watches. A pending
+	 * revision streams its current value; a seal, removal, abandonment, or
+	 * source failure ends the watch with a terminal result. */
+	private async deliverWatches(
+		feed: { session: SessionRef; manager: Manager },
+		transaction: PersistenceTransaction,
+	): Promise<void> {
+		const sessionId = feed.session.sessionId;
+		const matching = (): Array<
+			[string, { session: SessionRef; manager: Manager; entryId: string; key?: PayloadKey; ended: boolean }]
+		> => [...this.watches].filter(([, watch]) => watch.session.sessionId === sessionId && !watch.ended);
+
+		const endWatch = (watchId: string, entryId: string, key: PayloadKey | undefined, result: PayloadResult): void => {
+			const watch = this.watches.get(watchId);
+			if (!watch) return;
+			watch.ended = true;
+			this.sendPayload(watchId, watch.session, entryId, key, result, true);
+			this.watches.delete(watchId);
+		};
+
+		for (const change of transaction.changes) {
+			if (change.type === "availability") {
+				if (change.description === null) {
+					for (const [watchId, watch] of matching()) {
+						if (watch.entryId !== change.entryId) continue;
+						endWatch(watchId, watch.entryId, watch.key, { state: "removed" });
+					}
+					continue;
+				}
+				if (change.description.state !== "available") continue;
+				// A sealed description is one-shot: its watcher already received the
+				// terminal value when the watch started.
+				if (change.description.description.state !== "pending") continue;
+				for (const [watchId, watch] of matching()) {
+					if (watch.entryId !== change.entryId) continue;
+					const result = await feed.manager.persistence.payload(watch.entryId, watch.key);
+					if (result.state === "available" && watch.key !== undefined) {
+						feed.manager.persistence.recordDelivered(watch.entryId, watch.key, result.value);
+					}
+					this.sendPayload(watchId, watch.session, watch.entryId, watch.key, result, false);
+				}
+				continue;
+			}
+
+			if (change.type === "seal") {
+				for (const [watchId, watch] of matching()) {
+					if (watch.entryId !== change.reference.id) continue;
+					const removed = watch.key !== undefined && change.removedKeys.includes(watch.key);
+					const replaced =
+						watch.key === undefined ? undefined : change.values.find((value) => value.key === watch.key);
+					if (removed) {
+						endWatch(watchId, watch.entryId, watch.key, { state: "removed" });
+					} else if (replaced) {
+						endWatch(watchId, watch.entryId, watch.key, {
+							state: "available",
+							revision: 0,
+							value: replaced.value,
+						});
+					} else {
+						// The layout kept the key but nothing replaced it: serve the final
+						// value (a never-demanded body is fetched once, then final).
+						const result = await feed.manager.persistence.payload(watch.entryId, watch.key);
+						endWatch(watchId, watch.entryId, watch.key, result);
+					}
+				}
+				continue;
+			}
+
+			if (change.type === "abandoned") {
+				for (const [watchId, watch] of matching()) {
+					if (!change.entryIds.includes(watch.entryId)) continue;
+					endWatch(watchId, watch.entryId, watch.key, { state: "removed" });
+				}
+				continue;
+			}
+
+			if (change.type === "source_failure") {
+				for (const [watchId, watch] of matching()) {
+					endWatch(watchId, watch.entryId, watch.key, { state: "failed", revision: 0, error: change.error });
+				}
+			}
+		}
+	}
+
+	private sendPayload(
+		watchId: string,
+		session: SessionRef,
+		entryId: string,
+		key: PayloadKey | undefined,
+		result: PayloadResult,
+		terminal: boolean,
+	): void {
+		const frame = {
+			kind: "payload",
+			watchId,
+			session,
+			entryId,
+			...(key === undefined ? {} : { key }),
+			result,
+			...(terminal ? { terminal: true } : {}),
+		};
+		this.send(frame as unknown as Record<string, unknown>);
+	}
+
+	/** The Manager for a session-scoped read: the feed, the matching attachment,
+	 * or a fresh resolution. Never changes the attachment. */
+	private async managerFor(session?: SessionRef): Promise<Manager> {
+		if (!session) {
+			if (!this._attachedManager) throw new Error("no session attached");
+			return this._attachedManager;
+		}
+		const feed = this.feeds.get(session.sessionId);
+		if (feed) return feed.manager;
+		if (this._attachedSession?.sessionId === session.sessionId && this._attachedManager) {
+			return this._attachedManager;
+		}
+		const resolved = await this.daemonVerbs.resolveSession(session.projectId, session.stem);
+		// A replaced file (verified reopen) must not answer for a stale handle.
+		if (resolved.session.sessionId !== session.sessionId) throw new Error("Session identity changed");
+		return resolved.manager;
 	}
 
 	// ── Helpers ───────────────────────────────────────────────────────────

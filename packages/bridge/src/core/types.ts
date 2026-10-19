@@ -7,7 +7,14 @@
 // ---------------------------------------------------------------------------
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
-import type { EntrySnapshot, PayloadKey, PayloadResult } from "./persistence.ts";
+import type {
+	EntryReference,
+	EntrySnapshot,
+	ObservationChange,
+	PayloadKey,
+	PayloadResult,
+	SessionMetadata,
+} from "./persistence.ts";
 
 // ---------------------------------------------------------------------------
 // Content blocks (wire-safe projections)
@@ -379,12 +386,39 @@ export interface PinnedModelsChangedMessage {
 	pinnedModels: PinnedModelInfo[];
 }
 
+/** One coherent conversation-lifecycle delivery (ADR 17). `version` is the
+ * publisher state the transaction was computed from: a client that already
+ * applied a snapshot at a higher version drops the transaction. */
+export interface PersistencePush {
+	kind: "persistence";
+	observeId: string;
+	session: SessionRef;
+	version: number;
+	changes: ObservationChange[];
+}
+
+/** Live payload delivery for one watch (ADR 17). A terminal `available` (the
+ * entry sealed), `removed`, or `failed` ends the watch. */
+export interface PayloadPush {
+	kind: "payload";
+	watchId: string;
+	session: SessionRef;
+	entryId: string;
+	key?: PayloadKey;
+	result: PayloadResult;
+	/** The slot's final delivery: a seal's authoritative value, a removal, an
+	 * abandonment, or a source failure. Ends the watch. */
+	terminal?: boolean;
+}
+
 export type ServerPushMessage =
 	| ReplaceMessage
 	| PatchMessage
 	| SessionsChangedMessage
 	| ActiveSessionsChangedMessage
-	| PinnedModelsChangedMessage;
+	| PinnedModelsChangedMessage
+	| PersistencePush
+	| PayloadPush;
 
 // ── RPC (client → server, with `id`) ─────────────────────────────────────
 
@@ -533,11 +567,34 @@ export interface PullRequest {
 	requests: { entryId: string; fieldPath: string }[];
 }
 
+/** Resolve or activate one session for reading (ADR 17) without attaching it.
+ * The reply is one coherent snapshot: the complete index at `version`. */
+export interface FetchSessionRequest {
+	verb: "fetchSession";
+	projectId: string;
+	stem: string;
+}
+
+/** Register lifecycle observation of one session (ADR 17). Observation is not
+ * an attachment: it neither selects the session nor keeps it live. */
+export interface ObserveSessionRequest {
+	verb: "observe";
+	projectId: string;
+	stem: string;
+}
+
+export interface UnobserveSessionRequest {
+	verb: "unobserve";
+	observeId: string;
+}
+
 /** Fetch entry descriptions (ADR 17): the requested entries' references and
- * kind-specific metadata, with no bodies. Attachment-bound. */
+ * kind-specific metadata, with no bodies. Scoped by `session` when supplied;
+ * otherwise served from the attached session. */
 export interface FetchEntriesRequest {
 	verb: "fetchEntries";
 	entryIds: string[];
+	session?: SessionRef;
 }
 
 /** Fetch one payload slot (ADR 17). Omitted `key` resolves the entry's single
@@ -546,6 +603,22 @@ export interface FetchPayloadRequest {
 	verb: "fetchPayload";
 	entryId: string;
 	key?: PayloadKey;
+	session?: SessionRef;
+}
+
+/** Own live payload demand for one slot (ADR 17). Independent owners of the
+ * same slot share one backing watch; the last release cancels it. */
+export interface WatchPayloadRequest {
+	verb: "watchPayload";
+	projectId: string;
+	stem: string;
+	entryId: string;
+	key?: PayloadKey;
+}
+
+export interface UnwatchPayloadRequest {
+	verb: "unwatchPayload";
+	watchId: string;
 }
 
 export interface ListFilesRequest {
@@ -798,8 +871,13 @@ export type RpcRequestBody =
 	| GetDaemonInfoRequest
 	| PullRequest
 	| ListFilesRequest
+	| FetchSessionRequest
+	| ObserveSessionRequest
+	| UnobserveSessionRequest
 	| FetchEntriesRequest
 	| FetchPayloadRequest
+	| WatchPayloadRequest
+	| UnwatchPayloadRequest
 	| ReadFileRequest
 	| ListDirectoryRequest
 	| GitShowRequest
@@ -811,6 +889,20 @@ export type RpcRequestBody =
 	| ArchiveSessionRequest;
 
 // ── Verb-specific reply shapes ───────────────────────────────────────────
+
+/** One coherent session snapshot (ADR 17): the complete index plus metadata at
+ * publisher `version`. A later transaction at or below this version is already
+ * included. */
+export interface SessionSnapshot {
+	session: SessionRef;
+	metadata: SessionMetadata;
+	index: EntryReference[];
+	version: number;
+}
+
+export interface ObserveSessionReply extends SessionSnapshot {
+	observeId: string;
+}
 
 /** Session metadata (ADR 11). `stem` is always present, including for an
  * unflushed session; `sessionId` is durable and is the cache/activation key.

@@ -7,7 +7,7 @@
 // from the canonical entry, so there is no lazy-stripping at this boundary.
 // ============================================================================
 
-import type { Entry, PayloadKey, PayloadResult } from "../core/index.ts";
+import type { Document, Entry, PayloadKey, PayloadResult, SessionMetadata, SessionRef } from "../core/index.ts";
 import { payloadAt, payloadKeysOf } from "../core/index.ts";
 
 /**
@@ -24,4 +24,23 @@ export function resolvePayload(entry: Entry, key?: PayloadKey): PayloadResult {
 	const value = payloadAt(entry, resolved);
 	if (value === undefined) return { state: "removed" };
 	return { state: "available", revision: 0, value };
+}
+
+/** The session's mutable current values (ADR 17). Cached copies are hints; this
+ * is the host's authoritative projection of the canonical Document. */
+export function sessionMetadataOf(ref: SessionRef, document: Document): SessionMetadata {
+	const status = document.status;
+	return {
+		ref,
+		name: status.name,
+		model: status.model,
+		thinkingLevel: status.thinkingLevel,
+		isStreaming: status.isStreaming,
+		isCompacting: status.isCompacting,
+		stats: status.stats,
+		contextUsage: status.contextUsage,
+		pendingSteer: status.pendingSteer,
+		recoverableTurn: status.recoverableTurn ?? null,
+		freshness: "current",
+	};
 }
