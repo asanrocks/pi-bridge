@@ -1,7 +1,7 @@
 # ADR 17 landing plan
 
-Baseline: `a8546527b`. **Fifteen
-implementation commits have landed. Three remain (16–18)**;
+Baseline: `7440817cf`. **Sixteen
+implementation commits have landed. Two remain (17–18)**;
 documentation-only commits are outside that count. This is a proposed
 sequence, not permission to commit.
 
@@ -353,10 +353,43 @@ Acceptance:
 
 ADR acceptance: 14 including draft/reload behavior.
 
-### 16. Publish host lifecycle directly under stable ids
+### 16. Publish host lifecycle directly under stable ids — landed
 
 Scope: Manager event projection, pending ancestry, authoritative append
 publication, and reconciliation.
+
+Delivered: `applyEvent` honors the reserved `entryId` on every message and
+tool-execution event — pending entries live under their reserved id from the
+first public event, and the authoritative `entry_appended` seals in place as
+one whole-entry replace (id, parent, timestamp, `ord`, and the final content
+layout — an extension-reordered layout replaces the streamed one; a duplicate
+publication of a sealed entry is a no-op). A leaf change only targets a held
+entry: system and custom messages are published append-first, so their
+reserved ids must not take the leaf mid-flight (the dangling-leaf collapse the
+git-stamp regression guards). Pending is `ord === undefined` everywhere it was
+the `pending:` prefix — the ViewModel's provisional block/tool-status checks,
+`leafPathKey`, initial-sync provisional skeletons, and the Connection's
+pull-subscription rule. `entries_abandoned` is handled purely
+(`abandonEntriesOps`: the ids plus dependents, leaf restored to a surviving
+ancestor), shared with source-failure invalidation; the Manager keeps only the
+abandoned-id resurrection guard. Reconcile seals a known ord-less entry in
+place (the defensive path) and keeps the pending set in its stats view by
+"id not in the file" instead of the prefix. The Manager's
+reserved-id→provisional map, the `alreadyProvisional` skip, and the
+`applyPersistenceTransitions`/`publisher.transition` reporting are removed.
+The publisher consumes abandoned ids per id, so a drain that computed against
+a stale view no longer silently drops an abandonment (found by the new
+lifecycle suite). The ancestor guard is retained (it now defers only
+genuinely unknown parents) and retires with the legacy naming in step 17.
+
+Covered by `test/suite/stable-id-lifecycle.test.ts` (same id across
+pending→seal→reopen with no seal move on the wire, parallel tools under their
+own reserved ids, abandonment with a differently-id fallback, the
+extension-reordered seal, and a fixture-file reopen with the same ids), the
+migrated mid-turn-attach test (the pending skeleton under its reserved id,
+each committed entry exactly once), and the updated mirror/streaming/
+git-stamp/viewmodel suites. Cancellation, recovery, and reconnect flows are
+exercised by the existing suites, which now run the stable path end to end.
 
 Acceptance:
 

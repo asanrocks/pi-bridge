@@ -673,6 +673,18 @@ every acceptance regression has passed.
   descriptions, and payloads for the projection layer. `cached` freshness is
   explicit and a server snapshot always supersedes the hint. See
   [docs/core/persistence.md](../core/persistence.md).
+- [x] **Direct stable-id lifecycle publication.** `applyEvent` holds pending
+  entries under their reserved id (`entryId` on every message/tool event) and
+  seals in place at the `entry_appended` — one authoritative whole-entry
+  replace carrying parent, timestamp, `ord`, and the final layout (extension
+  reordering included); pending is `ord === undefined` everywhere (ViewModel,
+  sync skeletons, pull subscriptions, cache) instead of the `pending:` prefix;
+  `entries_abandoned` is handled purely (`abandonEntriesOps`, shared with
+  source failure); the Manager's provisional-name/`move` translation and the
+  publisher's `transition` are removed; the publisher consumes abandoned ids
+  per id so a drain racing an abandonment can no longer drop it. The legacy
+  provisional naming remains only as the fallback for events without a
+  reserved id (retirement is the next step).
 - [x] **Browser creation and durable submission state.** The selection queue
   gains a reservable position (`reserveSelection`): create-and-select reserves
   at initiation, so a navigation issued during admission runs behind the

@@ -89,18 +89,25 @@ scoped models. This frame is also the cache repair input.
 
 ### Mid-turn pairing
 
-Pi can have already persisted a user, assistant, or tool-result message while
-the canonical document still holds its `pending:*` provisional. During
-initial sync, `collectCommitted` excludes a durable entry only when it is not
-already in the document and `findProvisional` pairs it with a current
-provisional. The provisional is sent instead. Sending both would render a
-message twice; omitting the provisional would make the later seal `move`
-invalid on the mirror.
+During a turn, pi can have already persisted a user, assistant, or
+ tool-result message whose pending entry the document still holds. Under
+ADR 17 stable ids the pending entry is held under the entry's reserved id,
+which is also its durable id, and the seal (`entry_appended`) is ordered
+before any observable attach boundary — so the durable record and the pending
+entry cannot coexist at attach time. `collectCommitted` therefore emits the
+committed entry under that id, and `collectProvisional` adds every document
+entry without `ord` (the pending set, under either naming) as a skeleton —
+later streaming patches target paths inside those skeletons.
 
-Known committed entries are not passed through that pairing check, so a
-mid-turn attach does not accidentally drop earlier assistant entries. The
-excluded durable entry is admitted by the next reconcile or initial sync after
-seal and then receives its `ord` and cache record.
+For events without reserved ids (the legacy provisional naming),
+`collectCommitted` excludes a durable entry only when it is not already in
+the document and `findProvisional` pairs it with a current provisional. The
+provisional is sent instead, and the excluded durable entry is admitted by
+the next reconcile or initial sync after the seal — sending both would
+render a message twice, and omitting the provisional would make the later
+seal `move` invalid on the mirror. Known committed entries are not passed
+through that pairing check, so a mid-turn attach does not drop earlier
+assistant entries.
 
 The host attaches a Connection synchronously after cursor validation and sync
 construction. Initial sync is emitted before later live patches on that

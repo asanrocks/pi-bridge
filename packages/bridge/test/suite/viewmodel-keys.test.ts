@@ -328,6 +328,7 @@ describe("liveActivityPhase", () => {
 							id: "tr2",
 							parentId: "a1",
 							timestamp: "3",
+							ord: 3,
 							toolCallId: "t2",
 							toolName: "read",
 							content: [{ type: "text", text: "ok" }],

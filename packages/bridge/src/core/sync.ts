@@ -70,11 +70,13 @@ function collectCommitted(doc: Document, piEntries: SessionEntry[]): CommittedPr
 	return out;
 }
 
-/** Provisional entries with lazy fields stripped, never cached, no ord. */
+/** Pending entries with lazy fields stripped, never cached, no ord (ADR 17:
+ * pending is `ord === undefined`, under either naming — a reserved id or a
+ * `pending:` provisional). */
 function collectProvisional(doc: Document): Array<[string, Entry]> {
 	const out: Array<[string, Entry]> = [];
 	for (const [id, entry] of Object.entries(doc.entries)) {
-		if (id.startsWith("pending:")) out.push([id, stripLazyFields(entry)]);
+		if (entry.ord === undefined) out.push([id, stripLazyFields(entry)]);
 	}
 	return out;
 }

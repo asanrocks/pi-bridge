@@ -81,11 +81,6 @@ export interface ConversationPublisher {
 	abandon(entryIds: readonly string[]): void;
 	/** The source store failed; pending entries end here. */
 	fail(error: string): void;
-	/** The pending entry `fromId` sealed under `toId`. Until the bridge stops
-	 * naming provisionals, the seal is an id transition the publisher cannot
-	 * infer from the entry list alone; this carries it into the delivered
-	 * baseline so the seal transaction keeps its pending values. */
-	transition(fromId: string, toId: string): void;
 	/** Record a payload value handed to a subscriber, so a seal can publish its
 	 * authoritative replacement or removal. */
 	recordDelivered(entryId: string, key: PayloadKey, value: JsonValue): void;
@@ -169,7 +164,7 @@ export function createConversationPublisher(options: ConversationPublisherOption
 	let more = false;
 	let holdDepth = 0;
 	let inFlight: Promise<void> | null = null;
-	let abandoned = new Set<string>();
+	const abandoned = new Set<string>();
 	let failure: string | null = null;
 	let failureDelivered = false;
 	const counters: PersistenceStats = {
@@ -317,10 +312,16 @@ export function createConversationPublisher(options: ConversationPublisherOption
 		currentSealed = sealed;
 		currentPending = nextPending;
 
-		// Abandonment ends exposed pending ids that will never seal.
+		// Abandonment ends exposed pending ids that will never seal. The set is
+		// consumed per id: a drain that computed against a stale view (an
+		// abandonment landing while a drain was in flight) emits nothing for an
+		// id still present in that view, so the id must survive for the next
+		// drain — clearing unconditionally would silently drop the abandonment.
 		const gone = [...abandoned].filter((id) => !pendingEntriesById.has(id) && !sealed.has(id));
-		abandoned = new Set<string>();
-		for (const id of gone) deliveredValues.delete(id);
+		for (const id of gone) {
+			abandoned.delete(id);
+			deliveredValues.delete(id);
+		}
 
 		if (!sameIndex(deliveredIndex, index)) {
 			changes.push({ type: "index", index });
@@ -449,19 +450,6 @@ export function createConversationPublisher(options: ConversationPublisherOption
 
 		fail(error) {
 			failure = error;
-			markDirty();
-		},
-
-		transition(fromId, toId) {
-			const entry = deliveredPending.get(fromId);
-			if (!entry) return;
-			deliveredPending.delete(fromId);
-			deliveredPending.set(toId, entry);
-			const values = deliveredValues.get(fromId);
-			if (values) {
-				deliveredValues.delete(fromId);
-				deliveredValues.set(toId, values);
-			}
 			markDirty();
 		},
 

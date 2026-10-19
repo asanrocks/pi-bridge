@@ -84,13 +84,15 @@ describe("mirror integration (property-based sync)", () => {
 		const ids = Object.keys(mh.mirror.document.entries);
 		const assistantIds = ids.filter(
 			(id) =>
-				!id.startsWith("pending:") &&
-				mh.mirror.document.entries[id].kind === "message" &&
-				mh.mirror.document.entries[id].role === "assistant",
+				mh.mirror.document.entries[id].kind === "message" && mh.mirror.document.entries[id].role === "assistant",
 		);
 		expect(assistantIds.length).toBeGreaterThan(0);
 
-		const lastId = ids.filter((x) => !x.startsWith("pending:")).pop();
+		// ADR 17: the leaf is the last file-order entry (max ord; every entry
+		// is sealed after the turn — pending was `ord === undefined`).
+		const lastId = Object.values(mh.mirror.document.entries).reduce((a, b) =>
+			(a.ord ?? -1) > (b.ord ?? -1) ? a : b,
+		).id;
 		expect(mh.mirror.document.status.leafId).toBe(lastId);
 	});
 
@@ -327,26 +329,30 @@ describe("mirror integration (property-based sync)", () => {
 		);
 		expect(streamingOps).toBeDefined();
 
-		// Phase 2: Provisional entries appear (user + assistant + optional content)
+		// Phase 2: Pending entries appear (user + assistant skeletons, no ord —
+		// ADR 17: under their reserved ids, matched by value shape).
 		const hasUserSkeleton = sequence.some((s) =>
-			s.opPaths.some((p) => p.startsWith("/entries/pending:user:") && s.opKinds.includes("add")),
+			s.opPaths.some((p) => p.startsWith("/entries/") && s.opKinds.includes("add")),
 		);
 		expect(hasUserSkeleton).toBe(true);
 
 		const hasAssistantSkeleton = sequence.some((s) =>
-			s.opPaths.some((p) => p === "/entries/pending:message" && s.opKinds.includes("add")),
+			s.opPaths.some((p) => p.startsWith("/entries/") && s.opKinds.includes("add")),
 		);
 		expect(hasAssistantSkeleton).toBe(true);
 
-		// Phase 3: Text content delivered (append or replace on /entries/pending:message/content)
-		const hasTextContent = sequence.some((s) =>
-			s.opPaths.some((p) => p.startsWith("/entries/pending:message/content")),
-		);
+		// Phase 3: Text content delivered (append or replace on a content path)
+		const hasTextContent = sequence.some((s) => s.opPaths.some((p) => /^\/entries\/[^/]+\/content/.test(p)));
 		expect(hasTextContent).toBe(true);
 
-		// Phase 4: Seal — move from pending:message to real id, add metadata
+		// Phase 4: Seal — the authoritative entry replaces the pending one in
+		// place (ADR 17 stable ids: one entry-root replace, no move, no rename).
+		const hasSeal = sequence.some(
+			(s) => s.opPaths.some((p) => /^\/entries\/[^/]+$/.test(p)) && s.opKinds.includes("replace"),
+		);
+		expect(hasSeal).toBe(true);
 		const hasMove = sequence.some((s) => s.opKinds.includes("move"));
-		expect(hasMove).toBe(true);
+		expect(hasMove).toBe(false);
 
 		const hasMetadata = sequence.some((s) =>
 			s.opPaths.some(
@@ -362,16 +368,18 @@ describe("mirror integration (property-based sync)", () => {
 		);
 		expect(settledPatch).toBeDefined();
 
-		// Verify ordering: streaming starts before seal
-		const moveIdx = sequence.findIndex((s) => s.opKinds.includes("move"));
+		// Verify ordering: streaming starts before the seal
+		const sealIdx = sequence.findIndex(
+			(s) => s.opPaths.some((p) => /^\/entries\/[^/]+$/.test(p)) && s.opKinds.includes("replace"),
+		);
 		const streamIdx = sequence.findIndex((s) =>
 			s.opPaths.some((p) => p === "/status/isStreaming" && s.opKinds.includes("replace")),
 		);
-		expect(streamIdx).toBeLessThan(moveIdx);
+		expect(streamIdx).toBeLessThan(sealIdx);
 
-		// No provisional entries left in the final document
-		const provisionals = Object.keys(mh.mirror.document.entries).filter((id) => id.startsWith("pending:"));
-		expect(provisionals).toEqual([]);
+		// No pending entries left in the final document (ord is the marker)
+		const pending = Object.values(mh.mirror.document.entries).filter((e) => e.ord === undefined);
+		expect(pending).toEqual([]);
 	});
 
 	// ── reconnect flow ────────────────────────────────────────────────────

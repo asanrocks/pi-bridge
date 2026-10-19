@@ -13,6 +13,7 @@ export { BridgeClient, DocumentMirror, planPull } from "./client.ts";
 export type { ReconcileOptions } from "./document.ts";
 export {
 	__enableInvariantChecks,
+	abandonEntriesOps,
 	applyEvent,
 	applyPatch,
 	CompactCodec,

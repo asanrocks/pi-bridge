@@ -152,7 +152,7 @@ describe("initial sync: attach", () => {
 		pair.clientWs.close();
 	});
 
-	it("mid-turn attach includes provisional skeletons and only doc-held committed entries", async () => {
+	it("mid-turn attach includes the pending skeleton and each committed entry exactly once", async () => {
 		const bh = await createBridgeHarness({
 			fixturePath: FIXTURE_URL.pathname,
 			responses: [fauxAssistantMessage("Streaming reply.")],
@@ -170,12 +170,18 @@ describe("initial sync: attach", () => {
 		// Snapshot of the pre-turn committed set (ids are immutable).
 		const bootstrapIds = new Set(committedNonSystemIds(firstReplace.document));
 
-		// Start a turn, wait until the assistant provisional exists.
+		// Start a turn, wait until the pending assistant exists (ADR 17: under
+		// its reserved id — pending is `ord === undefined`).
 		pair.clientWs.send(JSON.stringify({ id: "1", verb: "prompt", text: "go" }));
-		await waitFor(() => bh.manager.document.entries["pending:message"] !== undefined, 5000, "pending:message");
+		const pendingAssistant = () =>
+			Object.values(bh.manager.document.entries).find(
+				(entry) => entry.kind === "message" && entry.role === "assistant" && entry.ord === undefined,
+			);
+		await waitFor(() => pendingAssistant() !== undefined, 5000, "pending assistant");
+		const assistantId = pendingAssistant()!.id;
 
-		// A second connection attaching mid-term gets the provisional
-		// skeletons — later streaming appends target paths inside them.
+		// A second connection attaching mid-turn gets the pending skeleton —
+		// later streaming appends target paths inside it.
 		const pair2 = await createWsPair();
 		const frames2 = collectFrames(pair2.clientWs);
 		const conn2 = new Connection(pair2.serverWs, mockDaemonVerbs, null, false);
@@ -183,14 +189,20 @@ describe("initial sync: attach", () => {
 
 		const frame = await waitForFrame(frames2, (f) => (f as { kind?: string }).kind === "replace");
 		const doc = (frame as { document: Document }).document;
-		expect(doc.entries["pending:message"]).toBeDefined();
-		expect(doc.entries["pending:user:1"]).toBeDefined();
+		expect(doc.entries[assistantId]).toBeDefined();
+		expect(doc.entries[assistantId]?.ord).toBeUndefined();
 
-		// Mid-turn pairing: the frame's committed set is exactly the pre-turn
-		// committed set — the in-flight messages (committed in the file, held as
-		// provisionals) are represented by the pending skeletons, not duplicated.
+		// The committed set is the pre-turn set plus this turn's user message —
+		// committed once, under its reserved id (no provisional duplicate): the
+		// in-flight assistant is the only pending entry.
 		const frameIds = new Set(committedNonSystemIds(doc));
-		expect(frameIds).toEqual(bootstrapIds);
+		const newIds = [...frameIds].filter((id) => !bootstrapIds.has(id));
+		expect(newIds).toHaveLength(1);
+		const userId = newIds[0] as string;
+		expect(doc.entries[userId]?.kind).toBe("message");
+		for (const entry of Object.values(doc.entries)) {
+			if (entry.ord === undefined) expect(entry.id).toBe(assistantId);
+		}
 
 		pair.serverWs.close();
 		pair.clientWs.close();

@@ -822,7 +822,10 @@ export function leafPathKey(doc: Document, viewLeafId?: string | null): string {
 		cursor = entry.parentId;
 	}
 	const provCounts = pathIds
-		.filter((id) => id.startsWith("pending:"))
+		.filter((id) => {
+			const e = entries[id];
+			return e !== undefined && e.ord === undefined;
+		})
 		.map((id) => {
 			const e = entries[id];
 			return e && "content" in e && Array.isArray(e.content) ? e.content.length : 0;
@@ -1106,7 +1109,9 @@ function buildAssistantTurn(
 	// Flatten pass: one descriptor per accumulated block ref, in order.
 	const blocks: AssistantBlockVM[] = [];
 	for (const { entry, blockIndex } of refs) {
-		const isProvisional = entry.id.startsWith("pending:");
+		// ADR 17: pending is `ord === undefined` — a reserved id or a `pending:`
+		// provisional alike.
+		const isProvisional = entry.ord === undefined;
 		const vm = buildBlockVM(entry.id, blockIndex, entry.content[blockIndex], isProvisional, toolResultMap);
 		if (vm) blocks.push(reuseBlock(prevBlocks, vm));
 	}
@@ -1359,11 +1364,9 @@ function buildBlockVM(
 				: null;
 			let status: ToolActionVM["status"];
 			if (resultEntry) {
-				// A provisional result entry (pending: prefix) is created at
-				// tool_execution_start and lives until tool_execution_end seals
-				// it to a durable id — so provisional means the tool is running,
-				// not done.
-				if (resultEntry.id.startsWith("pending:")) {
+				// A provisional result entry (created at tool_execution_start, no
+				// `ord` until its seal) means the tool is running, not done.
+				if (resultEntry.ord === undefined) {
 					status = "running";
 				} else {
 					status = resultEntry.isError ? "error" : "done";

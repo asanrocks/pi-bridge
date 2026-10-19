@@ -90,14 +90,15 @@ from the initial sync. The client rebases the value onto its own clock, so
 host/client clock skew does not leak into the displayed elapsed.
 
 An `entry_appended` whose parent chain does not resolve in the Document is
-not applied live. Mid-turn, the streaming assistant is a `pending:message`
-provisional while pi has already persisted it under its real id, so an
-append at that boundary (the git-stamp `tool_end` anchor) parents on an id
-the Document does not know; applying it would move the leaf onto an
-unresolvable chain and collapse the leaf path. Such entries defer to the
-seal, which discovers them from the durable entries like any other
-silently-appended entry. Known-parent appends — prompt stamps, bash entries,
-and their `user_bash_end` stamps — still apply live.
+not applied live. Under ADR 17 stable ids the mid-turn parent (the streaming
+assistant, held under its reserved id) is known, so an append at that
+boundary — the git-stamp `tool_end` anchor — applies live; the guard remains
+for appends referencing ids only the session file knows (entries appended
+outside this `AgentSession`'s event flow). Applying such an unknown-parent
+append would move the leaf onto an unresolvable chain and collapse the leaf
+path, so those entries defer to reconcile, which discovers them from the
+durable entries like any other silently-appended entry. The guard retires
+with the legacy provisional naming's removal.
 
 The Manager API has these Session operations:
 
@@ -148,16 +149,19 @@ subscriber defer the computation instead of queueing already-computed frames.
 A transaction carries the complete index when membership, order, or a pending
 revision changed; an `availability` change for a description that became
 available; one `seal` change per pending entry that reached its durable id; and
-`abandoned` or `source_failure` terminal outcomes.
+`abandoned` or `source_failure` terminal outcomes. Abandoned ids are consumed
+per id: a drain that computed against a stale view (an abandonment landing
+while a drain was in flight) emits nothing for an id still present in that
+view, and the id survives for the next drain — an abandonment is never
+silently dropped.
 
 A seal is atomic and independent of turn completion. It publishes the final
 metadata and block layout plus authoritative payload replacements and removals
 for the keys the publisher handed to a subscriber while the entry was pending.
 A pending value that was never delivered is not promoted; anything the final
-layout no longer contains is removed. Until the bridge stops naming
-provisionals, the seal is an id transition the publisher cannot infer from the
-entry list alone, so the Manager reports the reconcile `move` op as
-`transition(fromId, toId)`.
+layout no longer contains is removed. Under ADR 17 stable ids the seal keeps
+the entry's id (pending is `ord === undefined`), so the publisher infers the
+seal from the entry list alone — no id transition is reported.
 
 The publisher never writes: it is a derived, read-only view of the Document,
 which remains the single writable owner.

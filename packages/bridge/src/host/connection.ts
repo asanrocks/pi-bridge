@@ -841,12 +841,12 @@ export class Connection {
 						const value = resolveFieldPath(entry as unknown as Record<string, unknown>, req.fieldPath);
 						if (value !== undefined) {
 							values.push({ entryId: req.entryId, fieldPath: req.fieldPath, value: value as JsonValue });
-							if (req.entryId.startsWith("pending:")) {
-								this.subscriptions.add(req.fieldPath);
-							}
-							// ADR 17: a pending payload handed to a subscriber is what a
-							// seal later replaces or removes.
+							// A pull of a pending field is a live subscription: later updates
+							// on that path stream until the seal (ADR 17: pending is
+							// `ord === undefined`, under either naming). The same check
+							// records the delivered pending value a seal replaces/removes.
 							if (entry.ord === undefined) {
+								this.subscriptions.add(req.fieldPath);
 								const key = payloadKeyOfFieldPath(req.fieldPath);
 								if (key) manager.persistence.recordDelivered(req.entryId, key, value as JsonValue);
 							}

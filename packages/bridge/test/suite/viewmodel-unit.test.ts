@@ -49,7 +49,9 @@ function makeEntry(
 	kind: string,
 	extra: Record<string, unknown> = {},
 ): Record<string, unknown> {
-	return { id, parentId, timestamp: ts, kind, ...extra };
+	// Hand-built history entries are sealed, and sealed means `ord` is set
+	// (the ADR 17 pending marker is `ord === undefined`).
+	return { id, parentId, timestamp: ts, kind, ord: 0, ...extra };
 }
 
 function appendEntry(doc: Document, entry: Record<string, unknown>): Document {
@@ -771,6 +773,7 @@ describe("tool result join", () => {
 			id: "tr1",
 			parentId: "a1",
 			timestamp: "2024-01-01T00:02:00Z",
+			ord: 2,
 			toolCallId: "tc1",
 			toolName: "read",
 			content: [{ type: "text", text: "file contents" }],
@@ -810,6 +813,7 @@ describe("tool result join", () => {
 			id: "tr1",
 			parentId: "a1",
 			timestamp: "2024-01-01T00:02:00Z",
+			ord: 2,
 			toolCallId: "tc1",
 			toolName: "bash",
 			content: [],
@@ -2722,6 +2726,7 @@ describe("recovery projection (ADR 16)", () => {
 			id,
 			parentId,
 			timestamp: "2024-01-01T00:02:00Z",
+			ord: 2,
 			toolCallId,
 			toolName: "bash",
 			content: [{ type: "text", text: "ok" }],

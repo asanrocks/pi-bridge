@@ -57,11 +57,13 @@ interface EntryBase {
 ```
 
 Committed entries have their durable id, parent, and timestamp. In-flight
-entries use a provisional `id`; their identity and metadata are completed at
-seal. `ord`, when present, is the zero-based position in the complete
-`SessionManager.getEntries()` list. It is assigned only while that ordered
-list is available, never by `applyEvent`, and is absent on provisional
-entries. Its sync and cache meaning is specified in [sync.md](sync.md).
+(pending) entries are held under the id pi reserved for them (ADR 17) —
+identity is stable from the first public event; only the metadata and file
+position complete at seal. `ord`, when present, is the zero-based position
+in the complete `SessionManager.getEntries()` list. It is assigned at the
+seal (the `entry_appended` carries it), never by streaming events, and its
+absence is the pending marker. Its sync and cache meaning is specified in
+[sync.md](sync.md).
 
 The union has exactly these thirteen variants:
 
@@ -110,53 +112,66 @@ system message's `sections` is lazy the same way.
 
 ## Events, reconciliation, and seal
 
-`applyEvent(doc, event)` handles the live event phase. It creates provisional
+`applyEvent(doc, event)` handles the live event phase. It creates pending
 entries in `entries`, updates status, and emits ordinary JSON-patch operations
-for streamed content:
+for streamed content. **Pending is `ord === undefined`** — the file position
+exists only on sealed entries, under either naming:
 
-- `pending:message` is the assistant message for the current turn.
-- `pending:user:<n>` is a one-based ordinal for each in-flight user message.
-- `pending:<toolCallId>` is the tool result for a tool call.
+- A reserved id (ADR 17): pi reserves the entry id before the first public
+  event that bears the message and attaches it (`entryId`) to every
+  `message_*` and `tool_execution_*` event for that entry. `applyEvent` holds
+  the pending entry under that id from the start, so the seal keeps the id —
+  no move, no rename — and entry-level client state survives the seal.
+- A provisional name (events without a reserved id, i.e. hand-built
+  fixtures until the naming is retired): `pending:message` is the assistant
+  message for the current turn, `pending:user:<n>` a one-based ordinal per
+  in-flight user message, and `pending:<toolCallId>` the tool result for a
+  tool call.
 
-The provisional names are derived from the current document. They are not a
-second pending collection and do not require a mapping table. Streaming text
-and thinking use `append`; partial tool-call arguments use granular object and
-array diffs, with `append` for string suffixes. Tool execution updates replace
-partial content or details. An `entry_appended` event already carries the
-real id and is added directly.
+Streaming text and thinking use `append`; partial tool-call arguments use
+granular object and array diffs, with `append` for string suffixes. Tool
+execution updates replace partial content or details. A leaf change only
+targets an entry the document actually holds: system and custom messages are
+published append-first (their `entry_appended` follows and moves the leaf),
+so pointing the leaf at their reserved id mid-flight would dangle it.
 
 Pi persists ordinary user, assistant, and tool-result messages at
-`message_end`. Its session events carry the entry id pi reserved before
-the first event that bears the message (`entryId`), so the bridge records that
-id against its provisional entry: a later `entry_appended` for the same entry
-is not added a second time. The document still keys the in-flight entry by a
-provisional name until the seal (removing that indirection is a later ADR 17
-step).
+`message_end`. Every append `AgentSession` makes publishes one
+`entry_appended` carrying the entry's file `ord`: ordinary and custom
+messages, tool results, bash runs, boundary drafts, model and thinking-level
+changes, session info, labels, compactions, and branch summaries.
+Notifications drain in append order. A batch or an interleaved message event
+enqueues before draining, so a listener that appends a child cannot overtake
+an older record. Appends made outside `AgentSession` (SDK/TUI session setup)
+are still discovered by reconcile.
 
-Every append `AgentSession` makes publishes one `entry_appended` carrying the
-entry's file `ord`: ordinary and custom messages, tool results, bash runs,
-boundary drafts, model and thinking-level changes, session info, labels,
-compactions, and branch summaries. Notifications drain in append order. A
-batch or an interleaved message event enqueues before draining, so a listener
-that appends a child cannot overtake an older record. Appends made outside
-`AgentSession` (SDK/TUI session setup) are still discovered by reconcile.
+**The seal is the `entry_appended` for an id the document already holds
+pending**: one whole-entry `replace` installs the authoritative durable
+record — id, parent, timestamp, `ord`, and the final content layout. The
+record is the authority, including a layout an extension removed, replaced,
+or reordered at `message_end`; positional keys identify positions, so a
+replaced block is replaced, never merged with the streamed value. An
+`entry_appended` for an id the document does not hold enters sealed directly
+(a silent record, a bash run, a stamp); a duplicate publication of an
+already-sealed entry changes nothing.
 
 The host runs `reconcile(doc, piEntries, options)` after
 `turn_end` and `agent_settled`, and also after idle-state changes that need
 entries appended outside `AgentSession` or status repaired.
 
-`reconcile` walks the complete durable list by index. For an existing entry it
-ensures `ord` is correct. For a durable entry paired with a provisional it
-emits one atomic rename: `move` to the durable id, metadata updates, lazy
-backfill from the durable entry when streaming left a field null, and the new
-`ord`. This is the seal transition. A discovered earlier hole can assign
-positions to already-known later entries in the same patch. Durable entries
-with no provisional are added from the file projection — and an
-`entry_appended` notification already carries the appended entry's file `ord`,
-so those entries enter the Document sealed and a later reconcile does not
-replace them just to assign a position. Status leaf, name,
-model, thinking level, context usage, and aggregate stats are repaired in the
-same reconcile result when needed.
+`reconcile` walks the complete durable list by index. For an existing sealed
+entry it ensures `ord` is correct. For an existing pending entry under a
+reserved id whose durable record is in the file (a defensive path —
+publication is ordered before any observable boundary) it emits the same
+in-place seal as the `entry_appended`. For a durable entry paired with a
+*provisional name* (the legacy naming) it emits the atomic rename: `move` to
+the durable id, metadata updates, lazy backfill, and the new `ord`. A
+discovered earlier hole can assign positions to already-known later entries
+in the same patch. Durable entries with no pending counterpart are added
+from the file projection. Status leaf, name, model, thinking level, context
+usage, and aggregate stats are repaired in the same reconcile result when
+needed; the effective stats view keeps every document entry the file does
+not hold — the pending set, under either naming.
 
 The host's `turn_end` and `agent_settled` processing applies the event patch,
 then the reconcile patch, then notifies settled listeners. This ordering makes
@@ -169,12 +184,14 @@ Abandonment covers the other outcome (ADR 17). A reservation pi exposed on an
 event but never appended — a failed attempt that produced no durable entry, a
 tool that never returned a result, a run interrupted outside the prompt
 wrapper — is released and published as one ordered `entries_abandoned`
-notification before the next attempt's events. The host removes the
-provisional mapped to each abandoned reserved id, plus any entry parented into
-it, and restores the leaf to a surviving ancestor. An abandoned id is retained
-for the attachment lifetime, so a late append or message for it can never
-resurrect a phantom entry. Normal chat never emits abandonment: every
-reservation a run exposes either appends or is swept at the run boundary.
+notification before the next attempt's events. `applyEvent` removes those
+entries (the ids are the reserved ids the pending entries were held under),
+plus any entry parented into them, and restores the leaf to a surviving
+ancestor (`abandonEntriesOps`, shared with source-failure invalidation). The
+host retains an abandoned id for the attachment lifetime, so a late append or
+message for it can never resurrect a phantom entry. Normal chat never emits
+abandonment: every reservation a run exposes either appends or is swept at
+the run boundary.
 
 Cancellation finalizes state. The host clears the steer queue before awaiting
 `session.abort()`, preventing queued steering text from starting a new turn

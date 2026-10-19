@@ -273,7 +273,7 @@ describe("portable persistence client (ADR 17)", () => {
 		await turn;
 	});
 
-	it("resolves demand for an entry that sealed while suspended to removal", async () => {
+	it("resolves demand for an entry that sealed while suspended to its final value", async () => {
 		const h = await create({ responses: [fauxAssistantMessage("sealed away")], tokensPerSecond: 60 });
 		const { persistence, handle } = await openHandle(h);
 		handle.observe(() => {});
@@ -318,17 +318,19 @@ describe("portable persistence client (ADR 17)", () => {
 		await h.flushAsync();
 		await tick();
 
-		// Under the current provisional-id translation the pending id vanishes at
-		// seal, so retained demand resolves to removal — never a resurrected
-		// partial. (Direct reserved-id publication replaces this with the final
-		// value under the same id.)
+		// ADR 17 stable ids: the entry sealed under the SAME id while coverage
+		// was suspended, so the retained demand resolves directly to its final
+		// value — never a resurrected partial, and never a removal.
 		const back = persistence.selectSession(handle);
 		await h.flushAsync();
 		await back;
 		await h.flushAsync();
 		await tick();
 		const finalResult = observed[observed.length - 1] as PayloadResult;
-		expect(finalResult.state).toBe("removed");
+		expect(finalResult.state).toBe("available");
+		if (finalResult.state === "available") {
+			expect(finalResult.value).toEqual({ type: "text", text: "sealed away" });
+		}
 		expect(handle.snapshot().metadata.freshness).toBe("current");
 	});
 });

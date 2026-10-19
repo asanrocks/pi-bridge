@@ -80,9 +80,11 @@ describe("ord: file position assignment", () => {
 		if (!patch) throw new Error("expected a patch");
 
 		// One atomic patch: the hole is added with its ord, and the
-		// already-known later entry receives its position.
+		// already-known ord-less later entry receives its position — the
+		// defensive in-place seal (ADR 17: one authoritative whole-entry
+		// replace carrying the file position).
 		expect(hasOp(patch.ops, "add", "/entries/silent")).toBe(true);
-		expect(hasOp(patch.ops, "replace", "/entries/e5/ord")).toBe(true);
+		expect(hasOp(patch.ops, "replace", "/entries/e5")).toBe(true);
 
 		const doc2 = applyPatch(doc, patch.ops);
 		expect(doc2.entries.silent?.ord).toBe(2);

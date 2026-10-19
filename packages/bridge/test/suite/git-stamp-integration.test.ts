@@ -380,9 +380,16 @@ describe("git identity stamps (integration)", () => {
 		// (a separate gap), and (c) the turn that is actively growing — it holds
 		// a provisional block or is the trailing turn while the session
 		// streams, so its identity legitimately changes on every flush.
-		const isGrowing = (t: TurnVM, vm: ReturnType<typeof computeViewModel>) =>
-			(t.kind === "assistant" && t.blocks.some((b) => b.entryId.startsWith("pending:"))) ||
-			(t === vm.turns[vm.turns.length - 1] && h.manager.document.status.isStreaming);
+		const isGrowing = (t: TurnVM, _vm: ReturnType<typeof computeViewModel>) =>
+			// ADR 17: pending is `ord === undefined` — the streaming turn holds
+			// an ord-less entry whose identity legitimately changes on every
+			// flush, including the seal's authoritative replacement. While the
+			// run is live, ANY turn may legitimately change: a deferred stamp
+			// publication (parent E before child F) folds into an earlier turn
+			// after the next assistant has started, and under stable ids that
+			// turn keeps its key — the change is a live addition, not a break.
+			h.manager.document.status.isStreaming ||
+			(t.kind === "assistant" && t.blocks.some((b) => h.manager.document.entries[b.entryId]?.ord === undefined));
 
 		// Checked after every emitted patch, against the previous projection.
 		const failures: string[] = [];

@@ -15,6 +15,7 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import {
+	abandonEntriesOps,
 	applyEvent,
 	applyPatch,
 	buildInitialSync,
@@ -28,8 +29,6 @@ import {
 	type Patch,
 	type PatchMessage,
 	type PatchOp,
-	PROVISIONAL_MESSAGE_ID,
-	PROVISIONAL_TOOL_PREFIX,
 	type PrefixCursor,
 	type ReconcileOptions,
 	type RecoverableTurnKind,
@@ -270,11 +269,6 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 
 	// ── Event processing (captured in closure) ──
 
-	// Reserved entry id -> provisional id the bridge already holds for it (ADR 17).
-	// `null` when the event produced no bridge provisional (a user message is
-	// added under its own ordinal id and claimed immediately). The key set is
-	// also the dedupe guard for the later authoritative `entry_appended`.
-	const reservedEntryIds = new Map<string, string | null>();
 	const sourceFailureListeners = new Set<(error: Error) => void>();
 	let sourceFailed = false;
 	// Reserved ids whose pending entry pi abandoned. Kept for the attachment
@@ -288,58 +282,14 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	};
 
 	/**
-	 * Remove the provisional entries mapped to abandoned reserved ids (ADR 17)
-	 * plus anything parented into them, then restore the leaf to a surviving
-	 * ancestor. Returns the ops; the caller applies them in one patch.
+	 * Invalidate every pending entry (ADR 17 source failure): the removal is
+	 * the shared abandonment walk — pending entries plus anything parented
+	 * into them — with the leaf restored to a surviving ancestor.
 	 */
-	const removeProvisionalEntries = (initial: Set<string>): PatchOp[] => {
-		const remove = new Set(initial);
-		if (remove.size === 0) return [];
-		// A dependent unappended item (e.g. a tool result under an abandoned
-		// assistant) cannot survive its parent.
-		let changed = true;
-		while (changed) {
-			changed = false;
-			for (const [entryId, entry] of Object.entries(document.entries)) {
-				if (remove.has(entryId)) continue;
-				let parent = entry.parentId;
-				while (parent) {
-					if (remove.has(parent)) {
-						remove.add(entryId);
-						changed = true;
-						break;
-					}
-					parent = document.entries[parent]?.parentId ?? null;
-				}
-			}
-		}
-		const ops: PatchOp[] = [];
-		for (const entryId of remove) {
-			if (document.entries[entryId]) ops.push({ op: "remove", path: `/entries/${entryId}` });
-		}
-		const leaf = document.status.leafId;
-		if (leaf !== null && remove.has(leaf)) {
-			let candidate = document.entries[leaf]?.parentId ?? null;
-			while (candidate !== null && remove.has(candidate)) {
-				candidate = document.entries[candidate]?.parentId ?? null;
-			}
-			ops.push({ op: "replace", path: "/status/leafId", value: candidate });
-		}
-		return ops;
-	};
-
-	/** Remove the provisional entries mapped to abandoned reserved ids and
-	 * restore the leaf to a surviving ancestor. */
-	const abandonProvisionalEntries = (entryIds: readonly string[]): PatchOp[] => {
-		const remove = new Set<string>();
-		for (const id of entryIds) {
-			abandonedEntryIds.add(id);
-			const provisional = reservedEntryIds.get(id);
-			reservedEntryIds.delete(id);
-			if (provisional && document.entries[provisional]) remove.add(provisional);
-		}
-		return removeProvisionalEntries(remove);
-	};
+	const pendingIds = (): string[] =>
+		Object.values(document.entries)
+			.filter((entry) => entry.ord === undefined)
+			.map((entry) => entry.id);
 
 	const processEvent = (event: AgentSessionEvent) => {
 		const patches: Patch[] = [];
@@ -350,9 +300,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		if (event.type === "source_failure") {
 			if (sourceFailed) return;
 			sourceFailed = true;
-			const ops: PatchOp[] = [];
-			const pending = new Set(Object.keys(document.entries).filter((id) => id.startsWith("pending:")));
-			ops.push(...removeProvisionalEntries(pending));
+			const ops: PatchOp[] = [...abandonEntriesOps(document, pendingIds())];
 			ops.push({ op: "replace", path: "/status/isStreaming", value: false });
 			document = applyPatch(document, ops);
 			patches.push({ ops });
@@ -370,31 +318,22 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			return;
 		}
 
-		// ADR 17 stable ids: ids pi reserved for entries this bridge already holds
-		// as provisionals. The matching `entry_appended` is the same entry, so it
-		// must not be added twice; the next reconcile seals the provisional.
-		if (event.type === "message_start" && event.entryId !== undefined) {
-			if (event.message.role === "assistant") {
-				reservedEntryIds.set(event.entryId, PROVISIONAL_MESSAGE_ID);
-			} else if (event.message.role === "user") {
-				reservedEntryIds.set(event.entryId, null);
-			}
-		} else if (event.type === "tool_execution_start" && event.entryId !== undefined) {
-			reservedEntryIds.set(event.entryId, `${PROVISIONAL_TOOL_PREFIX}${event.toolCallId}`);
-		}
+		// ADR 17 stable ids: pending entries are held under their reserved id
+		// from the first public event, and the authoritative `entry_appended` seals
+		// in place — no provisional naming, no move at seal. An append for an id
+		// pi abandoned is a late duplicate and must not resurrect the entry.
+		const abandonedAppend = event.type === "entry_appended" && abandonedEntryIds.has(event.entry.id);
 
-		// An appended entry can reference ids only the session file knows (the
-		// streaming assistant is a `pending:` provisional until the seal; the
-		// git-stamp extension parents on the real persisted id). Applying it
-		// would move the leaf onto an unresolvable chain — the path walk breaks,
-		// the ViewModel collapses, and the seal restore remounts every turn.
-		// Such entries defer to the seal instead: reconcile discovers them from
-		// the file (the same path that picks up silently-appended entries), under
-		// its normal pairing conditions. Known-parent appends (prompt stamps,
-		// bash entries and their user_bash_end stamps) still apply live.
-		const alreadyProvisional =
-			event.type === "entry_appended" &&
-			(reservedEntryIds.has(event.entry.id) || abandonedEntryIds.has(event.entry.id));
+		// An appended entry can reference ids only the session file knows (an
+		// entry appended outside this AgentSession's event flow, or a stamp
+		// parented on an id the document does not hold). Applying it would move
+		// the leaf onto an unresolvable chain — the path walk breaks, the
+		// ViewModel collapses, and the seal restore remounts every turn. Such
+		// entries defer to reconcile instead: it discovers them from the file
+		// (the same path that picks up silently-appended entries). Known-parent
+		// appends (prompt stamps, bash entries and their user_bash_end stamps)
+		// still apply live. The ancestor guard retires with the last provisional
+		// naming removal (ADR 17 step 17), after the original regressions pass.
 		const orphaned = event.type === "entry_appended" && hasUnknownAncestor(document, event.entry.parentId);
 
 		// Ephemeral in-flight anchor — bridge-only, never persisted. A whole-object
@@ -410,11 +349,13 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			inFlightOps.push({ op: "replace", path: "/status/inFlightTools", value: inFlightElapsed() });
 		}
 
-		const abandonOps = event.type === "entries_abandoned" ? abandonProvisionalEntries(event.entryIds) : [];
-		if (event.type === "entries_abandoned") persistence.abandon(event.entryIds);
+		if (event.type === "entries_abandoned") {
+			for (const id of event.entryIds) abandonedEntryIds.add(id);
+			persistence.abandon(event.entryIds);
+		}
 
-		const eventPatch = orphaned || alreadyProvisional ? null : applyEvent(document, event);
-		const ops = [...(eventPatch?.ops ?? []), ...inFlightOps, ...abandonOps];
+		const eventPatch = orphaned || abandonedAppend ? null : applyEvent(document, event);
+		const ops = [...(eventPatch?.ops ?? []), ...inFlightOps];
 		if (ops.length > 0) {
 			document = applyPatch(document, ops);
 			patches.push({ ops });
@@ -558,19 +499,10 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	 * authoritative after a turn (compaction gaps, trailing estimates,
 	 * percentage), bundled into one patch so it is atomic with the seal — and
 	 * at settle boundaries re-derives the recovery kind (mid-run turn_end
-	 * boundaries are unstable: results still arriving). */
-	/** A seal is one `move` from the provisional id to the durable id. Report
-	 * it to the publisher so a seal transaction keeps the pending values it
-	 * delivered (ADR 17); the naming itself goes away at cutover. */
-	const applyPersistenceTransitions = (ops: readonly PatchOp[]): void => {
-		for (const op of ops) {
-			if (op.op !== "move") continue;
-			const from = /^\/entries\/(.+)$/.exec(op.from)?.[1];
-			const to = /^\/entries\/(.+)$/.exec(op.path)?.[1];
-			if (from && to) persistence.transition(from, to);
-		}
-	};
-
+	 * boundaries are unstable: results still arriving). A seal no longer moves
+	 * an id (ADR 17 stable ids): the entry seals in place at its
+	 * `entry_appended`, so reconcile only discovers silent records and repairs
+	 * positions. */
 	const boundaryReconcile = (settle: boolean): Patch | null => {
 		const recPatch = reconcile(document, sessionManager.getEntries(), {
 			model: session?.model ? { provider: session.model.provider, modelId: session.model.id } : undefined,
@@ -579,7 +511,6 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			...(settle ? { recoverableTurn: recoverableTurnKindOf(document) } : {}),
 		});
 		if (recPatch) {
-			applyPersistenceTransitions(recPatch.ops);
 			document = applyPatch(document, recPatch.ops);
 			persistence.update(Object.values(document.entries));
 		}
@@ -604,7 +535,6 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			recoverableTurn: recoverableTurnKindOf(document),
 		});
 		if (recPatch) {
-			applyPersistenceTransitions(recPatch.ops);
 			document = applyPatch(document, recPatch.ops);
 			emitPatch(recPatch);
 			persistence.update(Object.values(document.entries));

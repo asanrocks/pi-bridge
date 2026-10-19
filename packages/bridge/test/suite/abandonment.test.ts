@@ -40,17 +40,19 @@ describe("Manager abandonment (ADR 17)", () => {
 
 		await h.manager.prompt("hi").catch(() => {});
 
-		// The abandoned assistant provisional was removed by an emitted patch,
-		// and no entry named it survives.
-		expect(h.hasOp((op) => op.op === "remove" && op.path === "/entries/pending:message")).toBe(true);
-		expect(h.manager.document.entries["pending:message"]).toBeUndefined();
+		// The abandoned pending assistant — held under its reserved id (ADR 17:
+		// pending is `ord === undefined`) — was removed by an emitted patch, and
+		// no ord-less entry survives.
+		expect(h.hasOp((op) => op.op === "remove" && /^\/entries\/[^/]+$/.test(op.path))).toBe(true);
+		const pendingAfter = Object.values(h.manager.document.entries).filter((e) => e.ord === undefined);
+		expect(pendingAfter).toEqual([]);
 		expect(h.manager.document.status.leafId).toBeTruthy();
 		expect(h.manager.document.entries[h.manager.document.status.leafId as string]).toBeDefined();
 
 		// The session continues cleanly: a later turn appends and seals.
 		h.faux.setResponses([fauxAssistantMessage("recovered")]);
 		await h.manager.prompt("again");
-		expect(h.manager.document.entries["pending:message"]).toBeUndefined();
+		expect(Object.values(h.manager.document.entries).filter((e) => e.ord === undefined)).toEqual([]);
 		expect(h.manager.document.status.isStreaming).toBe(false);
 	});
 });

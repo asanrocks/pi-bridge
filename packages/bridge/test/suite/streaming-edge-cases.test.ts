@@ -114,27 +114,28 @@ describe("streaming edge cases", () => {
 
 		assertMirrorInSync(tm.mh, "after streaming tool turn");
 
-		// The client receives replace ops on tool result content during streaming
-		const toolContentOps = tm.ops.filter(
-			(op) => op.path.includes("pending:") && op.path.includes("/content") && op.op === "replace",
-		);
-		expect(toolContentOps.length).toBeGreaterThanOrEqual(3);
-
 		// After the turn, the client mirror has the final tool result
 		const toolResults = Object.values(tm.mh.mirror.document.entries).filter(
 			(e) => e.kind === "tool_result" && e.toolName === "streaming-echo",
 		);
 		expect(toolResults.length).toBe(1);
 		const tr = toolResults[0];
+
+		// The client received replace ops on that tool result's content during
+		// streaming (ADR 17: under its reserved id, not a provisional name).
+		const toolContentOps = tm.ops.filter(
+			(op) => op.path.startsWith(`/entries/${tr.id}/content`) && op.op === "replace",
+		);
+		expect(toolContentOps.length).toBeGreaterThanOrEqual(3);
 		if (tr.kind === "tool_result" && Array.isArray(tr.content)) {
 			const textBlocks = tr.content.filter((b: { type: string }) => b.type === "text");
 			expect(textBlocks.length).toBeGreaterThan(0);
 			expect((textBlocks[0] as { text: string }).text).toContain("final: hello");
 		}
 
-		// No provisional entries left in the mirror
-		const provisionalIds = Object.keys(tm.mh.mirror.document.entries).filter((id) => id.startsWith("pending:"));
-		expect(provisionalIds).toEqual([]);
+		// No pending entries left in the mirror (ord is the marker)
+		const pendingEntries = Object.values(tm.mh.mirror.document.entries).filter((e) => e.ord === undefined);
+		expect(pendingEntries).toEqual([]);
 	}, 60000);
 
 	// ── concurrent tool execution ─────────────────────────────────────────
@@ -158,16 +159,11 @@ describe("streaming edge cases", () => {
 		assertMirrorInSync(tm.mh, "after concurrent tools");
 
 		// The client received add ops for two pending tool result entries
-		const addOps = tm.ops.filter(
-			(op) =>
-				op.op === "add" &&
-				op.path.startsWith("/entries/pending:") &&
-				!op.path.includes("/content") &&
-				!op.path.includes("/details"),
-		);
-		const toolPendingAdds = addOps.filter((op) => {
-			const val = (op as AddOp).value as { kind?: string } | undefined;
-			return val?.kind === "tool_result";
+		// (ADR 17: entry-root adds of ord-less tool_result skeletons)
+		const toolPendingAdds = tm.ops.filter((op) => {
+			if (op.op !== "add" || !/^\/entries\/[^/]+$/.test(op.path)) return false;
+			const val = (op as AddOp).value as { kind?: string; ord?: number } | undefined;
+			return val?.kind === "tool_result" && val.ord === undefined;
 		});
 		expect(toolPendingAdds.length).toBe(2);
 

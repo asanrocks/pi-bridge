@@ -1378,11 +1378,13 @@ describe("reconcile", () => {
 
 		const patch = reconcile(doc, piEntries);
 		expect(patch).not.toBeNull();
-		// ADR 09: the known entry is ord-less (entry_appended path), so
-		// reconcile assigns its file position, plus the leafId update.
+		// ADR 17: a known ord-less entry is a pending entry whose durable record
+		// exists — reconcile seals it in place with one authoritative whole-entry
+		// replace (carrying the file position), plus the leafId update.
 		const ops = patch!.ops;
 		expect(ops.length).toBe(2);
-		expect(ops[0]).toEqual({ op: "replace", path: "/entries/cu1/ord", value: 0 });
+		expect(ops[0]).toMatchObject({ op: "replace", path: "/entries/cu1" });
+		expect((ops[0] as { value: { ord?: number } }).value.ord).toBe(0);
 		expect(ops[1]).toEqual({ op: "replace", path: "/status/leafId", value: "cu1" });
 	});
 

@@ -122,9 +122,17 @@ describe("in-flight tool anchor", () => {
 			document: { status: { inFlightTools?: Record<string, number> }; entries: Record<string, unknown> };
 		};
 		expect(snapshot.document.status.inFlightTools?.[toolCallId]).toBeGreaterThanOrEqual(25);
-		// The provisional entry travels in the same snapshot, so the client can
-		// associate the anchor with the running tool.
-		expect(snapshot.document.entries[`pending:${toolCallId}`]).toBeDefined();
+		// The pending entry travels in the same snapshot, so the client can
+		// associate the anchor with the running tool. Under ADR 17 stable ids it
+		// is held under its reserved id — find it by the tool call and its
+		// missing ord (the pending marker), not by a provisional name.
+		const pending = Object.values(snapshot.document.entries).find(
+			(entry) =>
+				(entry as { kind?: string; toolCallId?: string; ord?: number }).kind === "tool_result" &&
+				(entry as { toolCallId?: string }).toolCallId === toolCallId &&
+				(entry as { ord?: number }).ord === undefined,
+		);
+		expect(pending).toBeDefined();
 		releaseTool();
 	});
 });

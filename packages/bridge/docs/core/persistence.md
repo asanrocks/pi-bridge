@@ -165,9 +165,8 @@ Switching suspends the previous handle rather than releasing it: observation
 and server watches are dropped, queued and later frames are ignored, retained
 demand is remembered, and its metadata becomes `suspended`. `resume()`
 re-registers observation against a fresh snapshot and re-acquires retained
-demand under a new baseline, so content sealed meanwhile resolves to its final
-value — or to removal when the pending id vanished at seal (the provisional-id
-translation; direct reserved-id publication keeps one id across the seal).
+demand under a new baseline, so content sealed meanwhile resolves to its
+final value under the same id (ADR 17 stable ids: the seal keeps the id).
 A release acquired before the suspension stays valid: it drops the owner's
 retained demand, and after a resume it releases the re-acquired watch.
 

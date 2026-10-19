@@ -1008,27 +1008,30 @@ export function applyEvent(doc: Document, event: AgentSessionEvent): Patch | nul
 		case "message_start": {
 			const msg = event.message;
 			if (msg.role === "user") {
-				const n = userOrdinal(doc.entries);
-				const id = `${PROVISIONAL_USER_PREFIX}${n}`;
+				// ADR 17 stable ids: the reserved id names the pending entry from
+				// its first public event, so the seal keeps the id (no move). Events
+				// without a reserved id (hand-built) keep the ordinal provisional.
+				const id = event.entryId ?? `${PROVISIONAL_USER_PREFIX}${userOrdinal(doc.entries)}`;
 				ops.push({
 					op: "add",
 					path: `/entries/${id}`,
 					value: userMessageSkeleton(id, doc.status.leafId, msg as unknown as AnyRecord),
 				});
 			} else if (msg.role === "assistant") {
+				const id = event.entryId ?? PROVISIONAL_MESSAGE;
 				ops.push({
 					op: "add",
-					path: `/entries/${PROVISIONAL_MESSAGE}`,
-					value: assistantMessageSkeleton(doc.status.leafId, msg as unknown as AnyRecord),
+					path: `/entries/${id}`,
+					value: assistantMessageSkeleton(id, doc.status.leafId, msg as unknown as AnyRecord),
 				});
-				ops.push({ op: "replace", path: "/status/leafId", value: PROVISIONAL_MESSAGE });
+				ops.push({ op: "replace", path: "/status/leafId", value: id });
 			}
 			break;
 		}
 
 		case "message_update": {
 			const ame = event.assistantMessageEvent;
-			const entryId = PROVISIONAL_MESSAGE;
+			const entryId = event.entryId ?? PROVISIONAL_MESSAGE;
 			const prefix = `/entries/${entryId}`;
 
 			switch (ame.type) {
@@ -1137,7 +1140,7 @@ export function applyEvent(doc: Document, event: AgentSessionEvent): Patch | nul
 			const msg = event.message;
 			if (msg.role === "assistant") {
 				const am = msg as unknown as AnyRecord;
-				const prefix = `/entries/${PROVISIONAL_MESSAGE}`;
+				const prefix = `/entries/${event.entryId ?? PROVISIONAL_MESSAGE}`;
 				ops.push({ op: "replace", path: `${prefix}/api`, value: am.api as string });
 				ops.push({ op: "replace", path: `${prefix}/provider`, value: am.provider as string });
 				ops.push({ op: "replace", path: `${prefix}/model`, value: am.model as string });
@@ -1151,20 +1154,23 @@ export function applyEvent(doc: Document, event: AgentSessionEvent): Patch | nul
 				if (am.usage) ops.push({ op: "replace", path: `${prefix}/usage`, value: am.usage as JsonValue });
 				if (typeof am.durationMs === "number")
 					ops.push({ op: "replace", path: `${prefix}/durationMs`, value: am.durationMs });
-				ops.push({ op: "replace", path: "/status/leafId", value: PROVISIONAL_MESSAGE });
+				ops.push({ op: "replace", path: "/status/leafId", value: event.entryId ?? PROVISIONAL_MESSAGE });
 			} else if (msg.role === "toolResult") {
 				const toolCallId = (msg as unknown as AnyRecord).toolCallId as string;
-				const toolId = findToolProvisional(doc.entries, toolCallId);
-				if (toolId) ops.push({ op: "replace", path: "/status/leafId", value: toolId });
+				const toolId = event.entryId ?? findToolProvisional(doc.entries, toolCallId);
+				// Only a held entry may take the leaf: system/custom messages are
+				// published append-first (their `entry_appended` follows and moves the
+				// leaf), so pointing at their reserved id here would dangle it.
+				if (toolId && doc.entries[toolId]) ops.push({ op: "replace", path: "/status/leafId", value: toolId });
 			} else {
-				const userId = findLatestUserProvisional(doc.entries);
-				if (userId) ops.push({ op: "replace", path: "/status/leafId", value: userId });
+				const userId = event.entryId ?? findLatestUserProvisional(doc.entries);
+				if (userId && doc.entries[userId]) ops.push({ op: "replace", path: "/status/leafId", value: userId });
 			}
 			break;
 		}
 
 		case "tool_execution_start": {
-			const id = `${PROVISIONAL_TOOL_PREFIX}${event.toolCallId}`;
+			const id = event.entryId ?? `${PROVISIONAL_TOOL_PREFIX}${event.toolCallId}`;
 			ops.push({
 				op: "add",
 				path: `/entries/${id}`,
@@ -1174,7 +1180,7 @@ export function applyEvent(doc: Document, event: AgentSessionEvent): Patch | nul
 		}
 
 		case "tool_execution_update": {
-			const id = `${PROVISIONAL_TOOL_PREFIX}${event.toolCallId}`;
+			const id = event.entryId ?? `${PROVISIONAL_TOOL_PREFIX}${event.toolCallId}`;
 			const prefix = `/entries/${id}`;
 			if (event.partialResult?.content !== undefined) {
 				ops.push({ op: "replace", path: `${prefix}/content`, value: jsonValue(event.partialResult.content) });
@@ -1186,7 +1192,7 @@ export function applyEvent(doc: Document, event: AgentSessionEvent): Patch | nul
 		}
 
 		case "tool_execution_end": {
-			const id = `${PROVISIONAL_TOOL_PREFIX}${event.toolCallId}`;
+			const id = event.entryId ?? `${PROVISIONAL_TOOL_PREFIX}${event.toolCallId}`;
 			const prefix = `/entries/${id}`;
 			if (event.result?.content !== undefined) {
 				const content = Array.isArray(event.result.content)
@@ -1216,8 +1222,9 @@ export function applyEvent(doc: Document, event: AgentSessionEvent): Patch | nul
 			break;
 
 		case "entries_abandoned":
-			// Host-side: the Manager removes the provisional entries it mapped to
-			// these reserved ids (`applyEvent` has no reserved-id mapping).
+			// ADR 17: the ids are the reserved ids the pending entries were held
+			// under, so the removal is direct — no host-side mapping.
+			ops.push(...abandonEntriesOps(doc, event.entryIds));
 			break;
 
 		case "source_failure":
@@ -1231,7 +1238,18 @@ export function applyEvent(doc: Document, event: AgentSessionEvent): Patch | nul
 			// so the entry enters the Document already sealed (no later reconcile
 			// replacement just to add `ord`).
 			if (event.ord !== undefined) entry.ord = event.ord;
-			ops.push({ op: "add", path: `/entries/${entry.id}`, value: entry as unknown as JsonValue });
+			const known = doc.entries[entry.id];
+			if (known !== undefined && known.ord === undefined) {
+				// ADR 17 stable ids: the pending entry held under this reserved id
+				// seals in place. The durable record is authoritative — including a
+				// layout an extension reordered or replaced at message_end — so the
+				// whole entry is replaced, not patched field by field. The id never
+				// moves, so entry-level client state survives the seal.
+				ops.push({ op: "replace", path: `/entries/${entry.id}`, value: entry as unknown as JsonValue });
+			} else if (known === undefined) {
+				ops.push({ op: "add", path: `/entries/${entry.id}`, value: entry as unknown as JsonValue });
+			}
+			// A duplicate publication of an already-sealed entry changes nothing.
 			ops.push({ op: "replace", path: "/status/leafId", value: entry.id });
 			break;
 		}
@@ -1288,6 +1306,15 @@ export function reconcile(doc: Document, piEntries: SessionEntry[], options?: Re
 		const piEntry = piEntries[i];
 		const known = doc.entries[piEntry.id];
 		if (known) {
+			if (known.ord === undefined) {
+				// ADR 17 stable ids: a pending entry that reached the file without
+				// its `entry_appended` (a defensive path — publication is ordered
+				// before any observable boundary) seals here, under the same id.
+				const projected = toEntry(piEntry);
+				projected.ord = i;
+				ops.push({ op: "replace", path: `/entries/${piEntry.id}`, value: projected as unknown as JsonValue });
+				continue;
+			}
 			// Normally a no-op: ord is stable for one logical session. A diff
 			// means history was rewritten (hand-edit, fixture); correct it so
 			// mirrors converge.
@@ -1366,10 +1393,11 @@ export function reconcile(doc: Document, piEntries: SessionEntry[], options?: Re
 	for (const pe of piEntries) {
 		effectiveEntries[pe.id] = doc.entries[pe.id] ?? toEntry(pe);
 	}
+	// Pending entries (ADR 17): everything the Document holds that the file
+	// does not — under either naming (a reserved id or a `pending:` provisional).
+	// A sealed entry is always in the file, so the id set is the pending set.
 	for (const [id, entry] of Object.entries(doc.entries)) {
-		if (id.startsWith("pending:")) {
-			effectiveEntries[id] = entry;
-		}
+		if (!(id in effectiveEntries)) effectiveEntries[id] = entry;
 	}
 
 	const effectiveLeafId = piEntries.length > 0 ? piEntries[piEntries.length - 1].id : doc.status.leafId;
@@ -1467,14 +1495,55 @@ function findLatestUserProvisional(entries: Record<string, Entry>): string | nul
 	return latest || null;
 }
 
+/**
+ * Removal ops for abandoned entries (ADR 17): the named entries plus anything
+ * parented into them (a dependent unappended item cannot survive its parent),
+ * and a leaf restore to the nearest surviving ancestor. Pure — shared by
+ * `applyEvent`'s `entries_abandoned` and the host's source-failure
+ * invalidation, so both walk the same dependency rule.
+ */
+export function abandonEntriesOps(doc: Document, entryIds: readonly string[]): PatchOp[] {
+	const remove = new Set(entryIds.filter((id) => doc.entries[id] !== undefined));
+	if (remove.size === 0) return [];
+	let changed = true;
+	while (changed) {
+		changed = false;
+		for (const [entryId, entry] of Object.entries(doc.entries)) {
+			if (remove.has(entryId)) continue;
+			let parent = entry.parentId;
+			while (parent) {
+				if (remove.has(parent)) {
+					remove.add(entryId);
+					changed = true;
+					break;
+				}
+				parent = doc.entries[parent]?.parentId ?? null;
+			}
+		}
+	}
+	const ops: PatchOp[] = [];
+	for (const entryId of remove) {
+		ops.push({ op: "remove", path: `/entries/${entryId}` });
+	}
+	const leaf = doc.status.leafId;
+	if (leaf !== null && remove.has(leaf)) {
+		let candidate = doc.entries[leaf]?.parentId ?? null;
+		while (candidate !== null && remove.has(candidate)) {
+			candidate = doc.entries[candidate]?.parentId ?? null;
+		}
+		ops.push({ op: "replace", path: "/status/leafId", value: candidate });
+	}
+	return ops;
+}
+
 // ============================================================================
 // Skeleton factories (for applyEvent)
 // ============================================================================
 
-function assistantMessageSkeleton(parentId: string | null, msg: AnyRecord): JsonValue {
+function assistantMessageSkeleton(id: string, parentId: string | null, msg: AnyRecord): JsonValue {
 	return {
 		kind: "message",
-		id: PROVISIONAL_MESSAGE,
+		id,
 		parentId,
 		timestamp: "",
 		role: "assistant",

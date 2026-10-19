@@ -319,10 +319,21 @@ describe("conversation publisher through the production Manager", () => {
 		expect(assistantSeals).toHaveLength(1);
 		expect(assistantSeals[0]?.description.state).toBe("sealed");
 		expect(assistantSeals[0]?.description.stopReason).toBe("stop");
-		// A seal is a real transition: the user message and the assistant each
-		// seal once, from their own pending phase.
-		expect(seals).toHaveLength(2);
-		expect(new Set(seals.map((seal) => seal.reference.id)).size).toBe(2);
+		// A seal is a real transition from a delivered pending phase. The
+		// assistant streamed long enough to be delivered pending, so it seals;
+		// the user message may start and seal within one delivery window (ADR 17:
+		// the seal is now immediate at its entry_appended), in which case it
+		// arrives as an already-sealed availability instead — both are coherent.
+		expect(new Set(seals.map((seal) => seal.reference.id)).size).toBe(seals.length);
+		const sealedIds = new Set(
+			(await h.manager.persistence.references()).filter((r) => r.state === "sealed").map((r) => r.id),
+		);
+		expect(
+			[...sealedIds].some((id) => {
+				const entry = h.manager.document.entries[id];
+				return entry?.kind === "message" && entry.role === "user";
+			}),
+		).toBe(true);
 
 		// No subscriber demanded a body, so there was nothing to replace.
 		expect(assistantSeals[0]?.values).toEqual([]);
