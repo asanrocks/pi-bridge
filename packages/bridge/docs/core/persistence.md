@@ -137,3 +137,45 @@ distinguishable from never-created storage. `writeIndex` checks the expected
 head and atomically publishes a fresh token, or returns the winning index on
 conflict. Descriptions and payloads are keyed by final representation
 fingerprint and cannot change the current index.
+
+## Local records
+
+`createSessionRecordStore({ storage })` owns a session's *persisted* records:
+the sealed index, final descriptions, and immutable payloads. It is the only
+writer of local conversation records, and it never writes through a pending
+entry.
+
+Writes are authorized explicitly. `authorize(sessionId, index)` runs against a
+server-validated snapshot: it reads the stored head, compares the stored
+prefix with the confirmed history one entry at a time (id, ordinal,
+representation), and either adopts the stored prefix, bootstraps an absent
+index from the confirmed history, or repairs membership by replacing it. A
+bootstrap writes references only; descriptions and payloads stay demand-driven.
+
+A seal persists in one serialized step: one conditional index mutation, then
+the final description and the authoritative payload replacements. Only values
+the final layout still contains are stored, so a pending partial is never
+promoted; removed keys are deleted. An entry that arrives already sealed
+(a fast turn, a resumed entry) persists its reference and description the same
+way, leaving unrequested bodies for a later fetch.
+
+The mutation is `append` when the seal continues the persisted chain, and
+`replace` with the confirmed prefix when it does not (a resumed session or an
+earlier skipped write). Each committed write returns the new head, which
+authorizes the next contiguous append without another server query. A conflict
+changes nothing, adopts the winner as the baseline, and suspends index writes
+until the next `authorize`; a seal arriving while suspended is dropped and its
+in-memory value remains readable. A storage error is reported, never thrown,
+and does not advance the head.
+
+Restore returns the stored sealed references and a `PrefixCursor` derived from
+the persisted head, so a cursor can only acknowledge a successfully written
+contiguous prefix. Immutable descriptions and payloads are keyed by the final
+representation, so a changed representation under an unchanged id simply
+misses them; matching records survive a membership repair.
+
+`createMemoryPersistenceStorage(db)` is the reference adapter and the test
+seam: several handles over one `MemoryPersistenceDatabase` behave like several
+tabs, with compare-and-set on a never-reused token, contiguous append
+validation, and an explicit deletion tombstone (`present: false` with a fresh
+token) that blocks a stale writer from recreating the index.

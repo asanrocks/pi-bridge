@@ -606,7 +606,17 @@ work after `cf2a8745a` into ten commits with individual acceptance gates.
   explicit lifecycle, selection/cancellation, creation receipts, fingerprints,
   and production serialization/filtering/demux in the harness. Make the first
   slice pass before broad migration.
-- [ ] **4. Storage.** Implement memory/IndexedDB adapters, conditional index
+- [x] **Storage, memory half (step 4).**
+  `createMemoryPersistenceStorage` implements the shared `PersistenceStorage`
+  contract (compare-and-set head, never-reused token, contiguous append,
+  explicit deletion tombstone), and `createSessionRecordStore` owns a
+  session's persisted sealed index, final descriptions, and immutable
+  payloads: authorize/bootstrap/repair, consecutive appends without another
+  server query, suspension on conflict, and final-only payload persistence.
+  The portable client persists seals and already-sealed descriptions and
+  serves descriptions/payloads cache-first. The IndexedDB adapter and the
+  browser cache version remain.
+- [ ] **4. Storage (browser half).** Implement memory/IndexedDB adapters, conditional index
   writes and live-prefix authorization, repair/versioning/offline retrieval.
   Recreated clients reuse final payloads without network requests.
 - [ ] **5. Lifecycle migration.** Preserve regression intent through public

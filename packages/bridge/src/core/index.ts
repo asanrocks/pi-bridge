@@ -118,6 +118,10 @@ export {
 	roleOf,
 	sealedReference,
 } from "./persistence-derive.ts";
+export type { MemoryPersistenceDatabase } from "./persistence-memory.ts";
+export { createMemoryPersistenceDatabase, createMemoryPersistenceStorage } from "./persistence-memory.ts";
+export type { RecordStoreStats, RestoredSession, SealRecord, SessionRecordStore } from "./persistence-record.ts";
+export { createSessionRecordStore } from "./persistence-record.ts";
 export type { PayloadListener, PersistenceWatchRegistry, WatchSource } from "./persistence-watch.ts";
 export { createWatchRegistry } from "./persistence-watch.ts";
 export type { RecoverableTurnInfo } from "./recovery.ts";

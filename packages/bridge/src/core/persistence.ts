@@ -350,6 +350,9 @@ export interface SessionHandle {
 
 	observe(listener: ObservationListener): Unsubscribe;
 
+	/** Await queued local persistence writes (tests, ordered shutdown). */
+	settled(): Promise<void>;
+
 	release(): void;
 }
 
