@@ -279,6 +279,7 @@ describe("initial sync: subscription reset", () => {
 			createdAt: new Date(0).toISOString(),
 			onPatch: () => () => {},
 			onSettled: () => () => {},
+			onSourceFailure: () => () => {},
 			addConnection(handle) {
 				handles.add(handle);
 				handle.onInitialSync({ kind: "replace", session: mockSessionRef, document });
@@ -300,6 +301,7 @@ describe("initial sync: subscription reset", () => {
 				return "retry";
 			},
 			dispose: async () => {},
+			disposeNonWriting: async () => {},
 		};
 
 		const pair = await createWsPair();

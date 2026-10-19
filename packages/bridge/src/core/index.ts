@@ -20,6 +20,8 @@ export {
 	filterPatchForSocket,
 	getAtPath,
 	initFromEntries,
+	PROVISIONAL_MESSAGE_ID,
+	PROVISIONAL_TOOL_PREFIX,
 	reconcile,
 	resolveFieldPath,
 	setAtPath,
@@ -75,6 +77,7 @@ export type {
 	PrefixFingerprint,
 	ReleaseWatch,
 	RepresentationFingerprint,
+	RepresentationVersion as PersistenceRepresentationVersion,
 	RepresentationVersion,
 	SealedEntryReference,
 	SealObservation,
@@ -97,6 +100,26 @@ export {
 	TOOL_RESULT_CONTENT_PAYLOAD_KEY,
 	TOOL_RESULT_DETAILS_PAYLOAD_KEY,
 } from "./persistence.ts";
+export type { PersistenceClientOptions } from "./persistence-client.ts";
+export { createPersistenceClient } from "./persistence-client.ts";
+export type { DerivedIndex } from "./persistence-derive.ts";
+export {
+	canonicalJson,
+	deriveIndex,
+	descriptionOf,
+	layoutOf,
+	payloadAt,
+	payloadKeysOf,
+	pendingReference,
+	prefixFingerprint,
+	REPRESENTATION_VERSION,
+	representationFingerprint,
+	representationJson,
+	roleOf,
+	sealedReference,
+} from "./persistence-derive.ts";
+export type { PayloadListener, PersistenceWatchRegistry, WatchSource } from "./persistence-watch.ts";
+export { createWatchRegistry } from "./persistence-watch.ts";
 export type { RecoverableTurnInfo } from "./recovery.ts";
 export { computeRecoverableTurn } from "./recovery.ts";
 export { buildInitialSync, validateCursor } from "./sync.ts";
@@ -122,6 +145,10 @@ export type {
 	Document,
 	Entry,
 	EntryBase,
+	FetchEntriesReply,
+	FetchEntriesRequest,
+	FetchPayloadReply,
+	FetchPayloadRequest,
 	GetDaemonInfoReply,
 	GetDaemonInfoRequest,
 	GitBaseReply,

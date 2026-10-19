@@ -973,9 +973,13 @@ function singleAppendOp(msg: unknown): AppendOp | null {
 // Provisional naming
 // ---------------------------------------------------------------------------
 
-const PROVISIONAL_MESSAGE = "pending:message";
+/** The assistant provisional id; exported so the host can map a reserved
+ * entry id back to the provisional it already holds (ADR 17). */
+export const PROVISIONAL_MESSAGE_ID = "pending:message";
+/** Tool-result provisional prefix: `pending:<toolCallId>`. */
+export const PROVISIONAL_TOOL_PREFIX = "pending:";
+const PROVISIONAL_MESSAGE = PROVISIONAL_MESSAGE_ID;
 const PROVISIONAL_USER_PREFIX = "pending:user:";
-const PROVISIONAL_TOOL_PREFIX = "pending:";
 
 function userOrdinal(entries: Record<string, Entry>): number {
 	let count = 0;
@@ -1209,6 +1213,16 @@ export function applyEvent(doc: Document, event: AgentSessionEvent): Patch | nul
 
 		case "thinking_level_changed":
 			ops.push({ op: "replace", path: "/status/thinkingLevel", value: event.level });
+			break;
+
+		case "entries_abandoned":
+			// Host-side: the Manager removes the provisional entries it mapped to
+			// these reserved ids (`applyEvent` has no reserved-id mapping).
+			break;
+
+		case "source_failure":
+			// Host-side: the Manager invalidates pending entries and notifies the
+			// daemon; the pure projection has no document effect.
 			break;
 
 		case "entry_appended": {

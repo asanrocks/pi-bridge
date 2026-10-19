@@ -38,6 +38,8 @@ interface StubHandles {
 	setStreaming: (streaming: boolean) => void;
 	patchListenerCount: () => number;
 	disposed: () => boolean;
+	/** Fire the registered source-failure listener (ADR 17). */
+	failSource: (error: Error) => void;
 }
 
 interface StubManager {
@@ -104,6 +106,7 @@ function makeStubManager(opts: {
 	const setModelCalls: Array<{ provider: string; modelId: string }> = [];
 	const setThinkingLevelCalls: string[] = [];
 	const settledListeners = new Set<() => void>();
+	const sourceFailureListeners = new Set<(error: Error) => void>();
 	const connectionHandles = new Set<ConnectionHandle>();
 	let wasDisposed = false;
 
@@ -122,6 +125,10 @@ function makeStubManager(opts: {
 		onSettled(listener) {
 			settledListeners.add(listener);
 			return () => settledListeners.delete(listener);
+		},
+		onSourceFailure(listener) {
+			sourceFailureListeners.add(listener);
+			return () => sourceFailureListeners.delete(listener);
 		},
 		addConnection(handle, session: SessionRef) {
 			events.push("attach");
@@ -159,6 +166,9 @@ function makeStubManager(opts: {
 		async dispose() {
 			wasDisposed = true;
 		},
+		async disposeNonWriting() {
+			wasDisposed = true;
+		},
 	};
 
 	const emit = (patch: Patch) => {
@@ -179,6 +189,9 @@ function makeStubManager(opts: {
 		},
 		patchListenerCount: () => patchListenerCount(patchListeners, connectionHandles),
 		disposed: () => wasDisposed,
+		failSource(error) {
+			for (const listener of sourceFailureListeners) listener(error);
+		},
 	};
 
 	return { manager, handles, sessionId, sessionFile };
@@ -321,6 +334,20 @@ function waitForPush(frames: unknown[], kind: string): Promise<Record<string, un
 
 async function settle(ms = 60): Promise<void> {
 	await new Promise((r) => setTimeout(r, ms));
+}
+
+function waitForCondition(cond: () => boolean, timeout = 5000): Promise<void> {
+	return new Promise((resolvePromise, reject) => {
+		if (cond()) return resolvePromise();
+		const timer = setTimeout(() => reject(new Error("timeout waiting for condition")), timeout);
+		const interval = setInterval(() => {
+			if (cond()) {
+				clearTimeout(timer);
+				clearInterval(interval);
+				resolvePromise();
+			}
+		}, 20);
+	});
 }
 
 /** Header + one user message, so a fixture file is a parseable session. */
@@ -1022,6 +1049,42 @@ describe("daemon: session activation", () => {
 
 		ws1.close();
 		ws2.close();
+	});
+
+	it("a source failure detaches, disposes non-writing, and a later open gets a fresh activation", async () => {
+		const { agentDir, a } = makeProjectRoots();
+		const factories: StubManager[] = [];
+		const { port } = await startDaemon({
+			agentDir,
+			allow: [a],
+			idleGcMs: 60_000,
+			managerFactory: async (opts) => {
+				const stub = makeStubManager(opts ?? {});
+				factories.push(stub);
+				return stub.manager;
+			},
+		});
+		const projectId = basename(a).toLowerCase();
+		const stem = writeSessionFile(a, agentDir, "source-fail-1");
+
+		const ws = await openClient(port);
+		const frames = collectFrames(ws);
+		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
+		await waitForPush(frames, "replace");
+		const failed = factories[0];
+		if (!failed) throw new Error("stub not created");
+
+		failed.handles.failSource(new Error("disk full"));
+		await waitForCondition(() => failed.handles.disposed());
+
+		// The address is freed after the non-writing disposal; a later open
+		// creates one fresh activation rather than reusing the failed Manager.
+		const reopen = send(ws, { verb: "openSession", projectId, stem });
+		expect((await waitForReply(frames, reopen)).ok).toBe(true);
+		await waitForPush(frames, "replace");
+		expect(factories.length).toBe(2);
+
+		ws.close();
 	});
 
 	it("rejects unknown projects, unknown stems, and escaping stems", async () => {

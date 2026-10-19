@@ -11,11 +11,22 @@
 import type {
 	BridgeTransport,
 	CacheEntryRecord,
+	DerivedIndex,
+	PayloadKey,
+	PayloadListener,
+	PayloadResult,
 	PrefixCursor,
+	ReleaseWatch,
 	SessionRef,
 	SessionStatusHint,
 } from "../../src/core/index.ts";
-import { BridgeClient, seedDocument, statusHintOfDocument } from "../../src/core/index.ts";
+import {
+	BridgeClient,
+	createWatchRegistry,
+	deriveIndex,
+	seedDocument,
+	statusHintOfDocument,
+} from "../../src/core/index.ts";
 import type { ConnectionSocket, DaemonVerbs } from "../../src/host/connection.ts";
 import { Connection } from "../../src/host/connection.ts";
 import type { Manager } from "../../src/host/index.ts";
@@ -149,11 +160,15 @@ function createSerializedLink(metrics: PersistenceHarnessMetrics, autoDeliver: b
 			drain();
 		},
 		async flushAsync() {
-			for (let round = 0; round < 10; round++) {
+			// Async handlers (fingerprint hashing, IPC) may resolve on the event
+			// loop rather than in a microtask, so give each round a macrotask
+			// before draining again. A bounded number of rounds keeps this
+			// deterministic without polling forever.
+			for (let round = 0; round < 12; round++) {
 				drain();
-				await new Promise<void>((resolve) => setImmediate(resolve));
-				if (queue.length === 0) return;
+				await new Promise<void>((resolve) => setTimeout(resolve, 0));
 			}
+			drain();
 		},
 		pending: () => queue.length,
 	};
@@ -215,6 +230,16 @@ export interface PersistenceHarness {
 	recreateClient(): BridgeClient;
 	/** Seed the current client mirror from local cache records (cold boot). */
 	seedClient(records: readonly CacheEntryRecord[], hint?: SessionStatusHint): void;
+	/** Derive the persistence index (sealed references with content revisions,
+	 * then pending references) from the manager's canonical document. */
+	deriveIndex(): Promise<DerivedIndex>;
+	/** Watch one payload slot through the registry: the first watch issues one
+	 * `fetchPayload` RPC, later owners join it. */
+	watchPayload(entryId: string, key: PayloadKey | undefined, listener: PayloadListener): ReleaseWatch;
+	/** Feed a simulated live payload frame into the registry. */
+	deliverPayloadUpdate(entryId: string, key: PayloadKey | undefined, result: PayloadResult): void;
+	/** Number of live backing watches. */
+	watchCount(): number;
 
 	/** Route one unit of deferred work through the harness so tests can assert
 	 * that diffs/hashes were deferred rather than computed per event. */
@@ -242,6 +267,19 @@ export async function createPersistenceHarness(options: PersistenceHarnessOption
 	let link = createSerializedLink(metrics, !held);
 	let client = new BridgeClient(link.clientTransport);
 	let connection = new Connection(link.serverSocket, daemonVerbs(manager, sessionRef), null, false);
+
+	const watchRegistry = createWatchRegistry({
+		async start(entryId, key) {
+			const reply = (await client.fetchPayload(entryId, key)) as unknown as {
+				ok?: boolean;
+				result?: PayloadResult;
+				error?: string;
+			};
+			if (reply.result) return reply.result;
+			return { state: "failed", revision: 0, error: reply.error ?? "fetchPayload failed" };
+		},
+		stop: () => {},
+	});
 
 	const harness: PersistenceHarness = {
 		bridge,
@@ -290,6 +328,18 @@ export async function createPersistenceHarness(options: PersistenceHarnessOption
 		},
 		seedClient(records, hint) {
 			client.mirror.applyReplace(seedDocument([...records], hint ?? statusHintOfDocument(manager.document)));
+		},
+		deriveIndex() {
+			return deriveIndex(manager.liveSessionId, Object.values(manager.document.entries));
+		},
+		watchPayload(entryId, key, listener) {
+			return watchRegistry.watch(entryId, key, listener);
+		},
+		deliverPayloadUpdate(entryId, key, result) {
+			watchRegistry.deliver(entryId, key, result);
+		},
+		watchCount() {
+			return watchRegistry.size();
 		},
 
 		computed(label, fn) {

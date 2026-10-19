@@ -264,6 +264,19 @@ and attaches the Connection to the resulting Manager. It is not a
 transactional switch: the Connection releases its existing attachment before
 the new attach is completed. A failed open returns an error from the Daemon.
 
+Resuming a dormant Session uses verified reopening (ADR 17). pi-core's
+verified loader parses every complete nonblank record, validates the header,
+supported entry envelopes, unique ids, and references, and accepts a final
+record that lacks its newline (normalizing the delimiter). A complete but
+malformed record, an invalid header, a duplicate id, or a broken parent,
+label, context-edit, or compaction reference refuses the open and leaves the
+file untouched; the failed activation never becomes an empty Session. Only an
+unterminated final JSON fragment after a valid prefix is repaired: the loader
+writes an exact recovery copy next to the file under a name `.jsonl`
+discovery ignores, truncates to the last complete boundary, and revalidates
+before returning. A repair is reported; a failed repair or revalidation is a
+refusal.
+
 ### `archiveSession`
 
 `archiveSession` takes a Project id and a normalized stem. It looks up the
@@ -275,6 +288,20 @@ containment-checked, so a symlinked `.archive` cannot redirect the move
 outside the Project namespace. The move refuses to overwrite an existing
 archived file. The Session file survives; it merely leaves discovery, and
 moving it back is a manual filesystem operation.
+
+### Source failure
+
+A persistence error inside a Manager is terminal (ADR 17). pi-core rolls the
+failed append back and latches the store read-only; the AgentSession publishes
+one `source_failure` and stops processing. The Manager removes every pending
+entry (sealed history stays readable) and invokes its `onSourceFailure`
+listener. The daemon then marks the activation ineligible, cancels its GC,
+detaches every Connection, and disposes it through the shared collection
+reservation using the non-writing path — no ordinary abort/finalize/flush,
+since writing through the failed store is forbidden. The address and session
+id stay reserved for the whole disposal, so a concurrent open waits and then
+creates one fresh activation, which resumes the file through verified
+reopening. A detached Connection keeps its last-received sealed document.
 
 ### `detach`
 

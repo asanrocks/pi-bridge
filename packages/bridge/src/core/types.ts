@@ -7,6 +7,8 @@
 // ---------------------------------------------------------------------------
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
+import type { EntrySnapshot, PayloadKey, PayloadResult } from "./persistence.ts";
+
 // ---------------------------------------------------------------------------
 // Content blocks (wire-safe projections)
 // ---------------------------------------------------------------------------
@@ -531,6 +533,21 @@ export interface PullRequest {
 	requests: { entryId: string; fieldPath: string }[];
 }
 
+/** Fetch entry descriptions (ADR 17): the requested entries' references and
+ * kind-specific metadata, with no bodies. Attachment-bound. */
+export interface FetchEntriesRequest {
+	verb: "fetchEntries";
+	entryIds: string[];
+}
+
+/** Fetch one payload slot (ADR 17). Omitted `key` resolves the entry's single
+ * default slot when it has one. Attachment-bound; does not subscribe. */
+export interface FetchPayloadRequest {
+	verb: "fetchPayload";
+	entryId: string;
+	key?: PayloadKey;
+}
+
 export interface ListFilesRequest {
 	verb: "listFiles";
 	prefix: string;
@@ -781,6 +798,8 @@ export type RpcRequestBody =
 	| GetDaemonInfoRequest
 	| PullRequest
 	| ListFilesRequest
+	| FetchEntriesRequest
+	| FetchPayloadRequest
 	| ReadFileRequest
 	| ListDirectoryRequest
 	| GitShowRequest
@@ -886,6 +905,18 @@ export interface GetDaemonInfoReply {
 	visibleModels: string[];
 	thinkingLevels: string[];
 	devMode: boolean;
+}
+
+export interface FetchEntriesReply {
+	id: string;
+	ok: true;
+	entries: EntrySnapshot[];
+}
+
+export interface FetchPayloadReply {
+	id: string;
+	ok: true;
+	result: PayloadResult;
 }
 
 export interface PullReply {

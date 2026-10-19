@@ -225,6 +225,8 @@ export type AgentSessionEvent =
 	  }
 	| { type: "compaction_start"; reason: "manual" | "threshold" | "overflow" }
 	| { type: "entry_appended"; entry: SessionEntry; ord?: number }
+	| { type: "entries_abandoned"; entryIds: string[] }
+	| { type: "source_failure"; error: string }
 	| { type: "session_info_changed"; name: string | undefined }
 	| { type: "thinking_level_changed"; level: ThinkingLevel }
 	| {
@@ -448,6 +450,14 @@ export class AgentSession {
 	// one); tool results key by toolCallId; queued user/system/custom messages
 	// key by object identity.
 	private _assistantReservation: string | undefined;
+	/** Exposed reservations not yet claimed by an append (ADR 17). Every id here
+	 * has been carried on a public event; each must seal or be explicitly
+	 * abandoned. */
+	private readonly _exposedReservations = new Set<string>();
+	/** Latched terminal store failure (ADR 17). Once set, event processing,
+	 * appends, publication, and reconciliation stop; the session is read-only
+	 * and the host disposes it without further writes. */
+	private _storeFailure: Error | null = null;
 	private readonly _toolReservations = new Map<string, string>();
 	private readonly _messageReservations = new WeakMap<object, string>();
 	// ADR 17: authoritative entry-appended notifications drain serially, so a
@@ -1213,6 +1223,9 @@ export class AgentSession {
 
 	/** Internal handler for agent events - shared by subscribe and reconnect */
 	private _handleAgentEvent = async (event: AgentEvent): Promise<void> => {
+		// Terminal store failure: no callback may append, publish, reconcile, or
+		// re-enter persistence after this point (ADR 17).
+		if (this._storeFailure) return;
 		// An abort requested while the run was starting, e.g. during before_agent_start, stops it
 		// here. agent_start is awaited before the first request.
 		if (event.type === "agent_start" && this._agentRunAbortRequested) this.agent.abort();
@@ -1253,6 +1266,16 @@ export class AgentSession {
 
 		// ADR 17: reserve the entry id before the first public event that bears
 		// the message, and attach it to every session event for that entry.
+		// ADR 17: a new run, or a fallback/synthetic assistant produced after a
+		// failed attempt, is the boundary where an exposed-but-unappended
+		// reservation from the failed execution is abandoned — before the new
+		// attempt is published, so no observer sees a phantom entry.
+		if (event.type === "agent_start") {
+			this._abandonExposedReservations();
+		} else if (event.type === "message_start" && event.message.role === "assistant") {
+			this._abandonExposedReservations();
+		}
+
 		const reservedId = this._reserveForEvent(event);
 
 		// Emit to extensions first, then notify public listeners.
@@ -1266,24 +1289,31 @@ export class AgentSession {
 		// Handle session persistence
 		if (event.type === "message_end") {
 			let entryId: string | undefined;
-			// Check if this is a custom message from extensions
-			if (event.message.role === "custom") {
-				// Persist as CustomMessageEntry
-				entryId = this.sessionManager.appendCustomMessageEntry(
-					event.message.customType,
-					event.message.content,
-					event.message.display,
-					event.message.details,
-					reservedId,
-				);
-			} else if (
-				event.message.role === "system" ||
-				event.message.role === "user" ||
-				event.message.role === "assistant" ||
-				event.message.role === "toolResult"
-			) {
-				// Regular LLM message - persist as SessionMessageEntry
-				entryId = this.sessionManager.appendMessage(event.message, reservedId);
+			try {
+				// Check if this is a custom message from extensions
+				if (event.message.role === "custom") {
+					// Persist as CustomMessageEntry
+					entryId = this.sessionManager.appendCustomMessageEntry(
+						event.message.customType,
+						event.message.content,
+						event.message.display,
+						event.message.details,
+						reservedId,
+					);
+				} else if (
+					event.message.role === "system" ||
+					event.message.role === "user" ||
+					event.message.role === "assistant" ||
+					event.message.role === "toolResult"
+				) {
+					// Regular LLM message - persist as SessionMessageEntry
+					entryId = this.sessionManager.appendMessage(event.message, reservedId);
+				}
+			} catch (error) {
+				// No seal, no publication, no reconcile: the entry was not
+				// recorded and everything after this point is refused.
+				this._enterStoreFailure(error);
+				return;
 			}
 			this._completeReservation(event, reservedId);
 			if (entryId) {
@@ -1324,11 +1354,58 @@ export class AgentSession {
 		}
 	};
 
+	/** Reserve an id that will be exposed on a public event (ADR 17), so an
+	 * unappended leftover can be abandoned at the run boundary. */
+	private _reserveExposedId(): string {
+		const id = this.sessionManager.reserveId();
+		this._exposedReservations.add(id);
+		return id;
+	}
+
+	/** True once persistence latched a terminal store failure (ADR 17). */
+	isStoreFailed(): boolean {
+		return this._storeFailure !== null;
+	}
+
+	/** The latched first store error, or null. */
+	getStoreFailure(): Error | null {
+		return this._storeFailure;
+	}
+
+	/** Enter terminal store failure exactly once (ADR 17): abandon exposed
+	 * reservations, stop the low-level run without awaiting it inside the
+	 * failing listener, resolve idle waiters, and publish one source failure. */
+	private _enterStoreFailure(error: unknown): void {
+		if (this._storeFailure) return;
+		this._storeFailure = error instanceof Error ? error : new Error(String(error));
+		this._abandonExposedReservations();
+		try {
+			this.agent.abort();
+		} catch {
+			// Stopping the run must never mask the store error.
+		}
+		this._resolveIdleWaitIfIdle();
+		this._emit({ type: "source_failure", error: this._storeFailure.message });
+	}
+
+	/** Abandon every exposed reservation still unclaimed by an append (ADR 17):
+	 * release it and publish one ordered abandonment notification. Idempotent;
+	 * appended entries are never touched. */
+	private _abandonExposedReservations(): void {
+		if (this._exposedReservations.size === 0) return;
+		const entryIds = [...this._exposedReservations];
+		this._exposedReservations.clear();
+		this._assistantReservation = undefined;
+		this._toolReservations.clear();
+		for (const id of entryIds) this.sessionManager.releaseId(id);
+		this._emit({ type: "entries_abandoned", entryIds });
+	}
+
 	/** The tool-result entry reservation for one top-level tool call (ADR 17). */
 	private _toolCallReservation(toolCallId: string): string {
 		let id = this._toolReservations.get(toolCallId);
 		if (id === undefined) {
-			id = this.sessionManager.reserveId();
+			id = this._reserveExposedId();
 			this._toolReservations.set(toolCallId, id);
 		}
 		return id;
@@ -1340,7 +1417,7 @@ export class AgentSession {
 	private _messageReservation(message: AgentMessage): string {
 		let id = this._messageReservations.get(message);
 		if (id === undefined) {
-			id = this.sessionManager.reserveId();
+			id = this._reserveExposedId();
 			this._messageReservations.set(message, id);
 		}
 		return id;
@@ -1354,13 +1431,7 @@ export class AgentSession {
 			case "message_end": {
 				const message = event.message;
 				if (message.role === "assistant") {
-					if (event.type === "message_start" && this._assistantReservation) {
-						// A previous attempt never reached message_end (a failed or
-						// aborted stream); its id is abandoned, not reused.
-						this.sessionManager.releaseId(this._assistantReservation);
-						this._assistantReservation = undefined;
-					}
-					this._assistantReservation ??= this.sessionManager.reserveId();
+					this._assistantReservation ??= this._reserveExposedId();
 					return this._assistantReservation;
 				}
 				if (message.role === "toolResult") {
@@ -1384,6 +1455,7 @@ export class AgentSession {
 	 * id. The SessionManager reservation is released by the append itself. */
 	private _completeReservation(event: AgentEvent, entryId: string | undefined): void {
 		if (entryId === undefined || event.type !== "message_end") return;
+		this._exposedReservations.delete(entryId);
 		const message = event.message;
 		if (message.role === "assistant") {
 			if (this._assistantReservation === entryId) this._assistantReservation = undefined;
@@ -2030,6 +2102,7 @@ export class AgentSession {
 	 * @param onStarted Called once the run's messages are prepared, before the first request.
 	 */
 	private async _startRun(trigger: BeforeAgentStartTrigger, onStarted?: () => void): Promise<void> {
+		if (this._storeFailure) throw this._storeFailure;
 		this._isAgentRunActive = true;
 		this._agentRunAbortRequested = false;
 		let messages: AgentMessage[];
@@ -2037,8 +2110,10 @@ export class AgentSession {
 			messages = await this._prepareRun(trigger);
 		} catch (error) {
 			this._isAgentRunActive = false;
-			this._flushPendingBashMessages();
-			this._flushPendingCustomMessages();
+			if (!this._storeFailure) {
+				this._flushPendingBashMessages();
+				this._flushPendingCustomMessages();
+			}
 			this._resolveIdleWaitIfIdle();
 			throw error;
 		}
@@ -2056,6 +2131,9 @@ export class AgentSession {
 		this._pendingToolNames.clear();
 		try {
 			await this.agent.prompt(messages);
+			// A store failure inside the run is terminal: skip every post-run
+			// write path and report the latched error.
+			if (this._storeFailure) throw this._storeFailure;
 			while (!this._agentRunAbortRequested) {
 				if (await this._handlePostAgentRun()) {
 					if (this._agentRunAbortRequested) break;
@@ -2067,13 +2145,26 @@ export class AgentSession {
 				await this.agent.continue();
 			}
 		} finally {
-			if (this._agentRunAbortRequested) this._finishCancelledRetry();
-			this._failedResponse = undefined;
-			this._runSystemPromptOptions = undefined;
-			this._flushPendingBashMessages();
-			this._flushPendingCustomMessages();
-			await this._emitAgentSettled();
+			if (this._storeFailure) {
+				// Failed-run finalization writes nothing: no retry, continuation,
+				// before-settle callbacks, or queued flushes.
+				this._isAgentRunActive = false;
+				this._pendingBashMessages = [];
+				this._pendingCustomMessages = [];
+				this._resolveIdleWaitIfIdle();
+			} else {
+				if (this._agentRunAbortRequested) this._finishCancelledRetry();
+				this._failedResponse = undefined;
+				this._runSystemPromptOptions = undefined;
+				this._flushPendingBashMessages();
+				this._flushPendingCustomMessages();
+				// ADR 17: a run that ends without claiming a reservation leaves it
+				// abandoned, never silently dangling.
+				this._abandonExposedReservations();
+				await this._emitAgentSettled();
+			}
 		}
+		if (this._storeFailure) throw this._storeFailure;
 	}
 
 	/**
@@ -2582,6 +2673,10 @@ export class AgentSession {
 	 * Called once the current turn's tool results are in agent state and session history.
 	 */
 	private _flushPendingCustomMessages(): void {
+		if (this._storeFailure) {
+			this._pendingCustomMessages = [];
+			return;
+		}
 		if (this._pendingCustomMessages.length === 0) return;
 
 		const pending = this._pendingCustomMessages;
@@ -3657,7 +3752,15 @@ export class AgentSession {
 					});
 				},
 				appendEntry: (customType, data) => {
-					const entryId = this.sessionManager.appendCustomEntry(customType, data);
+					// A failed store refuses extension appends before mutation or I/O.
+					if (this._storeFailure) throw this._storeFailure;
+					let entryId: string;
+					try {
+						entryId = this.sessionManager.appendCustomEntry(customType, data);
+					} catch (error) {
+						this._enterStoreFailure(error);
+						throw this._storeFailure;
+					}
 					const entry = this.sessionManager.getEntry(entryId);
 					if (entry) {
 						this._publishEntry(entry);
@@ -4156,6 +4259,7 @@ export class AgentSession {
 	 * (entry_appended) — live viewers (e.g. pi-bridge) render user bash runs
 	 * without waiting for the next turn to settle. */
 	private _appendBashMessage(bashMessage: BashExecutionMessage): void {
+		if (this._storeFailure) throw this._storeFailure;
 		const entryId = this.sessionManager.appendMessage(bashMessage);
 		const entry = this.sessionManager.getEntry(entryId);
 		if (entry) {
@@ -4187,6 +4291,10 @@ export class AgentSession {
 	 * Called after agent turn completes to maintain proper message ordering.
 	 */
 	private _flushPendingBashMessages(): void {
+		if (this._storeFailure) {
+			this._pendingBashMessages = [];
+			return;
+		}
 		if (this._pendingBashMessages.length === 0) return;
 
 		for (const bashMessage of this._pendingBashMessages) {

@@ -3,6 +3,8 @@ import type {
 	ClientMessage,
 	CloseSessionRequest,
 	DirectoryListing,
+	FetchEntriesRequest,
+	FetchPayloadRequest,
 	GetDaemonInfoReply,
 	GitBaseRequest,
 	GitDiffFileStat,
@@ -43,6 +45,7 @@ import {
 } from "../core/index.ts";
 import type { TrafficLogger } from "./logger.ts";
 import type { ConnectionHandle, Manager } from "./manager.ts";
+import { deriveEntrySnapshots, resolvePayload } from "./persistence.ts";
 
 // ============================================================================
 // DaemonVerbs — the Connection → Daemon seam (ADR 11)
@@ -500,6 +503,31 @@ export class Connection {
 				case "console": {
 					if (!this.devMode) throw new Error("console verb requires --dev mode");
 					this.sendReply(id, true);
+					break;
+				}
+
+				// ── Conversation persistence (ADR 17) ──────────────────────
+				case "fetchEntries": {
+					if (!this._attachedManager) throw new Error("no session attached");
+					const m = msg as unknown as FetchEntriesRequest;
+					if (!Array.isArray(m.entryIds) || m.entryIds.some((entryId) => typeof entryId !== "string")) {
+						throw new Error("Invalid `entryIds`");
+					}
+					const entries = await deriveEntrySnapshots(
+						this._attachedManager.liveSessionId,
+						Object.values(this._attachedManager.document.entries),
+						new Set(m.entryIds),
+					);
+					this.send({ id, ok: true, entries: entries as unknown as JsonValue });
+					break;
+				}
+				case "fetchPayload": {
+					if (!this._attachedManager) throw new Error("no session attached");
+					const m = msg as unknown as FetchPayloadRequest;
+					if (typeof m.entryId !== "string" || m.entryId === "") throw new Error("Missing `entryId`");
+					const entry = this._attachedManager.document.entries[m.entryId];
+					const result = entry ? resolvePayload(entry, m.key) : { state: "removed" as const };
+					this.send({ id, ok: true, result: result as unknown as JsonValue });
 					break;
 				}
 

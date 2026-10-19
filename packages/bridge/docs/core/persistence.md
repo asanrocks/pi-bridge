@@ -34,6 +34,25 @@ The index is the whole membership list, not a page. Every entry is one
 metadata. A pending reference that seals keeps its id, so entry-level client
 state survives the seal.
 
+## Content revisions
+
+A sealed entry carries a `RepresentationFingerprint`: SHA-256 over canonical
+JSON of the complete bridge representation plus the representation version.
+Canonical JSON sorts object keys recursively, preserves array order, drops
+`undefined`, and excludes `ord` (file position is sync metadata, not content).
+Deferred payload slots are part of the value, so a changed body invalidates
+the revision. Schema changes advance the version, and old fingerprints then
+cannot fill new records.
+
+A `PrefixFingerprint` extends a cumulative chain seeded with the session id
+and version; each link adds the ordinal, entry id, and representation
+fingerprint in an unambiguous encoding. A cursor that carries the chain's head
+validates a whole prefix without fetching descriptions or hashing client
+payloads. `deriveIndex(sessionId, entries)` walks the canonical entries in
+`ord` order to produce the sealed references with their revisions, then the
+pending references (no `ord`); an unchanged reopen reproduces every
+fingerprint.
+
 ## Descriptions and payloads
 
 `EntryDescription` carries what a projection needs before it needs bodies:
@@ -57,9 +76,33 @@ history never fetches payloads solely for previews.
 metadata, layout, authoritative payload replacements, and removals; pending
 values not explicitly replaced are discarded.
 
+### Payload watches
+
+`createWatchRegistry(source)` owns per-`(entryId, key)` demand for one
+persistence instance. The first owner starts the backing watch (an initial
+fetch, then live frames); later owners join it. Releasing one owner leaves the
+others active; the last release stops the backing watch, and late frames for
+that slot are ignored. A terminal result — `available`, `failed`, or
+`removed` — is delivered once and ends the watch, and re-acquiring the slot
+afterwards starts a fresh baseline. A one-shot `fetchPayload` never creates a
+watch.
+
 `Freshness` records how much a local value can be trusted (`cached`,
 `current`, `disconnected`, `suspended`, `unconfirmed`). Observation never
 grants permission to execute commands.
+
+## The portable client
+
+`createPersistenceClient(client)` is the application's conversation-data
+boundary over a `BridgeClient`. `fetchSession` opens/attaches the address and
+waits for its address-bearing initial sync, then returns a `SessionHandle`.
+The handle caches the index and metadata (recomputed from the mirror on every
+push), serves `fetchEntries` and `fetchPayload`, owns payload watches through
+the registry, and delivers `observe` events (one snapshot, then index and
+metadata changes). `selectSession(null)` detaches and releases the previous
+handle. `createSession` returns a `CreationOperation` whose admission is
+`admitted`/`rejected`/`unknown`, and `resolveCreation` answers from the
+instance's in-memory receipts.
 
 ## Handles, selection, and creation
 

@@ -44,6 +44,20 @@ A push is unsolicited. `sessions_changed`, `active_sessions_changed` and
 socket; the web client updates the relevant Project page or global active
 snapshot.
 
+
+### Fetch verbs (ADR 17)
+
+`fetchEntries` and `fetchPayload` serve the conversation persistence contracts
+from the attached Manager's canonical Document. `fetchEntries` takes entry ids
+and returns `EntrySnapshot`s — each an index reference (sealed references carry
+their `RepresentationFingerprint`/`PrefixFingerprint`; pending references carry
+a placeholder revision) plus an `EntryDescription` with layout and
+kind-specific metadata, never bodies. `fetchPayload` takes an entry id and an
+optional payload key and returns a `PayloadResult`: a key present in the
+layout is `available` (the canonical entry always holds real values), a key the
+layout no longer contains is `removed`. Both are attachment-bound and do not
+subscribe. Watching a payload is a later slice.
+
 ## RPC verb contracts
 
 The following are the complete `RpcRequestBody` verbs. All successful replies

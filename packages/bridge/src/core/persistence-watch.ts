@@ -1,0 +1,134 @@
+// ============================================================================
+// Payload watch registry (ADR 17) — browser-safe.
+//
+// Owns per-`(entryId, key)` payload demand for one persistence instance. One
+// backing watch serves every listener; releasing one owner leaves the others
+// active; the last release cancels the backing demand and late results are
+// ignored. A terminal result (available/failed/removed) is delivered once and
+// ends the watch.
+// ============================================================================
+
+import type { PayloadKey, PayloadResult, ReleaseWatch } from "./persistence.ts";
+import { isPayloadTerminal } from "./persistence.ts";
+
+export type PayloadListener = (result: PayloadResult) => void;
+
+/** The registry's backing demand. `start` resolves the initial result once;
+ * `stop` cancels delivery (a later result for the same key is ignored). */
+export interface WatchSource {
+	start(entryId: string, key: PayloadKey | undefined): Promise<PayloadResult>;
+	stop(entryId: string, key: PayloadKey | undefined): void;
+}
+
+export interface PersistenceWatchRegistry {
+	/** Join or create the watch for one payload slot. Each call returns its own
+	 * idempotent release. */
+	watch(entryId: string, key: PayloadKey | undefined, listener: PayloadListener): ReleaseWatch;
+	/** Deliver a live result to every owner of the slot. Ignored once terminal
+	 * or after the last owner released. */
+	deliver(entryId: string, key: PayloadKey | undefined, result: PayloadResult): void;
+	/** Number of live backing watches (test/introspection seam). */
+	size(): number;
+	/** Release every watch. */
+	releaseAll(): void;
+}
+
+interface WatchEntry {
+	listeners: Set<PayloadListener>;
+	terminal: boolean;
+}
+
+function watchKey(entryId: string, key: PayloadKey | undefined): string {
+	return `${entryId}\u0000${key ?? ""}`;
+}
+
+export function createWatchRegistry(source: WatchSource): PersistenceWatchRegistry {
+	const watches = new Map<string, WatchEntry>();
+
+	const stop = (id: string, entryId: string, key: PayloadKey | undefined): void => {
+		watches.delete(id);
+		source.stop(entryId, key);
+	};
+
+	const finish = (id: string, entryId: string, key: PayloadKey | undefined, entry: WatchEntry): void => {
+		entry.terminal = true;
+		watches.delete(id);
+		source.stop(entryId, key);
+	};
+
+	const fanout = (
+		id: string,
+		entryId: string,
+		key: PayloadKey | undefined,
+		entry: WatchEntry,
+		result: PayloadResult,
+	): void => {
+		if (entry.terminal || watches.get(id) !== entry) return;
+		const terminal = isPayloadTerminal(result);
+		if (terminal) entry.terminal = true;
+		for (const listener of [...entry.listeners]) {
+			listener(result);
+		}
+		if (terminal) finish(id, entryId, key, entry);
+	};
+
+	const registry: PersistenceWatchRegistry = {
+		watch(entryId, key, listener) {
+			const id = watchKey(entryId, key);
+			let entry = watches.get(id);
+			if (!entry) {
+				entry = { listeners: new Set(), terminal: false };
+				watches.set(id, entry);
+				const created = entry;
+				void Promise.resolve(source.start(entryId, key)).then(
+					(result) => fanout(id, entryId, key, created, result),
+					(error: unknown) =>
+						fanout(id, entryId, key, created, {
+							state: "failed",
+							revision: 0,
+							error: error instanceof Error ? error.message : String(error),
+						}),
+				);
+			}
+			entry.listeners.add(listener);
+
+			let released = false;
+			return () => {
+				if (released) return;
+				released = true;
+				const current = watches.get(id);
+				if (current !== entry) return;
+				current.listeners.delete(listener);
+				if (current.listeners.size === 0) stop(id, entryId, key);
+			};
+		},
+
+		deliver(entryId, key, result) {
+			const id = watchKey(entryId, key);
+			const entry = watches.get(id);
+			if (!entry) return;
+			fanout(id, entryId, key, entry, result);
+		},
+
+		size() {
+			return watches.size;
+		},
+
+		releaseAll() {
+			for (const [id, entry] of [...watches]) {
+				const [entryId, key] = splitWatchKey(id);
+				entry.terminal = true;
+				watches.delete(id);
+				source.stop(entryId, key);
+			}
+		},
+	};
+	return registry;
+}
+
+function splitWatchKey(id: string): [string, PayloadKey | undefined] {
+	const split = id.indexOf("\u0000");
+	const entryId = split >= 0 ? id.slice(0, split) : id;
+	const raw = split >= 0 ? id.slice(split + 1) : "";
+	return [entryId, raw === "" ? undefined : (raw as PayloadKey)];
+}

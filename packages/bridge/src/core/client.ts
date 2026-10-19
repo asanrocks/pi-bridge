@@ -7,6 +7,7 @@
 // ============================================================================
 
 import { applyPatch, CompactCodec, getAtPath, setAtPath } from "./document.ts";
+import type { PayloadKey } from "./persistence.ts";
 import type {
 	Document,
 	GitDiffState,
@@ -139,6 +140,7 @@ export class BridgeClient {
 	private nextId = 0;
 	private codec = new CompactCodec();
 	private _onPush: ((msg: ServerPushMessage) => void) | null = null;
+	private readonly pushListeners = new Set<(msg: ServerPushMessage) => void>();
 
 	constructor(transport: BridgeTransport) {
 		this.mirror = new DocumentMirror();
@@ -157,6 +159,12 @@ export class BridgeClient {
 	/** Register a push listener (replace + patch). Called by the UI. */
 	set onPush(listener: ((msg: ServerPushMessage) => void) | null) {
 		this._onPush = listener;
+	}
+
+	/** Add a push listener alongside `onPush` (ADR 17). Returns a release. */
+	addPushListener(listener: (msg: ServerPushMessage) => void): () => void {
+		this.pushListeners.add(listener);
+		return () => this.pushListeners.delete(listener);
 	}
 
 	/** The underlying DocumentMirror (read-only convenience). */
@@ -251,6 +259,17 @@ export class BridgeClient {
 		return this.call({ verb: "pull", requests });
 	}
 
+	/** Fetch entry descriptions (ADR 17): references plus kind-specific
+	 * metadata, no bodies. */
+	fetchEntries(entryIds: string[]): Promise<RpcReply> {
+		return this.call({ verb: "fetchEntries", entryIds });
+	}
+
+	/** Fetch one payload slot (ADR 17). Does not subscribe. */
+	fetchPayload(entryId: string, key?: PayloadKey): Promise<RpcReply> {
+		return this.call(key === undefined ? { verb: "fetchPayload", entryId } : { verb: "fetchPayload", entryId, key });
+	}
+
 	/** Detach from the attached session (back to the Project home). */
 	detach(): Promise<RpcReply> {
 		return this.call({ verb: "detach" });
@@ -340,6 +359,7 @@ export class BridgeClient {
 				this.mirror.applyPatch(push.ops);
 			}
 			if (this._onPush) this._onPush(push);
+			for (const listener of this.pushListeners) listener(push);
 			return;
 		}
 

@@ -538,10 +538,53 @@ Each step includes tests and corresponding docs; no commit is implied.
   ordinary-message publication is not added twice while provisional naming
   still stands (removed in step 5). Appends made outside `AgentSession`
   (SDK/TUI session setup) remain reconcile-discovered.
-- [ ] **2b. Failure paths.** Implement pre-fallback abandonment and run-exit
-  cleanup, then store-failure rollback/guards, non-writing disposal, and
-  verified reopening with failure injection. Both 2a/2b precede cutover.
-- [ ] **3. Host protocol and portable client.** Implement public fetch/watch,
+- [x] **2b-i. Healthy-store abandonment.** `AgentSession` tracks exposed,
+  unclaimed reservations per run; a new run, a fallback assistant after a
+  failed attempt, and normal run exit all abandon leftovers (release + one
+  ordered `entries_abandoned` notification) before the next attempt is
+  published. The bridge removes the provisional mapped to each abandoned
+  reserved id plus anything parented into it, restores the leaf to a
+  surviving ancestor, and retains the id so a late event cannot resurrect it.
+- [x] **2b-ii. Verified reopening.** pi-core's `loadEntriesVerified` parses
+  every complete nonblank record, validates the header, entry envelopes, unique
+  ids, and references, preserves a final record without a newline, and repairs
+  only a provably incomplete unterminated final fragment with an exact recovery
+  copy plus revalidation. The bridge manager resumes with `verified: true`.
+- [x] **2b-iii. Store failure.** `SessionManager` rolls a failed append back
+  (index, ancestry, leaf, flush bookkeeping) and latches the first error
+  read-only, refusing further appends and rewrites. `AgentSession` enters
+  terminal failure once: it abandons exposed reservations, aborts the
+  low-level run without awaiting it, resolves idle waiters, publishes one
+  `source_failure`, and refuses all later processing/publication. The Manager
+  invalidates pending entries and exposes `onSourceFailure`; the daemon
+  detaches Connections and disposes through `disposeNonWriting` under the
+  shared collection reservation, so a later open creates one fresh verified
+  activation. Both 2a and 2b precede cutover.
+- [x] **3a. Content revisions and derivation.** Lifecycle-free. Canonical JSON,
+  representation fingerprints (SHA-256, versioned, `ord`-excluded), cumulative
+  prefix fingerprints, `deriveIndex` (ordered sealed references with revisions
+  plus pending references), and `descriptionOf`/`layoutOf`/`payloadAt` over an
+  Entry. All browser-safe and covered by the harness's `deriveIndex`.
+- [x] **3b-i. Host fetch protocol.** `fetchEntries` (references + descriptions
+  with revisions, no bodies) and `fetchPayload` (layout-aware `PayloadResult`)
+  over the attached Manager, wired through `Connection` and `BridgeClient`, with
+  `deriveEntrySnapshots`/`resolvePayload` in `src/host/persistence.ts` and a
+  harness test through the serialized link. Watching, lifecycle, selection, and
+  creation remain.
+- [x] **3b-ii-a. Payload watch registry.** Browser-safe `createWatchRegistry`:
+  one backing watch per `(entryId, key)` serves every owner, releasing one
+  owner keeps the others, the last release cancels, a terminal result is
+  delivered once and ends the watch, and a re-watch starts a fresh baseline.
+  The harness binds it to `fetchPayload` over the serialized link (two owners
+  share one RPC; a sealed available value is terminal).
+- [x] **3b-ii-b. Portable persistence client.** `createPersistenceClient` over
+  a `BridgeClient` implements `fetchSession`/`selectSession`/`createSession`/
+  `resolveCreation`, and a `SessionHandle` that derives the index/descriptions
+  from the mirror, serves `fetchEntries`/`fetchPayload`, owns payload watches
+  through the registry, and delivers snapshot/index/metadata observations.
+  Selection is open/detach (cancellation and the receipt lifecycle remain);
+  `BridgeClient.addPushListener` is the push-demux seam.
+- [ ] **3b-ii-c. Live watch/observe push and full lifecycle.** Implement public fetch/watch,
   explicit lifecycle, selection/cancellation, creation receipts, fingerprints,
   and production serialization/filtering/demux in the harness. Make the first
   slice pass before broad migration.

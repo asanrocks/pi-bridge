@@ -15,11 +15,13 @@ import { randomUUID } from "crypto";
 import {
 	appendFileSync,
 	closeSync,
+	copyFileSync,
 	createReadStream,
 	existsSync,
 	mkdirSync,
 	openSync,
 	readdirSync,
+	readFileSync,
 	readSync,
 	type Stats,
 	statSync,
@@ -669,6 +671,227 @@ export function loadEntriesFromFile(filePath: string): FileEntry[] {
 	return entries;
 }
 
+// ---------------------------------------------------------------------------
+// Verified loading (ADR 17)
+// ---------------------------------------------------------------------------
+
+const SESSION_ENTRY_TYPES = new Set([
+	"message",
+	"thinking_level_change",
+	"model_change",
+	"usage",
+	"compaction",
+	"branch_summary",
+	"custom",
+	"custom_message",
+	"context_edit",
+	"label",
+	"session_info",
+]);
+
+/** A refusal to load a session file. The file is left untouched (except for a
+ * repair, whose backup is reported). */
+export class SessionLoadError extends Error {
+	readonly code: string;
+	constructor(code: string, message: string) {
+		super(message);
+		this.name = "SessionLoadError";
+		this.code = code;
+	}
+}
+
+export interface SessionRepairReport {
+	/** Exact copy of the file before truncation, named so `.jsonl` discovery
+	 * does not pick it up. */
+	readonly backupPath: string;
+	readonly discardedBytes: number;
+	readonly discardedPreview: string;
+}
+
+export interface VerifiedLoadResult {
+	readonly entries: FileEntry[];
+	readonly repair?: SessionRepairReport;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+	return typeof value === "string" && value.length > 0;
+}
+
+/** Structural validation of one complete record against the supported
+ * envelope. Version-1 entries predate `id`/`parentId`, so those checks apply
+ * only once the header version is 2 or later. */
+function validateEnvelope(record: unknown, requiresIds: boolean, index: number): string | null {
+	if (!isRecord(record)) return `record ${index} is not a JSON object`;
+	const type = record.type;
+	if (type === "session") return null;
+	if (typeof type !== "string" || !SESSION_ENTRY_TYPES.has(type)) {
+		return `record ${index} has an unsupported type: ${String(type)}`;
+	}
+	if (requiresIds) {
+		if (!isNonEmptyString(record.id)) return `record ${index} (${type}) has no id`;
+		const parentId = record.parentId;
+		if (parentId !== null && !isNonEmptyString(parentId)) {
+			return `record ${index} (${type}) has an invalid parentId`;
+		}
+		if (!isNonEmptyString(record.timestamp)) return `record ${index} (${type}) has no timestamp`;
+	}
+	return null;
+}
+
+function isHeader(record: unknown): record is SessionHeader {
+	return isRecord(record) && record.type === "session" && isNonEmptyString(record.id);
+}
+
+/**
+ * Load a session file with verified semantics (ADR 17): every complete line
+ * must parse and validate, ids must be unique, and only an unterminated final
+ * JSON fragment after a valid prefix may be repaired. Use for activation
+ * creation and dormant conversation reads; the permissive
+ * `loadEntriesFromFile` stays for other consumers.
+ */
+export function loadEntriesVerified(filePath: string): VerifiedLoadResult {
+	const resolved = normalizePath(filePath);
+	if (!existsSync(resolved)) {
+		throw new SessionLoadError("missing", `Session file not found: ${resolved}`);
+	}
+	const raw = readFileSync(resolved, "utf8");
+	if (raw.length === 0) return { entries: [] };
+
+	const terminated = raw.endsWith("\n");
+	const parts = raw.split("\n");
+	let finalFragment = "";
+	if (!terminated) {
+		finalFragment = parts.pop() ?? "";
+	}
+	const completeLines = parts.filter((line) => line.trim().length > 0);
+
+	const records: unknown[] = [];
+	for (let i = 0; i < completeLines.length; i++) {
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(completeLines[i] as string);
+		} catch {
+			throw new SessionLoadError("malformed_line", `Malformed session record at line ${i + 1}: ${resolved}`);
+		}
+		records.push(parsed);
+	}
+
+	if (records.length === 0 || !isHeader(records[0])) {
+		throw new SessionLoadError("invalid_header", `Session file has no valid header: ${resolved}`);
+	}
+	const headerVersion = records[0].version;
+	if (headerVersion !== undefined && (typeof headerVersion !== "number" || !Number.isFinite(headerVersion))) {
+		throw new SessionLoadError("invalid_header", `Session header version is invalid: ${resolved}`);
+	}
+	const requiresIds = typeof headerVersion === "number" && headerVersion >= 2;
+	for (let i = 1; i < records.length; i++) {
+		const problem = validateEnvelope(records[i], requiresIds, i);
+		if (problem) throw new SessionLoadError("invalid_record", `${problem}: ${resolved}`);
+	}
+
+	// Unique entry ids (v2+).
+	if (requiresIds) {
+		const ids = new Set<string>();
+		for (let i = 1; i < records.length; i++) {
+			const id = (records[i] as { id: string }).id;
+			if (ids.has(id)) throw new SessionLoadError("duplicate_id", `Duplicate session entry id ${id}: ${resolved}`);
+			ids.add(id);
+		}
+	}
+
+	let repair: SessionRepairReport | undefined;
+	if (finalFragment.trim().length > 0) {
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(finalFragment);
+		} catch {
+			// Only an incomplete, unterminated final JSON fragment after a verified
+			// prefix is repairable. A complete but structurally invalid record is
+			// refused below, never truncated away.
+			const backupPath = `${resolved}.corrupt-${Date.now()}-${randomUUID().slice(0, 8)}`;
+			try {
+				copyFileSync(resolved, backupPath);
+			} catch (error) {
+				throw new SessionLoadError("repair_failed", `Could not back up ${resolved}: ${String(error)}`);
+			}
+			const truncated = raw.slice(0, raw.length - finalFragment.length);
+			try {
+				writeFileSync(resolved, truncated.endsWith("\n") ? truncated : `${truncated}\n`);
+			} catch (error) {
+				throw new SessionLoadError("repair_failed", `Could not truncate ${resolved}: ${String(error)}`);
+			}
+			// Revalidate the repaired content before accepting it.
+			const reverified = loadEntriesVerified(resolved);
+			return {
+				entries: reverified.entries,
+				repair: {
+					backupPath,
+					discardedBytes: Buffer.byteLength(finalFragment, "utf8"),
+					discardedPreview: finalFragment.slice(0, 200),
+				},
+			};
+		}
+		const problem = validateEnvelope(parsed, requiresIds, records.length);
+		if (problem) {
+			throw new SessionLoadError("invalid_record", `${problem} (final record): ${resolved}`);
+		}
+		records.push(parsed);
+		// A complete final record without its delimiter is preserved and its
+		// delimiter normalized now, before any later append.
+		appendFileSync(resolved, "\n");
+	}
+
+	return { entries: records as FileEntry[], repair };
+}
+
+/**
+ * Reference validation for a migrated, version-2+ entry list (ADR 17). Returns
+ * a problem description, or null when the references are sound.
+ */
+export function validateSessionReferences(entries: SessionEntry[]): string | null {
+	const seen = new Set<string>();
+	const byId = new Map<string, SessionEntry>();
+	for (const entry of entries) {
+		if (seen.has(entry.id)) return `duplicate entry id ${entry.id}`;
+		const parentId = entry.parentId;
+		if (parentId !== null) {
+			if (parentId === entry.id) return `entry ${entry.id} is its own parent`;
+			if (!seen.has(parentId)) return `entry ${entry.id} has a missing or forward parent ${parentId}`;
+		}
+		if (entry.type === "compaction") {
+			const target = entry.firstKeptEntryId;
+			if (target !== entry.id && !isAncestor(byId, entry.parentId, target)) {
+				return `compaction ${entry.id} has an off-path firstKeptEntryId`;
+			}
+		}
+		if (entry.type === "label" && !seen.has(entry.targetId)) {
+			return `label ${entry.id} targets a missing or forward entry ${entry.targetId}`;
+		}
+		if (entry.type === "context_edit") {
+			if (!seen.has(entry.targetId)) return `context edit ${entry.id} targets a missing entry ${entry.targetId}`;
+			if (!isAncestor(byId, entry.parentId, entry.targetId)) {
+				return `context edit ${entry.id} targets an ancestor it does not have`;
+			}
+		}
+		seen.add(entry.id);
+		byId.set(entry.id, entry);
+	}
+	return null;
+}
+
+function isAncestor(byId: Map<string, SessionEntry>, fromId: string | null, targetId: string): boolean {
+	let cursor = fromId;
+	while (cursor !== null) {
+		if (cursor === targetId) return true;
+		cursor = byId.get(cursor)?.parentId ?? null;
+	}
+	return false;
+}
+
 /**
  * Inspect a physical line while searching for the first parsed session entry.
  * Blank and malformed lines are skipped to match loadEntriesFromFile().
@@ -1002,6 +1225,13 @@ export class SessionManager {
 	private reservedIds: Set<string> = new Set();
 	/** File position (ord) per appended entry, i.e. the index in getEntries(). */
 	private ordById: Map<string, number> = new Map();
+	/**
+	 * First persistence error (ADR 17). Once set the store is failed/read-only:
+	 * further appends and rewrites are refused with this error, and reads keep
+	 * serving the last successful history. A partially completed write is never
+	 * repaired here — verified reopening establishes what reached disk.
+	 */
+	private storeFailure: Error | null = null;
 	private labelsById: Map<string, string> = new Map();
 	private labelTimestampsById: Map<string, string> = new Map();
 	private leafId: string | null = null;
@@ -1030,15 +1260,22 @@ export class SessionManager {
 		}
 	}
 
-	/** Switch to a different session file (used for resume and branching) */
-	setSessionFile(sessionFile: string): void {
-		this._setSessionFile(sessionFile);
+	/** Switch to a different session file (used for resume and branching).
+	 * `verified` selects the ADR 17 strict loader for activation creation. */
+	setSessionFile(sessionFile: string, options?: { verified?: boolean }): void {
+		this._setSessionFile(sessionFile, undefined, options);
 	}
 
-	private _setSessionFile(sessionFile: string, preloadedFileEntries?: FileEntry[]): void {
+	private _setSessionFile(
+		sessionFile: string,
+		preloadedFileEntries?: FileEntry[],
+		options?: { verified?: boolean },
+	): void {
 		this.sessionFile = resolvePath(sessionFile);
 		if (existsSync(this.sessionFile)) {
-			const entries = preloadedFileEntries ?? loadEntriesFromFile(this.sessionFile);
+			const entries = options?.verified
+				? loadEntriesVerified(this.sessionFile).entries
+				: (preloadedFileEntries ?? loadEntriesFromFile(this.sessionFile));
 
 			// If file was empty, initialize it with a valid session header. If it was
 			// non-empty but did not parse as a pi session, fail without modifying it.
@@ -1055,6 +1292,10 @@ export class SessionManager {
 			}
 
 			this._loadEntries(entries);
+			if (options?.verified) {
+				const problem = validateSessionReferences(this.getEntries());
+				if (problem) throw new SessionLoadError("invalid_references", `${problem}: ${this.sessionFile}`);
+			}
 			this.flushed = true;
 		} else {
 			const explicitPath = this.sessionFile;
@@ -1133,15 +1374,41 @@ export class SessionManager {
 		}
 	}
 
+	/** True once a persistence error latched the store failed/read-only. */
+	isStoreFailed(): boolean {
+		return this.storeFailure !== null;
+	}
+
+	/** The latched first store error, or null. */
+	getStoreFailure(): Error | null {
+		return this.storeFailure;
+	}
+
+	private _assertWritable(): void {
+		if (this.storeFailure) throw this.storeFailure;
+	}
+
+	/** Latch the first persistence error and return it. Idempotent. */
+	private _latchStoreFailure(error: unknown): Error {
+		if (!this.storeFailure) {
+			this.storeFailure = error instanceof Error ? error : new Error(String(error));
+		}
+		return this.storeFailure;
+	}
+
 	private _rewriteFile(): void {
 		if (!this.persist || !this.sessionFile) return;
-		const fd = openSync(this.sessionFile, "w");
+		this._assertWritable();
+		let fd: number | undefined;
 		try {
+			fd = openSync(this.sessionFile, "w");
 			for (const entry of this.fileEntries) {
 				writeFileSync(fd, `${JSON.stringify(entry)}\n`);
 			}
+		} catch (error) {
+			throw this._latchStoreFailure(error);
 		} finally {
-			closeSync(fd);
+			if (fd !== undefined) closeSync(fd);
 		}
 	}
 
@@ -1183,6 +1450,7 @@ export class SessionManager {
 
 	_persist(entry: SessionEntry): void {
 		if (!this.persist || !this.sessionFile) return;
+		this._assertWritable();
 
 		if (!this.flushed) {
 			if (!this._hasConversation()) return;
@@ -1238,11 +1506,27 @@ export class SessionManager {
 	}
 
 	private _appendEntry(entry: SessionEntry): void {
+		// A failed store refuses every further append before mutation.
+		this._assertWritable();
+		const previousLeaf = this.leafId;
+		const previousFlushed = this.flushed;
 		this.fileEntries.push(entry);
 		this.byId.set(entry.id, entry);
 		this.ordById.set(entry.id, this.byId.size - 1);
 		this.leafId = entry.id;
-		this._persist(entry);
+		try {
+			this._persist(entry);
+		} catch (error) {
+			// Roll the candidate back — index, ancestry, leaf, and the flush
+			// bookkeeping — then latch. Earlier successful entries stand.
+			this.fileEntries.pop();
+			this.byId.delete(entry.id);
+			this.ordById.delete(entry.id);
+			this.leafId = previousLeaf;
+			this.flushed = previousFlushed;
+			this.reservedIds.delete(entry.id);
+			throw this._latchStoreFailure(error);
+		}
 	}
 
 	/** The file position of an appended entry (ADR 09 ord), or undefined. */
@@ -1666,20 +1950,26 @@ export class SessionManager {
 			throw new Error(`Entry ${branchFromId} not found`);
 		}
 		const fromId = this.leafId ?? "root";
+		const previousLeaf = this.leafId;
 		this.leafId = branchFromId;
-		const entry: BranchSummaryEntry = {
-			type: "branch_summary",
-			id: this._claimId(id),
-			parentId: branchFromId,
-			timestamp: new Date().toISOString(),
-			fromId,
-			summary,
-			details,
-			usage,
-			fromHook,
-		};
-		this._appendEntry(entry);
-		return entry.id;
+		try {
+			const entry: BranchSummaryEntry = {
+				type: "branch_summary",
+				id: this._claimId(id),
+				parentId: branchFromId,
+				timestamp: new Date().toISOString(),
+				fromId,
+				summary,
+				details,
+				usage,
+				fromHook,
+			};
+			this._appendEntry(entry);
+			return entry.id;
+		} catch (error) {
+			this.leafId = previousLeaf;
+			throw error;
+		}
 	}
 
 	/**

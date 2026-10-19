@@ -28,6 +28,8 @@ import {
 	type Patch,
 	type PatchMessage,
 	type PatchOp,
+	PROVISIONAL_MESSAGE_ID,
+	PROVISIONAL_TOOL_PREFIX,
 	type PrefixCursor,
 	type ReconcileOptions,
 	type RecoverableTurnKind,
@@ -104,6 +106,8 @@ export interface CreateManagerOptions {
 	customTools?: ToolDefinition[];
 	/** Write git identity stamps (ADR 10). Default: true. Test seam. */
 	gitStamps?: boolean;
+	/** Override the provider stream (e.g. inject a mid-stream failure). Test seam. */
+	streamFn?: AgentSession["agent"]["streamFunction"];
 }
 
 /**
@@ -153,6 +157,10 @@ export interface Manager {
 	 * Returns unsubscribe function.
 	 */
 	onSettled(listener: () => void): () => void;
+	/** Register a listener for terminal store failure (ADR 17). The Manager has
+	 * already invalidated its pending entries; the daemon marks the activation
+	 * ineligible, detaches Connections, and disposes without further writes. */
+	onSourceFailure(listener: (error: Error) => void): () => void;
 
 	// ── Session verbs ─────────────────────────────────────────────────────
 
@@ -193,6 +201,10 @@ export interface Manager {
 	// ── Lifecycle ─────────────────────────────────────────────────────────
 
 	dispose(): Promise<void>;
+	/** Dispose after a terminal store failure (ADR 17): no ordinary
+	 * abort/finalize/flush, because writing through the failed store is
+	 * forbidden. The pi-core failing listener already aborted the run. */
+	disposeNonWriting(): Promise<void>;
 }
 
 // ============================================================================
@@ -212,7 +224,11 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	const sessionManager = options.sessionManager ?? SessionManager.create(cwd, sessionDir);
 
 	if (options.sessionPath) {
-		sessionManager.setSessionFile(options.sessionPath);
+		// ADR 17: resume uses the verified loader — a malformed complete record,
+		// bad header, or broken reference refuses the open rather than loading a
+		// partial conversation. Only a provably incomplete final fragment is
+		// repaired (with a recovery copy).
+		sessionManager.setSessionFile(options.sessionPath, { verified: true });
 	}
 
 	const patchListeners = new Set<(patch: Patch) => void>();
@@ -243,7 +259,16 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 
 	// ── Event processing (captured in closure) ──
 
-	const reservedEntryIds = new Set<string>();
+	// Reserved entry id -> provisional id the bridge already holds for it (ADR 17).
+	// `null` when the event produced no bridge provisional (a user message is
+	// added under its own ordinal id and claimed immediately). The key set is
+	// also the dedupe guard for the later authoritative `entry_appended`.
+	const reservedEntryIds = new Map<string, string | null>();
+	const sourceFailureListeners = new Set<(error: Error) => void>();
+	let sourceFailed = false;
+	// Reserved ids whose pending entry pi abandoned. Kept for the attachment
+	// lifetime so a late append/message for one can never resurrect it.
+	const abandonedEntryIds = new Set<string>();
 
 	let unsubscribe: (() => void) | null = null;
 	const emitPatch = (patch: Patch) => {
@@ -251,18 +276,98 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		for (const h of connectionHandles) h.onPatch(patch);
 	};
 
+	/**
+	 * Remove the provisional entries mapped to abandoned reserved ids (ADR 17)
+	 * plus anything parented into them, then restore the leaf to a surviving
+	 * ancestor. Returns the ops; the caller applies them in one patch.
+	 */
+	const removeProvisionalEntries = (initial: Set<string>): PatchOp[] => {
+		const remove = new Set(initial);
+		if (remove.size === 0) return [];
+		// A dependent unappended item (e.g. a tool result under an abandoned
+		// assistant) cannot survive its parent.
+		let changed = true;
+		while (changed) {
+			changed = false;
+			for (const [entryId, entry] of Object.entries(document.entries)) {
+				if (remove.has(entryId)) continue;
+				let parent = entry.parentId;
+				while (parent) {
+					if (remove.has(parent)) {
+						remove.add(entryId);
+						changed = true;
+						break;
+					}
+					parent = document.entries[parent]?.parentId ?? null;
+				}
+			}
+		}
+		const ops: PatchOp[] = [];
+		for (const entryId of remove) {
+			if (document.entries[entryId]) ops.push({ op: "remove", path: `/entries/${entryId}` });
+		}
+		const leaf = document.status.leafId;
+		if (leaf !== null && remove.has(leaf)) {
+			let candidate = document.entries[leaf]?.parentId ?? null;
+			while (candidate !== null && remove.has(candidate)) {
+				candidate = document.entries[candidate]?.parentId ?? null;
+			}
+			ops.push({ op: "replace", path: "/status/leafId", value: candidate });
+		}
+		return ops;
+	};
+
+	/** Remove the provisional entries mapped to abandoned reserved ids and
+	 * restore the leaf to a surviving ancestor. */
+	const abandonProvisionalEntries = (entryIds: readonly string[]): PatchOp[] => {
+		const remove = new Set<string>();
+		for (const id of entryIds) {
+			abandonedEntryIds.add(id);
+			const provisional = reservedEntryIds.get(id);
+			reservedEntryIds.delete(id);
+			if (provisional && document.entries[provisional]) remove.add(provisional);
+		}
+		return removeProvisionalEntries(remove);
+	};
+
 	const processEvent = (event: AgentSessionEvent) => {
 		const patches: Patch[] = [];
+
+		// Terminal store failure (ADR 17): invalidate every pending entry, keep
+		// the sealed history readable, and notify the host exactly once. No
+		// further event is applied.
+		if (event.type === "source_failure") {
+			if (sourceFailed) return;
+			sourceFailed = true;
+			const ops: PatchOp[] = [];
+			const pending = new Set(Object.keys(document.entries).filter((id) => id.startsWith("pending:")));
+			ops.push(...removeProvisionalEntries(pending));
+			ops.push({ op: "replace", path: "/status/isStreaming", value: false });
+			document = applyPatch(document, ops);
+			patches.push({ ops });
+			for (const p of patches) emitPatch(p);
+			const error = new Error(event.error);
+			for (const listener of sourceFailureListeners) {
+				try {
+					listener(error);
+				} catch {
+					// A host reaction must never mask the store failure.
+				}
+			}
+			return;
+		}
 
 		// ADR 17 stable ids: ids pi reserved for entries this bridge already holds
 		// as provisionals. The matching `entry_appended` is the same entry, so it
 		// must not be added twice; the next reconcile seals the provisional.
 		if (event.type === "message_start" && event.entryId !== undefined) {
-			if (event.message.role === "user" || event.message.role === "assistant") {
-				reservedEntryIds.add(event.entryId);
+			if (event.message.role === "assistant") {
+				reservedEntryIds.set(event.entryId, PROVISIONAL_MESSAGE_ID);
+			} else if (event.message.role === "user") {
+				reservedEntryIds.set(event.entryId, null);
 			}
 		} else if (event.type === "tool_execution_start" && event.entryId !== undefined) {
-			reservedEntryIds.add(event.entryId);
+			reservedEntryIds.set(event.entryId, `${PROVISIONAL_TOOL_PREFIX}${event.toolCallId}`);
 		}
 
 		// An appended entry can reference ids only the session file knows (the
@@ -274,7 +379,9 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		// the file (the same path that picks up silently-appended entries), under
 		// its normal pairing conditions. Known-parent appends (prompt stamps,
 		// bash entries and their user_bash_end stamps) still apply live.
-		const alreadyProvisional = event.type === "entry_appended" && reservedEntryIds.has(event.entry.id);
+		const alreadyProvisional =
+			event.type === "entry_appended" &&
+			(reservedEntryIds.has(event.entry.id) || abandonedEntryIds.has(event.entry.id));
 		const orphaned = event.type === "entry_appended" && hasUnknownAncestor(document, event.entry.parentId);
 
 		// Ephemeral in-flight anchor — bridge-only, never persisted. A whole-object
@@ -290,8 +397,10 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			inFlightOps.push({ op: "replace", path: "/status/inFlightTools", value: inFlightElapsed() });
 		}
 
+		const abandonOps = event.type === "entries_abandoned" ? abandonProvisionalEntries(event.entryIds) : [];
+
 		const eventPatch = orphaned || alreadyProvisional ? null : applyEvent(document, event);
-		const ops = [...(eventPatch?.ops ?? []), ...inFlightOps];
+		const ops = [...(eventPatch?.ops ?? []), ...inFlightOps, ...abandonOps];
 		if (ops.length > 0) {
 			document = applyPatch(document, ops);
 			patches.push({ ops });
@@ -369,6 +478,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	gitStampTrigger = options.gitStamps === false ? null : gitStampBundle.trigger;
 
 	const session = runtime.session;
+	if (options.streamFn) session.agent.streamFunction = options.streamFn;
 	await session.bindExtensions({});
 
 	// Bootstrap the canonical Document
@@ -510,6 +620,10 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		onSettled(listener) {
 			settledListeners.add(listener);
 			return () => settledListeners.delete(listener);
+		},
+		onSourceFailure(listener) {
+			sourceFailureListeners.add(listener);
+			return () => sourceFailureListeners.delete(listener);
 		},
 
 		async prompt(text: string, images?: ImageContent[]) {
@@ -723,6 +837,17 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 				unsubscribe = null;
 			}
 			// 3. Tear down the pi runtime.
+			await runtime.dispose();
+		},
+
+		async disposeNonWriting() {
+			// ADR 17: the failing listener already aborted the low-level agent.
+			// Unsubscribe and release resources without a normal abort/finalize/
+			// flush, which would attempt another write through the failed store.
+			if (unsubscribe) {
+				unsubscribe();
+				unsubscribe = null;
+			}
 			await runtime.dispose();
 		},
 	};

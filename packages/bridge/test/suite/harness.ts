@@ -8,7 +8,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { AuthStorage, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { Document, Patch, PatchOp } from "../../src/core/index.ts";
 import { DocumentMirror, snapshotForWire } from "../../src/core/index.ts";
-import { createManager, type Manager } from "../../src/host/index.ts";
+import { type CreateManagerOptions, createManager, type Manager } from "../../src/host/index.ts";
 
 export interface BridgeHarnessOptions {
 	/** Absolute path to a coding-agent fixture. */
@@ -26,6 +26,8 @@ export interface BridgeHarnessOptions {
 	/** Run `git init` + an initial empty commit in tempCwd before creating
 	 * the Manager, so stamp tests observe a real repository. */
 	initGitRepo?: boolean;
+	/** Override the provider stream (e.g. inject a mid-stream failure). */
+	streamFn?: CreateManagerOptions["streamFn"];
 }
 
 export interface BridgeHarness {
@@ -108,6 +110,7 @@ export async function createBridgeHarness(opts: BridgeHarnessOptions): Promise<B
 		sessionManager,
 		model,
 		customTools: opts.customTools,
+		streamFn: opts.streamFn,
 		// Default off: existing fixtures observe a non-repo temp cwd, and the
 		// stamp observation would shift prompt-path timing for unrelated tests.
 		gitStamps: opts.gitStamps ?? false,

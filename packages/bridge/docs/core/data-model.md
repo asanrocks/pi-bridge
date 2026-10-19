@@ -165,6 +165,17 @@ the seal and its status changes visible as complete patch transactions. Idle
 live and reconcile status without waiting for another turn; `navigate` changes
 `status.leafId` directly so it does not reset a chosen branch position.
 
+Abandonment covers the other outcome (ADR 17). A reservation pi exposed on an
+event but never appended — a failed attempt that produced no durable entry, a
+tool that never returned a result, a run interrupted outside the prompt
+wrapper — is released and published as one ordered `entries_abandoned`
+notification before the next attempt's events. The host removes the
+provisional mapped to each abandoned reserved id, plus any entry parented into
+it, and restores the leaf to a surviving ancestor. An abandoned id is retained
+for the attachment lifetime, so a late append or message for it can never
+resurrect a phantom entry. Normal chat never emits abandonment: every
+reservation a run exposes either appends or is swept at the run boundary.
+
 Cancellation finalizes state. The host clears the steer queue before awaiting
 `session.abort()`, preventing queued steering text from starting a new turn
 while abort waits. Pi then persists the assistant and tool-result outcomes as

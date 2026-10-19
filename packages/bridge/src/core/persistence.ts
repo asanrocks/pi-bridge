@@ -404,7 +404,9 @@ export type SelectionResult =
 			readonly stage: "before_commit" | "after_commit";
 			readonly previous: SessionHandle | null;
 	  }
-	| { readonly state: "unconfirmed"; readonly error: string; readonly previous: SessionHandle | null };
+	| { readonly state: "unconfirmed"; readonly error: string; readonly previous: SessionHandle | null }
+	/** `selectSession(null)` released the previous selection (ADR 17). */
+	| { readonly state: "detached"; readonly previous: SessionHandle | null };
 
 /**
  * The application's conversation-data boundary: fetching, observation,

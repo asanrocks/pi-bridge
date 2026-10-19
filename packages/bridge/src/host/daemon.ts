@@ -113,6 +113,9 @@ interface Activation {
 	gcTimer: ReturnType<typeof setTimeout> | null;
 	collecting: Promise<void> | null;
 	lastStreaming: boolean;
+	/** Terminal store failure (ADR 17): ineligible for reuse; dispose without
+	 * writing and let a later open create a fresh activation. */
+	failed: boolean;
 }
 
 interface ScanEntry {
@@ -537,6 +540,7 @@ export class Daemon {
 			gcTimer: null,
 			collecting: null,
 			lastStreaming: manager.document.status.isStreaming,
+			failed: false,
 		};
 		this.activations.set(activation.id, activation);
 		this.activationByAddress.set(key, activation.id);
@@ -555,6 +559,7 @@ export class Daemon {
 				this.broadcastActiveSessions();
 			}
 		});
+		manager.onSourceFailure((error) => this.handleSourceFailure(activation, error));
 
 		this.broadcastActiveSessions();
 		return activation;
@@ -611,13 +616,37 @@ export class Daemon {
 		await activation.collecting;
 	}
 
+	/**
+	 * Terminal store failure (ADR 17): the activation becomes ineligible
+	 * immediately — GC cancelled, Connections detached, no successful settle —
+	 * and is disposed through the shared collection reservation so concurrent
+	 * opens join the cleanup and then create one fresh verified activation.
+	 * The session file is left as the failed store wrote it; verified reopening
+	 * establishes what survived.
+	 */
+	private handleSourceFailure(activation: Activation, error: Error): void {
+		if (activation.failed) return;
+		activation.failed = true;
+		this.cancelGc(activation);
+		for (const conn of [...activation.connections]) {
+			conn.detach();
+			this.connectionActivation.delete(conn);
+		}
+		activation.connections.clear();
+		this.logger?.log("in", { kind: "source_failure", error: error.message });
+		// Dispose under the shared reservation: reserveActivation sees the
+		// collecting activation, waits, then creates a fresh one.
+		void this.collectActivation(activation);
+	}
+
 	private async disposeActivation(activation: Activation): Promise<void> {
 		// Dispose first, then release the address. Releasing it before disposal
 		// would let a concurrent openSession create a second activation for a
 		// session whose first Manager is still shutting down, violating the
 		// ADR 11 exclusivity invariant. The address (and its pending-open
 		// promise) stays reserved for the whole disposal.
-		await activation.manager.dispose();
+		if (activation.failed) await activation.manager.disposeNonWriting();
+		else await activation.manager.dispose();
 		this.activations.delete(activation.id);
 		const key = addressKey(activation.ref.projectId, activation.ref.stem);
 		if (this.activationByAddress.get(key) === activation.id) this.activationByAddress.delete(key);
