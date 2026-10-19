@@ -165,7 +165,7 @@ describe("session record store", () => {
 		expect(store.head(SESSION)?.count).toBe(2);
 	});
 
-	it("suspends index writes on a conflict until reauthorized, without rebasing", async () => {
+	it("suspends index writes on a conflict, buffers seals, and replays after reauthorization", async () => {
 		const db = createMemoryPersistenceDatabase();
 		const tabA = createSessionRecordStore({ storage: createMemoryPersistenceStorage(db) });
 		const tabB = createSessionRecordStore({ storage: createMemoryPersistenceStorage(db) });
@@ -180,17 +180,81 @@ describe("session record store", () => {
 		expect(conflicted).toBe("conflict");
 		expect(tabB.isSuspended(SESSION)).toBe(true);
 		expect(tabB.head(SESSION)?.count).toBe(2);
-		expect(await tabB.recordSeal(SESSION, record(refs[2] as SealedEntryReference, "b2"))).toBe("skipped");
+		// While suspended, a seal is buffered rather than dropped or written.
+		expect(await tabB.recordSeal(SESSION, record(refs[2] as SealedEntryReference, "b2"))).toBe("buffered");
+		expect((await tabA.restore(SESSION))?.head.count).toBe(2);
 
 		// A fresh server validation clears the suspension. The stored prefix (2) is
-		// still a valid prefix of the confirmed history, so nothing is rewritten.
+		// still a valid prefix of the confirmed history, so nothing is rewritten,
+		// and the buffered seal replays as a contiguous extension.
 		await tabB.authorize(SESSION, refs);
 		expect(tabB.isSuspended(SESSION)).toBe(false);
-		expect(tabB.head(SESSION)?.count).toBe(2);
-
-		// The remaining seal now appends contiguously.
-		expect(await tabB.recordSeal(SESSION, record(refs[2] as SealedEntryReference, "b3"))).toBe("committed");
 		expect(tabB.head(SESSION)?.count).toBe(3);
+		expect(tabB.stats().bufferedSeals).toBe(1);
+
+		// The reference the winner already persisted was not rewritten: only its
+		// final records were filled (a redundant seal), keeping the winner's index.
+		expect((await tabB.restore(SESSION))?.references.map((reference) => reference.id)).toEqual(["e0", "e1", "e2"]);
+	});
+
+	it("refuses a snapshot validated before another writer advanced storage", async () => {
+		const db = createMemoryPersistenceDatabase();
+		const tabA = createSessionRecordStore({ storage: createMemoryPersistenceStorage(db) });
+		const tabB = createSessionRecordStore({ storage: createMemoryPersistenceStorage(db) });
+		const refs = await sealedOf(3);
+
+		await tabB.authorize(SESSION, refs.slice(0, 1));
+		// A's baseline is read before its server snapshot is requested.
+		const baseline = await tabA.baseline(SESSION);
+		// B appends while A's request is in flight.
+		expect(await tabB.recordSeal(SESSION, record(refs[1] as SealedEntryReference, "b"))).toBe("committed");
+
+		const outcome = await tabA.authorize(SESSION, refs.slice(0, 2), baseline);
+		expect(outcome).toBe("conflict");
+		expect(tabA.isSuspended(SESSION)).toBe(true);
+		// Nothing changed and the winner's index survived; A must revalidate.
+		expect((await tabA.restore(SESSION))?.head.count).toBe(2);
+		const fresh = await tabA.baseline(SESSION);
+		expect(await tabA.authorize(SESSION, refs.slice(0, 2), fresh)).toBe("authorized");
+	});
+
+	it("does not truncate a stored suffix the confirmed history has not caught up with", async () => {
+		const storage = createMemoryPersistenceStorage(createMemoryPersistenceDatabase());
+		const store = createSessionRecordStore({ storage });
+		const refs = await sealedOf(3);
+		await store.authorize(SESSION, refs);
+
+		// A stale snapshot that is a matching prefix of storage must not repair
+		// membership downward: the extra records are newer, not invalid.
+		const outcome = await store.authorize(SESSION, refs.slice(0, 2));
+		expect(outcome).toBe("conflict");
+		expect(store.isSuspended(SESSION)).toBe(true);
+		expect((await store.restore(SESSION))?.head.count).toBe(3);
+	});
+
+	it("fills final records for a reference already in the persisted prefix", async () => {
+		const storage = createMemoryPersistenceStorage(createMemoryPersistenceDatabase());
+		const store = createSessionRecordStore({ storage });
+		const refs = await sealedOf(2);
+		await store.authorize(SESSION, refs);
+		const reference = refs[1] as SealedEntryReference;
+
+		// The reference is already persisted; its body still must land.
+		const outcome = await store.recordSeal(SESSION, record(reference, "late body"));
+		expect(outcome).toBe("redundant");
+		expect(store.stats().redundantSeals).toBe(1);
+		expect(await store.readDescription(SESSION, reference.id, reference.representation)).not.toBeNull();
+		expect(await store.readPayload(SESSION, reference.id, reference.representation, contentPayloadKey(0))).toEqual({
+			type: "text",
+			text: "late body",
+		});
+		expect(store.head(SESSION)?.count).toBe(2);
+
+		// A changed representation under the same ordinal is a real rewrite: it
+		// repairs membership instead of being treated as redundant.
+		const rewritten = { ...reference, representation: "rewritten" as RepresentationFingerprint };
+		expect(await store.recordSeal(SESSION, record(rewritten, "rewritten"))).toBe("committed");
+		expect((await store.restore(SESSION))?.references[1]?.representation).toBe("rewritten");
 	});
 
 	it("repairs changed content under unchanged ids while keeping matching records", async () => {

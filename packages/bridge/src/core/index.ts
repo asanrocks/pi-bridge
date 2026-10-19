@@ -40,6 +40,7 @@ export {
 } from "./git-stamp.ts";
 export type {
 	AbandonedObservation,
+	AuthorizeOutcome,
 	AvailabilityObservation,
 	AvailablePayload,
 	BlockLayout,
@@ -58,6 +59,7 @@ export type {
 	EntrySnapshot,
 	FirstPrompt,
 	Freshness,
+	IndexBaseline,
 	IndexHead,
 	IndexMutation,
 	IndexObservation,
@@ -72,6 +74,7 @@ export type {
 	PayloadResult,
 	PayloadValue,
 	PendingEntryReference,
+	PersistenceAddressIndex,
 	PersistenceStorage,
 	PersistenceTransport,
 	PrefixFingerprint,
@@ -119,8 +122,18 @@ export {
 	sealedReference,
 } from "./persistence-derive.ts";
 export type { MemoryPersistenceDatabase } from "./persistence-memory.ts";
-export { createMemoryPersistenceDatabase, createMemoryPersistenceStorage } from "./persistence-memory.ts";
-export type { RecordStoreStats, RestoredSession, SealRecord, SessionRecordStore } from "./persistence-record.ts";
+export {
+	createMemoryAddressIndex,
+	createMemoryPersistenceDatabase,
+	createMemoryPersistenceStorage,
+} from "./persistence-memory.ts";
+export type {
+	RecordStoreStats,
+	RestoredSession,
+	SealOutcome,
+	SealRecord,
+	SessionRecordStore,
+} from "./persistence-record.ts";
 export { createSessionRecordStore } from "./persistence-record.ts";
 export type { PayloadListener, PersistenceWatchRegistry, WatchSource } from "./persistence-watch.ts";
 export { createWatchRegistry } from "./persistence-watch.ts";

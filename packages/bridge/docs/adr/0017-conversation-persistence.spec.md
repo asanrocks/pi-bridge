@@ -1,273 +1,273 @@
 # ADR 17 landing plan
 
-This plan starts at `cf2a8745a`. It proposes ten further implementation
-commits, for twelve implementation commits including the two already landed.
-Documentation-only commits are outside that count. No commit is implied by
-this plan.
+Baseline: `e73c84e47` plus the commit landing this step. **Eight
+implementation commits have landed. Six remain (9–14)**; documentation-only
+commits are outside that count. This is a proposed sequence, not permission
+to commit.
 
 The behavioral authority is [ADR 17](0017-conversation-persistence.md).
-Its checked implementation steps record code that exists; they do not
-establish that every acceptance regression has passed.
+Existing implementations and tests establish a foundation, not completion of
+every acceptance gate. This plan was refreshed by source, test, and history
+inspection; it records no new test execution.
 
-## Baseline
+## Landed foundation
 
-| Landed commit | Delivered foundation |
+| Commit | Delivered |
 | --- | --- |
-| `f01585662` | Public contracts, serialized harness, reserved entry ids, ordered authoritative publication |
-| `cf2a8745a` | Abandonment, verified loading, store-failure handling, derivation, fetch verbs, watch registry, initial portable client |
+| `f01585662` | Contracts, serialized harness, stable ids, ordered authoritative publication |
+| `cf2a8745a` | Abandonment, verified loading, store failure, derivation, initial fetch/watch/client APIs |
+| `8d7e02a1f` | Failure/reopen verification and corrections |
+| `fcd65a0ec` | Explicit host lifecycle, fingerprints, deferred subscriber computation |
+| `ee57126ea` | Session-scoped reads, observation, live watches, portable client |
+| `b90f317d9` | Sealed local records, shared-memory storage, cache-first content reads |
+| `e73c84e47` | IndexedDB adapter with transaction and multi-connection coverage |
+| step 8 | Baseline-before-validation authorization, stale-snapshot protection, reply revision/representation validation, final records for already-persisted references, and buffered seals |
 
-The remaining work must replace temporary behavior already present:
+Do not repeat these implementations. Extend their tests through the public
+API and fix gaps before application cutover.
 
-- `fetchSession` currently calls `openSession` and changes the attachment.
-- The client derives references from the wire-stripped mirror, which cannot
-  establish fingerprints of complete representations.
-- Pending revisions and payload replies currently use placeholder zeroes.
-- A payload watch performs an initial fetch without production live delivery;
-  every available result is currently treated as terminal.
-- Handles share the current mirror without session-scoped delivery ownership.
-- Creation receipts are client-local; persistent storage is not implemented.
+## Remaining commits and acceptance
 
-## Commit acceptance
+Each commit includes its tests and corresponding current-truth documentation.
+The browser remains usable throughout the sequence. Temporary coexistence
+ends at cutover; permanent protocol compatibility is outside scope.
 
-Every commit includes tests for its behavior and corresponding current-truth
-documentation. Keep the existing browser usable until the application switches.
-Temporary coexistence ends at cutover; permanent protocol compatibility is
-outside the scope.
+### 8. Close portable lifecycle and storage correctness gaps — landed
 
-### 1. Verify and complete failure/reopen behavior
+Scope: coordinator, record store, response validation, and the serialized
+persisted vertical slice.
 
-Scope: pi-core failure handling and verified loading; Manager/Daemon cleanup.
-This is a verification and correction commit, not a second implementation of
-the already-landed foundation.
+Source inspection at the baseline identifies concrete gaps to address:
 
-Acceptance:
-
-- Inject actual initial-write, later-write, partial-write, and complete-write-
-  then-throw failures through SessionManager and a real Manager/Daemon.
-  Preserve prior history and leaf; publish no failed seal or fallback write.
-- Failed stores refuse further mutation, reconciliation, and authoritative
-  sync. Non-writing disposal produces no second file write.
-- Concurrent explicit opens wait for cleanup and share one fresh verified
-  Manager. Cleanup failure retains ownership and refuses reuse.
-- Reopen reports the recovery copy and discarded bytes, preserves complete
-  records, and permits a subsequent successful append.
-- Refuse malformed complete records, malformed unterminated JSON, moving
-  files, and failed backup/repair/normalization. Exercise supported migrations
-  and actual exported branch/reference shapes.
-- Throwing and reentrant listeners preserve ordered publication and terminal
-  cleanup. Healthy-store fallback abandons A before publishing B.
-
-ADR acceptance: 1, 10, 13, 15.
-
-### 2. Publish explicit host lifecycle and deferred synchronization
-
-Scope: canonical host conversation state, serialized protocol, subscriber
-delivery, and fingerprint maintenance.
+- The client fetches the server snapshot before `authorize` reads the stored
+  head. Compare-and-set cannot reject a stale server response if it adopts a
+  newer storage token afterward.
+- `fetchEntries` checks pending revisions but only state for sealed replies;
+  `fetchPayload` can cache a response under the requested fingerprint without
+  verifying that the response belongs to that representation.
+- `recordSeal` skips immutable records for entries already in the persisted
+  prefix. Final payloads/descriptions must still be fillable independently.
+- Client recreation tests reopen through the network; direct storage reads
+  establish adapter restoration but do not establish offline public handles.
 
 Acceptance:
 
-- Reserved ids remain unchanged from first pending delivery through seal;
-  actual append order assigns authoritative parents and ordinals.
-- Host-supplied references carry fingerprints of complete content, including
-  withheld payloads. Compute each unchanged sealed representation once per
-  representation version within an activation; ordinary append extends the
-  prefix instead of rehashing history.
-- Pending revisions advance explicitly. Seal publishes final layout,
-  replacements, and removals atomically, independently of turn completion.
-- Extension replacement/reordering, abandonment, and source failure invalidate
-  queued partials. Silent records remain discoverable without heuristic
-  matching.
-- Hold subscriber computation across start/update/seal: delivery contains one
-  coherent final transaction. Instrument production diff/hash work and copied
-  bytes; merely delaying already-computed frames does not pass.
-- Final/error delivery bypasses cadence timers, and abort/queue clearing
-  preserve effects-before-reply.
+- Read the stored references/head/token before the server validation request.
+  Hold an old response while another instance repairs, deletes, or recreates
+  the index; the stale response cannot overwrite the winner. Conflict requires
+  fresh validation, never reuse of an old response with a new token.
+- Bind descriptions and payloads to session, representation version,
+  fingerprint or pending revision, and valid layout keys. Delay a response
+  across same-id content replacement, seal, abandonment, and source failure;
+  it cannot fill or persist the wrong representation.
+- Bootstrap, observe pending text and tool content, watch, seal under the same
+  id, persist exact final values, recreate, and read through public handles.
+  Establish the same result with subscriber computation held across
+  start/update/seal. Assert exact terminal values and removals, no resurrected
+  partials, and bounded diff/hash/copy work.
+- Seal/layout/index/watch delivery is observably atomic. A seal between fetch
+  and observation registration is present in the initial observation.
+  Throwing/reentrant/released listeners and nested upstream mutations cannot
+  corrupt snapshots or another owner's delivery.
+- Final immutable records can be inserted even when their reference is already
+  persisted. A description/payload write failure leaves a successful index
+  commit intact and reports missing/failed availability accurately.
+- Restore exactly 100 references with only 10 descriptions. The validated
+  cursor acknowledges 100; demanded missing descriptions are fetched in
+  batches. Cached final content reads require no network requests.
+- Buffer seals during bootstrap writes; consecutive seals extend the validated
+  prefix without per-seal server queries. Run stale-write and bootstrap/seal
+  races through both memory and IndexedDB adapters.
+- Carry representation version and prefix fingerprint in resumable cursors.
+  Changed same-id history and schema versions invalidate only incompatible
+  records. `baseline`/`authorize` are public and an address index lets a client
+  read local records before querying the server; browser boot wiring follows in
+  commit 12.
+- Exercise the existing failure/reopen and healthy-store fallback behavior
+  through production handlers. Retain the real Daemon failure/cleanup/reopen
+  gate; outstanding ADR cases block browser cutover.
+- Clarify that the portable coordinator uses injected effects while domain
+  derivation helpers remain pure and all core dependencies remain browser-safe.
 
-ADR acceptance: 2, 6, 9, 13, 15.
+ADR acceptance: 1–6, 8–10, 12, 13, 15 as applicable to the portable boundary.
 
-### 3. Complete portable reads, observation, and live watches
+### 9. Implement atomic selection, cancellation, and reconnect
 
-Scope: session-scoped one-shot host queries, portable coordinator, transport
-injection, handle ownership, and production watch routing.
-
-Acceptance:
-
-- Fetch and observe B while A stays attached and live; dormant reads use
-  verified history. Every request/reply identifies its session and revision.
-- The coordinator owns references, descriptions, payload availability, and
-  immutable snapshots independently of the old mirror.
-- Observation atomically registers with a coherent current snapshot. A seal
-  between fetch and registration appears without a gap.
-- Pending available values keep watches live. Seal/removal/abandonment/source
-  failure terminates once; stale replies cannot revive old revisions.
-- Two owners share one initial fetch/backing watch. Late joiners receive the
-  current value; releasing one preserves the other; last release cancels.
-  One-shot reads never subscribe.
-- Nested upstream mutations leave retained snapshots unchanged. Reentrant,
-  throwing, and released listeners cannot corrupt delivery or other owners.
-- Requests, values, and lifecycle tests traverse production serialization.
-  Browser-safe coordinator dependencies are distinguished from pure helpers
-  in the architecture invariant.
-
-ADR acceptance: 4, 5, 6, 7 (unselected reads), 13.
-
-### 4. Persist and restore with the shared-memory adapter
-
-Scope: storage implementation and coordinator integration. This completes the
-first vertical slice before broader application migration.
+Scope: Daemon/Connection selection operations, client queue, handle ownership,
+live-demand suspension, reconnect, and command validation.
 
 Acceptance:
 
-- Fetch, watch streaming text/tool content, seal under the same id, persist
-  final values, destroy the client, and recreate against the same storage.
-  Exact cached descriptions/payloads resolve without network reads.
-- Persist only final values explicitly validated by final layout/fingerprint;
-  partials, removed keys, and abandoned entries never become cache records.
-- Restore 100 references and 10 descriptions: the cursor acknowledges 100;
-  description demand still fetches the missing 90 when requested.
-- Conditional writes cover append, replacement, truncation, deletion, and
-  recreation. Tombstones prevent stale recreation across shared instances.
-- Separate received/persisted heads; buffer seals during bootstrap writes.
-  Successful consecutive writes extend their own authorization without
-  per-seal validation queries.
-- A conflict changes nothing and suspends index writes until fresh server
-  validation. Never rebase queued old seals onto the winner's token.
-- Changed same-id content and representation versions repair membership while
-  retaining matching immutable records. Storage errors preserve readable
-  authoritative memory and cannot advance the persisted cursor.
-
-ADR acceptance: 3, 8, 12, plus the persisted version of 2 and 9.
-
-### 5. Implement IndexedDB with the same storage contract
-
-Scope: browser adapter, cache versioning, offline address lookup, adapter tests.
-
-Acceptance:
-
-- Run the storage contract from commit 4 against the actual IndexedDB adapter
-  using a pinned test implementation or browser runner.
-- Two database connections exercise conditional-write races, transaction
-  abort, bootstrap/live-seal overlap, deletion/recreation, and immutable
-  inserts. Aborted transactions publish neither a new head nor partial data.
-- Cold offline restore resolves the address and available final content.
-  Old stripped-cache records never count as complete payloads.
-- Database open/quota/write failures expose the specified degraded behavior.
-  Schema upgrades and blocked connections have bounded, explicit outcomes.
-
-ADR acceptance: 3, 8, 12 through the browser storage adapter.
-
-### 6. Implement atomic selection and cancellation
-
-Scope: Daemon/Connection selection operations, client queue, demand suspension,
-reconnect, and attachment-bound command validation.
-
-Acceptance:
-
-- Prepare B while A remains live; failed preparation preserves A. Commit
-  selection and watch routing only at the operation-bearing barrier.
-- Switching suspends retained A demand. Reselection refreshes before demand
-  resumes; an entry sealed meanwhile resolves to its final value.
+- Fetch/observe unselected B without attaching or claiming live coverage.
+  Prepare B while A remains live; failed preparation preserves A. Commit
+  selection, freshness, and watch routing at B's operation-bearing barrier.
+- Switching suspends retained A demand and stops its server watches. Reselect
+  only after refreshing index/metadata/pending state; content sealed meanwhile
+  resolves directly to the final value or removal.
 - Test cancellation before swap, after commitment, before barrier delivery,
   and disconnect before acknowledgement. Late barriers cannot publish a
-  released target, restore A, or detach a newer selection.
-- Independent handle release preserves other owners; last selected owner
-  detaches without aborting the run. Reconnect restores only confirmed
-  selection and owned demand.
-- Bind mutations to the expected session/selection generation. Delay B's
-  barrier after server commitment, then send a command from A's UI: it must
-  reject before effects on B.
+  released target, restore A, or detach a newer selection. Unconfirmed outcomes
+  disable mutations and block subsequent selection until reconciled or the old
+  transport has been replaced.
+- Handles release independently. Last selected owner detaches without aborting
+  the run; selecting null suspends retained handles rather than releasing them.
+  Released handles cannot start or receive further work.
+- Reconnect restores only confirmed selection and owned demand under a new
+  generation. Old requests, queued updates, and terminal source failure cannot
+  revive an obsolete attachment or retry execution.
+- Bind attachment-bound mutations to the expected session and selection
+  generation. Delay B's barrier after server commitment, then send a command
+  from A's UI: reject it before any effect on B.
+- Run selection races over the serialized harness and a real Daemon/WebSocket.
 
-ADR acceptance: 7, 11; reconnect and stale-delivery regressions.
+ADR acceptance: 7, 11; reconnect, ownership, and stale-delivery cases.
 
-### 7. Implement daemon-owned creation receipts
+### 10. Implement daemon-owned creation receipts
 
-Scope: attachment-independent admission, receipt queries, creation/selection
-queue integration; browser draft presentation follows in commit 9.
-
-Acceptance:
-
-- Reserve a client operation id before activation creation. Identical
-  requests join; conflicting inputs fail. Receipt queries never resend.
-- Publish admission before selection. Rejection disposes only an unadmitted
-  activation; release, failed selection, and socket loss preserve an admitted
-  run under ordinary daemon streaming/GC rules.
-- Lost replies resolve through another connection to the same daemon.
-  A missing receipt after daemon restart remains unknown.
-- Create-and-select reserves its queue position at initiation. Cancelling
-  view intent cancels selection while admission remains tracked.
-
-ADR acceptance: 14 (daemon and portable client).
-
-### 8. Adapt projections to explicit data readiness
-
-Scope: transcript, history/labels, recovery, git stamps, and description schema
-completion for all existing entry kinds.
+Scope: attachment-independent first-prompt admission, receipt queries, and
+creation/selection queue integration. Browser draft presentation follows in
+commit 12.
 
 Acceptance:
 
-- Each projection requests its required descriptions and represents loading
-  and failure explicitly. Withheld descriptions cannot invent empty entries,
-  missing labels, or healthy recovery.
-- Off-path user/label descriptions support history and labels without fetching
-  bodies solely for previews. Recovery requires complete current tail facts.
-- Preserve branching, git transitions, context edits, system/custom/bash
-  rendering, steering, and recovery with fully loaded inputs.
-- Derived compatibility snapshots are read-only projections of persistence;
-  they do not become another writable owner.
+- Reserve a client operation id bound to project, prompt, images, and options
+  before activation creation. Equal requests join; conflicting inputs fail.
+  Receipt lookup never resends the prompt.
+- Admission is retained before selection and independent of execution success.
+  Creation alone leaves A selected. Rejection disposes only an unadmitted
+  activation; release, selection failure, and socket loss preserve an admitted
+  run under ordinary streaming/GC rules.
+- Lost admission replies resolve from another connection to the same daemon.
+  Distinguish pending, admitted, rejected, and unknown; missing old-lifetime
+  receipts after daemon restart remain unknown.
+- Create-and-select reserves its queue position at initiation. Cancelling view
+  intent cancels selection while sent admission remains tracked. A failed
+  handle read or selection cannot relabel an admitted prompt as rejected.
+- Test transport loss around admission/commit/barrier through a real Daemon.
+  Prove one admitted run for repeated equal operations in that daemon lifetime.
+
+ADR acceptance: 14, daemon and portable-client portion.
+
+### 11. Adapt projections to explicit data readiness
+
+Scope: transcript, history/labels, recovery, git stamps, and description
+requirements for every existing entry kind.
+
+Acceptance:
+
+- Each projection declares and fetches required descriptions in batches and
+  represents loading/failure explicitly. Withhold tail-run, off-path user, and
+  label descriptions independently: no invented empty assistant, absent label,
+  or healthy recovery result. Recovery actions require complete current facts.
+- History topology uses the complete index. User previews follow the existing
+  first-line/80-character rule from descriptions, without body requests.
+- Fully loaded projections preserve branching, labels, git transitions,
+  context edits, system/custom/bash rendering, steering, cancellation, and
+  recovery. Bodies follow explicit demand.
+- Derived compatibility snapshots are read-only projections of persistence.
+  No adapter becomes another writable conversation owner.
+- Entry-level UI keys survive seal; block-level state follows final layout
+  replacement/removal, including extension reordering.
 
 ADR acceptance: 16; navigation/recovery/git-stamp/ViewModel regressions.
 
-### 9. Switch the browser to persistence
+### 12. Switch browser boot, reading, and creation to persistence
 
-Scope: connection/route wiring, store integration, payload demand, composer,
-and draft adapter. The production browser now uses the new owner.
-
-Acceptance:
-
-- Boot, route selection, reconnect, and offline restore use persistence.
-  The web store holds UI/draft state and reads conversation snapshots.
-- Replace boolean creation results with admission and selection outcomes.
-  Consume only the submitted draft revision; preserve newer edits and persist
-  unknown-operation markers across reload without automatic resend.
-- Expanded cards survive seal; release/switch changes owned demand correctly.
-  Preserve focus/send, viewport, unread/completion, background completion,
-  branch peek, cancellation, and recovery behavior.
-- Browser transport receives the same explicit lifecycle tested headlessly.
-  Run the bridge suite, root check, and recorded faux-data browser scenarios.
-
-ADR acceptance: 14 (draft/reload), 16 in the UI, and browser acceptance cases.
-
-### 10. Remove superseded ownership and close cutover
-
-Scope: obsolete application mirror/pull/cache/candidate paths, regression
-migration, exports, browser-smoke, glossary, and permanent documentation.
+Scope: transport/connection/URL wiring, store integration, payload demand,
+composer, address lookup, and draft persistence. The production browser now
+uses the portable owner.
 
 Acceptance:
 
-- One application conversation owner remains. No browser-only coordinator,
-  provisional-id matching, seal moves, or duplicate cache authority survives.
-  Keep useful generic patch/codec utilities and protocol tests.
-- Migrate remaining regression intent to public reads/observations with exact
-  payloads. Every ADR acceptance item has a passing test or a documented
-  outstanding verification; outstanding mandatory checks block completion.
-- Run the bridge suite, root check, browser-smoke against refreshed outputs,
-  and final cross-package `./test.sh`.
-- Record manual results and untested cases. Mark ADR 17 Implemented only after
-  all mandatory acceptance passes; fold verified current truth into permanent
-  docs according to the ADR lifecycle.
+- Boot restores address-resolved local records before network recovery.
+  Offline reload reads available final content through public handles.
+  Reconnect validates history before claiming current state or resuming demand.
+  Old stripped-cache records never count as complete payloads.
+- Route navigation uses selection barriers and cancellation; the web store
+  owns UI/drafts and subscribes to persistence conversation snapshots.
+  Browser code does not independently apply conversation wire changes.
+- Composer admission and selection are separate outcomes. Consume only the
+  submitted draft revision; preserve newer edits. Persist unknown-operation
+  markers across reload and resolve them without automatic resend.
+  Admitted-but-unopened sessions remain accessible.
+- Expanded cards retain entry state through seal. Verify focus/send, viewport,
+  unread/completion, background completion, branch peek, abort/recovery, offline
+  reload, and reconnect after server advancement with faux data.
+- Database open/blocked/quota/write failures produce explicit degraded
+  behavior; available authoritative memory remains readable.
+- Run the bridge suite and root check. Record browser scenario results and
+  untested cases; headless tests alone do not establish browser behavior.
 
-## Ordering and checks
+ADR acceptance: 14 draft/reload portion, 16 in the UI, browser acceptance cases.
 
-Use the listed order in this shared worktree. The principal gates are:
-failure/reopen evidence after commit 1, explicit lifecycle after commit 3,
-the persisted vertical slice after commit 4, and selection/creation/projection
-acceptance before browser cutover.
+### 13. Retire provisional ids and superseded conversation ownership
 
-For every code commit, run the changed targeted suites and repo-root
-`npm run check`. Run affected pi-core suites for commit 1 and any later
-cross-package changes. Run the bridge suite at browser cutover and final
-cleanup; use final `./test.sh` for cross-package verification.
+Scope: bridge host/client cutover, old application mirror/pull/cache/candidate
+paths, exports, browser-smoke, glossary, and permanent docs.
 
-Builds and `npm test` invocations follow repository authorization rules.
-Selecting an IndexedDB test dependency includes its exact pin, lockfile
-review, and install-script policy. This plan itself records no test execution.
+Acceptance:
+
+- Replace Manager's provisional-name/`move` translation with direct reserved-id
+  lifecycle publication. Silent records are reconciled by durable id, without
+  content/object-identity matching or mid-turn pairing heuristics.
+- One application conversation owner remains. Remove old conversation writers,
+  duplicate cache authority, candidate promotion, and browser-only pull/boot
+  coordination. Retain generic patch/codec utilities where still useful.
+- Preserve the original ancestor-guard and reconnect/parallel-tool regressions
+  before removing guards. Distinguish append order from branch order.
+- Retiring obsolete paths preserves all intentional user behavior; obtain any
+  required approval for removals when the concrete diff is ready.
+- Export browser-safe APIs and cover them in browser-smoke. Update vocabulary,
+  architecture invariants, data model, protocol, sync, web docs, and package
+  instructions to describe the actual single-owner system.
+- Run affected targeted suites, the bridge suite, and root check; verify
+  browser-smoke against refreshed outputs when builds are authorized.
+
+ADR acceptance: single-owner cutover and removal of lifecycle inference.
+
+### 14. Close regression migration and record final acceptance
+
+Scope: remaining public-API regression migration, cross-layer acceptance,
+performance evidence, and implementation status.
+
+Acceptance:
+
+- Map each of ADR 17's sixteen mandatory regressions to a test and result.
+  Existing checked boxes alone are not evidence. Resolve gaps in earlier
+  commits immediately when discovered; this commit is the final coverage audit.
+- Migrate remaining save-entry/bootstrap/mirror, streaming/property/gap,
+  navigation/recovery/git/anchor, initial-sync/roundtrip/Connection, cache/store,
+  and web pipeline/boot/candidate/pull/ViewModel regression intent.
+  Assert exact demanded values without lazy-stripping normalization or private
+  client test shortcuts into `manager.document`.
+- Cover pull-before-update, pull-around-seal, reconnect-during-tool, two clients
+  with different demand, stale replies, cache-write failures, extension layout
+  changes, and background completion through production boundaries.
+- Record network requests, deferred diff invocations, copied bytes, and hash
+  work for large tool payloads. Deferring frames while doing equivalent work
+  per upstream event does not pass.
+- Run the bridge suite, root check, refreshed browser-smoke, and final
+  cross-package `./test.sh`. Record manual results and any untested cases.
+  Outstanding mandatory acceptance blocks marking Implemented.
+- Mark ADR 17 Implemented only after its gates pass. Fold verified current
+  truth into permanent docs and retire the ADR according to its lifecycle.
+
+## Ordering and verification
+
+Use the listed order in the shared worktree. The gates are:
+
+1. Portable persisted lifecycle correctness before selection.
+2. Selection, receipt, projection, and real Daemon failure/reopen acceptance
+   before browser cutover.
+3. Browser acceptance before removal of superseded paths.
+4. Complete regression evidence before marking Implemented.
+
+For every code commit, run changed targeted suites and repo-root
+`npm run check`; include affected pi-core suites for cross-package changes.
+Run the bridge suite at browser cutover, ownership cleanup, and final closure.
+Use final `./test.sh` for cross-package verification. Builds and `npm test`
+invocations follow repository authorization rules.
+
+Seven remaining commits is a planning target. Split a commit if implementation
+reveals an independent correctness fix that needs separate review; do not
+combine acceptance gates merely to preserve the count.

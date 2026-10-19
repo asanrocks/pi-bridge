@@ -109,6 +109,20 @@ handle. `createSession` returns a `CreationOperation` whose admission is
 `admitted`/`rejected`/`unknown`, and `resolveCreation` answers from the
 instance's in-memory receipts.
 
+With storage and an address index, `fetchSession` reads the local baseline
+first, queries the server, and authorizes against that baseline. A conflict
+re-reads storage and re-requests the snapshot (bounded); if it persists, the
+handle is still created — the in-memory view is authoritative and readable —
+with storage left suspended until the next validation.
+
+`fetchEntries` accepts only snapshots whose reference matches the requested
+revision exactly (sealed: ordinal and representation; pending: revision), and
+persists a description only when it matches the entry the mirror currently
+holds at that representation. `fetchPayload` trusts the returned reference:
+a value is delivered at the authority's revision and cached only when sealed,
+under the returned representation, so a delayed reply across same-id content
+replacement cannot fill the wrong record.
+
 ## Handles, selection, and creation
 
 A `SessionHandle` owns local reads, listeners, and payload demand — not

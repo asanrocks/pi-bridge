@@ -17,12 +17,13 @@ import type {
 	IndexMutation,
 	IndexWriteResult,
 	PayloadKey,
+	PersistenceAddressIndex,
 	PersistenceStorage,
 	PrefixFingerprint,
 	RepresentationFingerprint,
 	SealedEntryReference,
 } from "./persistence.ts";
-import type { JsonValue } from "./types.ts";
+import type { JsonValue, SessionAddress } from "./types.ts";
 
 interface Stored {
 	head: IndexHead;
@@ -40,6 +41,22 @@ export interface MemoryPersistenceDatabase {
 
 export function createMemoryPersistenceDatabase(): MemoryPersistenceDatabase {
 	return { indexes: new Map(), descriptions: new Map(), payloads: new Map(), tokens: 0 };
+}
+
+/** Reference address-index adapter: the browser's localStorage map, without
+ * the DOM. It carries no conversation data, only which durable id a URL
+ * address resolved to, so a cold client can read local records first. */
+export function createMemoryAddressIndex(): PersistenceAddressIndex {
+	const addresses = new Map<string, string>();
+	const keyOf = (address: SessionAddress): string => `${address.projectId}\u0000${address.stem}`;
+	return {
+		async get(address) {
+			return addresses.get(keyOf(address)) ?? null;
+		},
+		async set(address, sessionId) {
+			addresses.set(keyOf(address), sessionId);
+		},
+	};
 }
 
 function descriptionKey(sessionId: string, entryId: string, representation: RepresentationFingerprint): string {

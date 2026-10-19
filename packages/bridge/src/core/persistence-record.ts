@@ -15,9 +15,11 @@
 // ============================================================================
 
 import type {
+	AuthorizeOutcome,
 	DescriptionRecord,
 	EntryDescription,
 	EntryReference,
+	IndexBaseline,
 	IndexHead,
 	IndexMutation,
 	PayloadKey,
@@ -37,6 +39,11 @@ export interface RecordStoreStats {
 	conflicts: number;
 	/** Seals persisted. */
 	seals: number;
+	/** Seals whose index reference was already persisted; only their final
+	 * descriptions/payloads were written. */
+	redundantSeals: number;
+	/** Seals buffered while no write was authorized (bootstrap or conflict). */
+	bufferedSeals: number;
 	/** Seals dropped because index writes were suspended. */
 	skipped: number;
 	/** Writes that raised a storage error (the head did not advance). */
@@ -65,14 +72,19 @@ export interface SealRecord {
 	readonly removedKeys: readonly PayloadKey[];
 }
 
-export type SealOutcome = "committed" | "conflict" | "skipped" | "failed";
+export type SealOutcome = "committed" | "redundant" | "buffered" | "conflict" | "skipped" | "failed";
 
 export interface SessionRecordStore {
 	/** The persisted index, or null when nothing was stored. */
 	restore(sessionId: string): Promise<RestoredSession | null>;
+	/** Read the current storage state. Callers take this *before* requesting a
+	 * server snapshot, so authorization can reject a snapshot that a later
+	 * writer has already superseded. */
+	baseline(sessionId: string): Promise<IndexBaseline>;
 	/** Reconcile the stored index with a server-validated snapshot and grant a
-	 * write authorization boundary. */
-	authorize(sessionId: string, index: readonly EntryReference[]): Promise<void>;
+	 * write authorization boundary. Passing the pre-query `baseline` makes the
+	 * reconciliation conditional on storage being unchanged since that read. */
+	authorize(sessionId: string, index: readonly EntryReference[], baseline?: IndexBaseline): Promise<AuthorizeOutcome>;
 	/** Persist one sealed entry. Only final values are stored; a suspended store
 	 * drops the write and keeps its in-memory values readable. A storage error
 	 * is reported, never thrown, and never advances the persisted head. */
@@ -118,6 +130,9 @@ interface SessionState {
 	persisted: IndexHead | null;
 	authorized: boolean;
 	suspended: boolean;
+	/** Seals received before authorization, or during a conflict, awaiting a
+	 * validated chain to extend. Never written while unauthorized. */
+	pendingSeals: SealRecord[];
 }
 
 export function createSessionRecordStore(options: SessionRecordStoreOptions): SessionRecordStore {
@@ -130,6 +145,8 @@ export function createSessionRecordStore(options: SessionRecordStoreOptions): Se
 		indexRepairs: 0,
 		conflicts: 0,
 		seals: 0,
+		redundantSeals: 0,
+		bufferedSeals: 0,
 		skipped: 0,
 		failedWrites: 0,
 		cachedDescriptions: 0,
@@ -141,7 +158,7 @@ export function createSessionRecordStore(options: SessionRecordStoreOptions): Se
 	const stateOf = (sessionId: string): SessionState => {
 		let state = sessions.get(sessionId);
 		if (!state) {
-			state = { received: [], persisted: null, authorized: false, suspended: false };
+			state = { received: [], persisted: null, authorized: false, suspended: false, pendingSeals: [] };
 			sessions.set(sessionId, state);
 		}
 		return state;
@@ -184,26 +201,50 @@ export function createSessionRecordStore(options: SessionRecordStoreOptions): Se
 		return "conflict";
 	};
 
+	/** Same head identity: every CAS field participates, so a read that missed
+	 * any advance does not authorize a write. */
+	const sameHead = (left: IndexHead, right: IndexHead): boolean =>
+		left.token === right.token &&
+		left.present === right.present &&
+		left.count === right.count &&
+		left.prefix === right.prefix;
+
+	const headOfStored = (stored: Awaited<ReturnType<PersistenceStorage["readIndex"]>>, sessionId: string): IndexHead =>
+		stored ? stored.head : absentIndexHead(sessionId);
+
 	const authorizeInner = async (
 		sessionId: string,
 		state: SessionState,
 		received: SealedEntryReference[],
-	): Promise<void> => {
+		baseline: IndexBaseline | undefined,
+	): Promise<AuthorizeOutcome> => {
 		state.received = received;
 		const stored = await storage.readIndex(sessionId);
+
+		// The snapshot was validated against `baseline`. If storage moved on since
+		// that read, adopting the snapshot under the new head would overwrite the
+		// winner's history (or resurrect a deleted index). Change nothing and let
+		// the caller obtain fresh validation.
+		if (baseline && !sameHead(baseline.head, headOfStored(stored, sessionId))) {
+			counters.conflicts++;
+			state.persisted = headOfStored(stored, sessionId);
+			state.authorized = false;
+			state.suspended = true;
+			return "conflict";
+		}
 
 		if (!stored || !stored.head.present) {
 			state.persisted = stored ? stored.head : absentIndexHead(sessionId);
 			if (received.length === 0) {
 				state.authorized = true;
 				state.suspended = false;
-				return;
+				return "authorized";
 			}
 			counters.indexRepairs++;
 			const outcome = await writeIndex(state, sessionId, { kind: "replace", references: received });
 			state.authorized = true;
 			state.suspended = outcome === "conflict";
-			return;
+			return state.suspended ? "conflict" : "authorized";
 		}
 
 		// The stored prefix must still describe the same content. A mismatch
@@ -211,12 +252,12 @@ export function createSessionRecordStore(options: SessionRecordStoreOptions): Se
 		// membership; matching immutable records are keyed by representation,
 		// so they survive on their own.
 		const storedRefs = stored.references.slice(0, stored.head.count);
+		const compared = Math.min(storedRefs.length, received.length);
 		let keep = 0;
-		while (keep < storedRefs.length) {
+		while (keep < compared) {
 			const storedRef = storedRefs[keep] as SealedEntryReference;
-			const serverRef = received[keep];
+			const serverRef = received[keep] as SealedEntryReference;
 			if (
-				!serverRef ||
 				serverRef.id !== storedRef.id ||
 				serverRef.ord !== storedRef.ord ||
 				serverRef.representation !== storedRef.representation
@@ -226,11 +267,22 @@ export function createSessionRecordStore(options: SessionRecordStoreOptions): Se
 			keep++;
 		}
 
-		if (keep === storedRefs.length && keep <= received.length) {
+		if (keep === compared) {
+			// Every compared reference agrees. A confirmed history shorter than
+			// storage is a stale snapshot (another writer appended after this
+			// validation request): truncating it here would destroy newer records,
+			// so leave storage untouched and revalidate.
+			if (received.length < storedRefs.length) {
+				counters.conflicts++;
+				state.persisted = stored.head;
+				state.authorized = false;
+				state.suspended = true;
+				return "conflict";
+			}
 			state.persisted = stored.head;
 			state.authorized = true;
 			state.suspended = false;
-			return;
+			return "authorized";
 		}
 
 		counters.indexRepairs++;
@@ -238,6 +290,84 @@ export function createSessionRecordStore(options: SessionRecordStoreOptions): Se
 		const outcome = await writeIndex(state, sessionId, { kind: "replace", references: target });
 		state.authorized = true;
 		state.suspended = outcome === "conflict";
+		return state.suspended ? "conflict" : "authorized";
+	};
+
+	/** Write the final immutable records a seal carries. Index membership is the
+	 * caller's concern; descriptions and payloads are keyed by the final
+	 * representation, so they can be filled independently of it. */
+	const writeFinalRecords = async (sessionId: string, seal: SealRecord): Promise<void> => {
+		const reference = seal.reference;
+		await storage.putDescription({
+			sessionId,
+			entryId: reference.id,
+			representation: reference.representation,
+			description: seal.description,
+		} satisfies DescriptionRecord);
+		for (const value of seal.values) {
+			await storage.putPayload({
+				sessionId,
+				entryId: reference.id,
+				representation: reference.representation,
+				key: value.key,
+				value: value.value,
+			} satisfies PayloadRecord);
+		}
+		for (const key of seal.removedKeys) {
+			await storage.deletePayload(sessionId, reference.id, reference.representation, key);
+		}
+	};
+
+	/** Persist one seal against an authorized chain. Assumes the session is
+	 * authorized and not suspended. */
+	const sealInner = async (sessionId: string, state: SessionState, seal: SealRecord): Promise<SealOutcome> => {
+		const reference = seal.reference;
+		const persisted = state.persisted ?? absentIndexHead(sessionId);
+		// What the confirmed history held at this ordinal before the seal, so a
+		// repeated availability is not mistaken for a content rewrite.
+		const prior = state.received[reference.ord];
+		// A seal is server-authoritative, so it extends the validated history
+		// the next gap repair (if any) builds on.
+		state.received = state.received.slice(0, reference.ord);
+		state.received[reference.ord] = reference;
+
+		let mutation: IndexMutation | null;
+		if (reference.ord < persisted.count) {
+			const sameReference =
+				prior !== undefined && prior.id === reference.id && prior.representation === reference.representation;
+			// Already part of the validated persisted prefix (bootstrap, or a
+			// repeat availability). The index needs no write, but the final
+			// description/payloads still must be filled.
+			mutation = sameReference ? null : { kind: "replace", references: state.received.slice(0, reference.ord + 1) };
+			if (mutation) counters.indexRepairs++;
+		} else if (reference.ord === persisted.count) {
+			// Consecutive seals extend the authorization the last write returned.
+			mutation = { kind: "append", references: [reference] };
+		} else {
+			// A gap (a resumed session, or a buffered write) is reconciled by
+			// replacing with the server-validated prefix through this entry.
+			mutation = { kind: "replace", references: state.received.slice(0, reference.ord + 1) };
+			counters.indexRepairs++;
+		}
+
+		try {
+			if (mutation) {
+				const outcome = await writeIndex(state, sessionId, mutation);
+				if (outcome === "conflict") return "conflict";
+			}
+
+			// Immutable records are inserted only after the index commit, and only
+			// for the final layout: a pending value is never promoted.
+			await writeFinalRecords(sessionId, seal);
+			if (mutation) counters.seals++;
+			else counters.redundantSeals++;
+			return mutation ? "committed" : "redundant";
+		} catch {
+			// A storage failure leaves the authoritative in-memory view intact;
+			// the head was not advanced, so the cursor did not move either.
+			counters.failedWrites++;
+			return "failed";
+		}
 	};
 
 	return {
@@ -255,17 +385,40 @@ export function createSessionRecordStore(options: SessionRecordStoreOptions): Se
 			};
 		},
 
-		authorize(sessionId, index) {
-			return enqueue(sessionId, async () => {
+		authorize(sessionId, index, baseline) {
+			return enqueue(sessionId, async (): Promise<AuthorizeOutcome> => {
 				const state = stateOf(sessionId);
+				let outcome: AuthorizeOutcome;
 				try {
-					await authorizeInner(sessionId, state, sealedOf(index));
+					outcome = await authorizeInner(sessionId, state, sealedOf(index), baseline);
 				} catch {
 					// Memory-only: reads still work, no index write is authorized.
 					state.authorized = false;
 					state.suspended = true;
 					counters.failedWrites++;
+					outcome = "failed";
 				}
+				// Seals that arrived before the first authorization (a resumed session
+				// whose live turn started during bootstrap) were buffered; replay them
+				// against the newly validated chain, in arrival order. A conflicted
+				// authorization instead drops them: their ordinals may be stale, and the
+				// next server snapshot re-supplies the content anyway.
+				const buffered = state.pendingSeals.splice(0);
+				if (outcome === "authorized") {
+					for (const seal of buffered) await sealInner(sessionId, state, seal);
+				} else if (buffered.length > 0) {
+					counters.skipped += buffered.length;
+				}
+				return outcome;
+			});
+		},
+
+		baseline(sessionId) {
+			return enqueue(sessionId, async (): Promise<IndexBaseline> => {
+				const stored = await storage.readIndex(sessionId);
+				const head = headOfStored(stored, sessionId);
+				const count = Math.min(head.count, stored?.references.length ?? 0);
+				return { head, references: stored ? stored.references.slice(0, count) : [] };
 			});
 		},
 
@@ -273,63 +426,13 @@ export function createSessionRecordStore(options: SessionRecordStoreOptions): Se
 			return enqueue(sessionId, async (): Promise<SealOutcome> => {
 				const state = stateOf(sessionId);
 				if (!state.authorized || state.suspended) {
-					counters.skipped++;
-					return "skipped";
+					// No validated chain to extend yet (a bootstrap still in flight) or a
+					// conflict under revalidation: keep the final records for replay.
+					state.pendingSeals.push(seal);
+					counters.bufferedSeals++;
+					return "buffered";
 				}
-				const reference = seal.reference;
-				// A seal is server-authoritative, so it extends the validated history
-				// the next gap repair (if any) builds on.
-				state.received = state.received.slice(0, reference.ord);
-				state.received[reference.ord] = reference;
-				const persisted = state.persisted ?? absentIndexHead(sessionId);
-				let mutation: IndexMutation;
-				if (reference.ord < persisted.count) {
-					// Already part of the validated persisted prefix (bootstrap, or a
-					// repeat availability): nothing to write.
-					counters.skipped++;
-					return "skipped";
-				}
-				if (reference.ord === persisted.count) {
-					// Consecutive seals extend the authorization the last write returned.
-					mutation = { kind: "append", references: [reference] };
-				} else {
-					// A gap (a resumed session, or a skipped write) is reconciled by
-					// replacing with the server-validated prefix through this entry.
-					mutation = { kind: "replace", references: state.received.slice(0, reference.ord + 1) };
-					counters.indexRepairs++;
-				}
-				try {
-					const outcome = await writeIndex(state, sessionId, mutation);
-					if (outcome === "conflict") return "conflict";
-
-					// Immutable records are inserted only after the index commit, and only
-					// for the final layout: a pending value is never promoted.
-					await storage.putDescription({
-						sessionId,
-						entryId: reference.id,
-						representation: reference.representation,
-						description: seal.description,
-					} satisfies DescriptionRecord);
-					for (const value of seal.values) {
-						await storage.putPayload({
-							sessionId,
-							entryId: reference.id,
-							representation: reference.representation,
-							key: value.key,
-							value: value.value,
-						} satisfies PayloadRecord);
-					}
-					for (const key of seal.removedKeys) {
-						await storage.deletePayload(sessionId, reference.id, reference.representation, key);
-					}
-					counters.seals++;
-					return "committed";
-				} catch {
-					// A storage failure leaves the authoritative in-memory view intact;
-					// the head was not advanced, so the cursor did not move either.
-					counters.failedWrites++;
-					return "failed";
-				}
+				return sealInner(sessionId, state, seal);
 			});
 		},
 

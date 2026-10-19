@@ -508,8 +508,10 @@ payloads.
 ## Implementation tracker
 
 Each step includes tests and corresponding docs; no commit is implied.
-The [landing plan](0017-conversation-persistence.spec.md) maps the remaining
-work after `cf2a8745a` into ten commits with individual acceptance gates.
+The [landing plan](0017-conversation-persistence.spec.md) records seven landed
+implementation commits through `e73c84e47` and proposes seven more with
+individual acceptance gates. Checked foundations below do not establish that
+every acceptance regression has passed.
 
 - [x] Investigate source/test seams and specify lifecycle, selection,
   creation, recovery, representation validation, and storage contracts.
@@ -519,12 +521,20 @@ work after `cf2a8745a` into ten commits with individual acceptance gates.
   in `test/suite/persistence-harness.ts`: the production Manager, Connection,
   and `BridgeClient` over a JSON-round-tripped link with held delivery,
   accounting (frames, requests, copied bytes, deferred computation), and
-  client recreation from a cursor. Behavior lands in the steps below; the
-  first vertical slice is not expected to pass yet.
-- [ ] **1. Contract and failing vertical slice.** Define public/storage/
-  transport interfaces and `createPersistenceHarness`. Exercise bootstrap,
-  streaming, tool payload, seal, and client recreation, with controlled
-  delayed computation; prove diffs were deferred, not queued after computing.
+  client recreation from a cursor.
+- [x] **1. Persisted vertical-slice correctness.** The record store reads the
+  local baseline before a server query and authorizes conditionally on it:
+  storage advanced since the read, or a confirmed history that is a matching
+  prefix of storage, returns `conflict` without a write, while a genuine
+  divergence repairs membership. Seals buffered before authorization replay in
+  order after it; a seal for an already-persisted reference still writes its
+  final description/payloads (`redundant`). The portable client validates every
+  reply: `fetchEntries` accepts only the requested revision and persists only
+  index matches, `fetchPayload` trusts the returned reference and caches a
+  sealed value under the returned representation, and `payload()` returns the
+  result together with its reference. `PersistenceAddressIndex` supplies the
+  durable id for the baseline read. See
+  [docs/core/persistence.md](../core/persistence.md).
 - [x] **2a. Stable ids and successful publication (this slice).** Entry ids are
   reserved before the first public event (`SessionManager.reserveId`/
   `releaseId`, append-under-reserved-id) and carried on session events
@@ -581,8 +591,8 @@ work after `cf2a8745a` into ten commits with individual acceptance gates.
   abandonment and source failure are terminal; `hold`/`release` defers
   computation rather than queueing computed frames. `fetchEntries`/
   `fetchPayload` are served from it, and the Manager reports the provisional
-  `move` as `transition(fromId, toId)`. Client consumption (observation, live
-  watches, selection) remains in 3b-ii.
+  `move` as `transition(fromId, toId)`. Client consumption is recorded in
+  3b-ii; direct reserved-id publication replaces this translation at cutover.
 - [x] **3b-i. Host fetch protocol.** `fetchEntries` (references + descriptions
   with revisions, no bodies) and `fetchPayload` (layout-aware `PayloadResult`)
   over the attached Manager, wired through `Connection` and `BridgeClient`, with
@@ -597,15 +607,16 @@ work after `cf2a8745a` into ten commits with individual acceptance gates.
   share one RPC; a sealed available value is terminal).
 - [x] **3b-ii-b. Portable persistence client.** `createPersistenceClient` over
   a `BridgeClient` implements `fetchSession`/`selectSession`/`createSession`/
-  `resolveCreation`, and a `SessionHandle` that derives the index/descriptions
-  from the mirror, serves `fetchEntries`/`fetchPayload`, owns payload watches
+  `resolveCreation`, and a `SessionHandle` that consumes host references and
+  transactions, serves `fetchEntries`/`fetchPayload`, owns payload watches
   through the registry, and delivers snapshot/index/metadata observations.
   Selection is open/detach (cancellation and the receipt lifecycle remain);
   `BridgeClient.addPushListener` is the push-demux seam.
-- [ ] **3b-ii-c. Live watch/observe push and full lifecycle.** Implement public fetch/watch,
-  explicit lifecycle, selection/cancellation, creation receipts, fingerprints,
-  and production serialization/filtering/demux in the harness. Make the first
-  slice pass before broad migration.
+- [x] **3b-ii-c. Live watch/observe push.** Session-scoped reads, observation,
+  and payload watches traverse production Connection/BridgeClient serialization.
+  The portable client consumes explicit host references and transactions,
+  independently of the stripped mirror. Selection/cancellation, creation
+  receipts, and remaining lifecycle correctness gates are in the landing plan.
 - [x] **Storage, memory half (step 4).**
   `createMemoryPersistenceStorage` implements the shared `PersistenceStorage`
   contract (compare-and-set head, never-reused token, contiguous append,
@@ -614,8 +625,8 @@ work after `cf2a8745a` into ten commits with individual acceptance gates.
   payloads: authorize/bootstrap/repair, consecutive appends without another
   server query, suspension on conflict, and final-only payload persistence.
   The portable client persists seals and already-sealed descriptions and
-  serves descriptions/payloads cache-first. The IndexedDB adapter and the
-  browser cache version remain.
+  serves descriptions/payloads cache-first. The IndexedDB adapter is recorded
+  below; remaining correctness gates are in the landing plan.
 - [x] **4. Storage (browser half).** The IndexedDB adapter
   (`web/src/infra/persist/persistenceStorage.ts`) implements the same contract
   in one transaction per index mutation (head + references), opened eagerly so
@@ -623,10 +634,8 @@ work after `cf2a8745a` into ten commits with individual acceptance gates.
   IndexedDB (`fake-indexeddb`, pinned dev dependency) with two connections,
   transaction abort, tombstones, immutable inserts, and the record store's
   authorize/seal/restore path. Cold-boot address resolution stays with the
-  browser cutover.
- Implement memory/IndexedDB adapters, conditional index
-  writes and live-prefix authorization, repair/versioning/offline retrieval.
-  Recreated clients reuse final payloads without network requests.
+  browser cutover. Remaining write-authorization, revision-validation, and
+  public offline-restoration gates are tracked in the landing plan.
 - [ ] **5. Lifecycle migration.** Preserve regression intent through public
   reads/observations; cover exact payloads, UI continuity, multiple consumers,
   delayed/stale delivery, history edits, abandonment, and creation outcomes.

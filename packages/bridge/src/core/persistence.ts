@@ -529,3 +529,28 @@ export interface PersistenceStorage {
 export function absentIndexHead(sessionId: string): IndexHead {
 	return { sessionId, token: "", count: 0, prefix: null, present: false };
 }
+
+/**
+ * Storage as it stood when a server snapshot was requested. Authorization
+ * checks it after the reply lands, so a write authorized by an older read
+ * cannot adopt a snapshot obtained before another writer advanced storage.
+ */
+export interface IndexBaseline {
+	readonly head: IndexHead;
+	readonly references: readonly SealedEntryReference[];
+}
+
+/**
+ * `authorized` grants the next write; `conflict` changed nothing and left the
+ * store suspended until a fresh server validation; `failed` is a storage
+ * error, reported rather than thrown, that also authorizes nothing.
+ */
+export type AuthorizeOutcome = "authorized" | "conflict" | "failed";
+
+/** Resolves a Session address to its durable id, so a client can read local
+ * records before querying the server (ADR 17: the baseline precedes the
+ * validation request). */
+export interface PersistenceAddressIndex {
+	get(address: SessionAddress): Promise<string | null>;
+	set(address: SessionAddress, sessionId: string): Promise<void>;
+}

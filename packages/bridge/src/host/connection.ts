@@ -3,6 +3,7 @@ import type {
 	ClientMessage,
 	CloseSessionRequest,
 	DirectoryListing,
+	EntryReference,
 	FetchEntriesRequest,
 	FetchPayloadRequest,
 	FetchSessionRequest,
@@ -564,8 +565,16 @@ export class Connection {
 					const m = msg as unknown as FetchPayloadRequest;
 					if (typeof m.entryId !== "string" || m.entryId === "") throw new Error("Missing `entryId`");
 					const manager = await this.managerFor(m.session);
-					const result = await manager.persistence.payload(m.entryId, m.key);
-					this.send({ id, ok: true, result: result as unknown as JsonValue });
+					// The reference travels with the value: a client validates that the
+					// payload still belongs to the revision it requested, and caches a
+					// sealed value under its own representation, never the requested one.
+					const { result, reference } = await manager.persistence.payload(m.entryId, m.key);
+					this.send({
+						id,
+						ok: true,
+						result: result as unknown as JsonValue,
+						reference: reference as unknown as JsonValue,
+					});
 					break;
 				}
 
@@ -639,12 +648,19 @@ export class Connection {
 					feed.watches++;
 					const result = await manager.persistence.payload(m.entryId, m.key);
 					// A pending value handed to a subscriber is what a seal replaces.
-					if (result.state === "available") {
-						manager.persistence.recordDelivered(m.entryId, m.key as PayloadKey, result.value);
+					if (result.result.state === "available" && m.key !== undefined) {
+						manager.persistence.recordDelivered(m.entryId, m.key, result.result.value);
 					}
 					const { index } = await feed.manager.persistence.snapshot();
 					const live = index.some((reference) => reference.id === m.entryId && reference.state === "pending");
-					this.send({ id, ok: true, watchId, result, live });
+					this.send({
+						id,
+						ok: true,
+						watchId,
+						result: result.result as unknown as JsonValue,
+						reference: result.reference as unknown as JsonValue,
+						live,
+					});
 					break;
 				}
 				case "unwatchPayload": {
@@ -776,11 +792,17 @@ export class Connection {
 			[string, { session: SessionRef; manager: Manager; entryId: string; key?: PayloadKey; ended: boolean }]
 		> => [...this.watches].filter(([, watch]) => watch.session.sessionId === sessionId && !watch.ended);
 
-		const endWatch = (watchId: string, entryId: string, key: PayloadKey | undefined, result: PayloadResult): void => {
+		const endWatch = (
+			watchId: string,
+			entryId: string,
+			key: PayloadKey | undefined,
+			result: PayloadResult,
+			reference?: EntryReference,
+		): void => {
 			const watch = this.watches.get(watchId);
 			if (!watch) return;
 			watch.ended = true;
-			this.sendPayload(watchId, watch.session, entryId, key, result, true);
+			this.sendPayload(watchId, watch.session, entryId, key, result, true, reference);
 			this.watches.delete(watchId);
 		};
 
@@ -799,7 +821,7 @@ export class Connection {
 				if (change.description.description.state !== "pending") continue;
 				for (const [watchId, watch] of matching()) {
 					if (watch.entryId !== change.entryId) continue;
-					const result = await feed.manager.persistence.payload(watch.entryId, watch.key);
+					const { result } = await feed.manager.persistence.payload(watch.entryId, watch.key);
 					if (result.state === "available" && watch.key !== undefined) {
 						feed.manager.persistence.recordDelivered(watch.entryId, watch.key, result.value);
 					}
@@ -815,18 +837,20 @@ export class Connection {
 					const replaced =
 						watch.key === undefined ? undefined : change.values.find((value) => value.key === watch.key);
 					if (removed) {
-						endWatch(watchId, watch.entryId, watch.key, { state: "removed" });
+						endWatch(watchId, watch.entryId, watch.key, { state: "removed" }, change.reference);
 					} else if (replaced) {
-						endWatch(watchId, watch.entryId, watch.key, {
-							state: "available",
-							revision: 0,
-							value: replaced.value,
-						});
+						endWatch(
+							watchId,
+							watch.entryId,
+							watch.key,
+							{ state: "available", revision: 0, value: replaced.value },
+							change.reference,
+						);
 					} else {
 						// The layout kept the key but nothing replaced it: serve the final
 						// value (a never-demanded body is fetched once, then final).
-						const result = await feed.manager.persistence.payload(watch.entryId, watch.key);
-						endWatch(watchId, watch.entryId, watch.key, result);
+						const { result } = await feed.manager.persistence.payload(watch.entryId, watch.key);
+						endWatch(watchId, watch.entryId, watch.key, result, change.reference);
 					}
 				}
 				continue;
@@ -855,6 +879,7 @@ export class Connection {
 		key: PayloadKey | undefined,
 		result: PayloadResult,
 		terminal: boolean,
+		reference?: EntryReference,
 	): void {
 		const frame = {
 			kind: "payload",
@@ -863,6 +888,7 @@ export class Connection {
 			entryId,
 			...(key === undefined ? {} : { key }),
 			result,
+			...(reference === undefined ? {} : { reference }),
 			...(terminal ? { terminal: true } : {}),
 		};
 		this.send(frame as unknown as Record<string, unknown>);

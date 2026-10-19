@@ -186,6 +186,34 @@ describe("IndexedDB persistence storage", () => {
 		expect(await reopened.readDescription("s1", reference.id, reference.representation)).not.toBeNull();
 	});
 
+	it("buffers a seal that arrives before authorization and replays it after bootstrap", async () => {
+		const name = freshName();
+		const storage = await createIndexedDbPersistenceStorage({ databaseName: name });
+		const store = createSessionRecordStore({ storage });
+		const refs = await sealedOf("s1", 1);
+		const reference = refs[0] as SealedEntryReference;
+
+		// A live turn seals while the bootstrap authorization is still in flight:
+		// the final records must survive rather than be dropped.
+		expect(
+			await store.recordSeal("s1", {
+				reference,
+				description: descriptionOf(entry(reference.id, "early", 0), "sealed", 0, reference.representation),
+				values: [{ key: contentPayloadKey(0), value: { type: "text", text: "early" } }],
+				removedKeys: [],
+			}),
+		).toBe("buffered");
+		await store.authorize("s1", refs);
+
+		const restored = await store.restore("s1");
+		expect(restored?.references.map((candidate) => candidate.id)).toEqual(["e0"]);
+		expect(restored?.cursor?.entryCount).toBe(1);
+		expect(await store.readPayload("s1", reference.id, reference.representation, contentPayloadKey(0))).toEqual({
+			type: "text",
+			text: "early",
+		});
+	});
+
 	it("reports an unavailable database instead of failing per operation", async () => {
 		const broken = {
 			open() {

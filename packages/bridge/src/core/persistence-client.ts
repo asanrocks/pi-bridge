@@ -20,11 +20,13 @@ import type {
 	EntryReference,
 	EntrySnapshot,
 	FirstPrompt,
+	IndexBaseline,
 	ObservationChange,
 	ObservationEvent,
 	ObservationSnapshot,
 	PayloadKey,
 	PayloadResult,
+	PersistenceAddressIndex,
 	PersistenceStorage,
 	ReleaseWatch,
 	SealedEntryReference,
@@ -35,7 +37,15 @@ import type {
 
 import { createSessionRecordStore, type SessionRecordStore } from "./persistence-record.ts";
 import { createWatchRegistry, type PersistenceWatchRegistry } from "./persistence-watch.ts";
-import type { PayloadPush, PersistencePush, RpcReply, SessionAddress, SessionRef, SessionSnapshot } from "./types.ts";
+import type {
+	FetchPayloadReply,
+	PayloadPush,
+	PersistencePush,
+	RpcReply,
+	SessionAddress,
+	SessionRef,
+	SessionSnapshot,
+} from "./types.ts";
 
 type SessionFrame =
 	| { kind: "replace"; session: SessionRef; document: unknown }
@@ -48,6 +58,7 @@ interface ObserveReply extends SessionSnapshot {
 interface WatchReply {
 	watchId: string;
 	result: PayloadResult;
+	reference?: EntryReference | null;
 	/** The watched entry is still pending, so an available value keeps
 	 * streaming rather than ending the watch. */
 	live?: boolean;
@@ -90,6 +101,24 @@ function sameIndex(left: readonly EntryReference[], right: readonly EntryReferen
 		if (a.state === "sealed" && b.state === "sealed" && a.ord !== b.ord) return false;
 	}
 	return true;
+}
+
+function revisionOf(reference: EntryReference): number {
+	return reference.state === "pending" ? reference.revision : 0;
+}
+
+/** A reply may only fill the exact revision that was requested: same state, the
+ * same ordinal and representation for a sealed entry, the same revision for a
+ * pending one. */
+function sameRevision(requested: EntryReference, reply: EntryReference): boolean {
+	if (requested.id !== reply.id || requested.state !== reply.state) return false;
+	if (requested.state === "sealed" && reply.state === "sealed") {
+		return requested.ord === reply.ord && requested.representation === reply.representation;
+	}
+	if (requested.state === "pending" && reply.state === "pending") {
+		return requested.revision === reply.revision;
+	}
+	return false;
 }
 
 /** One backing watch per `(session, entry, key)` for the whole persistence
@@ -293,25 +322,30 @@ class Handle implements SessionHandle {
 		);
 		if (!reply.ok) throw new Error(errorOf(reply));
 		const entries = (reply as unknown as { entries?: EntrySnapshot[] }).entries ?? [];
+		const accepted = entries.filter((snapshot) => {
+			const requested = missing.find((reference) => reference.id === snapshot.reference.id);
+			return requested !== undefined && sameRevision(requested, snapshot.reference);
+		});
 		if (this.store) {
-			for (const snapshot of entries) {
+			for (const snapshot of accepted) {
 				if (snapshot.reference.state !== "sealed") continue;
+				// Persist only a description that matches the entry the mirror
+				// currently holds at that representation; an obsolete revision must not
+				// fill a current record.
+				const current = this.index.find((reference) => reference.id === snapshot.reference.id);
+				if (
+					current?.state !== "sealed" ||
+					snapshot.reference.state !== "sealed" ||
+					current.representation !== snapshot.reference.representation
+				) {
+					continue;
+				}
 				await this.store.recordDescription(this.ref.sessionId, snapshot.reference, snapshot.description);
 			}
 		}
-		// A stale reply cannot fill a newer revision: drop anything whose
-		// reference no longer matches the requested state.
-		return [
-			...local,
-			...entries.filter((snapshot) => {
-				const requested = missing.find((reference) => reference.id === snapshot.reference.id);
-				if (!requested) return false;
-				if (requested.state === "pending" && snapshot.reference.state === "pending") {
-					return requested.revision === snapshot.reference.revision;
-				}
-				return requested.state === snapshot.reference.state;
-			}),
-		];
+		// A stale reply cannot fill a newer revision: anything whose requested
+		// state/ordinal/representation no longer matches is dropped.
+		return [...local, ...accepted];
 	}
 
 	async fetchPayload(reference: EntryReference, key?: PayloadKey): Promise<PayloadResult> {
@@ -320,14 +354,32 @@ class Handle implements SessionHandle {
 			if (cached !== undefined) return { state: "available", revision: 0, value: cached };
 		}
 		const reply = await this.client.fetchPayload(reference.id, key, this.ref);
-		if (!reply.ok) return { state: "failed", revision: 0, error: errorOf(reply) };
-		const result = (reply as unknown as { result?: PayloadResult }).result ?? { state: "removed" };
-		// A sealed entry's value is final and valid in its layout, so it is safe
-		// to persist. A pending value never is.
-		if (this.store && reference.state === "sealed" && key !== undefined && result.state === "available") {
-			await this.store.putPayload(this.ref.sessionId, reference.id, reference.representation, key, result.value);
+		if (!reply.ok) return { state: "failed", revision: revisionOf(reference), error: errorOf(reply) };
+		const body = reply as unknown as FetchPayloadReply;
+		const result = body.result ?? { state: "removed" };
+		const authority = body.reference ?? null;
+		// The reply is authoritative for the entry *now*. An entry that is gone is
+		// removed; otherwise the returned reference, not the requested one, decides
+		// the revision and the cache key.
+		if (authority === null || authority.id !== reference.id) return { state: "removed" };
+		if (authority.state === "pending") {
+			// A superseded pending revision is delivered at its current revision; a
+			// partial is never persisted.
+			return result.state === "available" ? { ...result, revision: authority.revision } : result;
 		}
-		return result;
+		const finalResult = result.state === "available" ? { ...result, revision: 0 } : result;
+		if (this.store && key !== undefined && finalResult.state === "available") {
+			// Keyed by the returned representation, never the requested one: a
+			// changed representation under an unchanged id cannot be filled.
+			await this.store.putPayload(
+				this.ref.sessionId,
+				authority.id,
+				authority.representation,
+				key,
+				finalResult.value,
+			);
+		}
+		return finalResult;
 	}
 
 	watchPayload(
@@ -368,7 +420,16 @@ export interface PersistenceClientOptions {
 	openTimeoutMs?: number;
 	/** Local record storage (ADR 17). Without it the client is memory-only. */
 	storage?: PersistenceStorage;
+	/** Durable-id lookup for a Session address. With storage, it lets the client
+	 * read the local baseline *before* requesting the server snapshot, so a
+	 * snapshot validated against an older storage state cannot overwrite a
+	 * concurrent writer (ADR 17: the baseline precedes the validation). */
+	addressIndex?: PersistenceAddressIndex;
 }
+
+/** How many times a storage conflict re-requests the server snapshot before the
+ * handle is created with storage left suspended. */
+const MAX_AUTHORIZE_ATTEMPTS = 2;
 
 /**
  * The application's conversation-data boundary over one BridgeClient.
@@ -434,11 +495,35 @@ export function createPersistenceClient(
 	let operationCounter = 0;
 
 	const open = async (address: SessionAddress): Promise<Handle> => {
-		const reply = await client.fetchSession(address.projectId, address.stem);
-		if (!reply.ok) throw new Error(errorOf(reply));
-		const body = reply as unknown as SessionSnapshot;
-		if (store) await store.authorize(body.session.sessionId, body.index);
-		return new Handle(client, address, body, body.version, hubFor(address, body.session.sessionId), store);
+		// The baseline is read before the validation request, so storage that moved
+		// on while the snapshot was in flight is detected rather than adopted.
+		const addressIndex = options.addressIndex;
+		let baseline: IndexBaseline | null = null;
+		if (store && addressIndex) {
+			const known = await addressIndex.get(address);
+			if (known) baseline = await store.baseline(known);
+		}
+		for (let attempt = 0; ; attempt++) {
+			const reply = await client.fetchSession(address.projectId, address.stem);
+			if (!reply.ok) throw new Error(errorOf(reply));
+			const body = reply as unknown as SessionSnapshot;
+			if (!store) {
+				return new Handle(client, address, body, body.version, hubFor(address, body.session.sessionId), store);
+			}
+			// A remapped address must not be validated against another session's
+			// baseline.
+			if (baseline && baseline.head.sessionId !== body.session.sessionId) baseline = null;
+			const outcome = await store.authorize(body.session.sessionId, body.index, baseline ?? undefined);
+			if (outcome !== "conflict" || attempt + 1 >= MAX_AUTHORIZE_ATTEMPTS) {
+				// Conflict after the bound leaves storage suspended; the handle's
+				// in-memory view is still authoritative and readable.
+				await addressIndex?.set(address, body.session.sessionId);
+				return new Handle(client, address, body, body.version, hubFor(address, body.session.sessionId), store);
+			}
+			// Storage advanced after our validation baseline: reload the winning
+			// baseline and obtain fresh server validation.
+			baseline = await store.baseline(body.session.sessionId);
+		}
 	};
 
 	return {

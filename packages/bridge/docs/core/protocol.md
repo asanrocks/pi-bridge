@@ -74,12 +74,16 @@ instead of rehashing history. `fetchEntries` takes entry ids and returns
 `RepresentationFingerprint`/`PrefixFingerprint`; pending references carry a
 monotonic revision) plus an `EntryDescription` with layout and kind-specific
 metadata, never bodies. `fetchPayload` takes an entry id and an optional
-payload key and returns a `PayloadResult`. Both accept an optional `session`;
+payload key and returns a `PayloadResult` together with the authoritative
+`reference` it belongs to, read in the same step. The reference is what a
+client validates: a value is cached under the returned sealed representation,
+never the requested one, and a superseded pending revision is delivered at its
+current revision. Both accept an optional `session`;
 with it they are session-scoped, without it they use the attached session.
 Neither subscribes.
 
 `watchPayload` owns live demand for one `(projectId, stem, entryId, key)` slot
-and replies with `{ watchId, result, live }`; `live` is true while the entry is
+and replies with `{ watchId, result, reference, live }`; `live` is true while the entry is
 pending, so an `available` result keeps streaming and only a terminal outcome
 ends the watch. A sealed watch is a one-shot ending in its terminal result.
 `unwatchPayload` releases the demand. Owners of the same slot on one

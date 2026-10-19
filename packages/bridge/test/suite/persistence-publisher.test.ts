@@ -359,14 +359,18 @@ describe("conversation publisher through the production Manager", () => {
 				JSON.stringify(h.manager.document.entries[candidate.id]).includes("payload answer"),
 		);
 		if (!reference) throw new Error("expected the sealed assistant reference");
-		const result = await h.manager.persistence.payload(reference.id, contentPayloadKey(0));
-		expect(result.state).toBe("available");
-		if (result.state === "available") {
-			expect(result.value).toMatchObject({ type: "text", text: "payload answer" });
+		const reply = await h.manager.persistence.payload(reference.id, contentPayloadKey(0));
+		// The reference travels with the value so a client can validate the reply.
+		expect(reply.reference?.id).toBe(reference.id);
+		expect(reply.result.state).toBe("available");
+		if (reply.result.state === "available") {
+			expect(reply.result.value).toMatchObject({ type: "text", text: "payload answer" });
 		}
 		// A key the layout does not contain is removed, not an error.
-		expect((await h.manager.persistence.payload(reference.id, contentPayloadKey(9))).state).toBe("removed");
+		expect((await h.manager.persistence.payload(reference.id, contentPayloadKey(9))).result.state).toBe("removed");
 		// An unknown entry is removed rather than a throw.
-		expect((await h.manager.persistence.payload("nope")).state).toBe("removed");
+		const gone = await h.manager.persistence.payload("nope");
+		expect(gone.result.state).toBe("removed");
+		expect(gone.reference).toBeNull();
 	});
 });

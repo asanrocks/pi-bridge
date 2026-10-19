@@ -52,6 +52,14 @@ export interface PersistenceTransaction {
 	readonly changes: readonly ObservationChange[];
 }
 
+/** One stated revision and the reference it belongs to. Read together so a
+ * client can validate a payload reply against what it asked for. */
+export interface PayloadReply {
+	readonly result: PayloadResult;
+	/** The authoritative reference now, or null when the entry is gone. */
+	readonly reference: EntryReference | null;
+}
+
 /** Work actually performed, so a test can tell deferred computation from a
  * merely delayed queue of already-computed frames. */
 export interface PersistenceStats {
@@ -101,8 +109,9 @@ export interface ConversationPublisher {
 	references(): Promise<readonly EntryReference[]>;
 	/** Descriptions for the requested ids (all when omitted). */
 	snapshots(entryIds?: readonly string[]): Promise<readonly EntrySnapshot[]>;
-	/** One stated revision; never subscribes. */
-	payload(entryId: string, key?: PayloadKey): Promise<PayloadResult>;
+	/** One stated revision; never subscribes. The reference is read in the same
+	 * step, so a caller validating a reply cannot observe a torn entry state. */
+	payload(entryId: string, key?: PayloadKey): Promise<PayloadReply>;
 	stats(): PersistenceStats;
 }
 
@@ -525,11 +534,14 @@ export function createConversationPublisher(options: ConversationPublisherOption
 		async payload(entryId, key) {
 			await ensureCurrent();
 			const entry = entries.find((candidate) => candidate.id === entryId);
-			if (!entry) return { state: "removed" };
-			const reference = currentSealed.get(entryId) ?? currentPending.get(entryId);
-			const revision = reference && "revision" in reference ? reference.revision : 0;
+			if (!entry) return { result: { state: "removed" }, reference: null };
+			const reference = currentIndex.find((candidate) => candidate.id === entryId) ?? null;
+			const revision = reference && reference.state === "pending" ? reference.revision : 0;
 			const result = resolvePayload(entry, key);
-			return result.state === "available" ? { ...result, revision } : result;
+			return {
+				reference,
+				result: result.state === "available" ? { ...result, revision } : result,
+			};
 		},
 
 		stats() {

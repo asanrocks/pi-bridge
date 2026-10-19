@@ -1009,6 +1009,9 @@ export interface FetchPayloadReply {
 	id: string;
 	ok: true;
 	result: PayloadResult;
+	/** The authoritative reference the result belongs to, read in the same step
+	 * (ADR 17). Null when the entry no longer exists. */
+	reference?: EntryReference | null;
 }
 
 export interface PullReply {
