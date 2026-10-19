@@ -192,9 +192,26 @@ type WithParentToolCallId<E> = E extends {
 	? E & { parentToolCallId?: string }
 	: E;
 
+/**
+ * ADR 17: the events that bear a session entry carry the id that entry is
+ * reserved under, before any durable append. This is session metadata, never
+ * part of a provider message.
+ */
+type WithEntryId<E> = E extends {
+	type:
+		| "message_start"
+		| "message_update"
+		| "message_end"
+		| "tool_execution_start"
+		| "tool_execution_update"
+		| "tool_execution_end";
+}
+	? E & { entryId?: string }
+	: E;
+
 /** Session-specific events that extend the core AgentEvent */
 export type AgentSessionEvent =
-	| WithParentToolCallId<Exclude<AgentEvent, { type: "agent_end" }>>
+	| WithEntryId<WithParentToolCallId<Exclude<AgentEvent, { type: "agent_end" }>>>
 	| {
 			type: "agent_end";
 			messages: AgentMessage[];
@@ -207,7 +224,7 @@ export type AgentSessionEvent =
 			followUp: readonly string[];
 	  }
 	| { type: "compaction_start"; reason: "manual" | "threshold" | "overflow" }
-	| { type: "entry_appended"; entry: SessionEntry }
+	| { type: "entry_appended"; entry: SessionEntry; ord?: number }
 	| { type: "session_info_changed"; name: string | undefined }
 	| { type: "thinking_level_changed"; level: ThinkingLevel }
 	| {
@@ -425,6 +442,22 @@ export class AgentSession {
 	private _extensionRunner!: ExtensionRunner;
 	private _turnIndex = 0;
 	private readonly _entryIdsByMessage = new WeakMap<object, string>();
+	// ADR 17 stable ids: an entry id is reserved before the first public event
+	// that bears it, and the eventual append claims the same id. Assistant
+	// attempts use one reservation at a time (a retry abandons the previous
+	// one); tool results key by toolCallId; queued user/system/custom messages
+	// key by object identity.
+	private _assistantReservation: string | undefined;
+	private readonly _toolReservations = new Map<string, string>();
+	private readonly _messageReservations = new WeakMap<object, string>();
+	// ADR 17: authoritative entry-appended notifications drain serially, so a
+	// listener that appends a child while parent E is being delivered receives
+	// E before F (and every other subscriber does too).
+	private _entryPublication: SessionEntry[] = [];
+	private _publishingEntries = false;
+	/** Nonzero while a caller that interleaves public message events holds the
+	 * publication drain; appends made meanwhile stay queued in append order. */
+	private _entryPublicationDeferral = 0;
 	private readonly _boundaryDispatchedMessages = new WeakSet<object>();
 	private _lastAssistantMessage: AssistantMessage | undefined;
 	private _lastAssistantToolResults: AgentMessage[] = [];
@@ -494,7 +527,7 @@ export class AgentSession {
 		this._modelRuntime = config.modelRuntime;
 		this._cacheWarmer = config.cacheWarmer;
 		if (this._cacheWarmer) {
-			this._cacheWarmer.onWarmed = (entry) => this._emit({ type: "entry_appended", entry });
+			this._cacheWarmer.onWarmed = (entry) => this._publishEntry(entry);
 		}
 		this._extensionRunnerRef = config.extensionRunnerRef;
 		this._initialActiveToolNames = config.initialActiveToolNames;
@@ -634,7 +667,7 @@ export class AgentSession {
 		if (!recorded || (recorded.provider === model.provider && recorded.modelId === model.id)) return;
 		const recordedModel = getModel(recorded.provider, recorded.modelId);
 		if (!isVirtualModel(model) && !(recordedModel && isVirtualModel(recordedModel))) return;
-		this.sessionManager.appendModelChange(model.provider, model.id);
+		this._publishAppended(this.sessionManager.appendModelChange(model.provider, model.id));
 	}
 
 	/** The model whose limits apply to the conversation. */
@@ -832,7 +865,7 @@ export class AgentSession {
 				const entry = this.sessionManager.getEntry(
 					this.sessionManager.appendCustomEntry(VIRTUAL_MODEL_STATE_ENTRY, data),
 				);
-				if (entry) this._emit({ type: "entry_appended", entry });
+				if (entry) this._publishEntry(entry);
 			}
 			// The route stands: the router already decided this request. The state entry does not change
 			// the projection.
@@ -1025,7 +1058,11 @@ export class AgentSession {
 	private _commitBoundaryDrafts(drafts: SessionBoundaryDraft[]): void {
 		const appended = this._applyBoundaryDrafts(this.sessionManager, drafts);
 		this._refreshFinalizedContext();
-		for (const entry of appended) this._emit({ type: "entry_appended", entry });
+		// Enqueue the whole batch before draining: an observer of the first entry
+		// can append a child, and that child must be published after the rest of
+		// the batch, in append order.
+		for (const entry of appended) this._enqueueEntry(entry);
+		this._drainEntryPublication();
 	}
 
 	private _reportInvalidBoundaryContinuation(event: "turn_end" | "agent_before_settle"): void {
@@ -1036,10 +1073,78 @@ export class AgentSession {
 		});
 	}
 
-	/** Emit an event to all listeners */
+	/** Emit an event to all listeners. A throwing observer is reported and
+	 * skipped: it must not fail the append, block other subscribers, or roll
+	 * back history (ADR 17). */
 	private _emit(event: AgentSessionEvent): void {
 		for (const l of this._eventListeners) {
-			l(event);
+			try {
+				l(event);
+			} catch (error) {
+				this._reportListenerError(event.type, error);
+			}
+		}
+	}
+
+	private _reportListenerError(event: string, error: unknown): void {
+		const message = error instanceof Error ? error.message : String(error);
+		try {
+			this._extensionRunner?.emitError({ extensionPath: "<listener>", event, error: message });
+		} catch {
+			// Reporting must never fail an append or block other subscribers.
+		}
+	}
+
+	/** Append a durable entry and publish it (ADR 17). The append is already
+	 * complete, so this is the authoritative notification for it. */
+	private _publishAppended(entryId: string): void {
+		const entry = this.sessionManager.getEntry(entryId);
+		if (entry) this._publishEntry(entry);
+	}
+
+	/** Queue one append notification without draining. Callers that interleave
+	 * other work (a boundary batch, public message events) enqueue first so the
+	 * queue holds the true append order. */
+	private _enqueueEntry(entry: SessionEntry): void {
+		this._entryPublication.push(entry);
+	}
+
+	/** Drain queued append notifications in append order (ADR 17). Reentrant
+	 * appends enqueue behind the current record, so every subscriber receives
+	 * parent E before child F. A deferral holds the queue for a caller that must
+	 * emit its own public events first. */
+	private _drainEntryPublication(): void {
+		if (this._publishingEntries || this._entryPublicationDeferral > 0) return;
+		this._publishingEntries = true;
+		try {
+			let next = this._entryPublication.shift();
+			while (next) {
+				// Carry the file position now that the append is durable, so a
+				// subscriber can add the entry with its final `ord` in one step
+				// (ADR 09) instead of a later reconcile replacement.
+				this._emit({ type: "entry_appended", entry: next, ord: this.sessionManager.getEntryOrd(next.id) });
+				next = this._entryPublication.shift();
+			}
+		} finally {
+			this._publishingEntries = false;
+		}
+	}
+
+	/** Publish one authoritative entry-appended notification. */
+	private _publishEntry(entry: SessionEntry): void {
+		this._enqueueEntry(entry);
+		this._drainEntryPublication();
+	}
+
+	/** Run `fn` with draining deferred, then drain. Appends `fn` makes are
+	 * published after the public events it interleaves, still in append order. */
+	private _deferEntryPublication(fn: () => void): void {
+		this._entryPublicationDeferral++;
+		try {
+			fn();
+		} finally {
+			this._entryPublicationDeferral--;
+			this._drainEntryPublication();
 		}
 	}
 
@@ -1146,9 +1251,17 @@ export class AgentSession {
 			}
 		}
 
+		// ADR 17: reserve the entry id before the first public event that bears
+		// the message, and attach it to every session event for that entry.
+		const reservedId = this._reserveForEvent(event);
+
 		// Emit to extensions first, then notify public listeners.
 		await this._emitExtensionEvent(event);
-		this._emit(event.type === "agent_end" ? { ...event, willRetry: this._willRetryAfterAgentEnd(event) } : event);
+		const publicEvent =
+			event.type === "agent_end" ? { ...event, willRetry: this._willRetryAfterAgentEnd(event) } : event;
+		this._emit(
+			reservedId === undefined ? publicEvent : ({ ...publicEvent, entryId: reservedId } as AgentSessionEvent),
+		);
 
 		// Handle session persistence
 		if (event.type === "message_end") {
@@ -1161,6 +1274,7 @@ export class AgentSession {
 					event.message.content,
 					event.message.display,
 					event.message.details,
+					reservedId,
 				);
 			} else if (
 				event.message.role === "system" ||
@@ -1169,9 +1283,14 @@ export class AgentSession {
 				event.message.role === "toolResult"
 			) {
 				// Regular LLM message - persist as SessionMessageEntry
-				entryId = this.sessionManager.appendMessage(event.message);
+				entryId = this.sessionManager.appendMessage(event.message, reservedId);
 			}
-			if (entryId) this._entryIdsByMessage.set(event.message, entryId);
+			this._completeReservation(event, reservedId);
+			if (entryId) {
+				this._entryIdsByMessage.set(event.message, entryId);
+				const entry = this.sessionManager.getEntry(entryId);
+				if (entry) this._publishEntry(entry);
+			}
 			// Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
 
 			if (event.message.role === "assistant") {
@@ -1204,6 +1323,76 @@ export class AgentSession {
 			this._flushPendingCustomMessages();
 		}
 	};
+
+	/** The tool-result entry reservation for one top-level tool call (ADR 17). */
+	private _toolCallReservation(toolCallId: string): string {
+		let id = this._toolReservations.get(toolCallId);
+		if (id === undefined) {
+			id = this.sessionManager.reserveId();
+			this._toolReservations.set(toolCallId, id);
+		}
+		return id;
+	}
+
+	/** The entry reservation for one queued message, keyed by that object. A
+	 * message_start and its message_end carry the same object, so identity is
+	 * stable across the pair. */
+	private _messageReservation(message: AgentMessage): string {
+		let id = this._messageReservations.get(message);
+		if (id === undefined) {
+			id = this.sessionManager.reserveId();
+			this._messageReservations.set(message, id);
+		}
+		return id;
+	}
+
+	/** Reserve the entry id an event bears, if the event is entry-bearing. */
+	private _reserveForEvent(event: AgentEvent): string | undefined {
+		switch (event.type) {
+			case "message_start":
+			case "message_update":
+			case "message_end": {
+				const message = event.message;
+				if (message.role === "assistant") {
+					if (event.type === "message_start" && this._assistantReservation) {
+						// A previous attempt never reached message_end (a failed or
+						// aborted stream); its id is abandoned, not reused.
+						this.sessionManager.releaseId(this._assistantReservation);
+						this._assistantReservation = undefined;
+					}
+					this._assistantReservation ??= this.sessionManager.reserveId();
+					return this._assistantReservation;
+				}
+				if (message.role === "toolResult") {
+					return this._toolCallReservation((message as ToolResultMessage).toolCallId);
+				}
+				if (message.role === "user" || message.role === "system" || message.role === "custom") {
+					return this._messageReservation(message);
+				}
+				return undefined;
+			}
+			case "tool_execution_start":
+			case "tool_execution_update":
+			case "tool_execution_end":
+				return this._toolCallReservation(event.toolCallId);
+			default:
+				return undefined;
+		}
+	}
+
+	/** Clear the event's reservation bookkeeping once its append has claimed the
+	 * id. The SessionManager reservation is released by the append itself. */
+	private _completeReservation(event: AgentEvent, entryId: string | undefined): void {
+		if (entryId === undefined || event.type !== "message_end") return;
+		const message = event.message;
+		if (message.role === "assistant") {
+			if (this._assistantReservation === entryId) this._assistantReservation = undefined;
+		} else if (message.role === "toolResult") {
+			this._toolReservations.delete((message as ToolResultMessage).toolCallId);
+		} else {
+			this._messageReservations.delete(message);
+		}
+	}
 
 	private _willRetryAfterAgentEnd(event: Extract<AgentEvent, { type: "agent_end" }>): boolean {
 		if (this._agentRunAbortRequested) return false;
@@ -1257,7 +1446,7 @@ export class AgentSession {
 			if (!targetId) continue;
 			const editId = this.sessionManager.appendContextEdit(targetId, null);
 			const entry = this.sessionManager.getEntry(editId);
-			if (entry) this._emit({ type: "entry_appended", entry });
+			if (entry) this._publishEntry(entry);
 		}
 		this._refreshFinalizedContext();
 	}
@@ -2365,15 +2554,27 @@ export class AgentSession {
 	}
 
 	private _appendCustomMessage(appMessage: CustomMessage): void {
-		this.sessionManager.appendCustomMessageEntry(
+		// ADR 17: this path appends before it emits, so it reserves the id up
+		// front and carries it on the message events. The notification is queued
+		// before the public events and drained after them: an observer that
+		// appends a child while handling message_start must still receive this
+		// entry first.
+		const entryId = this.sessionManager.reserveId();
+		const persistedId = this.sessionManager.appendCustomMessageEntry(
 			appMessage.customType,
 			appMessage.content,
 			appMessage.display,
 			appMessage.details,
+			entryId,
 		);
+		this._entryIdsByMessage.set(appMessage, persistedId);
 		this._refreshFinalizedContext();
-		this._emit({ type: "message_start", message: appMessage });
-		this._emit({ type: "message_end", message: appMessage });
+		const entry = this.sessionManager.getEntry(persistedId);
+		if (entry) this._enqueueEntry(entry);
+		this._deferEntryPublication(() => {
+			this._emit({ type: "message_start", message: appMessage, entryId });
+			this._emit({ type: "message_end", message: appMessage, entryId });
+		});
 	}
 
 	/**
@@ -2518,7 +2719,7 @@ export class AgentSession {
 		const previousModel = this.model;
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(model);
 		this.agent.state.model = model;
-		this.sessionManager.appendModelChange(model.provider, model.id);
+		this._publishAppended(this.sessionManager.appendModelChange(model.provider, model.id));
 		if (options.persist) {
 			this.settingsManager.setDefaultModelAndProvider(model.provider, model.id);
 			this._addPersistedDefaultToNonEmptyScope(model);
@@ -2585,7 +2786,7 @@ export class AgentSession {
 
 		// Apply model
 		this.agent.state.model = next.model;
-		this.sessionManager.appendModelChange(next.model.provider, next.model.id);
+		this._publishAppended(this.sessionManager.appendModelChange(next.model.provider, next.model.id));
 		if (options.persist) {
 			this.settingsManager.setDefaultModelAndProvider(next.model.provider, next.model.id);
 			this._addPersistedDefaultToNonEmptyScope(next.model);
@@ -2620,7 +2821,7 @@ export class AgentSession {
 
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(nextModel);
 		this.agent.state.model = nextModel;
-		this.sessionManager.appendModelChange(nextModel.provider, nextModel.id);
+		this._publishAppended(this.sessionManager.appendModelChange(nextModel.provider, nextModel.id));
 		if (options.persist) {
 			this.settingsManager.setDefaultModelAndProvider(nextModel.provider, nextModel.id);
 			this._addPersistedDefaultToNonEmptyScope(nextModel);
@@ -2660,7 +2861,7 @@ export class AgentSession {
 		}
 
 		if (isChanging) {
-			this.sessionManager.appendThinkingLevelChange(effectiveLevel);
+			this._publishAppended(this.sessionManager.appendThinkingLevelChange(effectiveLevel));
 			this._emit({ type: "thinking_level_changed", level: effectiveLevel });
 			void this._extensionRunner.emit({
 				type: "thinking_level_select",
@@ -2880,9 +3081,17 @@ export class AgentSession {
 				throw new Error("Compaction cancelled");
 			}
 
-			this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
+			const compactionId = this.sessionManager.appendCompaction(
+				summary,
+				firstKeptEntryId,
+				tokensBefore,
+				details,
+				fromExtension,
+				usage,
+			);
 			const newEntries = this.sessionManager.getEntries();
 			this._refreshFinalizedContext();
+			this._publishAppended(compactionId);
 			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
 
 			// Get the saved compaction entry for the extension event
@@ -3210,9 +3419,17 @@ export class AgentSession {
 			}
 			abortController.signal.throwIfAborted();
 
-			this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
+			const compactionId = this.sessionManager.appendCompaction(
+				summary,
+				firstKeptEntryId,
+				tokensBefore,
+				details,
+				fromExtension,
+				usage,
+			);
 			const newEntries = this.sessionManager.getEntries();
 			this._refreshFinalizedContext();
+			this._publishAppended(compactionId);
 			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
 
 			// Get the saved compaction entry for the extension event
@@ -3443,7 +3660,7 @@ export class AgentSession {
 					const entryId = this.sessionManager.appendCustomEntry(customType, data);
 					const entry = this.sessionManager.getEntry(entryId);
 					if (entry) {
-						this._emit({ type: "entry_appended", entry });
+						this._publishEntry(entry);
 					}
 				},
 				setSessionName: (name) => {
@@ -3453,7 +3670,7 @@ export class AgentSession {
 					return this.sessionManager.getSessionName();
 				},
 				setLabel: (entryId, label) => {
-					this.sessionManager.appendLabelChange(entryId, label);
+					this._publishAppended(this.sessionManager.appendLabelChange(entryId, label));
 				},
 				getActiveTools: () => this.getActiveToolNames(),
 				getAllTools: () => this.getAllTools(),
@@ -3942,7 +4159,7 @@ export class AgentSession {
 		const entryId = this.sessionManager.appendMessage(bashMessage);
 		const entry = this.sessionManager.getEntry(entryId);
 		if (entry) {
-			this._emit({ type: "entry_appended", entry });
+			this._publishEntry(entry);
 		}
 	}
 
@@ -3987,7 +4204,7 @@ export class AgentSession {
 	 * Set a display name for the current session.
 	 */
 	setSessionName(name: string): void {
-		this.sessionManager.appendSessionInfo(name);
+		this._publishAppended(this.sessionManager.appendSessionInfo(name));
 		const event = { type: "session_info_changed", name: this.sessionManager.getSessionName() } as const;
 		this._emit(event);
 		void this._extensionRunner.emit(event);
@@ -4152,6 +4369,7 @@ export class AgentSession {
 			// Switch leaf (with or without summary)
 			// Summary is attached at the navigation target position (newLeafId), not the old branch
 			let summaryEntry: BranchSummaryEntry | undefined;
+			const appendedIds: string[] = [];
 			if (summaryText) {
 				// Create summary at target position (can be null for root)
 				const summaryId = this.sessionManager.branchWithSummary(
@@ -4161,11 +4379,12 @@ export class AgentSession {
 					fromExtension,
 					summaryUsage,
 				);
+				appendedIds.push(summaryId);
 				summaryEntry = this.sessionManager.getEntry(summaryId) as BranchSummaryEntry;
 
 				// Attach label to the summary entry
 				if (label) {
-					this.sessionManager.appendLabelChange(summaryId, label);
+					appendedIds.push(this.sessionManager.appendLabelChange(summaryId, label));
 				}
 			} else if (newLeafId === null) {
 				// No summary, navigating to root - reset leaf
@@ -4177,12 +4396,19 @@ export class AgentSession {
 
 			// Attach label to target entry when not summarizing (no summary entry to label)
 			if (label && !summaryText) {
-				this.sessionManager.appendLabelChange(targetId, label);
+				appendedIds.push(this.sessionManager.appendLabelChange(targetId, label));
 			}
 
 			// Update finalized context from the canonical session projection.
 			this._refreshFinalizedContext();
 			this._restoreToolsFromTranscript();
+			// Enqueue the batch before draining so a reentrant append stays in
+			// append order.
+			for (const id of appendedIds) {
+				const entry = this.sessionManager.getEntry(id);
+				if (entry) this._enqueueEntry(entry);
+			}
+			this._drainEntryPublication();
 
 			// Emit session_tree event
 			await this._extensionRunner.emit({

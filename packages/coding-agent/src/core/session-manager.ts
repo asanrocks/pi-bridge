@@ -993,6 +993,15 @@ export class SessionManager {
 	private flushed: boolean = false;
 	private fileEntries: FileEntry[] = [];
 	private byId: Map<string, SessionEntry> = new Map();
+	/**
+	 * Ids reserved before their entry exists (ADR 17). A reservation is not an
+	 * entry: it never appears in byId, fileEntries, the leaf, or the file. It
+	 * only prevents generateId/_claimId from handing the same id to a
+	 * different entry while the reserving producer is still streaming.
+	 */
+	private reservedIds: Set<string> = new Set();
+	/** File position (ord) per appended entry, i.e. the index in getEntries(). */
+	private ordById: Map<string, number> = new Map();
 	private labelsById: Map<string, string> = new Map();
 	private labelTimestampsById: Map<string, string> = new Map();
 	private leafId: string | null = null;
@@ -1070,6 +1079,7 @@ export class SessionManager {
 		};
 		this.fileEntries = [header];
 		this.byId.clear();
+		this.ordById.clear();
 		this.labelsById.clear();
 		this.labelTimestampsById.clear();
 		this.leafId = null;
@@ -1102,12 +1112,14 @@ export class SessionManager {
 
 	private _buildIndex(): void {
 		this.byId.clear();
+		this.ordById.clear();
 		this.labelsById.clear();
 		this.labelTimestampsById.clear();
 		this.leafId = null;
 		for (const entry of this.fileEntries) {
 			if (entry.type === "session") continue;
 			this.byId.set(entry.id, entry);
+			this.ordById.set(entry.id, this.byId.size - 1);
 			this.leafId = entry.id;
 			if (entry.type === "label") {
 				if (entry.label) {
@@ -1188,11 +1200,54 @@ export class SessionManager {
 		}
 	}
 
+	/** Generate an id no entry and no outstanding reservation is using. */
+	private _newId(): string {
+		for (let i = 0; i < 100; i++) {
+			const id = randomUUID().slice(0, 8);
+			if (!this.byId.has(id) && !this.reservedIds.has(id)) return id;
+		}
+		return randomUUID();
+	}
+
+	/**
+	 * Resolve the id for the next append. A supplied id is the producer's
+	 * reservation (ADR 17): it must be unused, and claiming it releases the
+	 * reservation. Collision checks cover both reservations and appended ids.
+	 */
+	private _claimId(id?: string): string {
+		if (id === undefined) return this._newId();
+		if (this.byId.has(id)) throw new Error(`Entry id already in use: ${id}`);
+		this.reservedIds.delete(id);
+		return id;
+	}
+
+	/**
+	 * Reserve the id an entry will be appended under (ADR 17). The caller must
+	 * later append under it or release it; a reservation never advances the
+	 * leaf, parent, or file order.
+	 */
+	reserveId(): string {
+		const id = this._newId();
+		this.reservedIds.add(id);
+		return id;
+	}
+
+	/** Release an unused reservation (abandonment). Never touches entries. */
+	releaseId(id: string): void {
+		this.reservedIds.delete(id);
+	}
+
 	private _appendEntry(entry: SessionEntry): void {
 		this.fileEntries.push(entry);
 		this.byId.set(entry.id, entry);
+		this.ordById.set(entry.id, this.byId.size - 1);
 		this.leafId = entry.id;
 		this._persist(entry);
+	}
+
+	/** The file position of an appended entry (ADR 09 ord), or undefined. */
+	getEntryOrd(id: string): number | undefined {
+		return this.ordById.get(id);
 	}
 
 	/** Append a message as child of current leaf, then advance leaf. Returns entry id.
@@ -1201,10 +1256,10 @@ export class SessionManager {
 	 * so it is easier to find them.
 	 * These need to be appended via appendCompaction() and appendBranchSummary() methods.
 	 */
-	appendMessage(message: Message | CustomMessage | BashExecutionMessage): string {
+	appendMessage(message: Message | CustomMessage | BashExecutionMessage, id?: string): string {
 		const entry: SessionMessageEntry = {
 			type: "message",
-			id: generateId(this.byId),
+			id: this._claimId(id),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 			message,
@@ -1214,10 +1269,10 @@ export class SessionManager {
 	}
 
 	/** Append a thinking level change as child of current leaf, then advance leaf. Returns entry id. */
-	appendThinkingLevelChange(thinkingLevel: string): string {
+	appendThinkingLevelChange(thinkingLevel: string, id?: string): string {
 		const entry: ThinkingLevelChangeEntry = {
 			type: "thinking_level_change",
-			id: generateId(this.byId),
+			id: this._claimId(id),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 			thinkingLevel,
@@ -1227,10 +1282,10 @@ export class SessionManager {
 	}
 
 	/** Append a model change as child of current leaf, then advance leaf. Returns entry id. */
-	appendModelChange(provider: string, modelId: string): string {
+	appendModelChange(provider: string, modelId: string, id?: string): string {
 		const entry: ModelChangeEntry = {
 			type: "model_change",
-			id: generateId(this.byId),
+			id: this._claimId(id),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 			provider,
@@ -1241,10 +1296,10 @@ export class SessionManager {
 	}
 
 	/** Append model-attributed usage that does not participate in LLM context. Returns the appended entry. */
-	appendUsage(kind: string, provider: string, model: string, usage: Usage, note?: string): UsageEntry {
+	appendUsage(kind: string, provider: string, model: string, usage: Usage, note?: string, id?: string): UsageEntry {
 		const entry: UsageEntry = {
 			type: "usage",
-			id: generateId(this.byId),
+			id: this._claimId(id),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 			kind,
@@ -1265,17 +1320,18 @@ export class SessionManager {
 		details?: T,
 		fromHook?: boolean,
 		usage?: Usage,
+		id?: string,
 	): string {
 		const timestamp = new Date().toISOString();
 		const systemMessage = getCurrentSystemMessage(this.buildSessionProjection().messages);
-		const id = generateId(this.byId);
+		const entryId = this._claimId(id);
 		const entry: CompactionEntry<T> = {
 			type: "compaction",
-			id,
+			id: entryId,
 			parentId: this.leafId,
 			timestamp,
 			summary,
-			firstKeptEntryId: firstKeptEntryId ?? id,
+			firstKeptEntryId: firstKeptEntryId ?? entryId,
 			tokensBefore,
 			details,
 			usage,
@@ -1287,12 +1343,12 @@ export class SessionManager {
 	}
 
 	/** Append a custom entry (for extensions) as child of current leaf, then advance leaf. Returns entry id. */
-	appendCustomEntry(customType: string, data?: unknown): string {
+	appendCustomEntry(customType: string, data?: unknown, id?: string): string {
 		const entry: CustomEntry = {
 			type: "custom",
 			customType,
 			data,
-			id: generateId(this.byId),
+			id: this._claimId(id),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 		};
@@ -1301,11 +1357,11 @@ export class SessionManager {
 	}
 
 	/** Append a session info entry (e.g., display name). Returns entry id. */
-	appendSessionInfo(name: string): string {
+	appendSessionInfo(name: string, id?: string): string {
 		const sanitizedName = name.replace(/[\r\n]+/g, " ").trim();
 		const entry: SessionInfoEntry = {
 			type: "session_info",
-			id: generateId(this.byId),
+			id: this._claimId(id),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 			name: sanitizedName,
@@ -1341,6 +1397,7 @@ export class SessionManager {
 		content: string | (TextContent | ImageContent)[],
 		display: boolean,
 		details?: T,
+		id?: string,
 	): string {
 		const entry: CustomMessageEntry<T> = {
 			type: "custom_message",
@@ -1348,7 +1405,7 @@ export class SessionManager {
 			content,
 			display,
 			details,
-			id: generateId(this.byId),
+			id: this._claimId(id),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 		};
@@ -1357,7 +1414,7 @@ export class SessionManager {
 	}
 
 	/** Append a branch-local edit to an earlier model-visible entry. */
-	appendContextEdit(targetId: string, replacement: ContextEditEntry["replacement"]): string {
+	appendContextEdit(targetId: string, replacement: ContextEditEntry["replacement"], id?: string): string {
 		if (
 			replacement !== null &&
 			(typeof replacement !== "object" ||
@@ -1387,7 +1444,7 @@ export class SessionManager {
 				: replacement;
 		const entry: ContextEditEntry = {
 			type: "context_edit",
-			id: generateId(this.byId),
+			id: this._claimId(id),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 			targetId,
@@ -1438,13 +1495,13 @@ export class SessionManager {
 	 * Labels are user-defined markers for bookmarking/navigation.
 	 * Pass undefined or empty string to clear the label.
 	 */
-	appendLabelChange(targetId: string, label: string | undefined): string {
+	appendLabelChange(targetId: string, label: string | undefined, id?: string): string {
 		if (!this.byId.has(targetId)) {
 			throw new Error(`Entry ${targetId} not found`);
 		}
 		const entry: LabelEntry = {
 			type: "label",
-			id: generateId(this.byId),
+			id: this._claimId(id),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 			targetId,
@@ -1603,6 +1660,7 @@ export class SessionManager {
 		details?: unknown,
 		fromHook?: boolean,
 		usage?: Usage,
+		id?: string,
 	): string {
 		if (branchFromId !== null && !this.byId.has(branchFromId)) {
 			throw new Error(`Entry ${branchFromId} not found`);
@@ -1611,7 +1669,7 @@ export class SessionManager {
 		this.leafId = branchFromId;
 		const entry: BranchSummaryEntry = {
 			type: "branch_summary",
-			id: generateId(this.byId),
+			id: this._claimId(id),
 			parentId: branchFromId,
 			timestamp: new Date().toISOString(),
 			fromId,

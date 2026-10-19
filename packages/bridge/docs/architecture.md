@@ -329,7 +329,8 @@ through direct callbacks, the wire protocol, and the browser store.
 ## 9. Documentation map
 
 Read the documentation in this order: [glossary](glossary.md), this overview,
-[core data model](core/data-model.md), [host runtime](host/runtime.md), and
+[core data model](core/data-model.md), [core persistence contracts](core/persistence.md),
+[host runtime](host/runtime.md), and
 [web architecture](web/architecture.md), then the [active ADRs](adr/0008-object-kernel.md)
 and [activation lifetime](adr/0012-activation-lifetime.md).
 

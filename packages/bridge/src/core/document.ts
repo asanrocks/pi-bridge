@@ -1213,6 +1213,10 @@ export function applyEvent(doc: Document, event: AgentSessionEvent): Patch | nul
 
 		case "entry_appended": {
 			const entry = toEntry(event.entry);
+			// ADR 09/17: the append notification carries the durable file position,
+			// so the entry enters the Document already sealed (no later reconcile
+			// replacement just to add `ord`).
+			if (event.ord !== undefined) entry.ord = event.ord;
 			ops.push({ op: "add", path: `/entries/${entry.id}`, value: entry as unknown as JsonValue });
 			ops.push({ op: "replace", path: "/status/leafId", value: entry.id });
 			break;

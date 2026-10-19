@@ -150,7 +150,10 @@ Preserve extension interception and public event ordering. After successful
 append, publish one authoritative record notification; extend
 `entry_appended` to ordinary messages as the starting point. It seals an
 existing pending id or inserts a sealed record directly. Cover direct
-custom, bash, and extension paths without duplicate publication.
+custom, bash, extension, and `AgentSession` metadata paths (model and
+thinking-level changes, session info, labels, compaction, branch summaries)
+without duplicate publication; appends made outside `AgentSession` remain
+reconcile-discovered.
 
 Authoritative notifications drain in append order. Enqueue each successful
 append before invoking observers; reentrant appends enqueue behind the
@@ -508,15 +511,33 @@ Each step includes tests and corresponding docs; no commit is implied.
 
 - [x] Investigate source/test seams and specify lifecycle, selection,
   creation, recovery, representation validation, and storage contracts.
+- [x] **0. Contracts and serialized harness (this slice).** Public contracts
+  in `src/core/persistence.ts` (references, descriptions, payloads,
+  observation, selection/creation, storage) plus `createPersistenceHarness`
+  in `test/suite/persistence-harness.ts`: the production Manager, Connection,
+  and `BridgeClient` over a JSON-round-tripped link with held delivery,
+  accounting (frames, requests, copied bytes, deferred computation), and
+  client recreation from a cursor. Behavior lands in the steps below; the
+  first vertical slice is not expected to pass yet.
 - [ ] **1. Contract and failing vertical slice.** Define public/storage/
   transport interfaces and `createPersistenceHarness`. Exercise bootstrap,
   streaming, tool payload, seal, and client recreation, with controlled
   delayed computation; prove diffs were deferred, not queued after computing.
-- [ ] **2a. Stable ids and successful publication.** Implement reservations
-  and id-bearing/post-append events across message/tool/custom/bash,
-  parallel/sequential, retry/abort/error, and extension paths. Preserve JSONL
-  and resumed ids; isolate observer errors and serialize reentrant
-  publication. Review this checkpoint independently before 2b.
+- [x] **2a. Stable ids and successful publication (this slice).** Entry ids are
+  reserved before the first public event (`SessionManager.reserveId`/
+  `releaseId`, append-under-reserved-id) and carried on session events
+  (`entryId` on message/tool events). Every append `AgentSession` makes
+  publishes one `entry_appended` with its file `ord` — ordinary messages,
+  custom messages and entries, bash, boundary drafts, model and thinking-level
+  changes, session info, labels, compactions, and branch summaries.
+  Publication drains serially in append order with per-listener isolation (a
+  throwing observer is reported, not propagated). A batch or an interleaved
+  public message event enqueues before draining, so a listener that appends a
+  child cannot overtake an older record. Nested calls in an outer tool result
+  get no history record. The bridge consumes the reserved ids so an
+  ordinary-message publication is not added twice while provisional naming
+  still stands (removed in step 5). Appends made outside `AgentSession`
+  (SDK/TUI session setup) remain reconcile-discovered.
 - [ ] **2b. Failure paths.** Implement pre-fallback abandonment and run-exit
   cleanup, then store-failure rollback/guards, non-writing disposal, and
   verified reopening with failure injection. Both 2a/2b precede cutover.

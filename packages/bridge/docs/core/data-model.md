@@ -126,11 +126,24 @@ partial content or details. An `entry_appended` event already carries the
 real id and is added directly.
 
 Pi persists ordinary user, assistant, and tool-result messages at
-`message_end`, before the bridge has a durable id available in its event
-handler. The document therefore keeps the provisional entry until a later
-settle boundary. The host runs `reconcile(doc, piEntries, options)` after
+`message_end`. Its session events carry the entry id pi reserved before
+the first event that bears the message (`entryId`), so the bridge records that
+id against its provisional entry: a later `entry_appended` for the same entry
+is not added a second time. The document still keys the in-flight entry by a
+provisional name until the seal (removing that indirection is a later ADR 17
+step).
+
+Every append `AgentSession` makes publishes one `entry_appended` carrying the
+entry's file `ord`: ordinary and custom messages, tool results, bash runs,
+boundary drafts, model and thinking-level changes, session info, labels,
+compactions, and branch summaries. Notifications drain in append order. A
+batch or an interleaved message event enqueues before draining, so a listener
+that appends a child cannot overtake an older record. Appends made outside
+`AgentSession` (SDK/TUI session setup) are still discovered by reconcile.
+
+The host runs `reconcile(doc, piEntries, options)` after
 `turn_end` and `agent_settled`, and also after idle-state changes that need
-silent entries or status repaired.
+entries appended outside `AgentSession` or status repaired.
 
 `reconcile` walks the complete durable list by index. For an existing entry it
 ensures `ord` is correct. For a durable entry paired with a provisional it
@@ -138,16 +151,19 @@ emits one atomic rename: `move` to the durable id, metadata updates, lazy
 backfill from the durable entry when streaming left a field null, and the new
 `ord`. This is the seal transition. A discovered earlier hole can assign
 positions to already-known later entries in the same patch. Durable entries
-with no provisional are added from the file projection. Status leaf, name,
+with no provisional are added from the file projection — and an
+`entry_appended` notification already carries the appended entry's file `ord`,
+so those entries enter the Document sealed and a later reconcile does not
+replace them just to assign a position. Status leaf, name,
 model, thinking level, context usage, and aggregate stats are repaired in the
 same reconcile result when needed.
 
 The host's `turn_end` and `agent_settled` processing applies the event patch,
 then the reconcile patch, then notifies settled listeners. This ordering makes
 the seal and its status changes visible as complete patch transactions. Idle
-`setModel`, `setThinkingLevel`, and `renameSession` paths reconcile without
-waiting for another turn; `navigate` changes `status.leafId` directly so it
-does not reset a chosen branch position.
+`setModel`, `setThinkingLevel`, and `renameSession` publish their entries
+live and reconcile status without waiting for another turn; `navigate` changes
+`status.leafId` directly so it does not reset a chosen branch position.
 
 Cancellation finalizes state. The host clears the steer queue before awaiting
 `session.abort()`, preventing queued steering text from starting a new turn

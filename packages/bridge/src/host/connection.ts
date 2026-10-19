@@ -1,4 +1,3 @@
-import type { WebSocket } from "ws";
 import type {
 	ArchiveSessionRequest,
 	ClientMessage,
@@ -140,12 +139,20 @@ export interface DaemonVerbs {
 	) => Promise<{ files: GitDiffFileStat[]; filesOmitted?: number; untrackedOmitted: number }>;
 }
 
+/** The WebSocket surface a Connection needs: one inbound listener and raw
+ * string sends. Structural so an in-memory serialized socket can drive the
+ * production handler; `ws` satisfies it. */
+export interface ConnectionSocket {
+	on(event: "message", listener: (data: { toString(): string }) => void): void;
+	send(data: string): void;
+}
+
 // ============================================================================
 // Connection — owns one WebSocket, attached to at most one Manager
 // ============================================================================
 
 export class Connection {
-	private ws: WebSocket;
+	private ws: ConnectionSocket;
 	private daemonVerbs: DaemonVerbs;
 	private logger: TrafficLogger | null;
 	private devMode: boolean;
@@ -156,7 +163,7 @@ export class Connection {
 	private _attachedSession: SessionRef | null = null;
 	private _disposed = false;
 
-	constructor(ws: WebSocket, daemonVerbs: DaemonVerbs, logger: TrafficLogger | null, devMode: boolean) {
+	constructor(ws: ConnectionSocket, daemonVerbs: DaemonVerbs, logger: TrafficLogger | null, devMode: boolean) {
 		this.ws = ws;
 		this.daemonVerbs = daemonVerbs;
 		this.logger = logger;

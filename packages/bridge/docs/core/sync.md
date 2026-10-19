@@ -18,8 +18,9 @@ not receive order, render order, or a transport sequence number.
 entry by index and assigns or repairs positions, including positions for
 already-known later entries when it discovers an earlier hole. An
 `entry_appended` event can add a committed entry before the next full ordered
-walk; that entry has no `ord` until reconcile or initial-sync construction.
-Provisional entries never have `ord`. A stable append-only Session does not
+walk; it carries that entry's file `ord`, so the entry enters the projection
+sealed and reconcile only re-checks it. Provisional entries never have `ord`.
+A stable append-only Session does not
 change the assigned position of an entry.
 
 Initial-sync construction can add `ord` to its wire projection without

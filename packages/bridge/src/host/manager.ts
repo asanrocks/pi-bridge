@@ -243,6 +243,8 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 
 	// ── Event processing (captured in closure) ──
 
+	const reservedEntryIds = new Set<string>();
+
 	let unsubscribe: (() => void) | null = null;
 	const emitPatch = (patch: Patch) => {
 		for (const l of patchListeners) l(patch);
@@ -251,6 +253,17 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 
 	const processEvent = (event: AgentSessionEvent) => {
 		const patches: Patch[] = [];
+
+		// ADR 17 stable ids: ids pi reserved for entries this bridge already holds
+		// as provisionals. The matching `entry_appended` is the same entry, so it
+		// must not be added twice; the next reconcile seals the provisional.
+		if (event.type === "message_start" && event.entryId !== undefined) {
+			if (event.message.role === "user" || event.message.role === "assistant") {
+				reservedEntryIds.add(event.entryId);
+			}
+		} else if (event.type === "tool_execution_start" && event.entryId !== undefined) {
+			reservedEntryIds.add(event.entryId);
+		}
 
 		// An appended entry can reference ids only the session file knows (the
 		// streaming assistant is a `pending:` provisional until the seal; the
@@ -261,6 +274,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		// the file (the same path that picks up silently-appended entries), under
 		// its normal pairing conditions. Known-parent appends (prompt stamps,
 		// bash entries and their user_bash_end stamps) still apply live.
+		const alreadyProvisional = event.type === "entry_appended" && reservedEntryIds.has(event.entry.id);
 		const orphaned = event.type === "entry_appended" && hasUnknownAncestor(document, event.entry.parentId);
 
 		// Ephemeral in-flight anchor — bridge-only, never persisted. A whole-object
@@ -276,7 +290,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			inFlightOps.push({ op: "replace", path: "/status/inFlightTools", value: inFlightElapsed() });
 		}
 
-		const eventPatch = orphaned ? null : applyEvent(document, event);
+		const eventPatch = orphaned || alreadyProvisional ? null : applyEvent(document, event);
 		const ops = [...(eventPatch?.ops ?? []), ...inFlightOps];
 		if (ops.length > 0) {
 			document = applyPatch(document, ops);

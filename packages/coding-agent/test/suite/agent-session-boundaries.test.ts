@@ -256,7 +256,14 @@ describe("AgentSession actionable boundaries", () => {
 		});
 		harnesses.push(harness);
 		harness.session.subscribe((event) => {
-			if (event.type === "entry_appended") snapshots.push(JSON.stringify(harness.session.messages));
+			// Only the extension's boundary entries are under test here; ordinary
+			// message appends (ADR 17) also notify now.
+			if (
+				event.type === "entry_appended" &&
+				(event.entry.type === "custom" || event.entry.type === "custom_message")
+			) {
+				snapshots.push(JSON.stringify(harness.session.messages));
+			}
 		});
 		harness.setResponses([fauxAssistantMessage("done")]);
 
