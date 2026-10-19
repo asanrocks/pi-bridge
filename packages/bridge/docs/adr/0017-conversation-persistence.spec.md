@@ -1,6 +1,6 @@
 # ADR 17 landing plan
 
-Baseline: `6258afe80` plus the commit landing this step. **Fourteen
+Baseline: `447cf12bb`. **Fourteen
 implementation commits have landed. Four remain (15–18)**;
 documentation-only commits are outside that count. This is a proposed
 sequence, not permission to commit.
