@@ -24,6 +24,8 @@ export type {
 	CreationOperation,
 	CreationReceipt,
 	CreationResolution,
+	CurrentSelectionReply,
+	CurrentSelectionRequest,
 	CustomEntry,
 	CustomMessageEntry,
 	DerivedIndex,

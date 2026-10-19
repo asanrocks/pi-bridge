@@ -404,7 +404,8 @@ function daemonVerbs(manager: Manager, ref: () => SessionRef, selectionGate: () 
 	return {
 		...mockDaemonVerbs,
 		resolveSession: async () => ({ session: ref(), manager }),
-		selectSession: async (_projectId, _stem, conn, operationId, cursor) => {
+		selectSession: async (_projectId, stem, conn, operationId, cursor) => {
+			if (stem === "error-session") return { ok: false, error: `No such session: ${stem}` };
 			if (!conn.beginSelection(operationId)) return { ok: false, error: "Selection operation already used" };
 			// Preparation is where the real host verifies history and builds the
 			// snapshot; the gate lets a test interleave a cancel or a command.

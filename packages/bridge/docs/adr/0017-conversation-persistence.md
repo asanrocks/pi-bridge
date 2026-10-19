@@ -508,8 +508,8 @@ payloads.
 ## Implementation tracker
 
 Each step includes tests and corresponding docs; no commit is implied.
-The [landing plan](0017-conversation-persistence.spec.md) records seven landed
-implementation commits through `e73c84e47` and proposes seven more with
+The [landing plan](0017-conversation-persistence.spec.md) records twelve landed
+implementation commits through `fc91f52c5` and proposes six more with
 individual acceptance gates. Checked foundations below do not establish that
 every acceptance regression has passed.
 
@@ -673,6 +673,24 @@ every acceptance regression has passed.
   descriptions, and payloads for the projection layer. `cached` freshness is
   explicit and a server snapshot always supersedes the hint. See
   [docs/core/persistence.md](../core/persistence.md).
+- [x] **Portable ownership, identity, and reconnect hardening.** Creation
+  operation ids are globally unique across instances, tabs, and reloads (the
+  daemon keys receipts for its whole lifetime, so an instance-local counter
+  could collide and reject another client's prompt as conflicting input).
+  Suspension retains per-owner watch demand: a release acquired before the
+  suspension still drops its owner, resume re-acquires the remaining owners
+  under a fresh boundary, and an entry sealed while coverage was suspended
+  resolves directly to its final value — or to removal while the provisional-id
+  translation still renames entries at seal. An unconfirmed selection clears
+  only on server evidence, never a local guess: the barrier naming the attempt
+  (sent before the reply, so it commits even when the reply is lost), or the
+  new Connection-local `currentSelection` verb (attached session, owning
+  operation, and attempts still preparing) via the now-async `resolveSelection`
+  — a definitive host error is `failed`, not unknown. Selection ownership
+  belongs to the persistence instance: releasing the selected handle promotes
+  another live owner of the session — same attachment, same selection identity
+  — and only the last owner detaches. Watch-registry and observation listener
+  exceptions are isolated from the other owners' delivery.
 - [ ] **5. Lifecycle migration.** Preserve regression intent through public
   reads/observations; cover exact payloads, UI continuity, multiple consumers,
   delayed/stale delivery, history edits, abandonment, and creation outcomes.

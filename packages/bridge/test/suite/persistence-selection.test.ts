@@ -180,11 +180,75 @@ describe("atomic selection (ADR 17)", () => {
 		// Further attempts are refused until the caller resolves the uncertainty.
 		const blocked = await persistence.selectSession(b);
 		expect(blocked.state).toBe("unconfirmed");
-		persistence.resolveSelection();
+
+		// Reconciliation asks the host, and the host is still preparing: the
+		// fence stands — never a local guess that would restore A while the
+		// host may yet commit B.
+		const stillUnknown = await persistence.resolveSelection();
+		expect(stillUnknown).toMatchObject({ state: "unconfirmed" });
+		expect(persistence.selection()).toMatchObject({ state: "unconfirmed" });
+
 		gate.release();
 		await h.flushAsync();
-		// Reconciliation restores the confirmed selection it still holds.
+		// The barrier naming the attempt is the server evidence: it commits B.
+		const selection = persistence.selection();
+		expect(selection.state).toBe("active");
+		if (selection.state === "active") expect(selection.session).toBe(b);
+		expect(persistence.selected()).toBe(b);
+		// A was marked disconnected by the transport loss; the adoption of B
+		// leaves it stale but readable, never silently current again.
+		expect(a.snapshot().metadata.freshness).toBe("disconnected");
+	});
+
+	it("reconciles a lost outcome to what the host actually holds", async () => {
+		const h = await create();
+		const persistence = createPersistenceClient(h.client);
+		const a = await open(h, persistence);
+		const first = persistence.selectSession(a);
+		await h.flushAsync();
+		await first;
+
+		// The connection is replaced before the attempt: the old client's pending
+		// barrier is abandoned with the transport, and the attempt is cancelled
+		// server-side (the released target's path) before it can commit.
+		const b = await open(h, persistence, ADDRESS_B);
+		const gate = h.holdSelection();
+		const selecting = persistence.selectSession(b);
+		await h.flushAsync();
+		h.client.disconnect();
+		await selecting;
+		const state = persistence.selection();
+		const operationId = state.state === "unconfirmed" ? state.operationId : null;
+		expect(operationId).toBeDefined();
+		const call = (h.client as unknown as { call: (body: unknown) => Promise<unknown> }).call.bind(h.client);
+		await call({ verb: "cancelSelection", operationId });
+		gate.release();
+		await h.flushAsync();
+
+		// The cancel won before commitment: the host still holds A, and the
+		// reconciliation adopts exactly that.
+		const resolved = await persistence.resolveSelection();
+		expect(resolved).toMatchObject({ state: "selected", session: a });
 		expect(persistence.selection()).toMatchObject({ state: "active" });
+		expect(persistence.selected()).toBe(a);
+	});
+
+	it("treats a definitive host error as a failed selection that preserves A", async () => {
+		const h = await create();
+		const persistence = createPersistenceClient(h.client);
+		const a = await open(h, persistence);
+		const first = persistence.selectSession(a);
+		await h.flushAsync();
+		await first;
+
+		const missing = await persistence.fetchSession({ projectId: "test-project", stem: "error-session" });
+		await h.flushAsync();
+		const result = await persistence.selectSession(missing);
+		expect(result).toMatchObject({ state: "failed" });
+		// The host answered: not an unknown outcome, and A stands.
+		expect(persistence.selection()).toMatchObject({ state: "active" });
+		expect(persistence.selected()).toBe(a);
+		expect(a.snapshot().metadata.freshness).toBe("current");
 	});
 
 	it("rejects a command from a superseded attachment before it has any effect", async () => {
@@ -215,5 +279,50 @@ describe("atomic selection (ADR 17)", () => {
 		};
 		expect(reply.ok).toBe(false);
 		expect(reply.error).toContain("Selection changed");
+
+		// The committed selection's own id still binds: the command runs.
+		const current = persistence.selection();
+		const currentId = current.state === "active" ? current.selectionId : undefined;
+		expect(currentId).toBeDefined();
+		const bound = (await call({ verb: "navigate", entryId: null, selectionId: currentId })) as unknown as {
+			ok: boolean;
+			error?: string;
+		};
+		expect(bound.ok).toBe(true);
+	});
+
+	it("promotes another owner of the same session when the selected handle is released", async () => {
+		const h = await create();
+		const persistence = createPersistenceClient(h.client);
+		const a1 = await open(h, persistence);
+		const selecting = persistence.selectSession(a1);
+		await h.flushAsync();
+		await selecting;
+		const firstSelection = persistence.selection();
+		const selectionId = firstSelection.state === "active" ? firstSelection.selectionId : undefined;
+
+		// A second owner of the same session (a second fetchSession).
+		const a2 = await open(h, persistence);
+		a1.release();
+		await h.flushAsync();
+
+		// The attachment is unchanged: a2 inherits it, nothing detached.
+		expect(persistence.selected()).toBe(a2);
+		const selection = persistence.selection();
+		expect(selection.state).toBe("active");
+		if (selection.state === "active") expect(selection.selectionId).toBe(selectionId);
+		expect(h.connection.attachedManager).not.toBeNull();
+		// The inherited binding still authorizes commands.
+		const call = (h.client as unknown as { call: (body: unknown) => Promise<unknown> }).call.bind(h.client);
+		const bound = (await call({ verb: "navigate", entryId: null, selectionId })) as unknown as { ok: boolean };
+		expect(bound.ok).toBe(true);
+
+		// The last owner's release detaches without cancelling the run.
+		a2.release();
+		await h.flushAsync();
+		expect(persistence.selected()).toBeNull();
+		expect(persistence.selection()).toEqual({ state: "none" });
+		expect(h.connection.attachedManager).toBeNull();
+		expect(h.manager.document.status.isStreaming).toBe(false);
 	});
 });

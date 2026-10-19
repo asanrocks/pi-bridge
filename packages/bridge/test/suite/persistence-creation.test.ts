@@ -72,6 +72,21 @@ const freshState = (overrides: Partial<StubState> = {}): StubState => ({
 });
 
 describe("creation receipts (ADR 17)", () => {
+	it("assigns creation operation ids unique across instances and reloads", async () => {
+		// The daemon keys receipts by operation id for its whole lifetime, so two
+		// tabs (or a reloaded tab) using instance-local counters would collide and
+		// a conflicting prompt would be rejected as a duplicate operation.
+		const first = createPersistenceClient(stubClient(freshState()));
+		const second = createPersistenceClient(stubClient(freshState()));
+		const ids = new Set<string>();
+		for (const persistence of [first, second, first]) {
+			const operation = persistence.createSession("test-project", { text: "hello" });
+			expect(operation.operationId).toMatch(/^creation-/);
+			ids.add(operation.operationId);
+			await operation.admission;
+		}
+		expect(ids.size).toBe(3);
+	});
 	it("sends its operation id and returns an admitted operation with a read handle", async () => {
 		const state = freshState();
 		const persistence = createPersistenceClient(stubClient(state));

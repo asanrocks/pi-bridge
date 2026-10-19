@@ -161,6 +161,8 @@ export type {
 	Content,
 	ContextUsage,
 	CreationReceipt,
+	CurrentSelectionReply,
+	CurrentSelectionRequest,
 	CustomEntry,
 	CustomMessageEntry,
 	DetachRequest,

@@ -81,7 +81,11 @@ export function createWatchRegistry(source: WatchSource): PersistenceWatchRegist
 		const terminal = terminalOverride ?? (result.state === "available" ? !entry.live : isPayloadTerminal(result));
 		if (terminal) entry.terminal = true;
 		for (const listener of [...entry.listeners]) {
-			listener(result);
+			try {
+				listener(result);
+			} catch {
+				// A throwing owner must never break delivery to the others.
+			}
 		}
 		if (terminal) finish(id, entryId, key, entry);
 	};

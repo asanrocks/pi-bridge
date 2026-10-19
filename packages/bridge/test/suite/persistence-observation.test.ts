@@ -151,6 +151,27 @@ describe("portable persistence client (ADR 17)", () => {
 		expect(observed.length).toBe(before);
 	});
 
+	it("isolates a throwing observation listener from the others", async () => {
+		const h = await create({ responses: [fauxAssistantMessage("resilient")] });
+		const { handle } = await openHandle(h);
+		const events: string[] = [];
+		handle.observe(() => {
+			throw new Error("boom");
+		});
+		handle.observe((event) => events.push(event.type));
+		await h.flushAsync();
+		expect(events[0]).toBe("snapshot");
+
+		await h.manager.prompt("hi");
+		for (let i = 0; i < 20; i++) {
+			await h.flushAsync();
+			await tick();
+		}
+		// The healthy listener kept receiving through the throwing one.
+		expect(events).toContain("index");
+		expect(handle.snapshot().metadata.freshness).toBe("current");
+	});
+
 	it("shares one host watch between two owners", async () => {
 		const h = await create({ responses: [fauxAssistantMessage("shared")] });
 		await h.manager.prompt("hi");
@@ -181,5 +202,133 @@ describe("portable persistence client (ADR 17)", () => {
 
 		releaseA();
 		releaseB();
+	});
+
+	it("re-acquires retained watch demand on resume; a released owner is not re-acquired", async () => {
+		const h = await create({ responses: [fauxAssistantMessage("retained demand")], tokensPerSecond: 30 });
+		const { persistence, handle } = await openHandle(h);
+		handle.observe(() => {});
+		await h.flushAsync();
+		await tick();
+		const selecting = persistence.selectSession(handle);
+		await h.flushAsync();
+		await selecting;
+
+		// A second handle to switch to (the same session in this harness; the
+		// suspension mechanics are what is under test).
+		const other = await persistence.fetchSession(address);
+		await h.flushAsync();
+
+		const observedA: PayloadResult[] = [];
+		const observedB: PayloadResult[] = [];
+		const pendingAssistant = () =>
+			handle.snapshot().index.find((reference) => {
+				const entry = h.manager.document.entries[reference.id];
+				return reference.state === "pending" && entry?.kind === "message" && entry.role === "assistant";
+			});
+
+		const turn = h.manager.prompt("hi");
+		let reference: EntryReference | undefined;
+		for (let i = 0; i < 50 && !reference; i++) {
+			await h.flushAsync();
+			await tick();
+			reference = pendingAssistant();
+		}
+		if (!reference) throw new Error("expected a pending assistant entry");
+		const key = contentPayloadKey(0);
+		handle.watchPayload(reference, key, (result) => observedA.push(result));
+		const releaseB = handle.watchPayload(reference, key, (result) => observedB.push(result));
+		await h.flushAsync();
+		await tick();
+		expect(observedA.length).toBeGreaterThanOrEqual(1);
+		expect(observedB.length).toBeGreaterThanOrEqual(1);
+
+		// Switching away suspends the handle while the entry is still pending,
+		// retaining both owners' demand; one owner gives up while suspended.
+		const switching = persistence.selectSession(other);
+		await h.flushAsync();
+		await switching;
+		expect(handle.snapshot().metadata.freshness).toBe("suspended");
+		releaseB();
+		const counts = { a: observedA.length, b: observedB.length };
+
+		// Selecting back resumes under a fresh boundary: the still-pending entry's
+		// demand is re-acquired live for the remaining owner only.
+		const back = persistence.selectSession(handle);
+		await h.flushAsync();
+		await back;
+		for (let i = 0; i < 20; i++) {
+			await h.flushAsync();
+			await tick();
+		}
+		expect(observedA.length).toBeGreaterThan(counts.a);
+		expect(observedB.length).toBe(counts.b);
+		expect(handle.snapshot().metadata.freshness).toBe("current");
+
+		for (let i = 0; i < 200; i++) {
+			await h.flushAsync();
+			await tick();
+			if (!h.manager.document.status.isStreaming) break;
+		}
+		await turn;
+	});
+
+	it("resolves demand for an entry that sealed while suspended to removal", async () => {
+		const h = await create({ responses: [fauxAssistantMessage("sealed away")], tokensPerSecond: 60 });
+		const { persistence, handle } = await openHandle(h);
+		handle.observe(() => {});
+		await h.flushAsync();
+		await tick();
+		const selecting = persistence.selectSession(handle);
+		await h.flushAsync();
+		await selecting;
+		const other = await persistence.fetchSession(address);
+		await h.flushAsync();
+
+		const observed: PayloadResult[] = [];
+		const pendingAssistant = () =>
+			handle.snapshot().index.find((reference) => {
+				const entry = h.manager.document.entries[reference.id];
+				return reference.state === "pending" && entry?.kind === "message" && entry.role === "assistant";
+			});
+
+		const turn = h.manager.prompt("hi");
+		let reference: EntryReference | undefined;
+		for (let i = 0; i < 50 && !reference; i++) {
+			await h.flushAsync();
+			await tick();
+			reference = pendingAssistant();
+		}
+		if (!reference) throw new Error("expected a pending assistant entry");
+		handle.watchPayload(reference, contentPayloadKey(0), (result) => observed.push(result));
+		await h.flushAsync();
+		await tick();
+		expect(observed.length).toBeGreaterThanOrEqual(1);
+
+		// Suspend, let the entry seal while coverage is down.
+		const switching = persistence.selectSession(other);
+		await h.flushAsync();
+		await switching;
+		for (let i = 0; i < 200; i++) {
+			await h.flushAsync();
+			await tick();
+			if (!h.manager.document.status.isStreaming) break;
+		}
+		await turn;
+		await h.flushAsync();
+		await tick();
+
+		// Under the current provisional-id translation the pending id vanishes at
+		// seal, so retained demand resolves to removal — never a resurrected
+		// partial. (Direct reserved-id publication replaces this with the final
+		// value under the same id.)
+		const back = persistence.selectSession(handle);
+		await h.flushAsync();
+		await back;
+		await h.flushAsync();
+		await tick();
+		const finalResult = observed[observed.length - 1] as PayloadResult;
+		expect(finalResult.state).toBe("removed");
+		expect(handle.snapshot().metadata.freshness).toBe("current");
 	});
 });

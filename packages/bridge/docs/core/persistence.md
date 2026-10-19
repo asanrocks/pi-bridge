@@ -93,9 +93,11 @@ watch reports whether the slot is `live` (a pending entry): an `available`
 value streams while live and is terminal for a sealed one-shot. A terminal
 result — a seal's authoritative value, `failed`, or `removed` — is delivered
 once and ends the watch, and re-acquiring the slot afterwards starts a fresh
-baseline. A one-shot `fetchPayload` never creates a watch. The portable client
-keeps one registry per session for the whole persistence instance, so two
-handles are independent owners of one host watch.
+baseline. A one-shot `fetchPayload` never creates a watch. A throwing listener
+is isolated: it is reported, never propagated, and never breaks the other
+owners' delivery. The portable client keeps one registry per session for the
+whole persistence instance, so two handles are independent owners of one host
+watch.
 
 `Freshness` records how much a local value can be trusted (`cached`,
 `current`, `disconnected`, `suspended`, `unconfirmed`). Observation never
@@ -164,8 +166,17 @@ and server watches are dropped, queued and later frames are ignored, retained
 demand is remembered, and its metadata becomes `suspended`. `resume()`
 re-registers observation against a fresh snapshot and re-acquires retained
 demand under a new baseline, so content sealed meanwhile resolves to its final
-value. Releasing the selected handle detaches without cancelling the run;
-`selectSession(null)` suspends and detaches, keeping the handle readable.
+value — or to removal when the pending id vanished at seal (the provisional-id
+translation; direct reserved-id publication keeps one id across the seal).
+A release acquired before the suspension stays valid: it drops the owner's
+retained demand, and after a resume it releases the re-acquired watch.
+
+Selection ownership belongs to the persistence instance, not an individual
+handle: releasing the selected handle promotes another live owner of the same
+session — the attachment and its selection identity are unchanged, so the
+inherited binding still authorizes commands — and only the last owner's
+release detaches, without cancelling the run. `selectSession(null)` suspends
+and detaches, keeping the handle readable.
 
 Cancellation is operation-scoped, idempotent, and serialized with commitment:
 `before_commit` prevents the swap (the previous handle is untouched),
@@ -176,10 +187,18 @@ attempt whose target handle is released while it is in flight.
 
 An outcome lost to transport failure is `unconfirmed`: `selection()` reports
 it, attachment-bound mutations must not run, and further selections are
-refused until `resolveSelection()` re-establishes authority. A transport close
-also marks the selected handle `disconnected` and drops its live demand.
-Attachment-bound mutations carry the expected `selectionId`; the host rejects a
-command whose id no longer owns the attachment before it has any effect.
+refused until the fence clears. It clears only on server evidence, never a
+local guess: the barrier naming the attempt (the host sends it before the
+reply, so a seen barrier commits even when the reply is lost), or
+`resolveSelection()`, which asks the connection what actually owns the
+attachment (`currentSelection`) — adopting the target when the attempt's
+operation owns it, the previous selection when the host still holds it and
+the attempt is neither committed nor in flight, and nothing otherwise. A
+transport that cannot answer leaves the fence standing; a replacement client
+instance is the recovery path. A transport close also marks the selected
+handle `disconnected` and drops its live demand. Attachment-bound mutations
+carry the expected `selectionId`; the host rejects a command whose id no
+longer owns the attachment before it has any effect.
 
 `createSession` returns a `CreationOperation` whose outcome is pi's
 first-prompt admission — independent of selection, never retracted by later
@@ -187,7 +206,9 @@ execution failure. Admission is `admitted`, `rejected`, or `unknown`;
 `resolveCreation` may later confirm an unknown receipt and never turns a
 missing receipt into a rejection.
 
-The operation id is the daemon's receipt key. `newSession` reserves it before
+The operation id is the daemon's receipt key. The client mints it globally
+unique across instances, tabs, and reloads, so one client's operation can
+never collide with another's live receipt. `newSession` reserves it before
 creating any activation, so an equal repeat request joins the original attempt
 rather than starting a second one, while conflicting input for the same id
 fails. The receipt is retained for the daemon lifetime: another connection can

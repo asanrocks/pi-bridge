@@ -558,6 +558,14 @@ export interface CancelSelectionRequest {
 	operationId: string;
 }
 
+/** Ask what this Connection's attachment actually is (ADR 17): the attached
+ * session plus the selection operation that owns it, or nulls when nothing
+ * is attached. Connection-local, like `pull`; the client uses the answer to
+ * reconcile an unconfirmed selection outcome against server evidence. */
+export interface CurrentSelectionRequest {
+	verb: "currentSelection";
+}
+
 /** Create a new (initially unflushed) session in a Project (ADR 11). The
  * first prompt's `text` is required: it is admitted server-side before the
  * Connection attaches (an ADR 12 slice), so the initial sync the client
@@ -910,6 +918,7 @@ export type RpcRequestBody =
 	| OpenSessionRequest
 	| SelectSessionRequest
 	| CancelSelectionRequest
+	| CurrentSelectionRequest
 	| NewSessionRequest
 	| ResolveCreationRequest
 	| ListSessionsRequest
@@ -964,6 +973,20 @@ export interface SelectionReply {
 	id: string;
 	ok: true;
 	outcome: SelectionOutcome;
+}
+
+/** The answer to `currentSelection` (ADR 17): what actually owns the
+ * attachment, plus the selection attempts still preparing on this
+ * connection — a reconciling client must not mistake an in-flight attempt
+ * for a committed-or-absent one. `selectionId` is null for an attachment
+ * made outside the selection protocol. */
+export interface CurrentSelectionReply {
+	id: string;
+	ok: true;
+	session: SessionRef | null;
+	selectionId: string | null;
+	/** Operation ids currently preparing (not yet committed or cancelled). */
+	pending: readonly string[];
 }
 
 /** One creation attempt's retained outcome (ADR 17). `pending` means the

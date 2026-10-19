@@ -198,7 +198,8 @@ or Activation state. Query verbs are `listSessions`, `listActiveSessions`,
 `listDirectory`, `gitBase`, and `gitDiff` are absolutely addressed (ADR 14),
 so their base travels in the request and they need no attachment. `gitShow`
 alone remains attachment-bound: it reads the attached Session's Project cwd.
-`pull` is Connection-local. `console` is accepted only when the daemon is in
+`pull` is Connection-local, as is `currentSelection` (ADR 17's selection
+reconciliation query). `console` is accepted only when the daemon is in
 dev mode and is a no-op acknowledgement.
 
 RPC replies carry the request id and success or error fields. Document changes

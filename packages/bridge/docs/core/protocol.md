@@ -74,7 +74,10 @@ the attempt's `selectionId` added; that barrier is what a client commits on.
 `cancelSelection` is operation-scoped, idempotent, and never detaches a newer
 selection. Attached-session verbs accept an optional `selectionId`; a command
 carrying an id that no longer owns the attachment is refused before it can have
-any effect.
+any effect. `currentSelection` is Connection-local like `pull`: it answers
+with the attached session, the selection operation that owns the attachment,
+and the attempts still preparing — the evidence a client reconciles a lost
+selection outcome against.
 
 `fetchSession` resolves or activates a `(projectId, stem)` **for reading**
 without attaching: it returns `{ session, metadata, index, version }`, one

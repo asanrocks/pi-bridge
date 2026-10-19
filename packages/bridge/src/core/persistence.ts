@@ -442,7 +442,8 @@ export type CreationResolution = CreationAdmission | { readonly state: "pending"
  * The persistence instance's selection state (ADR 17). `active` means the
  * instance holds a confirmed attachment; `unconfirmed` means an attempt's
  * outcome was lost — attachment-bound mutations are unsafe and further
- * selections are blocked until `resolveSelection()` or a new instance.
+ * selections are blocked until `resolveSelection()` reconciles against
+ * server evidence (or the closed transport is replaced by a new instance).
  */
 export type SelectionState =
 	| { readonly state: "none" }
@@ -456,6 +457,8 @@ export type SelectionState =
 			readonly state: "unconfirmed";
 			readonly operationId: string;
 			readonly previous: SessionHandle | null;
+			/** The attempt's target, when the client still holds it. */
+			readonly target: SessionHandle | null;
 	  };
 
 /**
@@ -500,8 +503,13 @@ export interface ConversationPersistence {
 	 * only `active` with the expected `selectionId` may execute commands. */
 	selection(): SelectionState;
 
-	/** Clear an unconfirmed outcome after the caller re-established authority. */
-	resolveSelection(): void;
+	/** Reconcile an unconfirmed outcome against the host (ADR 17): ask what
+	 * actually owns the attachment and adopt that state — the attempt's target
+	 * when its operation committed, the previous selection when it did not,
+	 * nothing when neither. Returns null when nothing was unconfirmed; an
+	 * unconfirmed result means the transport could not answer and the fence
+	 * stands until it is replaced. */
+	resolveSelection(): Promise<SelectionResult | null>;
 
 	/** Serialized, atomically committed selection. A failed preparation
 	 * preserves the previous selection. */

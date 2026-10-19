@@ -251,6 +251,13 @@ export class BridgeClient {
 		return this.call({ verb: "cancelSelection", operationId });
 	}
 
+	/** Ask what this connection's attachment actually is (ADR 17): the session
+	 * and the selection operation that owns it. The client reconciles an
+	 * unconfirmed selection outcome against this server evidence. */
+	currentSelection(): Promise<RpcReply> {
+		return this.call({ verb: "currentSelection" });
+	}
+
 	/** Create a new unflushed session in a Project (ADR 11). The first
 	 * prompt's text is admitted before attach (ADR 12 slice); optional
 	 * `images` attach to it and `model`/`thinkingLevel` are applied before

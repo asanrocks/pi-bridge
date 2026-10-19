@@ -145,4 +145,16 @@ describe("payload watch registry (ADR 17)", () => {
 		expect(registry.size()).toBe(0);
 		expect(s.stops).toHaveLength(2);
 	});
+
+	it("isolates a throwing listener from the other owners", () => {
+		const s = makeSource();
+		const registry = createWatchRegistry(s.source);
+		const healthy: PayloadResult[] = [];
+		registry.watch("e1", KEY, () => {
+			throw new Error("boom");
+		});
+		registry.watch("e1", KEY, (r) => healthy.push(r));
+		expect(() => registry.deliver("e1", KEY, { state: "available", revision: 1, value: 1 })).not.toThrow();
+		expect(healthy).toHaveLength(1);
+	});
 });

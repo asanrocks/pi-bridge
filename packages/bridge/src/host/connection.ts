@@ -522,6 +522,23 @@ export class Connection {
 					this.send({ id, ok: true, outcome: outcome as unknown as JsonValue });
 					break;
 				}
+				case "currentSelection": {
+					// Connection-local, like `pull`: the client asks what actually owns
+					// the attachment after a lost selection outcome (ADR 17). Attempts
+					// still preparing are reported so a reconciling client cannot
+					// mistake an in-flight attempt for a settled one.
+					const pending = [...this.selections]
+						.filter(([, state]) => state === "preparing")
+						.map(([operationId]) => operationId);
+					this.send({
+						id,
+						ok: true,
+						session: (this._attachedSession ?? null) as unknown as JsonValue,
+						selectionId: (this._attachedSelectionId ?? null) as unknown as JsonValue,
+						pending: pending as unknown as JsonValue,
+					});
+					break;
+				}
 				case "newSession": {
 					const m = msg as unknown as NewSessionRequest;
 					if (typeof m.projectId !== "string" || m.projectId === "") throw new Error("Missing `projectId`");

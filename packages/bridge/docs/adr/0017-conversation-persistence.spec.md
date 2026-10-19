@@ -1,16 +1,14 @@
 # ADR 17 landing plan
 
-Baseline: `89839ae29` plus the commit landing this step. **Twelve
-implementation commits have landed. Three remain (12b–14)**; documentation-only
-commits are outside that count. This is a proposed sequence, not permission
-to commit.
+Baseline: `fc91f52c5` plus the commit landing this step. **Thirteen
+implementation commits have landed. Five remain (14–18)**;
+documentation-only commits are outside that count. This is a proposed
+sequence, not permission to commit.
 
-Commit 12 is split: the browser cutover needs two things the plan did not name,
-discovered while wiring it. A cached offline Document needs session
-**metadata** (the record store held only references, descriptions, and
-payloads), and boot needs a **network-free local restore** on the persistence
-client. Step 12a lands both plus the IndexedDB metadata store; step 12b swaps
-the store and `useConnection` onto them.
+The previous three remaining steps were split into portable-client hardening,
+browser reading/selection, browser creation/drafts, direct stable-id host
+publication, ownership retirement, and final acceptance (13–18). Local
+restore and metadata hints have landed; do not implement them again.
 
 The behavioral authority is [ADR 17](0017-conversation-persistence.md).
 Existing implementations and tests establish a foundation, not completion of
@@ -32,6 +30,8 @@ inspection; it records no new test execution.
 | `daa06ad49` | Atomic selection and cancellation (`selectSession`/`cancelSelection`, barrier-committed swap, handle suspension/resume, unconfirmed outcomes, `selectionId`-bound commands) |
 | `ac9276ae6` | Daemon-owned creation receipts (operation id reserved before creation, repeats join, conflicting input fails, admission without attachment, query-not-resend) |
 | `89839ae29` | Projection readiness, facts-native recovery, description `fields` decode authority, read-only session Document |
+| `fc91f52c5` | Network-free local restore, metadata hints in memory/IndexedDB, and public local views |
+| (this commit) | Portable ownership, identity, and reconnect hardening (unique creation ids, retained watch demand across suspension, evidence-based `resolveSelection` + `currentSelection`, handle-ownership promotion, listener isolation) |
 
 Do not repeat these implementations. Extend their tests through the public
 API and fix gaps before application cutover.
@@ -190,11 +190,65 @@ Scope: `SessionMetadata` hints in the storage contract (memory + IndexedDB),
 Headless tests prove the local path issues no request and that the projection
 layer renders a cached Document from it.
 
-### 12b. Switch browser boot, reading, and creation to persistence
+### 13. Harden portable ownership, identity, and reconnect — landed
 
-Scope: transport/connection/URL wiring, store integration, payload demand,
-composer, address lookup, and draft persistence. The production browser now
-uses the portable owner.
+Scope: close integration gaps in existing client contracts before the browser
+depends on them. Source inspection at this baseline identified:
+
+- Creation ids used an instance-local counter (`creation-1`, etc.), although
+  daemon receipts outlive a connection and several clients share the daemon.
+- Suspension closed active watches without recording their demand for resume;
+  the retained-demand map was populated only for watches added while suspended.
+- `resolveSelection()` cleared uncertainty locally without obtaining evidence
+  from the server or replacing the closed old transport.
+- Selection ownership was tied to the selected handle object: releasing that
+  handle detached even when another handle for the same session still existed.
+
+Delivered: globally-unique creation operation ids; per-owner retained watch
+demand that survives suspension (a pre-suspension release still drops its
+owner; resume re-acquires the rest, resolving an entry sealed meanwhile to its
+final value or removal); the Connection-local `currentSelection` verb and the
+async `resolveSelection` that reconciles on server evidence — the barrier
+naming the attempt clears the fence directly, an in-flight attempt keeps it
+standing, and a definitive host error is `failed`; handle-ownership promotion
+(releasing the selected handle hands the unchanged attachment to another live
+owner of the session; only the last detaches); and listener isolation in the
+watch registry and observation delivery. Covered by the selection, creation,
+observation, and watch suites plus the throwing-listener regressions.
+
+Acceptance:
+
+- Creation operation ids remain distinct across instances, tabs, and reloads.
+  Persisted operation ids remain queryable after reload; equal explicit
+  requests still join and conflicting input still fails. A missing receipt
+  cannot turn a sent, unconfirmed operation into rejection or endless pending.
+- Two owners watching the same payload survive suspension/reselection with
+  independent release. Demand acquired before suspension resumes on a fresh
+  boundary; releasing while suspended prevents reacquisition. Last-owner
+  release stops delivery and no late frame revives it.
+- Releasing one selected-session handle preserves other owners; releasing the
+  last owner detaches without cancelling execution.
+- Unknown selection outcomes stay fenced until server evidence or replacement
+  of the closed old transport establishes authority. Reconnect restores only
+  the confirmed target and owned demand, with fresh history validation and
+  storage authorization.
+- Delay the selection barrier and reply separately. Publication, freshness,
+  watches, cancellation, and stale-command rejection match the ADR at every
+  observable boundary, not just after the selection promise resolves.
+- Public observations expose a coherent seal/layout/final-payload transaction;
+  withheld computation and throwing listeners cannot expose intermediate
+  domain-invalid state. Fix any gap found by these tests before browser work.
+- Preserve the real Daemon failure/cleanup/verified-reopen gate and exact
+  persisted vertical slice. Run affected portable, selection, creation,
+  storage, and Daemon suites plus root check.
+
+ADR acceptance: 1, 4–7, 9, 11, 13–15 at the portable boundary.
+
+### 14. Switch browser boot, reading, selection, and commands
+
+Scope: transport/connection/URL wiring, store integration, projection
+readiness, payload demand, and address lookup. The browser reads conversation
+data through persistence; the store owns UI state and derived snapshots.
 
 Acceptance:
 
@@ -205,10 +259,16 @@ Acceptance:
 - Route navigation uses selection barriers and cancellation; the web store
   owns UI/drafts and subscribes to persistence conversation snapshots.
   Browser code does not independently apply conversation wire changes.
-- Composer admission and selection are separate outcomes. Consume only the
-  submitted draft revision; preserve newer edits. Persist unknown-operation
-  markers across reload and resolve them without automatic resend.
-  Admitted-but-unopened sessions remain accessible.
+- Every attachment-bound command carries the confirmed selection identity.
+  Cached, suspended, disconnected, or unconfirmed state cannot mutate a
+  different attachment. Preserve branch peeking, labels, steering, and recovery.
+- Transcript, history/labels, and recovery request their required descriptions
+  in batches and expose loading/failure. History previews do not fetch bodies.
+  Expanded payload demand uses handle-owned watches.
+- Keep the existing first-prompt UI functional during this intermediate
+  commit: its admitted SessionRef must enter the same persistence selection
+  path, without letting the legacy mirror become a conversation writer.
+  Receipt-aware draft behavior is the next commit.
 - Expanded cards retain entry state through seal. Verify focus/send, viewport,
   unread/completion, background completion, branch peek, abort/recovery, offline
   reload, and reconnect after server advancement with faux data.
@@ -217,23 +277,70 @@ Acceptance:
 - Run the bridge suite and root check. Record browser scenario results and
   untested cases; headless tests alone do not establish browser behavior.
 
-ADR acceptance: 14 draft/reload portion, 16 in the UI, browser acceptance cases.
+ADR acceptance: 7, 11, 16 in the UI; offline, reconnect, and browser reading
+cases.
 
-### 13. Retire provisional ids and superseded conversation ownership
+### 15. Switch browser creation and durable submission state
 
-Scope: bridge host/client cutover, old application mirror/pull/cache/candidate
-paths, exports, browser-smoke, glossary, and permanent docs.
+Scope: Project-home/launcher creation, composer draft revisions, operation
+markers, and separate admission/selection outcomes.
+
+Acceptance:
+
+- Before sending, save the operation id and submitted draft scope/revision
+  independently of navigation. Consume only that revision on admission;
+  preserve newer text, attachments, and edits.
+- Admitted, rejected, and unknown are distinct UI outcomes. Selection or handle
+  retrieval failure cannot restore an admitted prompt as unsent; provide a
+  way to open the admitted session.
+- Lost confirmation survives reload and resolves by receipt query without
+  resend. Missing receipts after daemon restart remain visibly uncertain.
+  Limited recovery of image/body data cannot erase the uncertainty marker.
+- Create-and-select reserves its selection queue position at initiation.
+  Cancelling view intent preserves sent admission tracking and an admitted run.
+  Creation alone preserves the current selection.
+- Test real Daemon transport loss around admission and selection, draft edits
+  during admission, scope changes, reload, and two clients creating sessions.
+  Record browser results; run changed suites, bridge suite, and root check.
+
+ADR acceptance: 14 including draft/reload behavior.
+
+### 16. Publish host lifecycle directly under stable ids
+
+Scope: Manager event projection, pending ancestry, authoritative append
+publication, and reconciliation.
 
 Acceptance:
 
 - Replace Manager's provisional-name/`move` translation with direct reserved-id
   lifecycle publication. Silent records are reconciled by durable id, without
   content/object-identity matching or mid-turn pairing heuristics.
+- Observe a pending entry, seal it, persist it, and reopen it under the same
+  id through the real Daemon. Cover parallel tools, extension layout changes,
+  abandonment, fallback, cancellation, and reconnect during execution.
+- Preserve the original ancestor-guard and reconnect/parallel-tool regressions
+  before removing guards. Distinguish append order from branch order; pending
+  references have no `ord`.
+- Entry-level expanded state survives seal; reordered/replaced blocks
+  reconcile their state against the final layout.
+- Run affected pi-core, publisher, serialized lifecycle, and navigation suites,
+  bridge suite, and root check. Update the corresponding permanent docs.
+
+ADR acceptance: 1, 2, 6, 9, 10, 13, 15; stable-id cutover.
+
+### 17. Retire superseded conversation owners and adapters
+
+Scope: old application mirror/pull/cache/candidate paths, exports,
+browser-smoke, glossary, and permanent docs.
+
+Acceptance:
+
 - One application conversation owner remains. Remove old conversation writers,
   duplicate cache authority, candidate promotion, and browser-only pull/boot
   coordination. Retain generic patch/codec utilities where still useful.
-- Preserve the original ancestor-guard and reconnect/parallel-tool regressions
-  before removing guards. Distinguish append order from branch order.
+- Migrate regression intent before deleting superseded tests. The browser
+  subscribes to persistence and never applies conversation wire patches or
+  derives payload availability from stripped-cache records.
 - Retiring obsolete paths preserves all intentional user behavior; obtain any
   required approval for removals when the concrete diff is ready.
 - Export browser-safe APIs and cover them in browser-smoke. Update vocabulary,
@@ -244,7 +351,7 @@ Acceptance:
 
 ADR acceptance: single-owner cutover and removal of lifecycle inference.
 
-### 14. Close regression migration and record final acceptance
+### 18. Close regression migration and record final acceptance
 
 Scope: remaining public-API regression migration, cross-layer acceptance,
 performance evidence, and implementation status.
@@ -287,6 +394,6 @@ Run the bridge suite at browser cutover, ownership cleanup, and final closure.
 Use final `./test.sh` for cross-package verification. Builds and `npm test`
 invocations follow repository authorization rules.
 
-Seven remaining commits is a planning target. Split a commit if implementation
+Six remaining commits is a planning target. Split a commit if implementation
 reveals an independent correctness fix that needs separate review; do not
 combine acceptance gates merely to preserve the count.
