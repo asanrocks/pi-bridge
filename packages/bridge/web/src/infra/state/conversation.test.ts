@@ -232,6 +232,12 @@ let selectionState: SelectionState = { state: "none" };
 let selectResult: SelectionResult | null = null;
 
 function makePersistence(): ConversationPersistence {
+	const doSelect = async (session: SessionHandle | null): Promise<SelectionResult> => {
+		if (selectResult) return selectResult;
+		if (session === null) return { state: "detached", previous: scriptedHandle };
+		selectionState = { state: "active", session, generation: 1, selectionId: "select-1" };
+		return { state: "selected", session, generation: 1 };
+	};
 	return {
 		async fetchSession(address) {
 			scriptedHandle = makeHandle(scriptedHandle?.script ?? baseScript, address);
@@ -252,10 +258,27 @@ function makePersistence(): ConversationPersistence {
 			return null;
 		},
 		async selectSession(session) {
-			if (selectResult) return selectResult;
-			if (session === null) return { state: "detached", previous: scriptedHandle };
-			selectionState = { state: "active", session, generation: 1, selectionId: "select-1" };
-			return { state: "selected", session, generation: 1 };
+			return doSelect(session);
+		},
+		reserveSelection() {
+			let settled = false;
+			let resolveEntry!: (value: SelectionResult) => void;
+			const entry = new Promise<SelectionResult>((resolve) => {
+				resolveEntry = resolve;
+			});
+			return {
+				select(session) {
+					if (settled) return Promise.reject(new Error("Selection reservation was already settled"));
+					settled = true;
+					void doSelect(session).then(resolveEntry, resolveEntry);
+					return entry;
+				},
+				cancel() {
+					if (settled) return;
+					settled = true;
+					resolveEntry({ state: "cancelled", stage: "before_commit", previous: scriptedHandle });
+				},
+			};
 		},
 	};
 }

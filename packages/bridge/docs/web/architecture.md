@@ -503,6 +503,43 @@ key, avoiding stale-scope writes during navigation. A `beforeunload` handler
 warns when either compose or edit text is unsent. Browser storage failure
 leaves the draft in memory.
 
+### Submission lifecycle (ADR 17)
+
+`submissions.ts` records every first-prompt submission durably before
+anything can drop the tab: operation id, project, the draft scope it consumed
+(`p:<projectId>`), and the submitted text. Attachments are deliberately not
+recorded (the same quota rule as draft persistence), so an unconfirmed
+submission's uncertainty stays visible even though image recovery is limited.
+The record is the submission's authority across reloads and transports;
+othing resends the prompt.
+
+The conversation controller's `createAndSelect` reserves its selection-queue
+position at initiation, so a navigation issued while admission is in flight
+runs behind the creation's selection instead of being overtaken by it; a
+pre-admission rejection or unknown outcome releases the position, and an
+explicit navigation cancels the create's view intent (the reservation is
+released, admission keeps being tracked, and an admitted run stays openable).
+The outcome is tri-state and never conflated:
+
+- **admitted** consumes the record — the draft must never return as unsent.
+  A failed or cancelled view open surfaces an `admitted-unopened` notice
+  instead (the session is also reachable from the active-session list).
+- **rejected** restores the submitted text only where its revision still
+  applies: the draft slot is filled only when vacant, so newer work typed
+  during admission or at reload time is never overwritten.
+- **unknown** keeps the record and surfaces an `unconfirmed` notice. Each
+  new connection (and an explicit check) resolves the records against the
+  daemon's receipts: admitted → cleared and surfaced openable, rejected →
+  draft restored into a vacant slot, pending or a receipt missing after a
+  daemon restart → still visibly unconfirmed, never a rejection.
+
+The notices live in the store's UI slice and render in the HomeCompose
+banner — the origin surface of creation. An unconfirmed submission gates
+Enter in its scope: an explicit resend requires resolving or acknowledging
+the uncertainty through the banner's actions (Check again queries the
+receipt; Move to draft acknowledges the loss and returns the text only into
+empty work).
+
 ## Browser Utilities and URL Model
 
 `routes.ts` defines the complete URL projection:

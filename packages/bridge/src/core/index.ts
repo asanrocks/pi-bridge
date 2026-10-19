@@ -85,6 +85,7 @@ export type {
 	RepresentationVersion,
 	SealedEntryReference,
 	SealObservation,
+	SelectionReservation,
 	SelectionResult,
 	SelectionState,
 	SessionHandle,

@@ -2194,3 +2194,115 @@ describe("daemon: creation receipts (ADR 17)", () => {
 		ws2.close();
 	});
 });
+
+// ---------------------------------------------------------------------------
+// ADR 17 step 15: creation transport loss — the durable submission outcomes
+// through a real Daemon and WebSocket.
+// ---------------------------------------------------------------------------
+
+describe("daemon: creation transport loss (ADR 17)", () => {
+	it("resolves an admission lost to socket loss from another connection, without resending", async () => {
+		const { agentDir, a } = makeProjectRoots();
+		const projectId = basename(a).toLowerCase();
+		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+
+		// The creating connection drops before the admission reply can land.
+		const ws = await openClient(port);
+		ws.send(JSON.stringify({ id: "lost-1", verb: "newSession", projectId, text: "hello", operationId: "op-lost" }));
+		ws.close();
+		await settle();
+
+		// A fresh connection resolves the daemon-retained receipt: admitted,
+		// with exactly one admitted prompt — the receipt query never resends.
+		const ws2 = await openClient(port);
+		const frames2 = collectFrames(ws2);
+		const resolve = send(ws2, { verb: "resolveCreation", operationId: "op-lost" });
+		const resolved = (await waitForReply(frames2, resolve)) as unknown as {
+			receipt: { state: string; session?: SessionRef } | null;
+		};
+		expect(resolved.receipt?.state).toBe("admitted");
+		expect(resolved.receipt?.session).toBeDefined();
+		expect(stubs.size).toBe(1);
+		const admitted = [...stubs.values()].flatMap((stub) => stub.handles.admittedTexts());
+		expect(admitted).toEqual(["hello"]);
+
+		ws2.close();
+	});
+
+	it("recovers a selection lost mid-swap: the activation is not wedged and reselects", async () => {
+		const { agentDir, a } = makeProjectRoots();
+		const projectId = basename(a).toLowerCase();
+		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const ws = await openClient(port);
+		const frames = collectFrames(ws);
+
+		const create = send(ws, { verb: "newSession", projectId, text: "hello", operationId: "op-sel" });
+		const created = (await waitForReply(frames, create)) as unknown as { session: SessionRef };
+
+		// The swap is issued and the transport drops before its barrier can be
+		// observed. Whether the host committed or not, a later connection must
+		// be able to reconcile: the receipt answers admission, and the session
+		// reselects cleanly on a fresh attachment.
+		ws.send(
+			JSON.stringify({
+				id: "sel-1",
+				verb: "selectSession",
+				operationId: "sel-lost",
+				projectId,
+				stem: created.session.stem,
+			}),
+		);
+		ws.close();
+		await settle();
+
+		const ws2 = await openClient(port);
+		const frames2 = collectFrames(ws2);
+		const resolve = send(ws2, { verb: "resolveCreation", operationId: "op-sel" });
+		const resolved = (await waitForReply(frames2, resolve)) as unknown as {
+			receipt: { state: string; session?: SessionRef } | null;
+		};
+		expect(resolved.receipt?.state).toBe("admitted");
+
+		const select = send(ws2, {
+			verb: "selectSession",
+			operationId: "sel-2",
+			projectId,
+			stem: created.session.stem,
+		});
+		const selected = (await waitForReply(frames2, select)) as unknown as { outcome: { state: string } };
+		expect(selected.outcome.state).toBe("selected");
+		// The re-selected attachment accepts commands again.
+		const prompt = send(ws2, { verb: "prompt", text: "after reselect", selectionId: "sel-2" });
+		expect(((await waitForReply(frames2, prompt)) as { ok: boolean }).ok).toBe(true);
+		// One activation, one admitted prompt — the lost swap duplicated nothing.
+		expect(stubs.size).toBe(1);
+		expect([...stubs.values()].flatMap((stub) => stub.handles.admittedTexts())).toEqual(["hello"]);
+
+		ws2.close();
+	});
+
+	it("two clients creating sessions concurrently get distinct admitted runs", async () => {
+		const { agentDir, a } = makeProjectRoots();
+		const projectId = basename(a).toLowerCase();
+		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+
+		const ws1 = await openClient(port);
+		const frames1 = collectFrames(ws1);
+		const ws2 = await openClient(port);
+		const frames2 = collectFrames(ws2);
+
+		// Distinct operation ids: two separate submissions, never joined.
+		const c1 = send(ws1, { verb: "newSession", projectId, text: "from client one", operationId: "client-1" });
+		const c2 = send(ws2, { verb: "newSession", projectId, text: "from client two", operationId: "client-2" });
+		const [r1, r2] = (await Promise.all([waitForReply(frames1, c1), waitForReply(frames2, c2)])) as unknown as Array<{
+			session: SessionRef;
+		}>;
+		expect(r1.session.sessionId).not.toBe(r2.session.sessionId);
+		expect(stubs.size).toBe(2);
+		const admitted = [...stubs.values()].flatMap((stub) => stub.handles.admittedTexts()).sort();
+		expect(admitted).toEqual(["from client one", "from client two"]);
+
+		ws1.close();
+		ws2.close();
+	});
+});

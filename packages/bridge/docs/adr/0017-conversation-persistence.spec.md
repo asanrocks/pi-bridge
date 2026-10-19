@@ -1,7 +1,7 @@
 # ADR 17 landing plan
 
-Baseline: `447cf12bb`. **Fourteen
-implementation commits have landed. Four remain (15–18)**;
+Baseline: `a8546527b`. **Fifteen
+implementation commits have landed. Three remain (16–18)**;
 documentation-only commits are outside that count. This is a proposed
 sequence, not permission to commit.
 
@@ -32,6 +32,7 @@ inspection; it records no new test execution.
 | `89839ae29` | Projection readiness, facts-native recovery, description `fields` decode authority, read-only session Document |
 | `fc91f52c5` | Network-free local restore, metadata hints in memory/IndexedDB, and public local views |
 | `6258afe80` | Portable ownership, identity, and reconnect hardening (unique creation ids, retained watch demand across suspension, evidence-based `resolveSelection` + `currentSelection`, handle-ownership promotion, listener isolation) |
+| `447cf12bb` | Browser reading, selection, and commands through the conversation controller |
 
 Do not repeat these implementations. Extend their tests through the public
 API and fix gaps before application cutover.
@@ -296,10 +297,41 @@ Acceptance:
 ADR acceptance: 7, 11, 16 in the UI; offline, reconnect, and browser reading
 cases.
 
-### 15. Switch browser creation and durable submission state
+### 15. Switch browser creation and durable submission state — landed
 
 Scope: Project-home/launcher creation, composer draft revisions, operation
 markers, and separate admission/selection outcomes.
+
+Delivered: the selection queue gained a reservable position
+(`ConversationPersistence.reserveSelection` → `SelectionReservation`): the
+position holds the queue until `select` fills it or `cancel` releases it, and
+the reserved selection runs the same task body as `selectSession` (fences,
+barriers, cancellation). The web `createAndSelect` reserves at initiation,
+records a durable submission (`web/src/infra/persist/submissions.ts`:
+operation id, project, draft scope, submitted text — attachments deliberately
+not recorded) synchronously before any await, and returns a tri-state
+outcome: rejected restores the draft only where the slot is vacant (newer
+work stands, both live and at reload resolution); unknown keeps the record
+and surfaces an unconfirmed notice; admitted consumes the record and never
+restores the draft — a failed/cancelled view open surfaces an
+admitted-unopened notice with an Open action instead. An explicit navigation
+(`openConversation`/`detachConversation`/`openProject`) cancels the in-flight
+create's view intent (the reservation is released; admission keeps being
+tracked and the admitted run stays openable). Each new connection resolves
+the durable records against the daemon's receipts (`checkSubmission`):
+admitted → cleared and surfaced openable; rejected → draft restored into a
+vacant slot; pending/unknown (including a receipt missing after a daemon
+restart) → visibly unconfirmed. The HomeCompose banner carries the notices
+(Check again / Move to draft for unconfirmed; Open / Dismiss for
+admitted-unopened), and Enter is gated while an unconfirmed submission is in
+scope — a resend requires resolving or acknowledging the uncertainty. Covered
+by the web conversation-create suite, the submissions unit suite, the
+serialized-harness reservation suite, and real-Daemon transport-loss tests
+(admission lost to socket loss resolved from another connection without
+resending; a selection lost mid-swap leaves the activation reselectable; two
+clients creating concurrently get distinct admitted runs). Browser scenarios
+for the banner (manual send/reload/reconnect with faux data) remain to be
+recorded before the final acceptance audit.
 
 Acceptance:
 

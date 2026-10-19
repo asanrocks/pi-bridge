@@ -138,6 +138,7 @@ export type {
 	SealObservation,
 	SealOutcome,
 	SelectionOutcome,
+	SelectionReservation,
 	SelectionResult,
 	SelectionState,
 	SelectSessionRequest,

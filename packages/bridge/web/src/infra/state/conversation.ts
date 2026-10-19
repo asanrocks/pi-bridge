@@ -26,6 +26,7 @@
 import type {
 	BlockLayout,
 	ConversationPersistence,
+	CreationResolution,
 	DescriptionAvailability,
 	EntryReference,
 	ImageContent,
@@ -36,6 +37,7 @@ import type {
 	PullRequestItem,
 	SessionHandle,
 	SessionMetadata,
+	SessionRef,
 } from "../../../../src/core/index.ts";
 import {
 	BridgeClient,
@@ -47,6 +49,13 @@ import { buildSessionDocument } from "../../../../src/viewmodel/projection.ts";
 import { writeRoute } from "../lib/routes.ts";
 import { rememberAddress } from "../persist/addressIndex.ts";
 import { getSharedAddressIndex, getSharedPersistenceStorage } from "../persist/persistenceRuntime.ts";
+import {
+	clearSubmission,
+	findSubmission,
+	loadSubmissions,
+	recordSubmission,
+	restoreDraftIfVacant,
+} from "../persist/submissions.ts";
 import { getStore } from "./store.tsx";
 
 // ---------------------------------------------------------------------------
@@ -104,6 +113,13 @@ let demandDirty = false;
 export function bindPersistence(next: ConversationPersistence | null): void {
 	persistence = next;
 	dropCurrent();
+	if (next !== null) {
+		// Each new connection resolves the durable submission records against
+		// the daemon's receipts (ADR 17): a lost outcome is confirmed without a
+		// resend, a rejection restores its draft, and a missing receipt stays
+		// visibly unconfirmed.
+		void resolvePendingSubmissions();
+	}
 }
 
 export function getPersistence(): ConversationPersistence | null {
@@ -201,6 +217,10 @@ export async function restoreLocalConversation(projectId: string, stem: string):
 export async function openConversation(projectId: string, stem: string): Promise<void> {
 	const p = persistence;
 	if (!p) throw new Error("not connected");
+	// An explicit navigation supersedes the in-flight create's view intent
+	// (ADR 17): its queued selection is released; the sent creation keeps being
+	// tracked and an admitted run stays openable.
+	cancelPendingCreateView();
 	const handle = await p.fetchSession({ projectId, stem });
 	const result = await p.selectSession(handle);
 	if (result.state === "selected") {
@@ -217,6 +237,7 @@ export async function openConversation(projectId: string, stem: string): Promise
 export async function detachConversation(): Promise<void> {
 	const p = persistence;
 	if (!p) return;
+	cancelPendingCreateView();
 	await p.selectSession(null);
 	dropCurrent();
 }
@@ -227,41 +248,250 @@ export interface CreateAndSelectOptions {
 	thinkingLevel?: string;
 }
 
+/** The Project-home create outcome (ADR 17). Admission is never conflated
+ *  with selection: `ref` is present when the prompt was admitted but the new
+ *  session is not the current view — never restore the draft for that
+ *  outcome; the session must stay openable instead. */
+export interface CreateOutcome {
+	state: "admitted" | "rejected" | "unknown";
+	error?: string;
+	ref?: SessionRef;
+}
+
+/** The in-flight create-and-select's view intent. An explicit navigation
+ *  during admission cancels it: the queued selection is released and the
+ *  admitted run is left openable rather than hijacking the navigation. */
+interface PendingCreate {
+	projectId: string;
+	cancelled: boolean;
+	cancelReservation: () => void;
+}
+
+let pendingCreate: PendingCreate | null = null;
+
+/** Cancel the in-flight create's view intent (ADR 17): the creation request
+ *  itself is never retracted — admission keeps being tracked and an admitted
+ *  run stays alive under the daemon's streaming/GC rules. */
+export function cancelPendingCreateView(): void {
+	if (pendingCreate === null) return;
+	pendingCreate.cancelled = true;
+	pendingCreate.cancelReservation();
+}
+
+const submissionPreview = (text: string): string => text.split("\n")[0].slice(0, 80);
+
+/** Surface an admitted session that is not the current view: it stays
+ *  openable from its origin surface (and from the active-session list). */
+function noticeAdmittedUnopened(operationId: string, ref: SessionRef): void {
+	if (current?.handle.ref.sessionId === ref.sessionId) return; // already the view
+	getStore().getState().upsertSubmissionNotice({
+		kind: "admitted-unopened",
+		operationId,
+		projectId: ref.projectId,
+		stem: ref.stem,
+		sessionId: ref.sessionId,
+		at: Date.now(),
+	});
+}
+
 /**
  * Create a session by admitting its first prompt, then select it (the
- * Project-home flow). Returns the admission; the draft is the caller's
- * concern (the full submission lifecycle is a later slice). An admitted run
- * whose selection failed is still opened by address — admission is never
- * retracted and the session must not be lost.
+ * Project-home flow, ADR 17). The selection-queue position is reserved at
+ * initiation, so a navigation issued while admission is in flight runs behind
+ * this selection instead of being overtaken by it; a rejection or unknown
+ * admission releases the position. The submission is recorded durably before
+ * anything can drop the tab, and only the submitted draft revision is ever
+ * consumed — an admitted prompt never returns as unsent.
  */
 export async function createAndSelect(
 	projectId: string,
 	text: string,
 	options: CreateAndSelectOptions = {},
-): Promise<{ state: "admitted" | "rejected" | "unknown"; error?: string }> {
+): Promise<CreateOutcome> {
 	const p = persistence;
 	if (!p) throw new Error("not connected");
-	const operation = p.createSession(
-		projectId,
-		{ text, images: options.images },
-		{
-			model: options.model,
-			thinkingLevel: options.thinkingLevel,
-		},
-	);
-	const admission = await operation.admission;
-	if (admission.state === "rejected") return { state: "rejected", error: admission.error };
-	if (admission.state === "unknown") return { state: "unknown" };
-	if (admission.session) {
-		const result = await p.selectSession(admission.session);
+	const reservation = p.reserveSelection();
+	const pending: PendingCreate = { projectId, cancelled: false, cancelReservation: () => reservation.cancel() };
+	pendingCreate = pending;
+	let reservationUsed = false;
+	try {
+		const operation = p.createSession(
+			projectId,
+			{ text, images: options.images },
+			{
+				model: options.model,
+				thinkingLevel: options.thinkingLevel,
+			},
+		);
+		// The durable record is written synchronously at initiation — the request
+		// may already be on the wire, but a reload cannot land between these two
+		// statements (ADR 17: the record precedes any await).
+		recordSubmission({
+			operationId: operation.operationId,
+			projectId,
+			scope: `p:${projectId}`,
+			text,
+			submittedAt: Date.now(),
+		});
+
+		const admission = await operation.admission;
+		if (admission.state === "rejected") {
+			clearSubmission(operation.operationId);
+			// Restore the submitted text only where its revision still applies —
+			// the component path restores the input; this covers a navigation away
+			// during admission (the slot is vacant unless newer work exists).
+			restoreDraftIfVacant({
+				operationId: operation.operationId,
+				projectId,
+				scope: `p:${projectId}`,
+				text,
+				submittedAt: Date.now(),
+			});
+			return { state: "rejected", error: admission.error };
+		}
+		if (admission.state === "unknown") {
+			// The record stands: a receipt query (reconnect or an explicit check)
+			// resolves it without resending. Only surface the uncertainty while the
+			// record actually exists — a concurrent resolution may have settled it.
+			if (findSubmission(operation.operationId)) {
+				getStore()
+					.getState()
+					.upsertSubmissionNotice({
+						kind: "unconfirmed",
+						operationId: operation.operationId,
+						projectId,
+						preview: submissionPreview(text),
+						at: Date.now(),
+					});
+			}
+			return { state: "unknown" };
+		}
+
+		// Admitted: the prompt is in. Consume the record — nothing after this
+		// may restore the draft as unsent.
+		clearSubmission(operation.operationId);
+		const ref = admission.ref;
+		rememberAddress(ref.projectId, ref.stem, ref.sessionId);
+		if (pending.cancelled) {
+			// View intent was cancelled during admission: the run stands and the
+			// session stays openable, but nothing is selected for it.
+			noticeAdmittedUnopened(operation.operationId, ref);
+			return { state: "admitted", ref };
+		}
+		let target = admission.session;
+		if (!target) {
+			// Admission is confirmed but the handle read was lost; try once more
+			// on the live transport before leaving the session unopened.
+			target = await p.fetchSession({ projectId: ref.projectId, stem: ref.stem }).catch(() => null);
+		}
+		if (!target) {
+			noticeAdmittedUnopened(operation.operationId, ref);
+			return { state: "admitted", ref };
+		}
+		reservationUsed = true;
+		const result = await reservation.select(target);
 		if (result.state === "selected") {
-			const conv = adoptConversation(admission.session, { wire: true });
+			const conv = adoptConversation(target, { wire: true });
 			scheduleDemand(conv);
 			return { state: "admitted" };
 		}
+		// The prompt is admitted; a failed or cancelled selection is not a failed
+		// submission. One plain open, then the openable notice — never the draft.
+		if (pendingCreate === pending) pendingCreate = null; // our own open is not a cancel
+		try {
+			await openConversation(ref.projectId, ref.stem);
+			return { state: "admitted" };
+		} catch {
+			noticeAdmittedUnopened(operation.operationId, ref);
+			return { state: "admitted", ref };
+		}
+	} finally {
+		if (!reservationUsed) reservation.cancel();
+		if (pendingCreate === pending) pendingCreate = null;
 	}
-	await openConversation(admission.ref.projectId, admission.ref.stem);
-	return { state: "admitted" };
+}
+
+// ---------------------------------------------------------------------------
+// Submission resolution (ADR 17)
+// ---------------------------------------------------------------------------
+
+const checksInFlight = new Set<string>();
+
+/** Resolve every durable submission record against the daemon's receipts:
+ *  admitted records are cleared and surfaced as openable (unless already the
+ *  view), rejected records restore their draft where the revision still
+ *  applies, and unresolved records stay visibly unconfirmed. */
+export async function resolvePendingSubmissions(): Promise<void> {
+	for (const record of loadSubmissions()) {
+		await checkSubmission(record.operationId);
+	}
+}
+
+/** Query one submission's receipt. No path here resends the prompt. */
+export async function checkSubmission(operationId: string): Promise<CreationResolution | null> {
+	const p = persistence;
+	if (!p) return null;
+	const record = findSubmission(operationId);
+	if (!record) return null;
+	if (checksInFlight.has(operationId)) return null;
+	checksInFlight.add(operationId);
+	try {
+		let resolution: CreationResolution;
+		try {
+			resolution = await p.resolveCreation(operationId);
+		} catch {
+			return null; // transport dead: the next connection retries
+		}
+		if (resolution.state === "pending" || resolution.state === "unknown") {
+			// Still genuinely unresolved — a missing receipt (e.g. after a daemon
+			// restart) is uncertainty, never a rejection (ADR 17).
+			getStore()
+				.getState()
+				.upsertSubmissionNotice({
+					kind: "unconfirmed",
+					operationId,
+					projectId: record.projectId,
+					preview: submissionPreview(record.text),
+					at: Date.now(),
+				});
+			return resolution;
+		}
+		clearSubmission(operationId);
+		const store = getStore().getState();
+		store.dropSubmissionNotice(operationId);
+		if (resolution.state === "rejected") {
+			restoreDraftIfVacant(record);
+		} else {
+			rememberAddress(resolution.ref.projectId, resolution.ref.stem, resolution.ref.sessionId);
+			noticeAdmittedUnopened(operationId, resolution.ref);
+		}
+		return resolution;
+	} finally {
+		checksInFlight.delete(operationId);
+	}
+}
+
+/** Acknowledge an unconfirmed submission as lost (ADR 17): the uncertainty is
+ *  resolved by the user, not by a receipt. The recorded text returns to the
+ *  composer only when no newer work occupies it — on the project home the
+ *  input is the carrier (a non-empty input means newer work, and writing the
+ *  slot beneath it would displace that work on the next reload); away from
+ *  it, the draft slot is the carrier. */
+export function moveSubmissionToDraft(operationId: string): void {
+	const record = findSubmission(operationId);
+	if (!record) return;
+	clearSubmission(operationId);
+	getStore().getState().dropSubmissionNotice(operationId);
+	const store = getStore().getState();
+	const onProjectHome =
+		store.currentProjectId === record.projectId && store.currentStem === null && store.activeSessionId === null;
+	if (onProjectHome) {
+		const draftEmpty =
+			store.draft.kind === "idle" || (store.draft.kind === "compose" && store.draft.text.trim() === "");
+		if (draftEmpty) store.setDraft({ kind: "compose", text: record.text });
+	} else {
+		restoreDraftIfVacant(record);
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -290,6 +520,8 @@ function adoptConversation(handle: SessionHandle, options: { wire: boolean }): C
 	// address change, so the pair must land in this order.
 	store.getState().setCurrentSession(ref.projectId, ref.stem);
 	store.getState().setActiveSessionId(ref.sessionId);
+	// Opening the session resolves its own admitted-unopened notice (if any).
+	store.getState().dropSubmissionNoticesForSession(ref.sessionId);
 	rememberAddress(ref.projectId, ref.stem, ref.sessionId);
 	if (!store.getState().addressViaAlias) {
 		writeRoute({ kind: "session", projectId: ref.projectId, stem: ref.stem });

@@ -495,6 +495,21 @@ export type SelectionResult =
 	| { readonly state: "detached"; readonly previous: SessionHandle | null };
 
 /**
+ * A reserved selection-queue position (ADR 17). Create-and-select reserves
+ * its position at initiation, so a selection issued while admission is still
+ * in flight is ordered behind the creation's selection instead of being
+ * overtaken by it. The position holds the queue until it is filled or
+ * cancelled; a pre-admission rejection or unknown outcome releases it.
+ */
+export interface SelectionReservation {
+	/** Run one selection at the reserved position. Rejects when the
+	 * reservation was already filled or cancelled. */
+	select(session: SessionHandle | null): Promise<SelectionResult>;
+	/** Release the position without selecting. Idempotent. */
+	cancel(): void;
+}
+
+/**
  * The application's conversation-data boundary: fetching, observation,
  * selection, creation, and local storage. Attachment is explicit; only
  * `selectSession` changes it.
@@ -529,6 +544,11 @@ export interface ConversationPersistence {
 	/** Serialized, atomically committed selection. A failed preparation
 	 * preserves the previous selection. */
 	selectSession(session: SessionHandle | null): Promise<SelectionResult>;
+
+	/** Reserve the next selection-queue position (ADR 17). The position holds
+	 * the queue — later selections wait behind it — until `select` fills it or
+	 * `cancel` releases it. */
+	reserveSelection(): SelectionReservation;
 }
 
 // ---------------------------------------------------------------------------

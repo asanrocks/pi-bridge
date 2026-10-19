@@ -35,6 +35,7 @@ import type {
 	PersistenceStorage,
 	ReleaseWatch,
 	SealedEntryReference,
+	SelectionReservation,
 	SelectionResult,
 	SelectionState,
 	SessionHandle,
@@ -771,6 +772,108 @@ export function createPersistenceClient(
 		return handle;
 	};
 
+	/** The serialized selection task (ADR 17): `selectSession` runs it at the
+	 * queue tail; a reservation runs the same body at its reserved position. */
+	const selectionAttempt =
+		(session: SessionHandle | null): (() => Promise<SelectionResult>) =>
+		async () => {
+			if (selectionState.state === "unconfirmed") {
+				return {
+					state: "unconfirmed" as const,
+					error: "Selection outcome is unconfirmed; resolve it first",
+					previous: selectionState.previous,
+				};
+			}
+			const previous = selected;
+			if (session === null) {
+				// Detach without cancelling the run: retained handles stay readable
+				// but suspended.
+				previous?.suspend();
+				selected = null;
+				selectionId = null;
+				selectionState = { state: "none" };
+				await client.detach();
+				return { state: "detached" as const, previous };
+			}
+			if (previous === (session as Handle) && selectionState.state === "active") {
+				return { state: "selected" as const, session, generation };
+			}
+			const operationId = `select-${++selectionCounter}`;
+			let barrierSeen = false;
+			pendingBarrier = {
+				operationId,
+				seen: () => {
+					barrierSeen = true;
+				},
+			};
+			inFlightSelection = { operationId, target: session as Handle };
+			// The client commits only on its own barrier; a reply without one is
+			// an unconfirmed outcome, never an implicit selection.
+			const restorePrevious = (): void => {
+				selectionState =
+					previous === null || selectionId === null
+						? { state: "none" }
+						: { state: "active", session: previous, generation, selectionId };
+			};
+			let reply: RpcReply;
+			try {
+				reply = await client.selectSession(session.address.projectId, session.address.stem, operationId);
+			} catch (error) {
+				const sawBarrier = barrierSeen;
+				pendingBarrier = null;
+				inFlightSelection = null;
+				if (sawBarrier) {
+					// The barrier already committed the swap; a lost reply does not
+					// make the outcome unknown.
+					return adoptCommitted(operationId, previous, session as Handle);
+				}
+				selectionState = { state: "unconfirmed", operationId, previous, target: session as Handle };
+				return {
+					state: "unconfirmed" as const,
+					error: error instanceof Error ? error.message : String(error),
+					previous,
+				};
+			}
+			pendingBarrier = null;
+			inFlightSelection = null;
+			if (!reply.ok) {
+				// The host answered: the attempt never committed, so the previous
+				// selection stands. A definitive error is not an unknown outcome.
+				restorePrevious();
+				return { state: "failed" as const, error: errorOf(reply), previous };
+			}
+			const outcome = (reply as unknown as SelectionReply).outcome;
+			if (outcome.state === "cancelled") {
+				if (outcome.stage === "after_commit") {
+					// A committed target was detached: nothing is selected and the
+					// previous attachment is stale, never automatically restored.
+					previous?.suspend();
+					selected = null;
+					selectionId = null;
+					selectionState = { state: "none" };
+				} else {
+					restorePrevious();
+				}
+				return { state: "cancelled" as const, stage: outcome.stage, previous };
+			}
+			if (outcome.state === "stale") {
+				restorePrevious();
+				return { state: "failed" as const, error: "Selection was superseded", previous };
+			}
+			// Committed. The barrier carries the seed; without it the client
+			// cannot claim a current view.
+			if (!barrierSeen) {
+				selectionState = { state: "unconfirmed", operationId, previous, target: session as Handle };
+				return {
+					state: "unconfirmed" as const,
+					error: "Selection committed without its initial sync",
+					previous,
+				};
+			}
+			// Committed with its barrier: adopt the target.
+			return adoptCommitted(operationId, previous, session as Handle);
+		};
+
 	const serialize = <T>(task: () => Promise<T>): Promise<T> => {
 		const run = selectionQueue.then(task, task);
 		selectionQueue = run.then(
@@ -778,6 +881,40 @@ export function createPersistenceClient(
 			() => undefined,
 		);
 		return run;
+	};
+
+	/** Reserve the next selection-queue position (ADR 17): the position holds
+	 * the queue — later selections wait behind it — until it is filled with a
+	 * selection task or cancelled. Create-and-select reserves at initiation so
+	 * a navigation issued during admission cannot overtake the creation's
+	 * selection; a pre-admission rejection or unknown outcome cancels it. */
+	const reserveSelection = (): SelectionReservation => {
+		let openGate: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			openGate = resolve;
+		});
+		let filled: (() => Promise<SelectionResult>) | null = null;
+		let settled = false;
+		const occupy = (): Promise<SelectionResult | undefined> => gate.then(() => (filled ? filled() : undefined));
+		const entry = selectionQueue.then(occupy, occupy);
+		selectionQueue = entry.then(
+			() => undefined,
+			() => undefined,
+		);
+		return {
+			select(session) {
+				if (settled) return Promise.reject(new Error("Selection reservation was already settled"));
+				settled = true;
+				filled = selectionAttempt(session);
+				openGate();
+				return entry as Promise<SelectionResult>;
+			},
+			cancel() {
+				if (settled) return;
+				settled = true;
+				openGate();
+			},
+		};
 	};
 
 	// The barrier: the address-bearing initial-sync frame naming our operation.
@@ -1001,104 +1138,10 @@ export function createPersistenceClient(
 		},
 
 		selectSession(session) {
-			return serialize(async () => {
-				if (selectionState.state === "unconfirmed") {
-					return {
-						state: "unconfirmed" as const,
-						error: "Selection outcome is unconfirmed; resolve it first",
-						previous: selectionState.previous,
-					};
-				}
-				const previous = selected;
-				if (session === null) {
-					// Detach without cancelling the run: retained handles stay readable
-					// but suspended.
-					previous?.suspend();
-					selected = null;
-					selectionId = null;
-					selectionState = { state: "none" };
-					await client.detach();
-					return { state: "detached" as const, previous };
-				}
-				if (previous === (session as Handle) && selectionState.state === "active") {
-					return { state: "selected" as const, session, generation };
-				}
-				const operationId = `select-${++selectionCounter}`;
-				let barrierSeen = false;
-				pendingBarrier = {
-					operationId,
-					seen: () => {
-						barrierSeen = true;
-					},
-				};
-				inFlightSelection = { operationId, target: session as Handle };
-				// The client commits only on its own barrier; a reply without one is
-				// an unconfirmed outcome, never an implicit selection.
-				const restorePrevious = (): void => {
-					selectionState =
-						previous === null || selectionId === null
-							? { state: "none" }
-							: { state: "active", session: previous, generation, selectionId };
-				};
-				let reply: RpcReply;
-				try {
-					reply = await client.selectSession(session.address.projectId, session.address.stem, operationId);
-				} catch (error) {
-					const sawBarrier = barrierSeen;
-					pendingBarrier = null;
-					inFlightSelection = null;
-					if (sawBarrier) {
-						// The barrier already committed the swap; a lost reply does not
-						// make the outcome unknown.
-						return adoptCommitted(operationId, previous, session as Handle);
-					}
-					selectionState = { state: "unconfirmed", operationId, previous, target: session as Handle };
-					return {
-						state: "unconfirmed" as const,
-						error: error instanceof Error ? error.message : String(error),
-						previous,
-					};
-				}
-				pendingBarrier = null;
-				inFlightSelection = null;
-				if (!reply.ok) {
-					// The host answered: the attempt never committed, so the previous
-					// selection stands. A definitive error is not an unknown outcome.
-					restorePrevious();
-					return { state: "failed" as const, error: errorOf(reply), previous };
-				}
-				const outcome = (reply as unknown as SelectionReply).outcome;
-				if (outcome.state === "cancelled") {
-					if (outcome.stage === "after_commit") {
-						// A committed target was detached: nothing is selected and the
-						// previous attachment is stale, never automatically restored.
-						previous?.suspend();
-						selected = null;
-						selectionId = null;
-						selectionState = { state: "none" };
-					} else {
-						restorePrevious();
-					}
-					return { state: "cancelled" as const, stage: outcome.stage, previous };
-				}
-				if (outcome.state === "stale") {
-					restorePrevious();
-					return { state: "failed" as const, error: "Selection was superseded", previous };
-				}
-				// Committed. The barrier carries the seed; without it the client
-				// cannot claim a current view.
-				if (!barrierSeen) {
-					selectionState = { state: "unconfirmed", operationId, previous, target: session as Handle };
-					return {
-						state: "unconfirmed" as const,
-						error: "Selection committed without its initial sync",
-						previous,
-					};
-				}
-				// Committed with its barrier: adopt the target.
-				return adoptCommitted(operationId, previous, session as Handle);
-			});
+			return serialize(selectionAttempt(session));
 		},
+
+		reserveSelection,
 
 		createSession(projectId: string, firstPrompt: FirstPrompt, createOptions?: CreateSessionOptions) {
 			const operationId = uniqueOperationId();

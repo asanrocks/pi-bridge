@@ -673,6 +673,18 @@ every acceptance regression has passed.
   descriptions, and payloads for the projection layer. `cached` freshness is
   explicit and a server snapshot always supersedes the hint. See
   [docs/core/persistence.md](../core/persistence.md).
+- [x] **Browser creation and durable submission state.** The selection queue
+  gains a reservable position (`reserveSelection`): create-and-select reserves
+  at initiation, so a navigation issued during admission runs behind the
+  creation's selection; a pre-admission rejection or unknown outcome releases
+  it. The Project-home flow records a durable submission (operation id, draft
+  scope, submitted text) before anything can drop the tab; admission,
+  selection, and draft consumption are separate outcomes — an admitted prompt
+  never returns as unsent, a rejection restores its draft only where the
+  revision still applies, and a lost outcome stays visibly unconfirmed until a
+  receipt query resolves it without resending. See
+  [docs/web/architecture.md](../web/architecture.md) and
+  [docs/core/persistence.md](../core/persistence.md).
 - [x] **Portable ownership, identity, and reconnect hardening.** Creation
   operation ids are globally unique across instances, tabs, and reloads (the
   daemon keys receipts for its whole lifetime, so an instance-local counter

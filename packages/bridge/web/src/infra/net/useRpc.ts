@@ -26,6 +26,8 @@ import type {
 import { projectPath, sessionPath, writeRoute } from "../lib/routes.ts";
 import { rememberAddress } from "../persist/addressIndex.ts";
 import {
+	type CreateOutcome,
+	cancelPendingCreateView,
 	createAndSelect,
 	currentSelectionId,
 	detachConversation,
@@ -213,6 +215,9 @@ export function useRpc() {
 	/** Open a Project's home (compose-only) without a session attached. */
 	const openProject = useCallback(async (projectId: string) => {
 		const store = getStore();
+		// Navigating away from a project home supersedes an in-flight create's
+		// view intent (ADR 17): the prompt keeps its admission tracking.
+		cancelPendingCreateView();
 		if (store.getState().currentStem !== null) {
 			// Detach through the selection protocol (ADR 17): the run is never
 			// cancelled, and the previously selected conversation is suspended
@@ -226,31 +231,32 @@ export function useRpc() {
 
 	/** Create a session in a Project by sending its first prompt. Admission is
 	 * a daemon-retained receipt (ADR 17) and selection is the separate,
-	 * explicit step — the same path any other open takes. Returns true when
-	 * the prompt was admitted (the caller may clear its draft); a rejected or
-	 * unknown outcome keeps the caller's draft. */
+	 * explicit step. The outcome is tri-state: rejected keeps the caller's
+	 * draft for retry; unknown keeps the durable submission record (a receipt
+	 * query resolves it without resending); admitted means the prompt is in —
+	 * `ref` is set when the new session is not the current view, and the draft
+	 * must never return as unsent. */
 	const newSession = useCallback(
 		async (
 			projectId: string,
 			text: string,
 			options?: { images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string },
-		) => {
+		): Promise<CreateOutcome> => {
 			try {
 				const outcome = await createAndSelect(projectId, text, options ?? {});
 				if (outcome.state === "rejected") {
 					rpcErrorToast(new Error(outcome.error ?? "new session failed"), "new session failed");
-					return false;
-				}
-				if (outcome.state === "unknown") {
-					// Confirmation was lost; the receipt resolves it without a
-					// resend. The draft stays until the outcome is known.
+				} else if (outcome.state === "unknown") {
+					// The submission banner carries the uncertainty; the receipt query
+					// (reconnect or explicit check) resolves it without a resend.
 					rpcErrorToast(new Error("Submission unconfirmed"), "new session failed");
-					return false;
 				}
-				return true;
+				return outcome;
 			} catch (err) {
 				rpcErrorToast(err, "new session failed");
-				return false;
+				// createAndSelect throws before any request leaves (not connected): no
+				// submission exists, so the caller may keep its draft for retry.
+				return { state: "rejected", error: err instanceof Error ? err.message : String(err) };
 			}
 		},
 		[],

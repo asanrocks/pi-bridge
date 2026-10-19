@@ -2,10 +2,10 @@
 // HomeCompose — the Project home's compose surface: the same ComposeCard as
 // the session dock, centered and always expanded ("compose first, browse
 // second"). No dock machinery: no collapsed bar, no turn wiring, no ledger —
-// `leftControls` is empty and there is no Stop. The commit path is
-// newSession (ADR 12 slice): text + attachments + the pre-session model
-// choice are admitted server-side before attach, so the session the client
-// navigates into is already streaming.
+// `leftControls` is empty and there is no Stop. The commit path is the ADR 17
+// submission lifecycle: text + attachments + the pre-session model choice are
+// admitted server-side against a durable operation record, then selected —
+// admission, selection, and draft consumption are separate outcomes.
 //
 // Draft: the store draft scoped to the project (draftPersistence keys
 // `p:<projectId>`), so an unsent prompt survives navigation and reloads.
@@ -17,7 +17,14 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ImageContent, ModelInfo, ModelRef, PinnedModelInfo } from "../../../../src/core/index.ts";
 import { findNextModel } from "../../../../src/viewmodel/index.ts";
+import {
+	type CreateOutcome,
+	checkSubmission,
+	moveSubmissionToDraft,
+	openConversation,
+} from "../../infra/state/conversation.ts";
 import { getStore, useStore } from "../../infra/state/store.tsx";
+import type { SubmissionNotice } from "../../infra/state/ui.ts";
 import { ComposeCard } from "./ComposeCard.tsx";
 import styles from "./HomeCompose.module.css";
 import { useComposeCapabilities } from "./useComposeCapabilities.ts";
@@ -79,15 +86,17 @@ export const HomeCompose = memo(function HomeCompose({
 	 * `defaultModel`; the bar seeds from it until the user picks. */
 	defaultThinkingLevel: string | null;
 	connected: boolean;
-	/** Send the first prompt of a new session. Resolves true on success —
-	 * the draft is kept for retry on failure. */
+	/** Send the first prompt of a new session (ADR 17). The outcome is
+	 * tri-state: rejected keeps the draft for retry; unknown leaves the durable
+	 * submission record (the banner resolves it without resending); admitted
+	 * means the prompt is in and the draft must never return as unsent. */
 	onNewSession: (
 		projectId: string,
 		text: string,
 		images?: ImageContent[],
 		model?: ModelRef,
 		thinkingLevel?: string,
-	) => Promise<boolean>;
+	) => Promise<CreateOutcome>;
 	/** Pin or unpin one model in the daemon-global list (ADR 15). */
 	onTogglePin: (provider: string, modelId: string, pinned: boolean) => void;
 }) {
@@ -96,6 +105,9 @@ export const HomeCompose = memo(function HomeCompose({
 	const clearDraft = useStore((s) => s.clearDraft);
 	const setDraft = useStore((s) => s.setDraft);
 	const text = draft.kind === "idle" ? "" : draft.text;
+	// This project's submission notices (ADR 17): unconfirmed outcomes and
+	// admitted-but-unopened sessions surfaced at their origin surface.
+	const notices = useStore((s) => s.submissionNotices.filter((n) => n.projectId === projectId));
 
 	const [choice, setChoice] = useState<HomeModelChoice | null>(() => loadHomeModelChoice(projectId));
 	const [sending, setSending] = useState(false);
@@ -187,6 +199,20 @@ export const HomeCompose = memo(function HomeCompose({
 		if (sending) return;
 		const images = capabilities.images;
 		if (!text.trim() && images.length === 0) return;
+		// An unresolved submission in this scope blocks a resend (ADR 17):
+		// explicit resend requires resolving or acknowledging the uncertainty —
+		// the banner's actions are that acknowledgment. The check may resolve it
+		// (a receipt landed), which unblocks the next Enter.
+		const unconfirmed = getStore()
+			.getState()
+			.submissionNotices.find(
+				(n): n is Extract<SubmissionNotice, { kind: "unconfirmed" }> =>
+					n.kind === "unconfirmed" && n.projectId === projectId,
+			);
+		if (unconfirmed) {
+			void checkSubmission(unconfirmed.operationId);
+			return;
+		}
 		setSending(true);
 		// Clear BEFORE the create RPC (mirrors useComposerCommit): the
 		// initial-sync push that promotes the new session switches the draft
@@ -202,9 +228,9 @@ export const HomeCompose = memo(function HomeCompose({
 		// server-side before attach) can never render before the viewport sees it.
 		// It must survive the session switch that the initial sync triggers.
 		getStore().getState().armSendAnchor();
-		let ok = false;
+		let outcome: CreateOutcome;
 		try {
-			ok = await onNewSession(
+			outcome = await onNewSession(
 				projectId,
 				text,
 				images.length > 0 ? images : undefined,
@@ -214,14 +240,22 @@ export const HomeCompose = memo(function HomeCompose({
 		} finally {
 			setSending(false);
 		}
-		if (!ok) {
+		if (outcome.state === "rejected") {
 			getStore().getState().clearSendAnchor();
-			// Failed create: restore the draft for retry and put the caret back —
+			// Rejected create: restore the draft for retry and put the caret back —
 			// the textarea stays enabled through the send.
 			setDraft(savedDraft);
 			textareaRef.current?.focus();
 		}
+		// admitted: the prompt is in — the draft stays consumed (a failed view
+		// open is surfaced by the banner, never as an unsent draft). unknown: the
+		// durable submission record carries the text; the banner offers
+		// resolution or acknowledgment, so the input is not refilled here.
 	}, [sending, draft, text, capabilities.images, model, choice, onNewSession, projectId, clearDraft, setDraft]);
+
+	const handleOpenAdmitted = useCallback((notice: Extract<SubmissionNotice, { kind: "admitted-unopened" }>) => {
+		void openConversation(notice.projectId, notice.stem).catch(() => {});
+	}, []);
 
 	return (
 		<div className={styles.home}>
@@ -245,6 +279,55 @@ export const HomeCompose = memo(function HomeCompose({
 				onCycleModel={handleCycleModel}
 				onTogglePin={onTogglePin}
 			/>
+			{notices.length > 0 && (
+				<div className={styles.submissions}>
+					{notices.map((notice) => (
+						<div key={notice.operationId} className={styles.submission}>
+							{notice.kind === "unconfirmed" ? (
+								<>
+									<span className={styles.submissionText}>Submission unconfirmed — “{notice.preview}”</span>
+									<span className={styles.submissionActions}>
+										<button
+											type="button"
+											className={styles.submissionAction}
+											onClick={() => void checkSubmission(notice.operationId)}
+										>
+											Check again
+										</button>
+										<button
+											type="button"
+											className={styles.submissionAction}
+											onClick={() => moveSubmissionToDraft(notice.operationId)}
+										>
+											Move to draft
+										</button>
+									</span>
+								</>
+							) : (
+								<>
+									<span className={styles.submissionText}>Session started — the prompt was admitted.</span>
+									<span className={styles.submissionActions}>
+										<button
+											type="button"
+											className={styles.submissionAction}
+											onClick={() => handleOpenAdmitted(notice)}
+										>
+											Open
+										</button>
+										<button
+											type="button"
+											className={styles.submissionDismiss}
+											onClick={() => getStore().getState().dropSubmissionNotice(notice.operationId)}
+										>
+											Dismiss
+										</button>
+									</span>
+								</>
+							)}
+						</div>
+					))}
+				</div>
+			)}
 			<div className={styles.hint}>
 				Enter starts a new session · Shift+Enter for a new line
 				{projectCwd !== null && (

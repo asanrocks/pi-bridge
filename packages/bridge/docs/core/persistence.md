@@ -200,6 +200,17 @@ handle `disconnected` and drops its live demand. Attachment-bound mutations
 carry the expected `selectionId`; the host rejects a command whose id no
 longer owns the attachment before it has any effect.
 
+Selections are serialized through one queue, and a queue position can be
+**reserved** before its selection is known: `reserveSelection()` returns a
+`SelectionReservation` that holds the queue — later selections wait behind it
+— until it is filled with `select` or released with `cancel` (idempotent; a
+settled reservation rejects a later `select`). This is the create-and-select
+contract: the position is reserved at initiation, so a selection issued while
+admission is still in flight runs behind the creation's selection instead of
+overtaking it, and a pre-admission rejection or unknown outcome releases the
+position. The reserved selection runs the same task body as `selectSession`,
+so fences, barriers, and cancellation behave identically at either position.
+
 `createSession` returns a `CreationOperation` whose outcome is pi's
 first-prompt admission — independent of selection, never retracted by later
 execution failure. Admission is `admitted`, `rejected`, or `unknown`;

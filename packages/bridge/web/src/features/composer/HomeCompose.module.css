@@ -4,10 +4,75 @@
    always expanded. No dock layout — the card shell's own max-width +
    centering (ComposeCard.module.css) does the work; the model picker opens
    downward from here (ModelPickerPortal flips when there is no room above).
+   Also the origin surface of the ADR 17 submission lifecycle: the banner
+   under the card carries unconfirmed submissions (outcome lost, receipt
+   pending) and admitted-but-unopened sessions (prompt in, view elsewhere).
    ========================================================================== */
 
 .home {
 	padding: 24px 8px 12px;
+}
+
+/* The ADR 17 submission banner: one row per notice, matching the hint row's
+   width and type scale. */
+.submissions {
+	margin: 8px auto 0;
+	width: 100%;
+	max-width: 48rem;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.submission {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+	border: 1px solid var(--color-border);
+	border-radius: var(--radius-sm);
+	padding: 6px 10px;
+}
+
+.submissionText {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.submissionActions {
+	display: flex;
+	gap: 8px;
+	flex-shrink: 0;
+}
+
+.submissionAction {
+	background: none;
+	border: 0;
+	padding: 0;
+	font: inherit;
+	color: var(--color-accent);
+	cursor: pointer;
+}
+
+.submissionAction:hover {
+	text-decoration: underline;
+}
+
+.submissionDismiss {
+	background: none;
+	border: 0;
+	padding: 0;
+	font: inherit;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.submissionDismiss:hover {
+	text-decoration: underline;
 }
 
 .hint {
@@ -38,6 +103,11 @@
 	.hint {
 		/* Match the card shell's mobile gutter (ComposeCard.module.css). */
 		margin: 0 8px;
+		width: auto;
+	}
+
+	.submissions {
+		margin: 8px 8px 0;
 		width: auto;
 	}
 }

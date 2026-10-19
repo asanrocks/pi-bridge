@@ -220,6 +220,33 @@ export interface BrowserTarget {
 }
 
 // ---------------------------------------------------------------------------
+// Submission notices (ADR 17)
+// ---------------------------------------------------------------------------
+
+/** A first-prompt submission whose outcome the user must see (ADR 17).
+ *  `unconfirmed` — the admission outcome was lost; the record stands until a
+ *  receipt resolves it or the user acknowledges the loss. `admitted-unopened`
+ *  — the prompt is in, but the session is not the current view; it must stay
+ *  openable and the draft must never return as unsent. */
+export type SubmissionNotice =
+	| {
+			kind: "unconfirmed";
+			operationId: string;
+			projectId: string;
+			/** The submitted text (first line), for the banner. */
+			preview: string;
+			at: number;
+	  }
+	| {
+			kind: "admitted-unopened";
+			operationId: string;
+			projectId: string;
+			stem: string;
+			sessionId: string;
+			at: number;
+	  };
+
+// ---------------------------------------------------------------------------
 // Slice shape
 // ---------------------------------------------------------------------------
 
@@ -323,6 +350,17 @@ export interface UiSlice {
 	pushToast: (id: string, message: string) => void;
 	dismissToast: (id: string) => void;
 
+	// Submission notices (ADR 17)
+	/** Outcome-visible submission states, keyed by operation id (upsert).
+	 *  Not protocol state: they are the durable submission records' UI
+	 *  shadow, maintained by the conversation controller. */
+	submissionNotices: SubmissionNotice[];
+	upsertSubmissionNotice: (notice: SubmissionNotice) => void;
+	dropSubmissionNotice: (operationId: string) => void;
+	/** Resolve every admitted-unopened notice naming this session (opening the
+	 *  session is the resolution, ADR 17). */
+	dropSubmissionNoticesForSession: (sessionId: string) => void;
+
 	// Actions
 	setFocusedTurnId: (id: string | null) => void;
 	/** Toggle a group and freeze it against streaming auto-expand.
@@ -375,6 +413,26 @@ export const createUiSlice: StateCreator<ClientStore, [], [], UiSlice> = (set, g
 	browser: null,
 
 	notifications: [],
+
+	submissionNotices: [],
+
+	upsertSubmissionNotice: (notice) =>
+		set((s) => {
+			const others = s.submissionNotices.filter((n) => n.operationId !== notice.operationId);
+			return { submissionNotices: [...others, notice] };
+		}),
+
+	dropSubmissionNotice: (operationId) =>
+		set((s) => ({
+			submissionNotices: s.submissionNotices.filter((n) => n.operationId !== operationId),
+		})),
+
+	dropSubmissionNoticesForSession: (sessionId) =>
+		set((s) => ({
+			submissionNotices: s.submissionNotices.filter(
+				(n) => !(n.kind === "admitted-unopened" && n.sessionId === sessionId),
+			),
+		})),
 
 	pushToast: (id, message) =>
 		set((s) => {

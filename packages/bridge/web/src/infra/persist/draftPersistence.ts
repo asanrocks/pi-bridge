@@ -21,7 +21,9 @@
 import { useEffect, useRef } from "react";
 import { getStore, useStore } from "../state/store.tsx";
 
-const DRAFT_PREFIX = "pi-bridge:draft:";
+/** The localStorage key prefix of every draft slot (shared with the
+ * submission records, which restore into a slot on a definite rejection). */
+export const DRAFT_PREFIX = "pi-bridge:draft:";
 
 /** The localStorage slot for the current address, or null when none. */
 function draftKey(state: {
