@@ -222,6 +222,15 @@ export class BridgeClient {
 		});
 	}
 
+	/** Fetch several payload slots in one request (ADR 17 batching). */
+	fetchPayloads(items: ReadonlyArray<{ entryId: string; key?: PayloadKey }>, session?: SessionRef): Promise<RpcReply> {
+		return this.call({
+			verb: "fetchPayloads",
+			items: items.map((item) => (item.key === undefined ? { entryId: item.entryId } : item)),
+			...(session === undefined ? {} : { session }),
+		});
+	}
+
 	/** Own live payload demand for one slot (ADR 17). */
 	watchPayload(projectId: string, stem: string, entryId: string, key?: PayloadKey): Promise<RpcReply> {
 		return this.call({

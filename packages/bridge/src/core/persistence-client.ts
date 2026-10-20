@@ -25,11 +25,15 @@ import type {
 	EntrySnapshot,
 	FirstPrompt,
 	IndexBaseline,
+	IndexDeltaObservation,
+	IndexObservation,
 	LocalSessionView,
 	ObservationChange,
 	ObservationEvent,
 	ObservationSnapshot,
 	PayloadKey,
+	PayloadReply,
+	PayloadRequest,
 	PayloadResult,
 	PersistenceAddressIndex,
 	PersistenceStorage,
@@ -42,14 +46,15 @@ import type {
 	SessionMetadata,
 	Unsubscribe,
 } from "./persistence.ts";
-import { payloadSlot } from "./persistence.ts";
-import { requiredPayloadKeys } from "./persistence-derive.ts";
+import { applyIndexOps, payloadSlot } from "./persistence.ts";
+import { canonicalJson, requiredPayloadKeys } from "./persistence-derive.ts";
 import { createSessionRecordStore, type SessionRecordStore } from "./persistence-record.ts";
 import { createWatchRegistry, type PersistenceWatchRegistry } from "./persistence-watch.ts";
 import type {
 	CreationReceipt,
 	CurrentSelectionReply,
 	FetchPayloadReply,
+	JsonValue,
 	PayloadPush,
 	PersistencePush,
 	RpcReply,
@@ -131,6 +136,10 @@ interface SessionWatchHub {
 	/** slot key -> host watch id */
 	readonly watchIds: Map<string, string>;
 	deliver(frame: PayloadPush): void;
+}
+
+function slotKey(entryId: string, key?: PayloadKey): string {
+	return `${entryId}\u0000${key ?? ""}`;
 }
 
 class Handle implements SessionHandle {
@@ -249,7 +258,7 @@ class Handle implements SessionHandle {
 			// A registration boundary is authoritative even when the version did not
 			// advance (a resume after suspension): adopt it, and keep the version
 			// rule only for later transactions.
-			this.deliverIndex(body.index, body.metadata);
+			this.deliverIndex({ type: "index", index: body.index }, body.metadata);
 			if (this.store) void this.store.putMetadataHint(this.metadata);
 			if (body.version > this.version) this.version = body.version;
 			for (const queued of this.queuedTransactions.splice(0)) this.ingestPersistence(queued);
@@ -272,12 +281,13 @@ class Handle implements SessionHandle {
 		// The index arrives before the descriptions that reference it, so apply it
 		// first: an availability change may need to look up its sealed reference.
 		const indexChange = frame.changes.find(
-			(change): change is Extract<ObservationChange, { type: "index" }> => change.type === "index",
+			(change): change is IndexObservation | IndexDeltaObservation =>
+				change.type === "index" || change.type === "index_delta",
 		);
 		const metadataChange = frame.changes.find(
 			(change): change is Extract<ObservationChange, { type: "metadata" }> => change.type === "metadata",
 		);
-		if (indexChange) this.deliverIndex(indexChange.index, metadataChange?.metadata ?? null);
+		if (indexChange) this.deliverIndex(indexChange, metadataChange?.metadata ?? null);
 		else if (metadataChange) this.deliverMetadata(metadataChange.metadata);
 
 		for (const change of frame.changes) {
@@ -321,7 +331,10 @@ class Handle implements SessionHandle {
 		}
 	}
 
-	private deliverIndex(index: readonly EntryReference[], metadata: SessionMetadata | null): void {
+	private deliverIndex(change: IndexObservation | IndexDeltaObservation, metadata: SessionMetadata | null): void {
+		// A delta and its full result are interchangeable: the incremental path
+		// only exists so a pending revision does not resend the whole history.
+		const index = change.type === "index" ? change.index : applyIndexOps(this.index, change.ops);
 		const indexChanged = !sameIndex(this.index, index);
 		const metadataChanged = metadata !== null && metadata !== this.metadata;
 		this.index = index;
@@ -358,15 +371,20 @@ class Handle implements SessionHandle {
 	async fetchEntries(references: readonly EntryReference[]): Promise<readonly EntrySnapshot[]> {
 		this.ensureActive();
 		// Cache-first: a sealed description is immutable and keyed by its
-		// representation, so it is served locally when present.
+		// representation, so it is served locally when present. One batch read
+		// for the whole set — a cold load must not pay a round trip per entry.
+		const sealed = references.filter((reference): reference is SealedEntryReference => reference.state === "sealed");
+		const cached =
+			this.store && sealed.length > 0 ? await this.store.readDescriptions(this.ref.sessionId, sealed) : [];
+		const bySlot = new Map(
+			cached.map((description) => [`${description.id}\u0000${description.representation ?? ""}`, description]),
+		);
 		const local: EntrySnapshot[] = [];
 		const missing: EntryReference[] = [];
 		for (const reference of references) {
-			const cached =
-				this.store && reference.state === "sealed"
-					? await this.store.readDescription(this.ref.sessionId, reference.id, reference.representation)
-					: null;
-			if (cached) local.push({ reference, description: cached });
+			const description =
+				reference.state === "sealed" ? bySlot.get(`${reference.id}\u0000${reference.representation}`) : undefined;
+			if (description) local.push({ reference, description });
 			else missing.push(reference);
 		}
 		if (missing.length === 0) return local;
@@ -382,21 +400,18 @@ class Handle implements SessionHandle {
 			return requested !== undefined && sameRevision(requested, snapshot.reference);
 		});
 		if (this.store) {
-			for (const snapshot of accepted) {
-				if (snapshot.reference.state !== "sealed") continue;
+			const persistable = accepted.flatMap((snapshot) => {
+				if (snapshot.reference.state !== "sealed") return [];
 				// Persist only a description that matches the entry the mirror
 				// currently holds at that representation; an obsolete revision must not
 				// fill a current record.
 				const current = this.index.find((reference) => reference.id === snapshot.reference.id);
-				if (
-					current?.state !== "sealed" ||
-					snapshot.reference.state !== "sealed" ||
-					current.representation !== snapshot.reference.representation
-				) {
-					continue;
+				if (current?.state !== "sealed" || current.representation !== snapshot.reference.representation) {
+					return [];
 				}
-				await this.store.recordDescription(this.ref.sessionId, snapshot.reference, snapshot.description);
-			}
+				return [{ reference: snapshot.reference, description: snapshot.description }];
+			});
+			if (persistable.length > 0) await this.store.recordDescriptions(this.ref.sessionId, persistable);
 		}
 		// A stale reply cannot fill a newer revision: anything whose requested
 		// state/ordinal/representation no longer matches is dropped.
@@ -447,6 +462,94 @@ class Handle implements SessionHandle {
 			);
 		}
 		return finalResult;
+	}
+
+	async fetchPayloads(requests: readonly PayloadRequest[]): Promise<readonly PayloadReply[]> {
+		this.ensureActive();
+		if (requests.length === 0) return [];
+		const sessionId = this.ref.sessionId;
+		const replies: PayloadReply[] = [];
+		const remote: PayloadRequest[] = [];
+		// Cache-first in one batch: a sealed value is immutable and keyed by its
+		// representation, so it is served without a request.
+		const sealed = requests.filter(
+			(request): request is PayloadRequest & { reference: SealedEntryReference } =>
+				request.reference.state === "sealed",
+		);
+		const stored =
+			this.store && sealed.length > 0
+				? await this.store.readPayloads(
+						sessionId,
+						sealed.map((request) => ({ reference: request.reference, key: request.key })),
+					)
+				: [];
+		const bySlot = new Map(
+			stored.map((record) => [`${record.entryId}\u0000${record.representation}\u0000${record.key}`, record.value]),
+		);
+		for (const request of requests) {
+			if (request.reference.state !== "sealed") {
+				remote.push(request);
+				continue;
+			}
+			const value = bySlot.get(
+				`${request.reference.id}\u0000${request.reference.representation}\u0000${request.key}`,
+			);
+			if (value === undefined) remote.push(request);
+			else
+				replies.push({
+					entryId: request.reference.id,
+					key: request.key,
+					result: { state: "available", revision: 0, value },
+				});
+		}
+		if (remote.length > 0) {
+			const reply = await this.client.fetchPayloads(
+				remote.map((request) => ({ entryId: request.reference.id, key: request.key })),
+				this.ref,
+			);
+			if (!reply.ok) throw new Error(errorOf(reply));
+			const results =
+				(
+					reply as unknown as {
+						results?: Array<{
+							entryId: string;
+							key?: PayloadKey;
+							result: PayloadResult;
+							reference?: EntryReference | null;
+						}>;
+					}
+				).results ?? [];
+			const persist: Array<{ reference: SealedEntryReference; key: PayloadKey; value: JsonValue }> = [];
+			for (const item of results) {
+				const requested = remote.find(
+					(request) => request.reference.id === item.entryId && request.key === item.key,
+				);
+				if (!requested) continue;
+				const authority = item.reference ?? null;
+				// The reply is authoritative for the entry now: a gone entry is
+				// removed, and the returned reference decides the revision.
+				if (authority === null || authority.id !== requested.reference.id) {
+					replies.push({ entryId: item.entryId, key: requested.key, result: { state: "removed" } });
+					continue;
+				}
+				const result = item.result;
+				if (authority.state === "pending") {
+					replies.push({
+						entryId: item.entryId,
+						key: requested.key,
+						result: result.state === "available" ? { ...result, revision: authority.revision } : result,
+					});
+					continue;
+				}
+				const finalResult = result.state === "available" ? { ...result, revision: 0 } : result;
+				if (finalResult.state === "available") {
+					persist.push({ reference: authority, key: requested.key, value: finalResult.value });
+				}
+				replies.push({ entryId: item.entryId, key: requested.key, result: finalResult });
+			}
+			if (this.store && persist.length > 0) await this.store.putPayloads(sessionId, persist);
+		}
+		return replies;
 	}
 
 	watchPayload(
@@ -667,10 +770,17 @@ export function createPersistenceClient(
 		const existing = hubs.get(sessionId);
 		if (existing) return existing;
 		const watchIds = new Map<string, string>();
+		/** Canonical JSON of the last value delivered per slot: the base a
+		 * splice applies to (ADR 17 incremental payload delivery). */
+		const baselines = new Map<string, string>();
 		const hub: SessionWatchHub = {
 			watchIds,
 			registry: createWatchRegistry({
 				start: async (entryId, key) => {
+					const slot = slotKey(entryId, key);
+					// A fresh boundary, even over a cached partial: the delta chain
+					// restarts from whatever this reply carries.
+					baselines.delete(slot);
 					const reply = await client.watchPayload(address.projectId, address.stem, entryId, key);
 					if (!reply.ok) {
 						return {
@@ -679,20 +789,53 @@ export function createPersistenceClient(
 						};
 					}
 					const body = reply as unknown as WatchReply;
-					watchIds.set(`${entryId}\u0000${key ?? ""}`, body.watchId);
+					watchIds.set(slot, body.watchId);
+					if (body.result.state === "available") baselines.set(slot, canonicalJson(body.result.value));
 					return { result: body.result, live: body.live === true };
 				},
 				stop: (entryId, key) => {
-					const id = watchIds.get(`${entryId}\u0000${key ?? ""}`);
+					const slot = slotKey(entryId, key);
+					baselines.delete(slot);
+					const id = watchIds.get(slot);
 					if (!id) return;
-					watchIds.delete(`${entryId}\u0000${key ?? ""}`);
+					watchIds.delete(slot);
 					void client.unwatchPayload(id);
 				},
 			}),
 			deliver(frame) {
-				const id = watchIds.get(`${frame.entryId}\u0000${frame.key ?? ""}`);
+				const slot = slotKey(frame.entryId, frame.key);
+				const id = watchIds.get(slot);
 				if (!id || id !== frame.watchId) return;
-				hub.registry.deliver(frame.entryId, frame.key, frame.result, frame.terminal === true);
+				if (frame.delta) {
+					// Reconstruct against the value this owner already holds. A base
+					// mismatch (a dropped or reordered frame) is dropped rather than
+					// producing a wrong body: the slot's terminal delivery still
+					// carries its final value.
+					const previous = baselines.get(slot);
+					const delta = frame.delta;
+					if (previous === undefined || previous.length !== delta.base) return;
+					const next = previous.slice(0, delta.at) + delta.insert + previous.slice(delta.at + delta.remove);
+					if (next.length !== delta.length) return;
+					let value: JsonValue;
+					try {
+						value = JSON.parse(next) as JsonValue;
+					} catch {
+						return;
+					}
+					if (!frame.terminal) baselines.set(slot, next);
+					hub.registry.deliver(
+						frame.entryId,
+						frame.key,
+						{ state: "available", revision: delta.revision, value },
+						frame.terminal === true,
+					);
+					return;
+				}
+				const result = frame.result;
+				if (!result) return;
+				if (result.state === "available") baselines.set(slot, canonicalJson(result.value));
+				if (frame.terminal === true || result.state !== "available") baselines.delete(slot);
+				hub.registry.deliver(frame.entryId, frame.key, result, frame.terminal === true);
 			},
 		};
 		hubs.set(sessionId, hub);

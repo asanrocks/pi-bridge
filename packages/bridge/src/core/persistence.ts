@@ -245,6 +245,19 @@ export interface PayloadValue {
 	readonly value: JsonValue;
 }
 
+/** One requested payload slot (ADR 17 batching). */
+export interface PayloadRequest {
+	readonly reference: EntryReference;
+	readonly key: PayloadKey;
+}
+
+/** One payload reply, identified by its slot. */
+export interface PayloadReply {
+	readonly entryId: string;
+	readonly key: PayloadKey;
+	readonly result: PayloadResult;
+}
+
 export type ReleaseWatch = () => void;
 
 // ---------------------------------------------------------------------------
@@ -284,15 +297,79 @@ export interface ObservationSnapshot {
 	readonly index: readonly EntryReference[];
 }
 
+/** One incremental step of the index. `add` places a reference in its region
+ * (sealed references stay in `ord` order, pending ones follow them), `replace`
+ * repositions a reference whose state changed and otherwise keeps its slot,
+ * and `remove` drops one id. */
+export type IndexOp =
+	| { readonly type: "add"; readonly reference: EntryReference }
+	| { readonly type: "replace"; readonly reference: EntryReference }
+	| { readonly type: "remove"; readonly entryId: string }
+	/** A pending entry's content advanced: only its revision changed, so the
+	 * whole reference would be repeated for one token. */
+	| { readonly type: "revision"; readonly entryId: string; readonly revision: number };
+
 export interface IndexObservation {
 	readonly type: "index";
-	/** The complete index after the change, structurally shared. */
+	/** The complete index. Used when the change is not expressible
+	 * incrementally: bootstrap, a history rewrite, or a pending reorder. */
 	readonly index: readonly EntryReference[];
+}
+
+/** Incremental index change: ordered steps from the previous index. A pending
+ * entry's revision bump or seal must not resend the whole history, so a live
+ * transaction usually carries this shape instead of `index`. */
+export interface IndexDeltaObservation {
+	readonly type: "index_delta";
+	readonly ops: readonly IndexOp[];
+}
+
+/** Apply one incremental index change. Pure; a delta and its full result are
+ * interchangeable, so a client never needs the complete array to advance. */
+export function applyIndexOps(index: readonly EntryReference[], ops: readonly IndexOp[]): readonly EntryReference[] {
+	const next = [...index];
+	for (const op of ops) {
+		if (op.type === "revision") {
+			const at = next.findIndex((reference) => reference.id === op.entryId);
+			const current = at >= 0 ? next[at] : undefined;
+			if (current?.state === "pending") next[at] = { ...current, revision: op.revision };
+			continue;
+		}
+		if (op.type === "remove") {
+			const at = next.findIndex((reference) => reference.id === op.entryId);
+			if (at >= 0) next.splice(at, 1);
+			continue;
+		}
+		const existing = next.findIndex((reference) => reference.id === op.reference.id);
+		if (op.type === "replace" && existing >= 0 && next[existing]?.state === op.reference.state) {
+			next[existing] = op.reference;
+			continue;
+		}
+		if (existing >= 0) next.splice(existing, 1);
+		if (op.reference.state === "sealed") {
+			// Sealed references keep `ord` order; the first pending reference (or the
+			// end) bounds the region.
+			const ord = op.reference.ord;
+			const at = next.findIndex((reference) => reference.state !== "sealed" || reference.ord > ord);
+			next.splice(at < 0 ? next.length : at, 0, op.reference);
+		} else {
+			next.push(op.reference);
+		}
+	}
+	return next;
 }
 
 export interface MetadataObservation {
 	readonly type: "metadata";
 	readonly metadata: SessionMetadata;
+}
+
+/** A pending entry's content advanced without a visible description change
+ * (a streamed body grew). The reference revision, when it changed, arrives with
+ * the index delta; this signal is what makes payload watches re-read. */
+export interface PendingObservation {
+	readonly type: "pending";
+	readonly entryId: string;
 }
 
 export interface AvailabilityObservation {
@@ -327,7 +404,9 @@ export interface SourceFailureObservation {
 
 export type ObservationChange =
 	| IndexObservation
+	| IndexDeltaObservation
 	| MetadataObservation
+	| PendingObservation
 	| AvailabilityObservation
 	| SealObservation
 	| AbandonedObservation
@@ -384,6 +463,9 @@ export interface SessionHandle {
 
 	/** One stated revision. Never subscribes, even for a partial. */
 	fetchPayload(reference: EntryReference, key?: PayloadKey): Promise<PayloadResult>;
+	/** Read several slots in one request (cache-first). Replies come back in
+	 * request order; a slot that cannot be validated is reported `removed`. */
+	fetchPayloads(requests: readonly PayloadRequest[]): Promise<readonly PayloadReply[]>;
 
 	/** Independently releasable demand. One owner's release leaves other
 	 * owners active. Every live watch establishes a fresh boundary even with
@@ -619,9 +701,36 @@ export interface PayloadRecord {
  * and atomically publishes a fresh never-reused token across the session and
  * index stores; on conflict it changes nothing and returns the winning index.
  */
+/** One local description lookup. */
+export interface DescriptionQuery {
+	readonly sessionId: string;
+	readonly entryId: string;
+	readonly representation: RepresentationFingerprint;
+}
+
+/** One local payload lookup. */
+export interface PayloadQuery {
+	readonly sessionId: string;
+	readonly entryId: string;
+	readonly representation: RepresentationFingerprint;
+	readonly key: PayloadKey;
+}
+
+export interface PayloadValueRecord extends PayloadQuery {
+	readonly value: JsonValue;
+}
+
 export interface PersistenceStorage {
 	readIndex(sessionId: string): Promise<StoredSessionIndex | null>;
 	writeIndex(expected: IndexHead, mutation: IndexMutation): Promise<IndexWriteResult>;
+
+	/** Batch lookups: one transaction for the whole set, so a cold load does not
+	 * pay one round trip per record. Absent records are simply missing from the
+	 * result. */
+	readDescriptions(queries: readonly DescriptionQuery[]): Promise<EntryDescription[]>;
+	putDescriptions(records: readonly DescriptionRecord[]): Promise<void>;
+	readPayloads(queries: readonly PayloadQuery[]): Promise<PayloadValueRecord[]>;
+	putPayloads(records: readonly PayloadRecord[]): Promise<void>;
 
 	readDescription(
 		sessionId: string,

@@ -224,7 +224,12 @@ describe("streaming edge cases", () => {
 
 		const promptPromise = tm.mh.manager.prompt("abort test");
 
-		await new Promise((r) => setTimeout(r, 200));
+		// Abort once the run is in flight. A fixed sleep races the provider's first
+		// chunk (1 token/sec); aborting before the run started appends nothing,
+		// which leaves the fixture's earlier assistant as the last one.
+		const started = (): boolean => tm.mh.manager.document.status.isStreaming;
+		for (let i = 0; i < 300 && !started(); i++) await new Promise((r) => setTimeout(r, 10));
+		expect(started()).toBe(true);
 		await tm.mh.manager.abort();
 		await promptPromise;
 

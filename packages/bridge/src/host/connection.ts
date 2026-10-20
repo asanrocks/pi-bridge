@@ -8,6 +8,7 @@ import type {
 	EntryReference,
 	FetchEntriesRequest,
 	FetchPayloadRequest,
+	FetchPayloadsRequest,
 	FetchSessionRequest,
 	GetDaemonInfoReply,
 	GitBaseRequest,
@@ -23,6 +24,7 @@ import type {
 	NavigateRequest,
 	NewSessionRequest,
 	ObserveSessionRequest,
+	PayloadDelta,
 	PayloadKey,
 	PayloadResult,
 	PersistencePush,
@@ -182,6 +184,31 @@ export interface ConnectionSocket {
 	send(data: string): void;
 }
 
+/** One session's lifecycle feed on this Connection: shared by its observations
+ * and its payload watches, independent of the attachment (ADR 17). */
+interface SessionFeed {
+	readonly session: SessionRef;
+	readonly manager: Manager;
+	unsubscribe: () => void;
+	/** Client-visible observation ids sharing this lifecycle feed. */
+	readonly observeIds: Set<string>;
+	/** Live payload demand keeping the feed open without an observation. */
+	watches: number;
+	/** Serializes watch delivery: each delivery awaits a payload read, and a
+	 * later transaction must not overtake it. */
+	pump: Promise<void>;
+}
+
+/** One live payload watch owned by this Connection (ADR 17). */
+interface WatchEntry {
+	readonly watchId: string;
+	readonly session: SessionRef;
+	readonly manager: Manager;
+	readonly entryId: string;
+	readonly key?: PayloadKey;
+	ended: boolean;
+}
+
 // ============================================================================
 // Connection — owns one WebSocket, attached to at most one Manager
 // ============================================================================
@@ -197,24 +224,10 @@ export class Connection {
 	/** ADR 17: one lifecycle subscription per observed/watched session. Keeping
 	 * it separate from the attachment is the point — observing B does not detach
 	 * A and claims no live coverage (no Connections are attached to B). */
-	private readonly feeds = new Map<
-		string,
-		{
-			session: SessionRef;
-			manager: Manager;
-			unsubscribe: () => void;
-			/** Client-visible observation ids sharing this lifecycle feed. */
-			observeIds: Set<string>;
-			/** Live payload demand keeping the feed open without an observation. */
-			watches: number;
-		}
-	>();
+	private readonly feeds = new Map<string, SessionFeed>();
 	private readonly observeIds = new Map<string, string>();
 	/** ADR 17 payload demand owned by this Connection. */
-	private readonly watches = new Map<
-		string,
-		{ session: SessionRef; manager: Manager; entryId: string; key?: PayloadKey; ended: boolean }
-	>();
+	private readonly watches = new Map<string, WatchEntry>();
 	private watchCounter = 0;
 	private observeCounter = 0;
 	/** The selection operation that committed the current attachment (ADR 17).
@@ -667,6 +680,41 @@ export class Connection {
 					break;
 				}
 
+				case "fetchPayloads": {
+					const m = msg as unknown as FetchPayloadsRequest;
+					if (!Array.isArray(m.items)) throw new Error("Invalid `items`");
+					for (const item of m.items) {
+						if (
+							item === null ||
+							typeof item !== "object" ||
+							typeof item.entryId !== "string" ||
+							item.entryId === ""
+						) {
+							throw new Error("Invalid `items`");
+						}
+					}
+					const manager = await this.managerFor(m.session);
+					// One resolution and one reply for the whole read set: the values
+					// are independent reads, so batching is free.
+					const results: Array<{
+						entryId: string;
+						key?: PayloadKey;
+						result: PayloadResult;
+						reference: EntryReference | null;
+					}> = [];
+					for (const item of m.items) {
+						const { result, reference } = await manager.persistence.payload(item.entryId, item.key);
+						results.push({
+							entryId: item.entryId,
+							...(item.key === undefined ? {} : { key: item.key }),
+							result,
+							reference,
+						});
+					}
+					this.send({ id, ok: true, results: results as unknown as JsonValue });
+					break;
+				}
+
 				// ── Conversation observation (ADR 17) ──────────────────────
 				case "fetchSession": {
 					const m = msg as unknown as FetchSessionRequest;
@@ -732,7 +780,7 @@ export class Connection {
 					const { session, manager } = await this.daemonVerbs.resolveSession(m.projectId, m.stem);
 					const feed = await this.ensureFeed(m.projectId, m.stem, manager, session);
 					const watchId = `watch-${++this.watchCounter}`;
-					const watch = { session, manager, entryId: m.entryId, key: m.key, ended: false };
+					const watch: WatchEntry = { watchId, session, manager, entryId: m.entryId, key: m.key, ended: false };
 					this.watches.set(watchId, watch);
 					feed.watches++;
 					const result = await manager.persistence.payload(m.entryId, m.key);
@@ -785,25 +833,20 @@ export class Connection {
 		stem: string,
 		manager: Manager,
 		session: SessionRef,
-	): Promise<{
-		session: SessionRef;
-		manager: Manager;
-		unsubscribe: () => void;
-		observeIds: Set<string>;
-		watches: number;
-	}> {
+	): Promise<SessionFeed> {
 		const existing = this.feeds.get(session.sessionId);
 		if (existing) return existing;
-		const feed = {
+		const feed: SessionFeed = {
 			session,
 			manager,
 			observeIds: new Set<string>(),
 			watches: 0,
+			pump: Promise.resolve(),
 			unsubscribe: () => {},
 		};
 		feed.unsubscribe = manager.persistence.subscribe((transaction) => {
 			this.sendPersistence(feed, transaction);
-			void this.deliverWatches(feed, transaction);
+			feed.pump = feed.pump.then(() => this.deliverWatches(feed, transaction)).catch(() => {});
 		});
 		this.feeds.set(session.sessionId, feed);
 		void projectId;
@@ -811,22 +854,14 @@ export class Connection {
 		return feed;
 	}
 
-	private releaseFeedIfIdle(feed: {
-		session: SessionRef;
-		unsubscribe: () => void;
-		observeIds: Set<string>;
-		watches: number;
-	}): void {
+	private releaseFeedIfIdle(feed: SessionFeed): void {
 		if (feed.observeIds.size > 0 || feed.watches > 0) return;
 		feed.unsubscribe();
 		this.feeds.delete(feed.session.sessionId);
 	}
 
 	/** One transaction per observation, in publisher order. */
-	private sendPersistence(
-		feed: { session: SessionRef; observeIds: Set<string> },
-		transaction: PersistenceTransaction,
-	): void {
+	private sendPersistence(feed: SessionFeed, transaction: PersistenceTransaction): void {
 		if (feed.observeIds.size === 0) return;
 		const changes = transaction.changes as unknown as JsonValue;
 		for (const observeId of feed.observeIds) {
@@ -844,14 +879,10 @@ export class Connection {
 	/** Deliver one transaction to this feed's payload watches. A pending
 	 * revision streams its current value; a seal, removal, abandonment, or
 	 * source failure ends the watch with a terminal result. */
-	private async deliverWatches(
-		feed: { session: SessionRef; manager: Manager },
-		transaction: PersistenceTransaction,
-	): Promise<void> {
+	private async deliverWatches(feed: SessionFeed, transaction: PersistenceTransaction): Promise<void> {
 		const sessionId = feed.session.sessionId;
-		const matching = (): Array<
-			[string, { session: SessionRef; manager: Manager; entryId: string; key?: PayloadKey; ended: boolean }]
-		> => [...this.watches].filter(([, watch]) => watch.session.sessionId === sessionId && !watch.ended);
+		const matching = (): readonly WatchEntry[] =>
+			[...this.watches.values()].filter((watch) => watch.session.sessionId === sessionId && !watch.ended);
 
 		const endWatch = (
 			watchId: string,
@@ -867,12 +898,45 @@ export class Connection {
 			this.watches.delete(watchId);
 		};
 
+		/** Re-read one pending entry's watched slots and deliver them. One read
+		 * and one splice per slot: several watchers of the same slot share the
+		 * delivery. */
+		const deliverPending = async (entryId: string): Promise<void> => {
+			const groups = new Map<string, WatchEntry[]>();
+			for (const watch of matching()) {
+				if (watch.entryId !== entryId) continue;
+				const slot = `${watch.entryId}\u0000${watch.key ?? ""}`;
+				const group = groups.get(slot);
+				if (group) group.push(watch);
+				else groups.set(slot, [watch]);
+			}
+			for (const group of groups.values()) {
+				const first = group[0] as WatchEntry;
+				const { result } = await feed.manager.persistence.payload(first.entryId, first.key);
+				// A growing pending body travels as a splice on the value each
+				// subscriber already holds; only an unexpressible change sends the
+				// whole value again.
+				const delta =
+					result.state === "available" && first.key !== undefined
+						? feed.manager.persistence.recordDelivered(first.entryId, first.key, result.value)
+						: null;
+				for (const watch of group) {
+					if (delta) this.sendPayloadDelta(watch.watchId, watch.session, watch.entryId, watch.key, delta);
+					else this.sendPayload(watch.watchId, watch.session, watch.entryId, watch.key, result, false);
+				}
+			}
+		};
+
 		for (const change of transaction.changes) {
+			if (change.type === "pending") {
+				await deliverPending(change.entryId);
+				continue;
+			}
 			if (change.type === "availability") {
 				if (change.description === null) {
-					for (const [watchId, watch] of matching()) {
+					for (const watch of matching()) {
 						if (watch.entryId !== change.entryId) continue;
-						endWatch(watchId, watch.entryId, watch.key, { state: "removed" });
+						endWatch(watch.watchId, watch.entryId, watch.key, { state: "removed" });
 					}
 					continue;
 				}
@@ -880,28 +944,21 @@ export class Connection {
 				// A sealed description is one-shot: its watcher already received the
 				// terminal value when the watch started.
 				if (change.description.description.state !== "pending") continue;
-				for (const [watchId, watch] of matching()) {
-					if (watch.entryId !== change.entryId) continue;
-					const { result } = await feed.manager.persistence.payload(watch.entryId, watch.key);
-					if (result.state === "available" && watch.key !== undefined) {
-						feed.manager.persistence.recordDelivered(watch.entryId, watch.key, result.value);
-					}
-					this.sendPayload(watchId, watch.session, watch.entryId, watch.key, result, false);
-				}
+				await deliverPending(change.entryId);
 				continue;
 			}
 
 			if (change.type === "seal") {
-				for (const [watchId, watch] of matching()) {
+				for (const watch of matching()) {
 					if (watch.entryId !== change.reference.id) continue;
 					const removed = watch.key !== undefined && change.removedKeys.includes(watch.key);
 					const replaced =
 						watch.key === undefined ? undefined : change.values.find((value) => value.key === watch.key);
 					if (removed) {
-						endWatch(watchId, watch.entryId, watch.key, { state: "removed" }, change.reference);
+						endWatch(watch.watchId, watch.entryId, watch.key, { state: "removed" }, change.reference);
 					} else if (replaced) {
 						endWatch(
-							watchId,
+							watch.watchId,
 							watch.entryId,
 							watch.key,
 							{ state: "available", revision: 0, value: replaced.value },
@@ -911,26 +968,48 @@ export class Connection {
 						// The layout kept the key but nothing replaced it: serve the final
 						// value (a never-demanded body is fetched once, then final).
 						const { result } = await feed.manager.persistence.payload(watch.entryId, watch.key);
-						endWatch(watchId, watch.entryId, watch.key, result, change.reference);
+						endWatch(watch.watchId, watch.entryId, watch.key, result, change.reference);
 					}
 				}
 				continue;
 			}
 
 			if (change.type === "abandoned") {
-				for (const [watchId, watch] of matching()) {
+				for (const watch of matching()) {
 					if (!change.entryIds.includes(watch.entryId)) continue;
-					endWatch(watchId, watch.entryId, watch.key, { state: "removed" });
+					endWatch(watch.watchId, watch.entryId, watch.key, { state: "removed" });
 				}
 				continue;
 			}
 
 			if (change.type === "source_failure") {
-				for (const [watchId, watch] of matching()) {
-					endWatch(watchId, watch.entryId, watch.key, { state: "failed", revision: 0, error: change.error });
+				for (const watch of matching()) {
+					endWatch(watch.watchId, watch.entryId, watch.key, {
+						state: "failed",
+						revision: 0,
+						error: change.error,
+					});
 				}
 			}
 		}
+	}
+
+	private sendPayloadDelta(
+		watchId: string,
+		session: SessionRef,
+		entryId: string,
+		key: PayloadKey | undefined,
+		delta: PayloadDelta,
+	): void {
+		const frame = {
+			kind: "payload",
+			watchId,
+			session,
+			entryId,
+			...(key === undefined ? {} : { key }),
+			delta,
+		};
+		this.send(frame as unknown as Record<string, unknown>);
 	}
 
 	private sendPayload(

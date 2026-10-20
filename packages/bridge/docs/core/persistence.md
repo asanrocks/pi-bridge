@@ -75,8 +75,16 @@ history never fetches payloads solely for previews.
 
 `observe` registers and delivers exactly one `ObservationSnapshot`
 (metadata plus the complete index) at a publisher `version`, then ordered
-`ObservationChange`s: `index`, `metadata`, `availability`, `seal`,
-`abandoned`, and `source_failure`. A `seal` is one atomic transaction that
+`ObservationChange`s: `index`, `index_delta`, `metadata`, `pending`,
+`availability`, `seal`, `abandoned`, and `source_failure`. `index` carries the
+complete array for a change that cannot be expressed incrementally (bootstrap,
+history rewrite, pending reorder); `index_delta` carries ordered steps
+(`add`, `replace`, `remove`, and `revision` for a content-only advance), and
+`applyIndexOps` is the one applier — a delta and its full result are
+interchangeable, and applying the steps yields exactly the publisher's index.
+`pending` reports a pending entry whose body advanced without a visible
+description change; it exists so payload watches re-read, and the reference
+revision travels in the index delta. A `seal` is one atomic transaction that
 publishes final metadata, layout, authoritative payload replacements, and
 removals; pending values not explicitly replaced are discarded. Each
 transaction names the version it was computed from, so a client that applied a
@@ -113,6 +121,12 @@ watch.
 grants permission to execute commands.
 
 ## The portable client
+
+Storage reads and writes of descriptions and payloads have batch forms
+(`readDescriptions`, `putDescriptions`, `readPayloads`, `putPayloads`): one
+storage transaction per read set, so a cold load does not pay thousands of
+serialized round trips. The portable client uses them for `fetchEntries`,
+`fetchPayloads`, and the local view.
 
 Storage also carries the session **metadata hint**: mutable current values
 (name, model, thinking level, streaming flags, usage, leaf), written
@@ -319,5 +333,24 @@ text, image, and tool-call block bodies are eager (the transcript, action
 summaries, and recovery facts render from them — the layout's block types
 decide, so thinking stays lazy); thinking, tool-result content/details, and
 system sections arrive through the pull queue's field paths, mapped by
-`payloadKeyOfFieldPath`. A pending entry's slot is a live watch that streams
-and ends at its seal; a sealed slot is a one-shot cache-first read.
+`payloadKeyOfFieldPath`.
+
+Eager bodies are scoped to the **rendered path** — the ancestry of the rendered
+leaf — because that is what the transcript shows; the whole index would fetch
+every branch's bodies. Sealed eager slots ride one `fetchPayloads` request (a
+cold load is one round trip, not one per slot); a pending slot is a live watch
+that streams and ends at its seal. A rendered-leaf change (a branch peek)
+re-scopes the path and demands its bodies.
+
+## Cost model
+
+Three costs are bounded independently, and the tests pin each:
+
+- **Per streamed update:** an `index_delta` revision step, a `pending` signal,
+  and a payload splice. None carries the accumulated body or the history, so
+  the cost is the envelope, not the session.
+- **Per cold activation:** one representation hash and one prefix link per
+  newly sealed entry. A cached chain for an unchanged session file removes even
+  that, and storage reads are batched (one transaction per read set).
+- **Per projection:** publishing is coalesced on a delivery window, so the
+  token cadence is decoupled from the frame and render cadence.

@@ -27,7 +27,7 @@ the conversation-data owner).
 | `active_sessions_changed` | `{ sessions }`, the global snapshot of active or streaming Sessions. |
 | `pinned_models_changed` | `{ pinnedModels }`, the daemon-global pinned list after a pin or unpin (ADR 15). |
 | `persistence` | `{ observeId, session, version, changes }`, one coherent conversation-lifecycle transaction. |
-| `payload` | `{ watchId, session, entryId, key?, result, terminal? }`, a live payload delivery for one watch; `terminal` marks the slot's final delivery. |
+| `payload` | `{ watchId, session, entryId, key?, result?, delta?, terminal? }`, a live payload delivery for one watch; `terminal` marks the slot's final delivery. `result` carries a whole value; `delta` carries a splice on the previous one (see below). |
 
 `SessionRef` is `{ projectId, sessionId, stem }`. `projectId` and `stem` are
 the client address; `sessionId` is the durable cache and activation key. A
@@ -43,11 +43,26 @@ relevant Project page or the global active snapshot.
 watch and are sent only to the Connection that registered it. `version` is the
 publisher state a transaction was computed from: a client that has applied a
 snapshot at a version at or above it drops the transaction. `changes` are
-`ObservationChange`s (`index`, `metadata`, `availability`, `seal`,
-`abandoned`, `source_failure`) and are applied in order. Metadata is derived
-at drain time from the canonical Document (streaming state, steer queue,
-in-flight anchors, context usage, recoverable turn, leaf), so a status-only
-change publishes without touching the index.
+`ObservationChange`s (`index`, `index_delta`, `metadata`, `pending`,
+`availability`, `seal`, `abandoned`, `source_failure`) and are applied in
+order. A snapshot and `index` carry the complete index; `index_delta` carries
+ordered steps from the previous one, so a streaming revision bump never
+repeats the history. `pending` says a pending entry's body advanced without a
+visible description change, which is what re-reads its watches. Metadata is
+derived at drain time from the canonical Document (streaming state, steer
+queue, in-flight anchors, context usage, recoverable turn, leaf), so a
+status-only change publishes without touching the index.
+
+Delivery is coalesced on a short window per Activation, so a token burst
+produces one transaction rather than one per token. Terminal outcomes
+(abandonment, source failure) drain immediately.
+
+A `payload` push with `delta` delivers an incremental value: `{ revision,
+base, at, remove, insert, length }`, a splice on the canonical JSON the client
+already holds for that slot (`base` is its length; a mismatch drops the
+frame). The reconstructed string is exactly the new canonical JSON, so the
+client parses an exact value; a change that is not a prefix/suffix edit, or a
+new baseline, arrives as a whole `result` instead.
 
 ### Conversation verbs
 
@@ -82,8 +97,8 @@ applies; a read never claims live coverage.
 shape plus an `observeId`; subsequent `persistence` pushes carry ordered
 transactions. `unobserve` releases it. Observation is not an attachment.
 
-`fetchEntries` and `fetchPayload` serve the persistence contracts from the
-Activation's incremental publisher, so a read reuses cached fingerprints
+`fetchEntries`, `fetchPayload`, and `fetchPayloads` serve the persistence
+contracts from the Activation's incremental publisher, so a read reuses cached fingerprints
 instead of rehashing history. `fetchEntries` takes entry ids and returns
 `EntrySnapshot`s — an index reference (sealed references carry their
 `RepresentationFingerprint`/`PrefixFingerprint`; pending references carry a
@@ -93,8 +108,11 @@ payload key and returns a `PayloadResult` together with the authoritative
 `reference` it belongs to, read in the same step. The reference is what a
 client validates: a value is cached under the returned sealed representation,
 never the requested one, and a superseded pending revision is delivered at its
-current revision. Both accept an optional `session`; with it they are
-session-scoped, without it they use the attached session. Neither subscribes.
+current revision. `fetchPayloads` answers a whole read set in one reply
+(`{ results: [{ entryId, key?, result, reference? }] }`), one resolution and
+one round trip for a cold load's eager bodies. All three accept an optional
+`session`; with it they are session-scoped, without it they use the attached
+session. None subscribes.
 
 `watchPayload` owns live demand for one `(projectId, stem, entryId, key)` slot
 and replies with `{ watchId, result, reference, live }`; `live` is true while

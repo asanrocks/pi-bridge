@@ -9,7 +9,7 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
 import type { EntryReference, PayloadResult } from "../../src/core/index.ts";
-import { contentPayloadKey, createPersistenceClient } from "../../src/core/index.ts";
+import { applyIndexOps, contentPayloadKey, createPersistenceClient } from "../../src/core/index.ts";
 import {
 	createPersistenceHarness,
 	type PersistenceHarness,
@@ -66,6 +66,7 @@ describe("portable persistence client (ADR 17)", () => {
 			events.push(event.type);
 			if (event.type === "snapshot") latestIndex = event.snapshot.index;
 			if (event.type === "index") latestIndex = event.index;
+			if (event.type === "index_delta") latestIndex = applyIndexOps(latestIndex, event.ops);
 		});
 		await h.flushAsync();
 		expect(events[0]).toBe("snapshot");

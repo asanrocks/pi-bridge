@@ -96,6 +96,9 @@ describe("persistence harness: serialized delivery", () => {
 
 		h.hold();
 		await h.manager.prompt("hello");
+		// Delivery is coalesced on a timer; force the drain so the held frames
+		// exist deterministically.
+		await h.manager.persistence.drain();
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(h.pendingFrames()).toBeGreaterThan(0);
 		expect(handle.snapshot().index).toHaveLength(indexBefore);

@@ -28,6 +28,10 @@ export interface BridgeHarnessOptions {
 	initGitRepo?: boolean;
 	/** Override the provider stream (e.g. inject a mid-stream failure). */
 	streamFn?: CreateManagerOptions["streamFn"];
+	/** Publisher delivery window (ADR 17). Defaults to 0 in the harness: a
+	 * burst still coalesces, but delivery lands within one macrotask so tests
+	 * stay deterministic without depending on the production cadence. */
+	persistenceCoalesceMs?: number;
 }
 
 export interface BridgeHarness {
@@ -119,6 +123,7 @@ export async function createBridgeHarness(opts: BridgeHarnessOptions): Promise<B
 		// Default off: existing fixtures observe a non-repo temp cwd, and the
 		// stamp observation would shift prompt-path timing for unrelated tests.
 		gitStamps: opts.gitStamps ?? false,
+		persistenceCoalesceMs: opts.persistenceCoalesceMs ?? 0,
 	});
 
 	// The daemon assigns the address at registration; the harness mirrors that
@@ -141,6 +146,7 @@ export async function createBridgeHarness(opts: BridgeHarnessOptions): Promise<B
 			sessionPath,
 			model,
 			gitStamps: false,
+			persistenceCoalesceMs: opts.persistenceCoalesceMs ?? 0,
 		});
 
 	return {

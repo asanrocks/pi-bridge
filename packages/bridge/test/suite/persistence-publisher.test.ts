@@ -7,8 +7,15 @@
 
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Entry, JsonValue, MessageEntry, ObservationChange, PayloadKey } from "../../src/core/index.ts";
-import { contentPayloadKey } from "../../src/core/index.ts";
+import type {
+	Entry,
+	EntryReference,
+	JsonValue,
+	MessageEntry,
+	ObservationChange,
+	PayloadKey,
+} from "../../src/core/index.ts";
+import { applyIndexOps, contentPayloadKey } from "../../src/core/index.ts";
 import { createConversationPublisher, type PersistenceTransaction } from "../../src/host/persistence-publisher.ts";
 import { createBridgeHarness } from "./harness.ts";
 
@@ -345,7 +352,23 @@ describe("conversation publisher through the production Manager", () => {
 		await h.manager.prompt("second");
 		await h.manager.persistence.drain();
 		const allSeals = transactions.flatMap((t) => t.changes).filter((c) => c.type === "seal").length;
-		expect(allSeals).toBe(sealsAfterFirst + 2);
+		// A whole turn can start and seal inside one delivery window, so a sealed
+		// entry arrives either as a seal transition or as an already-sealed
+		// availability. The count never regresses and every id seals at most once.
+		expect(allSeals).toBeGreaterThanOrEqual(sealsAfterFirst);
+		expect(
+			transactions
+				.flatMap((t) => t.changes)
+				.filter((c) => c.type === "seal")
+				.map((c) => c.reference.id),
+		).toHaveLength(
+			new Set(
+				transactions
+					.flatMap((t) => t.changes)
+					.filter((c) => c.type === "seal")
+					.map((c) => c.reference.id),
+			).size,
+		);
 		const newSealed = (await h.manager.persistence.references()).filter((r) => r.state === "sealed").length;
 		expect(newSealed).toBeGreaterThan(sealedBefore + 1);
 		// One representation hash per newly sealed entry, never per read.
@@ -557,5 +580,133 @@ describe("conversation publisher: snapshot ownership and failure isolation", () 
 		p.update([]);
 		await p.drain();
 		expect(p.stats().transactions).toBeGreaterThan(2);
+	});
+});
+
+describe("conversation publisher: incremental index", () => {
+	const indexChanges = (transaction: PersistenceTransaction | undefined) =>
+		(transaction?.changes ?? []).filter((change) => change.type === "index" || change.type === "index_delta");
+
+	it("sends steps, not the index, for a pending revision and a seal", async () => {
+		const p = publisher();
+		const seen = collect(p);
+		const sealed = [userEntry("a", "one", 0), userEntry("b", "two", 1)];
+		p.update(sealed);
+		await p.drain();
+		const initial = indexChanges(seen.at(-1))[0];
+		if (!initial || initial.type !== "index") throw new Error("expected a full index change");
+		expect(initial.index).toHaveLength(2);
+
+		// One pending assistant, then a content update: the revision bump must be
+		// a delta, not the whole history again.
+		p.update([...sealed, assistantEntry("p", [{ type: "text", text: "hi" }])]);
+		await p.drain();
+		p.update([...sealed, assistantEntry("p", [{ type: "text", text: "hi there" }])]);
+		await p.drain();
+		const bump = indexChanges(seen.at(-1))[0];
+		if (!bump || bump.type !== "index_delta") throw new Error("expected an index delta");
+		// A content-only advance repeats neither the reference nor the
+		// description: one revision bump.
+		expect(bump.ops).toHaveLength(1);
+		expect(bump.ops[0]?.type).toBe("revision");
+
+		// Applying the deltas to the delivered baseline yields the authoritative
+		// index — a delta and its full result are interchangeable.
+		let applied: readonly EntryReference[] = initial.index;
+		for (const transaction of seen) {
+			for (const change of transaction.changes) {
+				if (change.type === "index") applied = change.index;
+				else if (change.type === "index_delta") applied = applyIndexOps(applied, change.ops);
+			}
+		}
+		expect(applied).toEqual(await p.references());
+
+		// Sealing the pending id repositions it into the sealed region.
+		p.update([...sealed, assistantEntry("p", [{ type: "text", text: "hi there" }], { ord: 2 })]);
+		await p.drain();
+		const seal = indexChanges(seen.at(-1))[0];
+		if (!seal || seal.type !== "index_delta") throw new Error("expected an index delta");
+		const afterSeal = applyIndexOps(applied, seal.ops);
+		expect(afterSeal).toEqual(await p.references());
+		expect(afterSeal.every((reference) => reference.state === "sealed")).toBe(true);
+	});
+
+	it("keeps a streaming token's index change independent of history size", async () => {
+		const p = publisher();
+		collect(p);
+		const history = Array.from({ length: 200 }, (_, index) => userEntry(`h${index}`, `line ${index}`, index));
+		p.update(history);
+		await p.drain();
+		p.update([...history, assistantEntry("p", [{ type: "text", text: "a" }])]);
+		await p.drain();
+		const before = p.stats().emittedBytes;
+		p.update([...history, assistantEntry("p", [{ type: "text", text: "ab" }])]);
+		await p.drain();
+		const deltaBytes = p.stats().emittedBytes - before;
+		// A revision bump must cost a reference-sized frame, not the 200-entry index.
+		expect(deltaBytes).toBeLessThan(JSON.stringify(await p.references()).length / 10);
+	});
+
+	it("falls back to the complete index when the sealed prefix changes", async () => {
+		const p = publisher();
+		const seen = collect(p);
+		p.update([userEntry("a", "one", 0), userEntry("b", "two", 1)]);
+		await p.drain();
+		// A history rewrite keeps the ids but drops one: no delta expresses it.
+		p.update([userEntry("a", "one", 0)]);
+		await p.drain();
+		const change = indexChanges(seen.at(-1))[0];
+		if (!change || change.type !== "index") throw new Error("expected a full index change");
+		expect(change.index.map((reference) => reference.id)).toEqual(["a"]);
+	});
+});
+
+describe("applyIndexOps", () => {
+	const sealedRef = (id: string, ord: number): EntryReference => ({
+		id,
+		kind: "message",
+		role: "user",
+		parentId: null,
+		timestamp: "2026-01-01T00:00:00.000Z",
+		state: "sealed",
+		ord,
+		representation: "r" as never,
+		prefix: "p" as never,
+	});
+	const pendingRef = (id: string, revision: number): EntryReference => ({
+		id,
+		kind: "message",
+		role: "assistant",
+		parentId: null,
+		timestamp: "",
+		state: "pending",
+		revision,
+	});
+
+	it("keeps sealed references in ord order and pending ones after them", () => {
+		const index = [sealedRef("a", 0), pendingRef("p", 0)];
+		const added = applyIndexOps(index, [{ type: "add", reference: sealedRef("b", 1) }]);
+		expect(added.map((reference) => reference.id)).toEqual(["a", "b", "p"]);
+		expect(applyIndexOps(added, [{ type: "add", reference: pendingRef("q", 0) }]).map((r) => r.id)).toEqual([
+			"a",
+			"b",
+			"p",
+			"q",
+		]);
+	});
+
+	it("replaces a revision in place and repositions a seal", () => {
+		const index = [sealedRef("a", 0), pendingRef("p", 0), pendingRef("q", 0)];
+		const bumped = applyIndexOps(index, [{ type: "replace", reference: pendingRef("p", 3) }]);
+		expect(bumped.map((reference) => reference.id)).toEqual(["a", "p", "q"]);
+		expect(bumped[1]).toMatchObject({ state: "pending", revision: 3 });
+		const sealedInPlace = applyIndexOps(bumped, [{ type: "replace", reference: sealedRef("q", 1) }]);
+		expect(sealedInPlace.map((reference) => reference.id)).toEqual(["a", "q", "p"]);
+	});
+
+	it("removes by id and ignores an unknown id", () => {
+		const index = [sealedRef("a", 0), pendingRef("p", 0)];
+		expect(applyIndexOps(index, [{ type: "remove", entryId: "p" }]).map((r) => r.id)).toEqual(["a"]);
+		expect(applyIndexOps(index, [{ type: "remove", entryId: "zz" }])).toEqual(index);
 	});
 });

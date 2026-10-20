@@ -20,7 +20,10 @@ import type {
 	IndexHead,
 	IndexMutation,
 	IndexWriteResult,
+	JsonValue,
 	PayloadKey,
+	PayloadQuery,
+	PayloadValueRecord,
 	PersistenceStorage,
 	PrefixFingerprint,
 	RepresentationFingerprint,
@@ -216,6 +219,81 @@ export async function createIndexedDbPersistenceStorage(
 		async putMetadata(metadata) {
 			const tx = db.transaction(METADATA, "readwrite");
 			await request(tx.objectStore(METADATA).put({ sessionId: metadata.ref.sessionId, metadata }));
+			await done(tx);
+		},
+
+		// Batch lookups share one transaction: a cold load reads every stored
+		// description in one round trip rather than one per entry.
+		async readDescriptions(queries) {
+			if (queries.length === 0) return [];
+			const tx = db.transaction(DESCRIPTIONS, "readonly");
+			const store = tx.objectStore(DESCRIPTIONS);
+			const rows = (await Promise.all(
+				queries.map(async (query) => {
+					const row = (await request(store.get([query.sessionId, query.entryId, query.representation]))) as
+						| DescriptionRow
+						| undefined;
+					return row;
+				}),
+			)) as Array<DescriptionRow | undefined>;
+			await done(tx);
+			return rows.flatMap((row) => (row ? [row.description] : []));
+		},
+
+		async putDescriptions(records) {
+			if (records.length === 0) return;
+			const tx = db.transaction(DESCRIPTIONS, "readwrite");
+			const store = tx.objectStore(DESCRIPTIONS);
+			for (const record of records) {
+				await request(
+					store.put({
+						sessionId: record.sessionId,
+						entryId: record.entryId,
+						representation: record.representation,
+						description: record.description,
+					} satisfies DescriptionRow),
+				);
+			}
+			await done(tx);
+		},
+
+		async readPayloads(queries) {
+			if (queries.length === 0) return [];
+			const tx = db.transaction(PAYLOADS, "readonly");
+			const store = tx.objectStore(PAYLOADS);
+			const rows = (await Promise.all(
+				queries.map(
+					async (query) =>
+						(await request(store.get([query.sessionId, query.entryId, query.representation, query.key]))) as
+							| PayloadRow
+							| undefined,
+				),
+			)) as Array<PayloadRow | undefined>;
+			await done(tx);
+			const found: PayloadValueRecord[] = [];
+			for (let i = 0; i < queries.length; i++) {
+				const row = rows[i];
+				if (!row) continue;
+				found.push({ ...(queries[i] as PayloadQuery), value: row.value as JsonValue });
+			}
+			return found;
+		},
+
+		async putPayloads(records) {
+			if (records.length === 0) return;
+			const tx = db.transaction(PAYLOADS, "readwrite");
+			const store = tx.objectStore(PAYLOADS);
+			for (const record of records) {
+				await request(
+					store.put({
+						sessionId: record.sessionId,
+						entryId: record.entryId,
+						representation: record.representation,
+						key: record.key,
+						value: record.value,
+					} satisfies PayloadRow),
+				);
+			}
 			await done(tx);
 		},
 

@@ -397,6 +397,25 @@ export interface PersistencePush {
 	changes: ObservationChange[];
 }
 
+/** An incremental update of one live payload value: a splice on the canonical
+ * JSON the client already holds. A streamed body grows by a token per update,
+ * so sending the accumulated value would cost the square of its length. */
+export interface PayloadDelta {
+	/** The pending revision this value belongs to. */
+	readonly revision: number;
+	/** Length of the canonical JSON the client must already hold; a mismatch
+	 * means the delta cannot be reconstructed and is dropped. */
+	readonly base: number;
+	/** Splice start in the previous canonical JSON. */
+	readonly at: number;
+	/** Bytes removed at `at`. */
+	readonly remove: number;
+	/** Bytes inserted at `at`. */
+	readonly insert: string;
+	/** Length of the resulting canonical JSON. */
+	readonly length: number;
+}
+
 /** Live payload delivery for one watch (ADR 17). A terminal `available` (the
  * entry sealed), `removed`, or `failed` ends the watch. */
 export interface PayloadPush {
@@ -405,10 +424,16 @@ export interface PayloadPush {
 	session: SessionRef;
 	entryId: string;
 	key?: PayloadKey;
-	result: PayloadResult;
+	/** Absent only with `delta`: the value is reconstructed from the previous
+	 * one. */
+	result?: PayloadResult;
+	/** Incremental available value of a pending slot. */
+	delta?: PayloadDelta;
 	/** The slot's final delivery: a seal's authoritative value, a removal, an
 	 * abandonment, or a source failure. Ends the watch. */
 	terminal?: boolean;
+	/** The authoritative reference, when the host read it in the same step. */
+	reference?: EntryReference | null;
 }
 
 export type ServerPushMessage =
@@ -631,6 +656,14 @@ export interface FetchPayloadRequest {
 	verb: "fetchPayload";
 	entryId: string;
 	key?: PayloadKey;
+	session?: SessionRef;
+}
+
+/** Read several payload slots in one request (ADR 17 batching): a cold load
+ * asks for its eager bodies once instead of once per slot. */
+export interface FetchPayloadsRequest {
+	verb: "fetchPayloads";
+	items: Array<{ entryId: string; key?: PayloadKey }>;
 	session?: SessionRef;
 }
 
@@ -907,6 +940,7 @@ export type RpcRequestBody =
 	| UnobserveSessionRequest
 	| FetchEntriesRequest
 	| FetchPayloadRequest
+	| FetchPayloadsRequest
 	| WatchPayloadRequest
 	| UnwatchPayloadRequest
 	| ReadFileRequest
@@ -1087,6 +1121,18 @@ export interface FetchPayloadReply {
 	/** The authoritative reference the result belongs to, read in the same step
 	 * (ADR 17). Null when the entry no longer exists. */
 	reference?: EntryReference | null;
+}
+
+export interface FetchPayloadsReply {
+	id: string;
+	ok: true;
+	results: Array<{
+		entryId: string;
+		key?: PayloadKey;
+		result: PayloadResult;
+		/** The authoritative reference read in the same step. */
+		reference?: EntryReference | null;
+	}>;
 }
 
 export interface ListFilesReply {

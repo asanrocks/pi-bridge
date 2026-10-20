@@ -140,21 +140,47 @@ Fingerprints are computed once per sealed entry and reused while the entry
 object is unchanged, so an ordinary append costs one representation hash and
 one prefix link instead of rehashing the session. A content change under an
 unchanged id and file position is detected by entry identity and re-extends the
-chain from the first divergence. `fetchEntries` and `fetchPayload` are served
-from this view, so a read never rehashes history.
+chain from the first divergence. `fetchEntries`, `fetchPayload`, and
+`fetchPayloads` are served from this view, so a read never rehashes history.
+
+A cold Activation would still hash the whole file, and idle collection makes a
+revisit pay it again. The derived chain is therefore cached per session file
+(`src/host/fingerprint-cache.ts`) and adopted at open only when the durable
+session id, the entry count, and the last entry id match the resumed history
+and the file's size and mtime are unchanged; a seeded chain is still matched
+entry by entry inside the publisher, so a history that no longer lines up
+simply falls back to hashing. A stat match is not proof of identical content,
+so the cache has the same standing as the client's stored records: disposable
+metadata, whose staleness can only cost a re-fetch under a new
+representation.
 
 Delivery is coalesced and computed at drain time against what was actually
-delivered. A burst that starts, updates, and seals an entry before delivery
-therefore emits one coherent transaction, and `hold()` lets a stalled
-subscriber defer the computation instead of queueing already-computed frames.
-A transaction carries the complete index when membership, order, or a pending
-revision changed; a `metadata` change when the session's mutable current
-values changed (streaming state, steer queue, in-flight anchors, context
-usage, recoverable turn, leaf — derived from the canonical Document at drain
-time, so a status-only change never re-derives the index and a burst collapses
-to the final value); an `availability` change for a description that became
-available; one `seal` change per pending entry that reached its durable id; and
-`abandoned` or `source_failure` terminal outcomes. Abandoned ids are consumed
+delivered: updates schedule one timer per window (default 16 ms), so a token
+burst produces one transaction instead of one per token, while terminal
+outcomes (abandonment, source failure) drain immediately. A burst that starts,
+updates, and seals an entry before delivery therefore emits one coherent
+transaction, and `hold()` lets a stalled subscriber defer the computation
+instead of queueing already-computed frames.
+
+A transaction carries the complete index (`index`) when the change is not
+expressible incrementally — bootstrap, a history rewrite, a pending reorder —
+and otherwise an `index_delta` of ordered steps: `add`, `replace`, `remove`,
+and `revision` for a pending entry whose only change is its content revision.
+A `metadata` change reports the session's mutable current values (streaming
+state, steer queue, in-flight anchors, context usage, recoverable turn, leaf —
+derived from the canonical Document at drain time, so a status-only change
+never re-derives the index and a burst collapses to the final value). An
+`availability` change reports a description that became available or was
+invalidated; for a pending entry it is emitted only when the part a client
+decodes (layout and fields) changes, not when a streamed body grows —
+`pending` carries that instead, because re-reading watched payloads is the only
+effect it has. One `seal` change per pending entry that reached its durable id,
+plus `abandoned` or `source_failure` terminal outcomes.
+
+The publisher also baselines what each subscriber was handed. `recordDelivered`
+returns the splice that turns the previous canonical JSON of a payload value
+into the new one, so a growing body is delivered incrementally; a value that
+shares too little with its predecessor, or has no baseline yet, is sent whole. Abandoned ids are consumed
 per id: a drain that computed against a stale view (an abandonment landing
 while a drain was in flight) emits nothing for an id still present in that
 view, and the id survives for the next drain — an abandonment is never

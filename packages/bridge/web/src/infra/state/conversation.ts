@@ -30,9 +30,12 @@ import type {
 	DescriptionAvailability,
 	EntryReference,
 	ImageContent,
+	IndexDeltaObservation,
+	IndexObservation,
 	ModelRef,
 	ObservationEvent,
 	PayloadKey,
+	PayloadRequest,
 	PayloadResult,
 	PullRequestItem,
 	SessionHandle,
@@ -40,6 +43,7 @@ import type {
 	SessionRef,
 } from "../../../../src/core/index.ts";
 import {
+	applyIndexOps,
 	BridgeClient,
 	createPersistenceClient,
 	payloadKeyOfFieldPath,
@@ -544,14 +548,15 @@ function onConversationEvent(conv: Conversation, event: ObservationEvent): void 
 	if (event.type === "snapshot") {
 		conv.index = event.snapshot.index;
 		conv.metadata = event.snapshot.metadata;
-	} else if (event.type === "index") {
-		applyIndex(conv, event.index);
+	} else if (event.type === "index" || event.type === "index_delta") {
+		applyIndex(conv, event);
 	} else if (event.type === "metadata") {
 		conv.metadata = event.metadata;
 	} else if (event.type === "availability") {
 		if (event.description === null) {
 			conv.descriptions.delete(event.entryId);
 			dropEntryPayloads(conv, event.entryId);
+			releaseEntryWatches(conv, event.entryId);
 		} else {
 			// A revision change alone does not drop the held bodies: the
 			// watch/fetch that demanded them keeps delivering at the new
@@ -570,10 +575,14 @@ function onConversationEvent(conv: Conversation, event: ObservationEvent): void 
 			});
 		}
 		for (const key of event.removedKeys) conv.payloads.delete(payloadSlot(reference.id, key));
+	} else if (event.type === "pending") {
+		// Content-only progress: the index delta already carried the revision and
+		// the payload watch delivered the body. Nothing to apply here.
 	} else if (event.type === "abandoned") {
 		for (const id of event.entryIds) {
 			conv.descriptions.delete(id);
 			dropEntryPayloads(conv, id);
+			releaseEntryWatches(conv, id);
 		}
 	}
 	// source_failure: the painted document stands; disposal UX is later work.
@@ -583,12 +592,14 @@ function onConversationEvent(conv: Conversation, event: ObservationEvent): void 
 
 /** Swap the index, dropping state for ids that left it (a sealed provisional
  * id vanishes; its durable id arrives in the same transaction). */
-function applyIndex(conv: Conversation, index: readonly EntryReference[]): void {
+function applyIndex(conv: Conversation, change: IndexObservation | IndexDeltaObservation): void {
+	const index = change.type === "index" ? change.index : applyIndexOps(conv.index, change.ops);
 	const alive = new Set(index.map((reference) => reference.id));
 	for (const reference of conv.index) {
 		if (!alive.has(reference.id)) {
 			conv.descriptions.delete(reference.id);
 			dropEntryPayloads(conv, reference.id);
+			releaseEntryWatches(conv, reference.id);
 		}
 	}
 	conv.index = index;
@@ -599,6 +610,28 @@ function dropEntryPayloads(conv: Conversation, entryId: string): void {
 	for (const key of [...conv.payloads.keys()]) {
 		if (key.startsWith(prefix)) conv.payloads.delete(key);
 	}
+}
+
+/** Cancel the live demand for one entry. A watch's release is owned until the
+ * watch ends: a delivery does not end it (only a terminal result does), so
+ * dropping the handle on every frame would orphan live server demand. */
+function releaseEntryWatches(conv: Conversation, entryId: string): void {
+	const prefix = `${entryId}\u0000`;
+	for (const [slot, release] of [...conv.watches]) {
+		if (!slot.startsWith(prefix)) continue;
+		conv.watches.delete(slot);
+		release();
+	}
+}
+
+/** True once a live watch for this slot has delivered its terminal result:
+ * `failed`/`removed`, or an available value for an entry that is no longer
+ * pending. */
+function watchEnded(conv: Conversation, entryId: string, result: PayloadResult): boolean {
+	if (result.state === "failed" || result.state === "removed") return true;
+	if (result.state !== "available") return false;
+	const reference = conv.index.find((candidate) => candidate.id === entryId);
+	return reference === undefined || reference.state === "sealed";
 }
 
 // ---------------------------------------------------------------------------
@@ -650,14 +683,58 @@ async function ensureDemand(conv: Conversation): Promise<void> {
 		}
 	}
 
-	// Eager bodies: text/image/tool-call blocks of every usable description.
-	for (const reference of conv.index) {
+	// Eager bodies, scoped to the rendered path: text/image/tool-call blocks of
+	// the entries the transcript actually shows. Demanding the whole index would
+	// fetch every branch's bodies, one request per slot.
+	const requests: PayloadRequest[] = [];
+	for (const reference of renderedPath(conv)) {
 		const availability = conv.descriptions.get(reference.id);
 		if (availability === undefined || availability.state !== "available") continue;
 		for (const slot of availability.description.layout) {
-			if (eagerBlockType(slot.type)) demandSlot(conv, reference, slot.key);
+			if (!eagerBlockType(slot.type)) continue;
+			const key = payloadSlot(reference.id, slot.key);
+			if (conv.payloads.has(key) || conv.loadingSlots.has(key) || conv.watches.has(key)) continue;
+			// A pending body streams, so it needs a watch; only sealed values are
+			// one-shot reads and can ride the batch.
+			if (reference.state === "pending") {
+				demandSlot(conv, reference, slot.key);
+				continue;
+			}
+			requests.push({ reference, key: slot.key });
 		}
 	}
+	if (requests.length === 0) return;
+	for (const request of requests) conv.loadingSlots.add(payloadSlot(request.reference.id, request.key));
+	try {
+		// One request for the whole read set.
+		const replies = await conv.handle.fetchPayloads(requests);
+		if (current !== conv) return;
+		for (const reply of replies) conv.payloads.set(payloadSlot(reply.entryId, reply.key), reply.result);
+		scheduleRepublish();
+	} catch {
+		// A failed batch leaves those slots unfetched; the next transaction or
+		// pull tick re-demands them.
+	} finally {
+		for (const request of requests) conv.loadingSlots.delete(payloadSlot(request.reference.id, request.key));
+	}
+}
+
+/** Root → leaf ancestry for the rendered leaf: the transcript's entries, and
+ * therefore the entries whose bodies are eager. A branch peek re-targets it. */
+function renderedPath(conv: Conversation): readonly EntryReference[] {
+	const leafId = getStore().getState().renderLeafId ?? conv.metadata.leafId;
+	const byId = new Map(conv.index.map((reference) => [reference.id, reference]));
+	const path: EntryReference[] = [];
+	let cursor = leafId;
+	const seen = new Set<string>();
+	while (cursor !== null && !seen.has(cursor)) {
+		seen.add(cursor);
+		const reference = byId.get(cursor);
+		if (!reference) break;
+		path.push(reference);
+		cursor = reference.parentId;
+	}
+	return path.reverse();
 }
 
 /** Demand one payload slot: a live watch while the entry is pending, a
@@ -674,8 +751,10 @@ function demandSlot(conv: Conversation, reference: EntryReference, key: PayloadK
 	};
 	if (reference.state === "pending") {
 		const release = conv.handle.watchPayload(reference, key, (result) => {
-			conv.watches.delete(slot);
 			deliver(result);
+			// Keep the release: a streamed delivery does not end the watch, so this
+			// owner must still be able to cancel it on teardown.
+			if (watchEnded(conv, reference.id, result)) conv.watches.delete(slot);
 		});
 		conv.watches.set(slot, release);
 	} else {
@@ -764,7 +843,12 @@ export function initConversationController(): () => void {
 	if (subscribed) return () => {};
 	subscribed = true;
 	const unsubscribe = getStore().subscribe((state, prev) => {
-		if (state.renderLeafId !== prev.renderLeafId) scheduleRepublish();
+		if (state.renderLeafId !== prev.renderLeafId) {
+			// A peek re-targets the rendered path, so its eager bodies must be
+			// demanded for the branch now on screen.
+			if (current) scheduleDemand(current);
+			scheduleRepublish();
+		}
 	});
 	return () => {
 		subscribed = false;

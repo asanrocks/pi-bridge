@@ -17,6 +17,7 @@ import type {
 	IndexMutation,
 	IndexWriteResult,
 	PayloadKey,
+	PayloadValueRecord,
 	PersistenceAddressIndex,
 	PersistenceStorage,
 	PrefixFingerprint,
@@ -166,6 +167,42 @@ export function createMemoryPersistenceStorage(db: MemoryPersistenceDatabase): P
 		},
 		async putMetadata(metadata) {
 			db.metadata.set(metadata.ref.sessionId, metadata);
+		},
+
+		async readDescriptions(queries) {
+			const found: EntryDescription[] = [];
+			for (const query of queries) {
+				const description = db.descriptions.get(
+					descriptionKey(query.sessionId, query.entryId, query.representation),
+				);
+				if (description !== undefined) found.push(description);
+			}
+			return found;
+		},
+		async putDescriptions(records) {
+			for (const record of records) {
+				db.descriptions.set(
+					descriptionKey(record.sessionId, record.entryId, record.representation),
+					record.description,
+				);
+			}
+		},
+
+		async readPayloads(queries) {
+			const found: PayloadValueRecord[] = [];
+			for (const query of queries) {
+				const value = db.payloads.get(payloadKey(query.sessionId, query.entryId, query.representation, query.key));
+				if (value !== undefined) found.push({ ...query, value });
+			}
+			return found;
+		},
+		async putPayloads(records) {
+			for (const record of records) {
+				db.payloads.set(
+					payloadKey(record.sessionId, record.entryId, record.representation, record.key),
+					record.value,
+				);
+			}
 		},
 
 		async readDescription(sessionId, entryId, representation) {

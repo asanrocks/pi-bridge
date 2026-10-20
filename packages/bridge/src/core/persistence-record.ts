@@ -24,6 +24,7 @@ import type {
 	IndexMutation,
 	PayloadKey,
 	PayloadRecord,
+	PayloadValueRecord,
 	PersistenceStorage,
 	SealedEntryReference,
 	SessionMetadata,
@@ -96,6 +97,16 @@ export interface SessionRecordStore {
 		entryId: string,
 		representation: SealedEntryReference["representation"],
 	): Promise<EntryDescription | null>;
+	/** Batch variant: one storage round trip for a whole read set. */
+	readDescriptions(
+		sessionId: string,
+		references: readonly SealedEntryReference[],
+	): Promise<readonly EntryDescription[]>;
+	/** Batch variant of `recordDescription`. */
+	recordDescriptions(
+		sessionId: string,
+		entries: readonly { readonly reference: SealedEntryReference; readonly description: EntryDescription }[],
+	): Promise<void>;
 	/** Persist one fetched final description (a sealed entry's metadata). */
 	recordDescription(sessionId: string, reference: SealedEntryReference, description: EntryDescription): Promise<void>;
 	readPayload(
@@ -104,6 +115,21 @@ export interface SessionRecordStore {
 		representation: SealedEntryReference["representation"],
 		key: PayloadKey,
 	): Promise<JsonValue | undefined>;
+	/** Batch variant: every stored value of the requested slots, keyed by
+	 * `(entryId, representation, key)`. */
+	readPayloads(
+		sessionId: string,
+		requests: readonly { readonly reference: SealedEntryReference; readonly key: PayloadKey }[],
+	): Promise<readonly PayloadValueRecord[]>;
+	/** Batch variant of `putPayload` (one storage round trip). */
+	putPayloads(
+		sessionId: string,
+		entries: readonly {
+			readonly reference: SealedEntryReference;
+			readonly key: PayloadKey;
+			readonly value: JsonValue;
+		}[],
+	): Promise<void>;
 	/** Persist one authoritative final payload (a sealed entry's value). */
 	putPayload(
 		sessionId: string,
@@ -468,6 +494,44 @@ export function createSessionRecordStore(options: SessionRecordStoreOptions): Se
 			return value;
 		},
 
+		async readDescriptions(sessionId, references) {
+			const found = await storage.readDescriptions(
+				references.map((reference) => ({
+					sessionId,
+					entryId: reference.id,
+					representation: reference.representation,
+				})),
+			);
+			counters.cachedDescriptions += found.length;
+			counters.networkDescriptions += references.length - found.length;
+			return found;
+		},
+
+		async recordDescriptions(sessionId, entries) {
+			await storage.putDescriptions(
+				entries.map((entry) => ({
+					sessionId,
+					entryId: entry.reference.id,
+					representation: entry.reference.representation,
+					description: entry.description,
+				})),
+			);
+		},
+
+		async readPayloads(sessionId, requests) {
+			const found = await storage.readPayloads(
+				requests.map((request) => ({
+					sessionId,
+					entryId: request.reference.id,
+					representation: request.reference.representation,
+					key: request.key,
+				})),
+			);
+			counters.cachedPayloads += found.length;
+			counters.networkPayloads += requests.length - found.length;
+			return found;
+		},
+
 		async recordDescription(sessionId, reference, description) {
 			await storage.putDescription({
 				sessionId,
@@ -475,6 +539,19 @@ export function createSessionRecordStore(options: SessionRecordStoreOptions): Se
 				representation: reference.representation,
 				description,
 			} satisfies DescriptionRecord);
+		},
+
+		async putPayloads(sessionId, entries) {
+			if (entries.length === 0) return;
+			await storage.putPayloads(
+				entries.map((entry) => ({
+					sessionId,
+					entryId: entry.reference.id,
+					representation: entry.reference.representation,
+					key: entry.key,
+					value: entry.value,
+				})),
+			);
 		},
 
 		async putPayload(sessionId, entryId, representation, key, value) {

@@ -17,8 +17,12 @@ import type {
 	Entry,
 	EntryReference,
 	EntrySnapshot,
+	IndexDeltaObservation,
+	IndexObservation,
+	IndexOp,
 	JsonValue,
 	ObservationChange,
+	PayloadDelta,
 	PayloadKey,
 	PayloadResult,
 	PayloadValue,
@@ -92,8 +96,11 @@ export interface ConversationPublisher {
 	/** The source store failed; pending entries end here. */
 	fail(error: string): void;
 	/** Record a payload value handed to a subscriber, so a seal can publish its
-	 * authoritative replacement or removal. */
-	recordDelivered(entryId: string, key: PayloadKey, value: JsonValue): void;
+	 * authoritative replacement or removal. Returns the incremental delivery
+	 * for this value when it is cheaper than the value itself, or null when the
+	 * whole value must be sent (a new baseline, or a change that is not a
+	 * prefix/suffix edit). */
+	recordDelivered(entryId: string, key: PayloadKey, value: JsonValue): PayloadDelta | null;
 
 	subscribe(listener: (transaction: PersistenceTransaction) => void): () => void;
 	/** Stop computing until released (a stalled subscriber). Updates still mark
@@ -133,16 +140,45 @@ const EMPTY_CHAIN: Chain = { refs: [], entries: [] };
 export interface ConversationPublisherOptions {
 	readonly sessionId: string;
 	readonly version?: RepresentationVersion;
-	/** Schedule delivery after `update`. Default: a microtask. Passing `null`
-	 * leaves scheduling to `drain()` (deterministic tests). */
+	/** Schedule delivery after `update`. Default: one coalescing timer per
+	 * `coalesceMs`. Passing `null` leaves scheduling to `drain()`
+	 * (deterministic tests). */
 	readonly schedule?: ((drain: () => Promise<void>) => void) | null;
+	/** Delivery window in milliseconds: a burst of updates produces one
+	 * transaction per window instead of one per update. Terminal changes
+	 * (failure, abandonment) bypass it. Default `DEFAULT_COALESCE_MS`. */
+	readonly coalesceMs?: number;
+	/** A previously derived chain to adopt for entries that still line up by id
+	 * and position, so a reopened session is not re-hashed from scratch. Only
+	 * pass a chain validated against the same durable history (see
+	 * `host/fingerprint-cache.ts`). */
+	readonly seedChain?: readonly SealedEntryReference[];
+	/** Called after a drain that changed the sealed chain. */
+	readonly onChain?: (refs: readonly SealedEntryReference[]) => void;
 }
+
+/** Delivery cadence: fine enough to stream smoothly, coarse enough that a
+ * token cadence does not become a frame cadence. */
+export const DEFAULT_COALESCE_MS = 16;
 
 export function createConversationPublisher(options: ConversationPublisherOptions): ConversationPublisher {
 	const sessionId = options.sessionId;
 	const representationVersion = options.version ?? REPRESENTATION_VERSION;
+	const coalesceMs = options.coalesceMs ?? DEFAULT_COALESCE_MS;
+	/** At most one pending timer: a burst updates the view and schedules nothing
+	 * more until the window closes. */
+	let timer: ReturnType<typeof setTimeout> | null = null;
 	const schedule =
-		options.schedule === null ? null : (options.schedule ?? ((drain) => queueMicrotask(() => void drain())));
+		options.schedule === null
+			? null
+			: (options.schedule ??
+				((drain) => {
+					if (timer !== null) return;
+					timer = setTimeout(() => {
+						timer = null;
+						void drain();
+					}, coalesceMs);
+				}));
 
 	// ── Current view ──────────────────────────────────────────────────────
 	let entries: readonly Entry[] = [];
@@ -166,6 +202,12 @@ export function createConversationPublisher(options: ConversationPublisherOption
 	let deliveredSealed = new Map<string, RepresentationFingerprint>();
 	/** Pending entry object whose description was emitted. */
 	let deliveredPending = new Map<string, Entry>();
+	/** Shape of each pending description actually emitted, without the fields
+	 * that only travel with the reference (`revision`) or that change on every
+	 * streamed token (`preview`, `hasText`). A growing body must not resend a
+	 * description per token: decoding needs the layout and the fields, and a
+	 * text block's appearance is itself a layout change. */
+	let deliveredPendingShapes = new Map<string, string>();
 	/** Payload values handed to subscribers, per entry id and key, stored as
 	 * canonical JSON: an in-place upstream mutation after hand-off can neither
 	 * rewrite the retained baseline nor suppress a needed seal replacement
@@ -184,6 +226,9 @@ export function createConversationPublisher(options: ConversationPublisherOption
 	const abandoned = new Set<string>();
 	let failure: string | null = null;
 	let failureDelivered = false;
+	/** Adopted on the first chain build: the seed is matched against the actual
+	 * entries (id and position) and dropped where it stops lining up. */
+	let pendingSeed: readonly SealedEntryReference[] | null = options.seedChain ?? null;
 	const counters: PersistenceStats = {
 		representationHashes: 0,
 		prefixLinks: 0,
@@ -215,6 +260,20 @@ export function createConversationPublisher(options: ConversationPublisherOption
 	 * is reused when ids and ordinals still line up; a rewritten history
 	 * truncates to the first divergence and re-extends from there. */
 	async function buildChain(sealedEntries: readonly Entry[]): Promise<Chain> {
+		if (pendingSeed !== null) {
+			const seed = pendingSeed;
+			pendingSeed = null;
+			const refs: SealedEntryReference[] = [];
+			const entries: Entry[] = [];
+			for (let i = 0; i < Math.min(seed.length, sealedEntries.length); i++) {
+				const known = seed[i] as SealedEntryReference;
+				const entry = sealedEntries[i] as Entry;
+				if (known.id !== entry.id || known.ord !== entry.ord) break;
+				refs.push(known);
+				entries.push(entry);
+			}
+			chain = { refs, entries };
+		}
 		let keep = 0;
 		const cached = chain.refs;
 		const cachedEntries = chain.entries;
@@ -270,6 +329,90 @@ export function createConversationPublisher(options: ConversationPublisherOption
 		return true;
 	}
 
+	/** True when two sealed references are the same immutable value. Compared
+	 * field by field: re-encoding two indexes to compare them would cost the
+	 * bytes this delta exists to avoid. */
+	function sameReference(left: EntryReference, right: EntryReference): boolean {
+		return (
+			left.id === right.id &&
+			left.kind === right.kind &&
+			left.role === right.role &&
+			left.parentId === right.parentId &&
+			left.timestamp === right.timestamp &&
+			left.state === right.state &&
+			(left.state !== "sealed" ||
+				(right.state === "sealed" &&
+					left.ord === right.ord &&
+					left.representation === right.representation &&
+					left.prefix === right.prefix)) &&
+			(left.state !== "pending" || (right.state === "pending" && left.revision === right.revision))
+		);
+	}
+
+	/** Everything about a pending reference except its revision. */
+	function samePendingBase(left: EntryReference, right: EntryReference): boolean {
+		const { revision: _left, ...rest } = left as Extract<EntryReference, { state: "pending" }>;
+		const { revision: _right, ...other } = right as Extract<EntryReference, { state: "pending" }>;
+		return canonicalJson(rest as unknown as JsonValue) === canonicalJson(other as unknown as JsonValue);
+	}
+
+	/** Express `next` as steps from `previous`, or null when the change needs
+	 * the complete index. A delta is only produced when the sealed prefix is
+	 * unchanged and the pending region only appended, so applying the steps
+	 * yields exactly `next`. */
+	function indexOpsFor(
+		previous: readonly EntryReference[],
+		next: readonly EntryReference[],
+	): readonly IndexOp[] | null {
+		const previousSealed = previous.filter((reference) => reference.state === "sealed");
+		const nextSealed = next.filter((reference) => reference.state === "sealed");
+		const previousPending = previous.filter((reference) => reference.state === "pending");
+		const nextPending = next.filter((reference) => reference.state === "pending");
+		if (nextSealed.length < previousSealed.length) return null;
+		for (let i = 0; i < previousSealed.length; i++) {
+			const known = previousSealed[i] as EntryReference;
+			const current = nextSealed[i] as EntryReference;
+			if (!sameReference(known, current)) return null;
+		}
+		const previousById = new Map(previous.map((reference) => [reference.id, reference]));
+		const nextById = new Map(next.map((reference) => [reference.id, reference]));
+
+		const ops: IndexOp[] = [];
+		for (const reference of previous) {
+			if (nextById.has(reference.id)) continue;
+			ops.push({ type: "remove", entryId: reference.id });
+		}
+		for (const reference of next) {
+			const known = previousById.get(reference.id);
+			if (known === undefined) {
+				ops.push({ type: "add", reference });
+				continue;
+			}
+			if (sameReference(known, reference)) continue;
+			if (samePendingBase(known, reference) && reference.state === "pending" && known.state === "pending") {
+				ops.push({ type: "revision", entryId: reference.id, revision: reference.revision });
+				continue;
+			}
+			ops.push({ type: "replace", reference });
+		}
+		// Pending order is not semantic, but the client's array must still match
+		// ours: a surviving pending entry may not be reordered behind a new one.
+		const survivingPending = nextPending.filter((reference) => previousById.has(reference.id));
+		const previousSurviving = previousPending.filter((reference) => nextById.get(reference.id)?.state === "pending");
+		if (survivingPending.length !== previousSurviving.length) return null;
+		for (let i = 0; i < survivingPending.length; i++) {
+			if ((survivingPending[i] as EntryReference).id !== (previousSurviving[i] as EntryReference).id) return null;
+		}
+		return ops;
+	}
+
+	/** One delivered index change: the complete array when a delta cannot
+	 * express it, otherwise the steps from what was already delivered. */
+	function indexChange(index: readonly EntryReference[]): IndexObservation | IndexDeltaObservation {
+		const ops = deliveredIndex === null ? null : indexOpsFor(deliveredIndex, index);
+		return ops === null ? { type: "index", index } : { type: "index_delta", ops };
+	}
+
 	/** Authoritative replacement values and removals for one sealed entry. */
 	function sealPayloads(entry: Entry, entryId: string): { values: PayloadValue[]; removedKeys: PayloadKey[] } {
 		const handed = deliveredValues.get(entryId);
@@ -294,6 +437,36 @@ export function createConversationPublisher(options: ConversationPublisherOption
 		return { values, removedKeys };
 	}
 
+	/** The splice that turns `previous` into `next`, or null when sending the
+	 * whole value is no better. Both sides are canonical JSON, so the client
+	 * reconstructs an exactly parseable value. */
+	function valueSplice(previous: string, next: string, revision: number): PayloadDelta | null {
+		let prefix = 0;
+		const shortest = Math.min(previous.length, next.length);
+		while (prefix < shortest && previous.charCodeAt(prefix) === next.charCodeAt(prefix)) prefix++;
+		let suffix = 0;
+		while (
+			suffix < shortest - prefix &&
+			previous.charCodeAt(previous.length - 1 - suffix) === next.charCodeAt(next.length - 1 - suffix)
+		) {
+			suffix++;
+		}
+		const remove = previous.length - prefix - suffix;
+		const insert = next.slice(prefix, next.length - suffix);
+		// A splice near the size of the value (a rewritten block) is not an
+		// incremental delivery: send the value once instead of a same-size frame.
+		if (insert.length + remove >= next.length) return null;
+		return { revision, base: previous.length, at: prefix, remove, insert, length: next.length };
+	}
+
+	/** The stable part of a pending description: what a client must re-derive
+	 * layout and fields, excluding the reference's revision and the per-token
+	 * `preview`/`hasText` sugar read from sealed descriptions. */
+	function pendingShape(description: ReturnType<typeof descriptionOf>): string {
+		const { preview: _preview, hasText: _hasText, revision: _revision, ...rest } = description;
+		return canonicalJson(rest as unknown as JsonValue);
+	}
+
 	async function compute(view: readonly Entry[]): Promise<readonly ObservationChange[]> {
 		const changes: ObservationChange[] = [];
 		if (failure !== null && !failureDelivered) {
@@ -302,6 +475,7 @@ export function createConversationPublisher(options: ConversationPublisherOption
 			deliveredValues.clear();
 		}
 
+		const sealedBefore = currentIndex.filter((reference) => reference.state === "sealed").length;
 		const sealedEntries: Entry[] = [];
 		const unsealed: Entry[] = [];
 		for (const entry of view) {
@@ -341,7 +515,7 @@ export function createConversationPublisher(options: ConversationPublisherOption
 		}
 
 		if (!sameIndex(deliveredIndex, index)) {
-			changes.push({ type: "index", index });
+			changes.push(indexChange(index));
 			deliveredIndex = index;
 		}
 
@@ -386,19 +560,27 @@ export function createConversationPublisher(options: ConversationPublisherOption
 			}
 		}
 
+		const pendingShapes = new Map<string, string>();
 		for (const entry of unsealed) {
+			const state = nextPending.get(entry.id) as PendingState;
+			const description = descriptionOf(entry, "pending", state.revision, null);
+			const shape = pendingShape(description);
+			pendingShapes.set(entry.id, shape);
 			if (deliveredPendingBefore.get(entry.id) === entry) continue;
 			if (sealedBySeal.has(entry.id)) continue;
-			const state = nextPending.get(entry.id) as PendingState;
+			if (deliveredPendingShapes.get(entry.id) === shape) {
+				// Content-only progress: watches re-read, the index delta carries the
+				// revision, and the description is unchanged.
+				changes.push({ type: "pending", entryId: entry.id });
+				continue;
+			}
 			changes.push({
 				type: "availability",
 				entryId: entry.id,
-				description: {
-					state: "available",
-					description: descriptionOf(entry, "pending", state.revision, null),
-				},
+				description: { state: "available", description },
 			});
 		}
+		deliveredPendingShapes = pendingShapes;
 
 		// Descriptions that ended without a seal (store failure, history rewrite).
 		for (const id of previousPending.keys()) {
@@ -412,8 +594,10 @@ export function createConversationPublisher(options: ConversationPublisherOption
 			changes.push({ type: "availability", entryId: id, description: null });
 		}
 
+		const sealedGrew = built.refs.length !== sealedBefore;
 		deliveredSealed = new Map(built.refs.map((reference) => [reference.id, reference.representation]));
 		deliveredPending = new Map(unsealed.map((entry) => [entry.id, entry]));
+		if (sealedGrew) options.onChain?.(built.refs);
 
 		if (gone.length > 0) changes.push({ type: "abandoned", entryIds: gone });
 		return changes;
@@ -484,20 +668,29 @@ export function createConversationPublisher(options: ConversationPublisherOption
 			if (entryIds.length === 0) return;
 			for (const id of entryIds) abandoned.add(id);
 			markDirty();
+			// A terminal outcome is not a stream update: deliver it now.
+			void drain();
 		},
 
 		fail(error) {
 			failure = error;
 			markDirty();
+			void drain();
 		},
 
 		recordDelivered(entryId, key, value) {
+			const encoded = canonicalJson(value);
 			let slot = deliveredValues.get(entryId);
 			if (!slot) {
 				slot = new Map();
 				deliveredValues.set(entryId, slot);
 			}
-			slot.set(key, canonicalJson(value));
+			const previous = slot.get(key);
+			slot.set(key, encoded);
+			if (previous === undefined) return null;
+			const reference = currentIndex.find((candidate) => candidate.id === entryId);
+			const revision = reference?.state === "pending" ? reference.revision : 0;
+			return valueSplice(previous, encoded, revision);
 		},
 
 		subscribe(listener) {

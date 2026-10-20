@@ -30,11 +30,13 @@ import {
 	type ReconcileOptions,
 	type RecoverableTurnKind,
 	reconcile,
+	type SealedEntryReference,
 	type SessionMetadata,
 	type SessionRef,
 	setAtPath,
 } from "../core/index.ts";
 import { buildInterruptedToolsRelay } from "../core/recovery.ts";
+import { rememberFingerprintChain, seedFingerprintChain } from "./fingerprint-cache.ts";
 import { createGitStampExtensionWithTrigger, type GitStampTrigger } from "./git-stamp-extension.ts";
 import { sessionMetadataOf } from "./persistence.ts";
 import { type ConversationPublisher, createConversationPublisher } from "./persistence-publisher.ts";
@@ -105,6 +107,15 @@ export interface CreateManagerOptions {
 	gitStamps?: boolean;
 	/** Override the provider stream (e.g. inject a mid-stream failure). Test seam. */
 	streamFn?: AgentSession["agent"]["streamFunction"];
+	/** Publisher delivery window (ADR 17). Default 16 ms; tests pass 0 so a
+	 * burst still coalesces but lands within one macrotask. */
+	persistenceCoalesceMs?: number;
+	/** Replace the publisher's scheduler entirely (`null` = drain manually).
+	 * Test seam for deterministic delivery. */
+	persistenceSchedule?: ((drain: () => Promise<void>) => void) | null;
+	/** Adopt a cached fingerprint chain for an unchanged session file. Test
+	 * seam: `false` forces the cold hashing path. */
+	persistenceChainSeed?: boolean;
 }
 
 export interface Manager {
@@ -231,7 +242,33 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	// arrive; the session id scopes the prefix chain and is fixed for this
 	// Activation's lifetime. The metadata source reads `document` lazily (the
 	// closure runs only at drain time), so wiring it here is TDZ-safe.
-	const persistence = createConversationPublisher({ sessionId: sessionManager.getSessionId() });
+	// Cold opens are dominated by re-hashing the whole history. A chain cached
+	// for this exact file state is adopted instead; the publisher still matches
+	// it entry by entry, so a different history simply falls back to hashing.
+	const durableEntries = sessionManager.getEntries();
+	const sessionId = sessionManager.getSessionId();
+	const sessionFile = sessionManager.getSessionFile();
+	const seededChain =
+		options.persistenceChainSeed === false || sessionFile === undefined
+			? null
+			: seedFingerprintChain(
+					sessionId,
+					sessionFile,
+					durableEntries.length,
+					durableEntries[durableEntries.length - 1]?.id ?? null,
+				);
+	const persistence = createConversationPublisher({
+		sessionId,
+		...(seededChain === null ? {} : { seedChain: seededChain }),
+		...(sessionFile === undefined || options.persistenceChainSeed === false
+			? {}
+			: {
+					onChain: (refs: readonly SealedEntryReference[]) =>
+						rememberFingerprintChain(sessionId, sessionFile, refs),
+				}),
+		...(options.persistenceCoalesceMs === undefined ? {} : { coalesceMs: options.persistenceCoalesceMs }),
+		...(options.persistenceSchedule === undefined ? {} : { schedule: options.persistenceSchedule }),
+	});
 	let sessionRef: SessionRef | null = null;
 	// In-flight anchors are bridge-only and ephemeral (never in the session
 	// file), and the document's own value is the last emission — not "now". The

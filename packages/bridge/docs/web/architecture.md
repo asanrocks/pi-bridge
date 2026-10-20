@@ -385,12 +385,18 @@ Demand mirrors the eager/lazy split of the wire projection it replaces:
 descriptions for every index entry are fetched in one cache-first batch (the
 decoded Document carries the whole session — branch graph, git stamps,
 history — like the snapshot it replaced), the bodies of text, image, and
-tool-call blocks are demanded eagerly (the transcript, action summaries, and
-recovery facts render from them), and thinking, tool-result content/details,
-and system sections arrive on demand through the pull queue. A pending
-entry's slot is a live watch that streams and ends at its seal; a sealed slot
-is a one-shot cache-first read. A seal's authoritative replacements land
-directly; ids that leave the index drop their descriptions and bodies.
+tool-call blocks are demanded eagerly but scoped to the **rendered path** (the
+ancestry of the rendered leaf — what the transcript shows, not every branch),
+and thinking, tool-result content/details, and system sections arrive on demand
+through the pull queue. Sealed eager slots ride one `fetchPayloads` request; a
+pending entry's slot is a live watch that streams and ends at its seal, and the
+controller keeps the watch's release until the result is terminal (a delivery
+does not end a watch, so dropping the handle per frame would orphan live server
+demand). A sealed slot is a one-shot cache-first read. A sealed body arrives as
+a splice that the persistence client applies to the canonical JSON it retains
+for that slot. A seal's authoritative replacements land directly; ids that
+leave the index drop their descriptions and bodies, and a rendered-leaf change
+re-scopes the path and demands its bodies.
 
 Boot is two halves. The local half, `restoreLocalConversation`, runs at mount
 before the wire: a persistence client over an offline (no-op) transport reads

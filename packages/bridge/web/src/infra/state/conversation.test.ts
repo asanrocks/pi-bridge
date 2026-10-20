@@ -194,6 +194,17 @@ function makeHandle(script: HandleScript, address = { projectId: "p", stem: "ses
 			}
 			return snapshots;
 		},
+		async fetchPayloads(requests) {
+			const replies = [];
+			for (const request of requests) {
+				replies.push({
+					entryId: request.reference.id,
+					key: request.key,
+					result: await handle.fetchPayload(request.reference, request.key),
+				});
+			}
+			return replies;
+		},
 		async fetchPayload(reference, key) {
 			handle.payloadReads.push({ entryId: reference.id, key });
 			const entry = handle.script.entries.find((candidate) => candidate.id === reference.id);
