@@ -154,7 +154,7 @@ export function messageFingerprint(entries: Record<string, Entry>, id: string): 
 	let fp = "";
 	for (const c of e.content) {
 		if (fp) fp += "\n";
-		fp += c.type === "text" ? c.text : c.type;
+		fp += c.type === "text" ? (c.text ?? "") : c.type;
 	}
 	return fp;
 }

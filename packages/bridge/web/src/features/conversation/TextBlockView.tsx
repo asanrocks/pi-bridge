@@ -37,7 +37,7 @@ export const TextBlockView = memo(function TextBlockView({
 				const entry = s.document.entries[entryId];
 				if (!entry || entry.kind !== "message") return "";
 				const block = entry.content[blockIndex];
-				return block?.type === "text" ? block.text : "";
+				return block?.type === "text" ? (block.text ?? "") : "";
 			},
 			[entryId, blockIndex],
 		),

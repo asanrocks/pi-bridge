@@ -14,9 +14,12 @@
 // ============================================================================
 
 import type {
+	BlockLayout,
+	Content,
 	DescriptionAvailability,
 	Document,
 	Entry,
+	EntryDescription,
 	EntryReference,
 	EntryRole,
 	JsonValue,
@@ -25,6 +28,7 @@ import type {
 	RecoverableTurnInfo,
 	SessionMetadata,
 	Status,
+	ToolCallLinkage,
 } from "../core/index.ts";
 import {
 	contentPayloadKey,
@@ -318,11 +322,64 @@ export interface DecodedEntry {
 	readonly missingPayloads: readonly PayloadKey[];
 }
 
+/** A typed shell for one block slot whose payload has not been pulled: the
+ * block exists (the description's layout says so) but its body fields are
+ * null — the field-level lazy convention the ViewModel and the render layer
+ * consume (`ThinkActionView`'s pull-pending state, nullable `arguments`). A
+ * `null` array element would crash every content consumer and starve the
+ * render-driven demand that loads the body. Tool-call identity comes from the
+ * description's linkage, which lists the entry's calls in block order.
+ * Returns null when the description cannot support the shell (a toolCall slot
+ * without linkage): the caller rejects the entry. */
+function blockShell(
+	slot: BlockLayout,
+	linkage: readonly ToolCallLinkage[] | undefined,
+	callIndex: number,
+): Content | null {
+	switch (slot.type) {
+		case "text":
+			return { type: "text", text: null };
+		case "thinking":
+			return { type: "thinking", thinking: null };
+		case "image":
+			return { type: "image", data: null, mimeType: null };
+		case "toolCall": {
+			const link = linkage?.[callIndex];
+			if (link === undefined) return null;
+			return { type: "toolCall", id: link.id, name: link.name, arguments: null };
+		}
+	}
+}
+
+/** A missing-payload content array: every layout slot decodes — loaded slots
+ * to their blocks, unfetched slots to typed shells — so positions stay stable
+ * and block-type-driven rendering and demand work before bodies arrive.
+ * Returns null when the description cannot support a slot's shell. */
+function decodeContent(
+	description: EntryDescription,
+	take: (key: PayloadKey) => JsonValue | undefined,
+): Content[] | null {
+	const content: Content[] = [];
+	let callIndex = 0;
+	for (const slot of description.layout) {
+		const value = take(slot.key);
+		if (value !== undefined) {
+			content.push(value as unknown as Content);
+		} else {
+			const shell = blockShell(slot, description.toolCalls, callIndex);
+			if (shell === null) return null;
+			content.push(shell);
+		}
+		if (slot.type === "toolCall") callIndex++;
+	}
+	return content;
+}
+
 /**
  * Rebuild one entry from its reference, description, and payload bodies. The
  * description's `fields` are the non-body authority; the bodies are overlaid
- * per layout key. Nothing is fabricated: an absent payload is reported and the
- * corresponding body is null.
+ * per layout key. Nothing is fabricated: an absent payload is reported and
+ * its block decodes as a typed shell whose body fields are null.
  */
 export function decodeEntry(
 	reference: EntryReference,
@@ -346,13 +403,14 @@ export function decodeEntry(
 	if (reference.state === "sealed") base.ord = reference.ord;
 
 	if (reference.kind === "message") {
-		const content: JsonValue[] = description.layout.map((slot) => take(slot.key) ?? null);
+		const content = decodeContent(description, take);
+		if (content === null) return null;
 		const entry: Record<string, JsonValue> = {
 			...fields,
 			...base,
 			kind: "message",
 			role: description.role ?? "user",
-			content,
+			content: content as unknown as JsonValue,
 		};
 		if (description.role === "system") entry.sections = take(SYSTEM_SECTIONS_PAYLOAD_KEY) ?? null;
 		return { entry: entry as unknown as Entry, missingPayloads };
@@ -368,12 +426,13 @@ export function decodeEntry(
 		return { entry: entry as unknown as Entry, missingPayloads };
 	}
 	if (reference.kind === "custom_message") {
-		const content: JsonValue[] = description.layout.map((slot) => take(slot.key) ?? null);
+		const decoded = decodeContent(description, take);
+		if (decoded === null) return null;
 		const entry: Record<string, JsonValue> = {
 			...fields,
 			...base,
 			kind: "custom_message",
-			content: description.layout.length === 0 ? null : content,
+			content: description.layout.length === 0 ? null : (decoded as unknown as JsonValue),
 		};
 		return { entry: entry as unknown as Entry, missingPayloads };
 	}
@@ -394,10 +453,12 @@ export interface SessionViewInput {
 	/** Override the rendered leaf (a read-only peek). Defaults to metadata. */
 	readonly leafId?: string | null;
 	/** Decode with null bodies for demanded-but-unfetched payloads (the lazy
-	 * convention the existing ViewModel renders from) instead of withholding
-	 * the Document. The missing slots are reported either way, so the caller
-	 * still drives their demand. Default false: a caller that needs complete
-	 * bodies gets a null Document until they arrive. */
+	 * convention the existing ViewModel renders from: blocks are always
+	 * present as typed shells whose body fields — text, thinking, image data,
+	 * tool-call arguments — are null) instead of withholding the Document. The
+	 * missing slots are reported either way, so the caller still drives their
+	 * demand. Default false: a caller that needs complete bodies gets a null
+	 * Document until they arrive. */
 	readonly allowMissingPayloads?: boolean;
 }
 

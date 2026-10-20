@@ -317,9 +317,9 @@ describe("conversation controller (ADR 17)", () => {
 		expect(doc.entries.u1?.kind).toBe("message");
 		expect((doc.entries.u1 as MessageEntry).content).toEqual([{ type: "text", text: "hello" }]);
 		const a1 = doc.entries.a1 as MessageEntry;
-		// Unfetched thinking decodes to null (the lazy convention); the eager
-		// text body is present.
-		expect(a1.content[0]).toBeNull();
+		// Unfetched thinking decodes as a typed shell whose body is null (the
+		// field-level lazy convention); the eager text body is present.
+		expect(a1.content[0]).toEqual({ type: "thinking", thinking: null });
 		expect((a1.content[1] as { text: string }).text).toBe("response");
 		// The selection identity is exposed for attachment-bound commands.
 		expect(currentSelectionId()).toBe("select-1");

@@ -11,10 +11,14 @@ import type { ImageContent } from "../../../src/core/types.ts";
 import styles from "./ResultImages.module.css";
 
 export const ResultImages = memo(function ResultImages({ images }: { images: ImageContent[] }) {
-	if (images.length === 0) return null;
+	// Decoded-projection blocks may carry null bodies until their payload is
+	// pulled (eager, so transient); an unloaded image renders nothing rather
+	// than a broken data URL.
+	const loaded = images.filter((img) => img.data !== null && img.mimeType !== null);
+	if (loaded.length === 0) return null;
 	return (
 		<div className={styles.images}>
-			{images.map((img, i) => (
+			{loaded.map((img, i) => (
 				// biome-ignore lint/suspicious/noArrayIndexKey: static block list, no stable id
 				<img key={i} className={styles.image} src={`data:${img.mimeType};base64,${img.data}`} alt="" />
 			))}

@@ -702,7 +702,7 @@ export function computeViewModel(input: ViewModelInput, previousVM?: ViewModel):
 					flushPending();
 					const text = (entry.content ?? [])
 						.filter((c) => c.type === "text")
-						.map((c) => c.text)
+						.map((c) => c.text ?? "")
 						.join("\n");
 					turns.push(
 						buildSystemTurn(entry, turns.length, "extension_message", text || entry.customType, prevTurns, entry),
@@ -852,7 +852,7 @@ export function leafStreamingKey(doc: Document, viewLeafId?: string | null): str
 	if (!entry || entry.kind !== "message") return "";
 	return entry.content
 		.map((b) => {
-			if (b.type === "text") return `t${b.text.length}`;
+			if (b.type === "text") return `t${(b.text ?? "").length}`;
 			if (b.type === "thinking") return `k${(b.thinking ?? "").length}`;
 			return "x"; // tool call — args stream via deltas but are lazy; height stays put
 		})
@@ -881,7 +881,7 @@ export function leafTextKey(doc: Document, viewLeafId?: string | null): string {
 		if (entry.kind === "message") {
 			let len = 0;
 			for (const block of entry.content) {
-				if (block.type === "text") len += block.text.length;
+				if (block.type === "text") len += (block.text ?? "").length;
 			}
 			if (len > 0) parts.push(`${entry.id}:${len}`);
 		}
@@ -951,7 +951,7 @@ function buildUserTurn(
 ): UserTurn {
 	const text = entry.content
 		.filter((c) => c.type === "text")
-		.map((c) => c.text)
+		.map((c) => c.text ?? "")
 		.join("\n");
 	const images = entry.content.filter((c): c is ImageContent => c.type === "image");
 	const siblings = computeSiblings(entry, entries);
@@ -1347,7 +1347,7 @@ function buildBlockVM(
 ): AssistantBlockVM | null {
 	switch (block.type) {
 		case "text":
-			return { blockType: "text", entryId, blockIndex, text: block.text, isProvisional };
+			return { blockType: "text", entryId, blockIndex, text: block.text ?? "", isProvisional };
 		case "thinking":
 			return {
 				blockType: "thinking",

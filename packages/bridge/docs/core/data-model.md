@@ -215,9 +215,15 @@ and ids, entry metadata, and status are eager — they travel in descriptions
 and metadata.
 
 The canonical document holds real values. A client-side decoded projection
-uses `null` for a slot whose payload has not been demanded (`buildSessionDocument`
-with `allowMissingPayloads`); demand is a live `watchPayload` while the entry
-is pending and a one-shot, cache-first `fetchPayload` once sealed. Projection
+(`buildSessionDocument` with `allowMissingPayloads`) decodes an unfetched
+slot as a **typed shell**: the block is present with its type — tool-call
+identity comes from the description's linkage — and its body fields (text,
+thinking, image data, arguments) are null, never a null array element.
+This is the field-level convention every content consumer renders from:
+block positions stay stable, block-type-driven rendering works before the
+body arrives, and the render layer's demand (the pull queue) loads the slot
+that replaces the shell. Demand is a live `watchPayload` while the entry is
+pending and a one-shot, cache-first `fetchPayload` once sealed. Projection
 normalizes genuinely absent values so null has one meaning: not pulled.
 
 ## Bootstrap and reconnect

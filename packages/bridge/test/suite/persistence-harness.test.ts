@@ -185,7 +185,7 @@ describe("persistence harness: serialized delivery", () => {
 				entry.kind === "message" &&
 				entry.role === "assistant" &&
 				entry.ord !== undefined &&
-				entry.content.some((block) => block.type === "text" && block.text.includes("protocol payload")),
+				entry.content.some((block) => block.type === "text" && block.text?.includes("protocol payload")),
 		);
 		if (!assistantEntry) throw new Error("expected a sealed assistant entry");
 
@@ -226,7 +226,7 @@ describe("persistence harness: serialized delivery", () => {
 				entry.kind === "message" &&
 				entry.role === "assistant" &&
 				entry.ord !== undefined &&
-				entry.content.some((block) => block.type === "text" && block.text.includes("watch me")),
+				entry.content.some((block) => block.type === "text" && block.text?.includes("watch me")),
 		);
 		if (!assistantEntry) throw new Error("expected a sealed assistant entry");
 		const key = contentPayloadKey(0);

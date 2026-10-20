@@ -63,9 +63,12 @@ export function useComposerCommit(rpc: RpcForCommit) {
 			const entry = s.document.entries[draft.entryId];
 			if (!entry) return;
 			// The fork re-sends the edited message; carry its images so the fork
-			// doesn't silently drop attachments (edit UI only covers text).
+			// doesn't silently drop attachments (edit UI only covers text). A
+			// decoded block whose body hasn't been pulled cannot be re-sent.
 			const entryImages =
-				entry.kind === "message" ? entry.content.filter((c): c is ImageContent => c.type === "image") : undefined;
+				entry.kind === "message"
+					? entry.content.filter((c): c is ImageContent => c.type === "image" && c.data !== null)
+					: undefined;
 			const savedDraft = draft;
 			getStore().getState().clearDraft();
 			const navReply = await rpc.navigate(entry.parentId);

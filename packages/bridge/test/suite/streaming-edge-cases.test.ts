@@ -409,7 +409,7 @@ describe("streaming edge cases", () => {
 			(e) =>
 				e.kind === "message" &&
 				e.role === "user" &&
-				e.content.some((c) => c.type === "text" && c.text.includes("steer msg")),
+				e.content.some((c) => c.type === "text" && c.text?.includes("steer msg")),
 		);
 		expect(steered).toEqual([]);
 
@@ -453,7 +453,7 @@ describe("streaming edge cases", () => {
 			(e) =>
 				e.kind === "message" &&
 				e.role === "user" &&
-				e.content.some((c) => c.type === "text" && c.text.includes("steer msg")),
+				e.content.some((c) => c.type === "text" && c.text?.includes("steer msg")),
 		);
 		expect(steered).toEqual([]);
 

@@ -7,12 +7,14 @@
 import { describe, expect, it } from "vitest";
 import type {
 	DescriptionAvailability,
+	Document,
 	Entry,
 	EntryReference,
 	PayloadKey,
 	PayloadResult,
 } from "../../src/core/index.ts";
 import { contentPayloadKey, deriveIndex, descriptionOf, payloadsOf } from "../../src/core/index.ts";
+import { computeViewModel } from "../../src/viewmodel/index.ts";
 import {
 	buildSessionDocument,
 	decodeEntry,
@@ -23,6 +25,7 @@ import {
 	projectRecovery,
 	requiredPayloadKeys,
 } from "../../src/viewmodel/projection.ts";
+import { UnreadMessageCounter } from "../../web/src/infra/lib/unreadCounter.ts";
 
 const SESSION_ID = "s1";
 const BASE = { id: "e1", parentId: null, timestamp: "2026-01-01T00:00:00.000Z" };
@@ -334,26 +337,26 @@ describe("recovery readiness (ADR 17)", () => {
 // Read-only compat Document
 // ---------------------------------------------------------------------------
 
-describe("read-only session Document (ADR 17)", () => {
-	const metadata = (leafId: string | null) => ({
-		ref: { projectId: "p", sessionId: SESSION_ID, stem: "s" },
-		leafId,
-		name: "session",
-		model: { provider: "x", modelId: "y" },
-		thinkingLevel: "medium",
-		isStreaming: false,
-		isCompacting: false,
-		stats: {
-			tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			cost: { total: 0 },
-			messages: 0,
-		},
-		contextUsage: null,
-		pendingSteer: [],
-		recoverableTurn: null,
-		freshness: "current" as const,
-	});
+const metadata = (leafId: string | null) => ({
+	ref: { projectId: "p", sessionId: SESSION_ID, stem: "s" },
+	leafId,
+	name: "session",
+	model: { provider: "x", modelId: "y" },
+	thinkingLevel: "medium",
+	isStreaming: false,
+	isCompacting: false,
+	stats: {
+		tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		cost: { total: 0 },
+		messages: 0,
+	},
+	contextUsage: null,
+	pendingSteer: [],
+	recoverableTurn: null,
+	freshness: "current" as const,
+});
 
+describe("read-only session Document (ADR 17)", () => {
 	it("is null until every required body is loaded, then decodes exactly", async () => {
 		const entries = [user("u1", null), assistant("a1", "u1")];
 		const { session, leafId } = await sessionOf(entries);
@@ -408,5 +411,91 @@ describe("read-only session Document (ADR 17)", () => {
 		// empty assistant.
 		expect(view.document).toBeNull();
 		expect(view.readiness.state).toBe("failed");
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Decoded block shells — the field-level lazy convention
+// ---------------------------------------------------------------------------
+
+describe("decoded block shells (the lazy convention)", () => {
+	/** The assistant representative: thinking, text, and toolCall blocks. */
+	const assistantEntry = () => ENTRIES[1] as Entry;
+
+	async function decodedShell() {
+		const entry = assistantEntry();
+		const derived = await deriveIndex(SESSION_ID, [{ ...entry, ord: 0 }]);
+		const reference = derived.references[0] as EntryReference;
+		if (reference.state !== "sealed") throw new Error("expected a sealed reference");
+		const availability: DescriptionAvailability = {
+			state: "available",
+			description: descriptionOf(entry, "sealed", 0, reference.representation),
+		};
+		return { reference, availability, decoded: decodeEntry(reference, availability, new Map()) };
+	}
+
+	it("decodes unfetched block slots as typed shells with null bodies, never null elements", async () => {
+		const { decoded } = await decodedShell();
+		// Every body is reported missing — demand still drives the slots.
+		expect(decoded?.missingPayloads).toEqual([contentPayloadKey(0), contentPayloadKey(1), contentPayloadKey(2)]);
+		// The blocks exist with their types; the bodies are null. A null array
+		// element crashed every content consumer (unread counter, ViewModel
+		// keys, block VMs) and starved the render-driven demand that loads the
+		// body.
+		expect((decoded?.entry as { content: unknown[] }).content).toEqual([
+			{ type: "thinking", thinking: null },
+			{ type: "text", text: null },
+			{ type: "toolCall", id: "c1", name: "read", arguments: null },
+		]);
+	});
+
+	it("rejects an entry whose toolCall slot has no description linkage", async () => {
+		const entry = assistantEntry();
+		const derived = await deriveIndex(SESSION_ID, [{ ...entry, ord: 0 }]);
+		const reference = derived.references[0] as EntryReference;
+		if (reference.state !== "sealed") throw new Error("expected a sealed reference");
+		const description = descriptionOf(entry, "sealed", 0, reference.representation);
+		const broken: DescriptionAvailability = {
+			state: "available",
+			description: { ...description, toolCalls: undefined },
+		};
+		expect(decodeEntry(reference, broken, new Map())).toBeNull();
+	});
+
+	it("feeds the ViewModel and the unread counter with unfetched bodies", async () => {
+		const entries = [user("u1", null), { ...assistantEntry(), id: "a1", parentId: "u1" }];
+		const { session, leafId } = await sessionOf(entries);
+		// No payloads at all: every block decodes as a shell.
+		const view = buildSessionDocument({
+			metadata: metadata(leafId),
+			index: session.index,
+			descriptions: session.descriptions,
+			allowMissingPayloads: true,
+		});
+		expect(view.document).not.toBeNull();
+
+		// The ViewModel projects it without crashing: the assistant turn renders
+		// a think action (body pending), a text block, and a tool action.
+		const vm = computeViewModel({ document: view.document as Document, models: [] });
+		const turn = vm.turns.find((t) => t.kind === "assistant");
+		expect(turn).toBeDefined();
+		if (turn?.kind !== "assistant") throw new Error("expected an assistant turn");
+		expect(turn.blocks.map((b) => b.blockType)).toEqual(["thinking", "text", "tool"]);
+		const think = turn.blocks[0];
+		if (think?.blockType !== "thinking") throw new Error("expected a think action");
+		expect(think.thinking).toBeNull();
+
+		// The unread counter scans every entry (on- and off-path) without
+		// crashing and counts the sealed assistant message once.
+		const counter = new UnreadMessageCounter();
+		counter.switchedSession(SESSION_ID);
+		// Baseline without the assistant: the next sync counts it once — its
+		// text block is a shell (body unfetched), but the sealed message exists.
+		const baseline = { ...view.document?.entries };
+		delete baseline.a1;
+		counter.rebase(baseline);
+		expect(counter.sync(baseline)).toBe(0);
+		expect(counter.sync(view.document?.entries ?? {})).toBe(1);
+		expect(counter.sync(view.document?.entries ?? {})).toBe(0);
 	});
 });

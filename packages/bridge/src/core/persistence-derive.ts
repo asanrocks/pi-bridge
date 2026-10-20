@@ -268,7 +268,7 @@ export function payloadAt(entry: Entry, key: PayloadKey): JsonValue | undefined 
 function firstTextPreview(entry: Entry): string | null {
 	if (entry.kind === "message") {
 		for (const block of entry.content) {
-			if (block.type === "text" && block.text.length > 0) return clampPreview(block.text);
+			if (block.type === "text" && block.text !== null && block.text.length > 0) return clampPreview(block.text);
 		}
 	}
 	if (entry.kind === "bash_execution") return clampPreview(entry.command);
@@ -291,7 +291,7 @@ function toolCallsOf(entry: Entry): EntryDescription["toolCalls"] {
 
 function hasAssistantText(entry: Entry): boolean | undefined {
 	if (entry.kind !== "message" || entry.role !== "assistant") return undefined;
-	return entry.content.some((block) => block.type === "text" && block.text.length > 0);
+	return entry.content.some((block) => block.type === "text" && block.text !== null && block.text.length > 0);
 }
 
 /**

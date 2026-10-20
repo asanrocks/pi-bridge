@@ -52,6 +52,22 @@ import type { TrafficLogger } from "./logger.ts";
 import type { Manager } from "./manager.ts";
 import type { PersistenceTransaction } from "./persistence-publisher.ts";
 
+/** Wire-image validation: images are opaque base64 blobs relayed to the
+ * provider, so only the envelope fields and wire limits are checked — but
+ * the fields must be present, because `ImageContent` allows null bodies for
+ * decoded-projection blocks that must never cross the wire. */
+function hasInvalidImages(images: unknown): boolean {
+	if (images === undefined) return false;
+	if (!Array.isArray(images) || images.length > MAX_IMAGES_PER_MESSAGE) return true;
+	return images.some((i) => {
+		if (i === null || typeof i !== "object") return true;
+		const img = i as ImageContent;
+		return (
+			typeof img.data !== "string" || img.data.length > MAX_IMAGE_BASE64_LENGTH || typeof img.mimeType !== "string"
+		);
+	});
+}
+
 // ============================================================================
 // DaemonVerbs — the Connection → Daemon seam (ADR 11)
 // ============================================================================
@@ -347,23 +363,8 @@ export class Connection {
 					// Light shape validation: images are opaque base64 blobs relayed
 					// to the provider; only the envelope fields and wire limits are
 					// checked here.
-					const images = m.images;
-					if (
-						images !== undefined &&
-						(!Array.isArray(images) ||
-							images.length > MAX_IMAGES_PER_MESSAGE ||
-							images.some(
-								(i) =>
-									i === null ||
-									typeof i !== "object" ||
-									typeof (i as ImageContent).data !== "string" ||
-									(i as ImageContent).data.length > MAX_IMAGE_BASE64_LENGTH ||
-									typeof (i as ImageContent).mimeType !== "string",
-							))
-					) {
-						throw new Error("Invalid `images`");
-					}
-					await manager.prompt(m.text, images);
+					if (hasInvalidImages(m.images)) throw new Error("Invalid `images`");
+					await manager.prompt(m.text, m.images);
 					this.sendReply(id, true);
 					break;
 				}
@@ -482,7 +483,7 @@ export class Connection {
 					const m = msg as unknown as NewSessionRequest;
 					if (typeof m.projectId !== "string" || m.projectId === "") throw new Error("Missing `projectId`");
 					if (typeof m.text !== "string" || m.text.trim() === "") throw new Error("Missing `text`");
-					if (m.images !== undefined && !Array.isArray(m.images)) throw new Error("Invalid `images`");
+					if (hasInvalidImages(m.images)) throw new Error("Invalid `images`");
 					if (
 						m.model !== undefined &&
 						(typeof m.model !== "object" ||

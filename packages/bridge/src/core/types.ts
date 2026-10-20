@@ -21,7 +21,9 @@ import type {
 // ---------------------------------------------------------------------------
 export interface TextContent {
 	type: "text";
-	text: string;
+	/** The text body. Null only in a decoded projection whose payload has not
+	 * been pulled yet; canonical documents always hold the real text. */
+	text: string | null;
 	textSignature?: string;
 }
 
@@ -35,8 +37,10 @@ export interface ThinkingContent {
 
 export interface ImageContent {
 	type: "image";
-	data: string;
-	mimeType: string;
+	/** Null only in a decoded projection whose payload has not been pulled
+	 * yet; canonical documents always hold the real values. */
+	data: string | null;
+	mimeType: string | null;
 }
 
 export interface ToolCallBlock {

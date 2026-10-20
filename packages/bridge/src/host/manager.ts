@@ -43,6 +43,19 @@ import { type ConversationPublisher, createConversationPublisher } from "./persi
 // Helpers
 // ============================================================================
 
+/** Images crossing into pi must be complete: `ImageContent` allows null
+ * bodies for decoded-projection blocks (not pulled), and an image without
+ * data can never be sent to the model. The wire verbs validate images, so
+ * this is the type-level boundary, not a second validator. */
+function completeImages(
+	images: ImageContent[] | undefined,
+): { images: (ImageContent & { data: string; mimeType: string })[] } | Record<string, never> {
+	const complete = images?.filter(
+		(i): i is ImageContent & { data: string; mimeType: string } => i.data !== null && i.mimeType !== null,
+	);
+	return complete && complete.length > 0 ? { images: complete } : {};
+}
+
 /** Convert pi's ContextUsage to the bridge's ContextUsage type. */
 function toBridgeContextUsage(pi: PiContextUsage | undefined): ContextUsage | null {
 	if (!pi) return null;
@@ -585,7 +598,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 				source: "rpc",
 				streamingBehavior: "steer",
 				preflightResult: () => {},
-				...(images && images.length > 0 ? { images } : {}),
+				...completeImages(images),
 			});
 		},
 
@@ -605,7 +618,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 							admitted = true;
 							resolve();
 						},
-						...(images && images.length > 0 ? { images } : {}),
+						...completeImages(images),
 					})
 					.then(
 						() => {

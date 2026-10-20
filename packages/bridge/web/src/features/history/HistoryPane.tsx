@@ -540,7 +540,7 @@ function fullMessageText(entries: Record<string, Entry>, entryId: string): strin
 	if (!e || e.kind !== "message") return "";
 	return e.content
 		.filter((c): c is TextContent => c.type === "text")
-		.map((c) => c.text)
+		.map((c) => c.text ?? "")
 		.join("\n\n")
 		.trim();
 }

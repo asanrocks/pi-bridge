@@ -207,7 +207,10 @@ export function recoverableFactsOf(entry: Entry): RecoverableFacts {
 			: undefined;
 	const producedWork =
 		entry.kind === "message" && entry.role === "assistant"
-			? entry.content.some((block) => (block.type === "text" && block.text !== "") || block.type === "toolCall")
+			? entry.content.some(
+					(block) =>
+						(block.type === "text" && block.text !== null && block.text !== "") || block.type === "toolCall",
+				)
 			: undefined;
 	const stopReason = entry.kind === "message" ? (entry.stopReason ?? null) : undefined;
 	if (entry.kind === "tool_result") {

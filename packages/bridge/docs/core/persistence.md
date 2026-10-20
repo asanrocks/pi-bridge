@@ -305,8 +305,10 @@ token) that blocks a stale writer from recreating the index.
 The web client consumes the contracts through one conversation controller
 (`web/src/infra/state/conversation.ts`), the tab's conversation-data owner.
 Its decoded Document is the read-only projection of `buildSessionDocument`
-with `allowMissingPayloads`: an unfetched body is null — the lazy convention
-the existing ViewModel renders from — and the missing slots are reported so
+with `allowMissingPayloads`: an unfetched block decodes as a typed shell —
+the block carries its type (tool-call identity from the description's
+linkage) with null body fields, the field-level lazy convention the
+ViewModel and render layer consume — and the missing slots are reported so
 demand still drives them. A strict caller (completeness accounting) keeps the
 default and gets a null Document until every required body is loaded.
 

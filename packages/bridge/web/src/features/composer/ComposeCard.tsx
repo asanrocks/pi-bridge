@@ -263,8 +263,12 @@ export const ComposeCard = memo(function ComposeCard({
 				{images.length > 0 && (
 					<div className={styles.attachChips}>
 						{images.map((img, i) => (
-							<span key={`${i}:${img.mimeType}:${img.data.length}`} className={styles.attachChip}>
-								<img className={styles.attachThumb} src={`data:${img.mimeType};base64,${img.data}`} alt="" />
+							<span key={`${i}:${img.mimeType}:${img.data?.length ?? 0}`} className={styles.attachChip}>
+								<img
+									className={styles.attachThumb}
+									src={img.data === null ? undefined : `data:${img.mimeType};base64,${img.data}`}
+									alt=""
+								/>
 								<button
 									type="button"
 									className={styles.attachRemove}
