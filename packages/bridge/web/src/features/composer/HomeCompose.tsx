@@ -107,7 +107,11 @@ export const HomeCompose = memo(function HomeCompose({
 	const text = draft.kind === "idle" ? "" : draft.text;
 	// This project's submission notices (ADR 17): unconfirmed outcomes and
 	// admitted-but-unopened sessions surfaced at their origin surface.
-	const notices = useStore((s) => s.submissionNotices.filter((n) => n.projectId === projectId));
+	// Select the stable array and filter in useMemo — a filtered selector would
+	// hand useSyncExternalStore a fresh array every call and re-render forever
+	// (the CostPopover lesson, bac8e0352).
+	const allNotices = useStore((s) => s.submissionNotices);
+	const notices = useMemo(() => allNotices.filter((n) => n.projectId === projectId), [allNotices, projectId]);
 
 	const [choice, setChoice] = useState<HomeModelChoice | null>(() => loadHomeModelChoice(projectId));
 	const [sending, setSending] = useState(false);
