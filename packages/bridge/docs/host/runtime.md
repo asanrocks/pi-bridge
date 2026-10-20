@@ -96,7 +96,7 @@ is fresh rather than the tool-start value). The client rebases the value onto
 its own clock, so host/client clock skew does not leak into the displayed
 elapsed.
 
-Under ADR 17 stable ids, an `entry_appended`'s parent always resolves in the
+Under stable ids, an `entry_appended`'s parent always resolves in the
 Document: publication drains in append order, so the parent's entry is known
 before any child. The provisional-naming ancestor guard is retired. Entries
 appended outside `AgentSession`'s event flow (SDK/TUI session setup,
@@ -131,7 +131,7 @@ publisher.
 ### Conversation lifecycle
 
 Every Manager also owns one conversation publisher (`src/host/persistence-publisher.ts`),
-the ADR 17 authoritative lifecycle for its Activation. It derives the complete
+the authoritative conversation lifecycle for its Activation. It derives the complete
 index from the canonical entries: sealed references in file order, each with
 its representation fingerprint and cumulative prefix fingerprint, then pending
 references with a monotonic revision.
@@ -164,7 +164,7 @@ A seal is atomic and independent of turn completion. It publishes the final
 metadata and block layout plus authoritative payload replacements and removals
 for the keys the publisher handed to a subscriber while the entry was pending.
 A pending value that was never delivered is not promoted; anything the final
-layout no longer contains is removed. Under ADR 17 stable ids the seal keeps
+layout no longer contains is removed. Under stable ids the seal keeps
 the entry's id (pending is `ord === undefined`), so the publisher infers the
 seal from the entry list alone — no id transition is reported.
 
@@ -206,7 +206,7 @@ is Project-addressed; `readFile`, `listDirectory`, `gitBase`, and `gitDiff`
 are absolutely addressed (ADR 14), so their base travels in the request and
 they need no attachment. `gitShow` alone remains attachment-bound: it reads
 the attached Session's Project cwd. `currentSelection` is Connection-local
-(ADR 17's selection reconciliation query). `console` is accepted only when the
+(the selection reconciliation query). `console` is accepted only when the
 daemon is in dev mode and is a no-op acknowledgement.
 
 RPC replies carry the request id and success or error fields. Conversation
@@ -289,7 +289,7 @@ The timer model and its reservation invariant govern this runtime.
 ### `newSession`
 
 `newSession` requires a non-empty text prompt, a Project id, and a creation
-`operationId` (ADR 17). The Daemon reserves the receipt before creating any
+`operationId`. The Daemon reserves the receipt before creating any
 activation, then creates a fresh Manager, derives its allocated stem from the
 Manager's session file, and registers the Activation. It applies an optional
 `model` and `thinkingLevel`, then calls `promptAdmitted` with the text and
@@ -316,7 +316,7 @@ target is prepared, and a committed attach emits the selection barrier
 carrying the operation id before the reply. A failed preparation returns an
 error and leaves the previous attachment untouched.
 
-Resuming a dormant Session uses verified reopening (ADR 17). pi-core's
+Resuming a dormant Session uses verified reopening. pi-core's
 verified loader parses every complete nonblank record, validates the header,
 supported entry envelopes, unique ids, and references, and accepts a final
 record that lacks its newline (normalizing the delimiter). A complete but
@@ -354,7 +354,7 @@ moving it back is a manual filesystem operation.
 
 ### Source failure
 
-A persistence error inside a Manager is terminal (ADR 17). pi-core rolls the
+A persistence error inside a Manager is terminal. pi-core rolls the
 failed append back — index, ancestry, leaf, and flush bookkeeping — and latches
 the store read-only; a later append, rewrite, or session switch is refused
 before mutating anything. The AgentSession publishes one `source_failure` and

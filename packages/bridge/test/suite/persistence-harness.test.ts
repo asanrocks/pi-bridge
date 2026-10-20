@@ -5,9 +5,17 @@
 // accounted, client recreation restores from local records, and deferred work
 // is counted.
 
-import { fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/compat";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
-import type { EntryReference, EntrySnapshot, ObservationEvent, PayloadResult } from "../../src/core/index.ts";
+import type {
+	EntryReference,
+	EntrySnapshot,
+	ObservationEvent,
+	PayloadKey,
+	PayloadResult,
+} from "../../src/core/index.ts";
 import {
 	contentPayloadKey,
 	createMemoryAddressIndex,
@@ -278,6 +286,81 @@ describe("persistence harness: serialized delivery", () => {
 
 		unsubscribe();
 		handle.release();
+	});
+
+	it("bounds hash, diff, and wire work for a large streamed tool payload (ADR 17 acceptance evidence)", async () => {
+		// A tool whose partial result streams 50 updates of a growing ~100 KB
+		// body: the churn must not become per-update hash work, per-update
+		// transactions, or per-update wire bytes.
+		const chunk = "x".repeat(2048);
+		const bigTool: ToolDefinition = {
+			name: "big",
+			label: "Big",
+			description: "Streams a large partial result.",
+			parameters: Type.Object({}),
+			async execute(_toolCallId, _params, signal, onUpdate) {
+				for (let i = 1; i <= 50; i++) {
+					if (signal?.aborted) throw new Error("Operation aborted");
+					onUpdate?.({ content: [{ type: "text", text: chunk.repeat(i) }], details: { chunk: i } });
+					await new Promise((r) => setTimeout(r, 1));
+				}
+				return { content: [{ type: "text", text: chunk.repeat(50) }], details: { chunks: 50 } };
+			},
+		};
+		const h = await create({
+			customTools: [bigTool],
+			responses: [fauxAssistantMessage(fauxToolCall("big", {})), fauxAssistantMessage("done")],
+		});
+		h.attach();
+		h.flush();
+		// Settle the publisher's bootstrap drain before taking the baseline.
+		await h.manager.persistence.drain();
+		const before = h.manager.persistence.stats();
+		const sealedBefore = (await h.deriveIndex()).references.filter(
+			(reference) => reference.state === "sealed",
+		).length;
+
+		// Hold subscriber computation for the whole run: the 50 updates cost no
+		// hash, no diff, and no frame while deferred.
+		h.manager.persistence.hold();
+		await h.manager.prompt("run the big tool");
+		const heldStats = h.manager.persistence.stats();
+		expect(heldStats.representationHashes).toBe(before.representationHashes);
+		expect(heldStats.transactions).toBe(before.transactions);
+
+		h.manager.persistence.release();
+		await h.flushAsync();
+
+		const after = h.manager.persistence.stats();
+		const sealedAfter = (await h.deriveIndex()).references.filter((reference) => reference.state === "sealed").length;
+		const newSealed = sealedAfter - sealedBefore;
+		expect(newSealed).toBeGreaterThanOrEqual(3); // user, tool result, assistant
+
+		// One representation hash and one prefix link per newly sealed entry —
+		// never one per streamed update (50) and never a rehash of the prefix.
+		expect(after.representationHashes - before.representationHashes).toBeLessThanOrEqual(newSealed);
+		expect(after.prefixLinks - before.prefixLinks).toBeLessThanOrEqual(newSealed);
+		expect(after.prefixRecomputations - before.prefixRecomputations).toBe(0);
+
+		// A handful of coherent transactions, not one per update.
+		expect(after.transactions - before.transactions).toBeLessThanOrEqual(4);
+
+		// The observation wire carries references, layout, and metadata — the
+		// ~100 KB body never crosses it; it is fetched once, on demand.
+		const bytesAfterObservation = h.metrics.copiedBytes;
+		expect(bytesAfterObservation).toBeLessThan(chunk.length);
+
+		const sealedTool = (await h.deriveIndex()).references.find(
+			(reference) =>
+				reference.state === "sealed" && h.manager.document.entries[reference.id]?.kind === "tool_result",
+		);
+		if (!sealedTool) throw new Error("expected the sealed tool result");
+		const payload = h.client.fetchPayload(sealedTool.id, "content" as PayloadKey);
+		await h.flushAsync();
+		const reply = (await payload) as unknown as { result: PayloadResult };
+		expect(reply.result.state).toBe("available");
+		// The one-shot body fetch crosses the wire exactly once.
+		expect(h.metrics.copiedBytes).toBeGreaterThan(bytesAfterObservation + chunk.length * 40);
 	});
 
 	it("counts deferred computation through the harness", async () => {

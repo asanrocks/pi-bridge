@@ -7,7 +7,7 @@
 
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Entry, MessageEntry, ObservationChange } from "../../src/core/index.ts";
+import type { Entry, JsonValue, MessageEntry, ObservationChange, PayloadKey } from "../../src/core/index.ts";
 import { contentPayloadKey } from "../../src/core/index.ts";
 import { createConversationPublisher, type PersistenceTransaction } from "../../src/host/persistence-publisher.ts";
 import { createBridgeHarness } from "./harness.ts";
@@ -455,5 +455,107 @@ describe("conversation publisher: metadata", () => {
 		p.update([userEntry("a", "one", 0)]);
 		await p.drain();
 		expect(seen.flatMap((t) => types(t))).not.toContain("metadata");
+	});
+});
+
+describe("conversation publisher: snapshot ownership and failure isolation", () => {
+	const changes = (seen: PersistenceTransaction[]) => seen.flatMap((t) => t.changes as ObservationChange[]);
+
+	it("retains handed payload values against later in-place upstream mutation (ADR 17 regression 6)", async () => {
+		const p = publisher();
+		const seen = collect(p);
+		const details = { lines: 10 };
+		type ToolResultEntry = Extract<Entry, { kind: "tool_result" }>;
+		const pendingEntry: ToolResultEntry = {
+			kind: "tool_result",
+			id: "tr1",
+			parentId: null,
+			timestamp: "2026-01-01T00:00:00.000Z",
+			toolCallId: "tc1",
+			toolName: "read",
+			content: null,
+			details: details as unknown as ToolResultEntry["details"],
+			isError: false,
+		};
+		p.update([pendingEntry]);
+		await p.drain();
+		expect(changes(seen).some((c) => c.type === "availability")).toBe(true);
+
+		// A subscriber is handed the pending details object, then the upstream
+		// mutates that same object in place. The retained baseline must stay the
+		// handed value, so the seal still publishes the authoritative replacement.
+		p.recordDelivered("tr1", "details" as PayloadKey, details as unknown as JsonValue);
+		details.lines = 20;
+
+		const sealed: ToolResultEntry = { ...pendingEntry, ord: 0 };
+		p.update([sealed]);
+		await p.drain();
+
+		const seal = changes(seen).find(
+			(change): change is Extract<ObservationChange, { type: "seal" }> => change.type === "seal",
+		);
+		expect(seal).toBeDefined();
+		// The replacement carries the final value — the in-place mutation did not
+		// make the retained baseline compare equal and suppress it.
+		expect(seal?.values).toEqual([{ entryId: "tr1", key: "details", value: { lines: 20 } }]);
+	});
+
+	it("isolates a throwing subscriber from abandonment and fallback delivery (ADR 17 regressions 13/15)", async () => {
+		const p = publisher();
+		const received: string[] = [];
+		p.subscribe(() => {
+			throw new Error("subscriber blew up");
+		});
+		p.subscribe((transaction) => {
+			for (const change of transaction.changes) {
+				received.push(
+					change.type === "abandoned"
+						? `abandoned:${change.entryIds.join(",")}`
+						: change.type === "seal"
+							? `seal:${change.reference.id}`
+							: change.type,
+				);
+			}
+		});
+
+		const failedPending: Entry = {
+			kind: "message",
+			id: "a-failed",
+			parentId: null,
+			timestamp: "2026-01-01T00:00:00.000Z",
+			role: "assistant",
+			content: [{ type: "text", text: "doomed" }],
+		};
+		const fallbackPending: Entry = {
+			kind: "message",
+			id: "b-fallback",
+			parentId: null,
+			timestamp: "2026-01-01T00:00:01.000Z",
+			role: "assistant",
+			content: [{ type: "text", text: "recovered" }],
+		};
+		// Both pending entries are delivered while the throwing subscriber is
+		// registered — the healthy subscriber sees both availability changes.
+		p.update([failedPending, fallbackPending]);
+		await p.drain();
+		expect(received.filter((r) => r === "availability")).toHaveLength(2);
+
+		// The attempt fails (abandon A) and the fallback seals, with the whole
+		// outcome computed while delivery is held — one coherent transaction.
+		p.hold();
+		p.abandon(["a-failed"]);
+		p.update([{ ...fallbackPending, ord: 0 }]);
+		p.release();
+		await p.drain();
+
+		// The healthy subscriber received the abandonment and the fallback's seal
+		// in one coherent pass; the throwing subscriber broke neither the
+		// delivery nor the publisher (a later drain still works).
+		const last = received.slice(-3);
+		expect(last).toContain("abandoned:a-failed");
+		expect(last).toContain("seal:b-fallback");
+		p.update([]);
+		await p.drain();
+		expect(p.stats().transactions).toBeGreaterThan(2);
 	});
 });

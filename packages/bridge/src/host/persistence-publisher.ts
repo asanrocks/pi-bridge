@@ -166,8 +166,11 @@ export function createConversationPublisher(options: ConversationPublisherOption
 	let deliveredSealed = new Map<string, RepresentationFingerprint>();
 	/** Pending entry object whose description was emitted. */
 	let deliveredPending = new Map<string, Entry>();
-	/** Payload values handed to subscribers, per entry id and key. */
-	const deliveredValues = new Map<string, Map<PayloadKey, JsonValue>>();
+	/** Payload values handed to subscribers, per entry id and key, stored as
+	 * canonical JSON: an in-place upstream mutation after hand-off can neither
+	 * rewrite the retained baseline nor suppress a needed seal replacement
+	 * (ADR 17 snapshot ownership). */
+	const deliveredValues = new Map<string, Map<PayloadKey, string>>();
 
 	// ── Delivery control ──────────────────────────────────────────────────
 	const subscribers = new Set<(transaction: PersistenceTransaction) => void>();
@@ -275,7 +278,7 @@ export function createConversationPublisher(options: ConversationPublisherOption
 		const finalKeys = new Set(payloadKeysOf(entry));
 		const values: PayloadValue[] = [];
 		const removedKeys: PayloadKey[] = [];
-		for (const [key, value] of handed) {
+		for (const [key, handedJson] of handed) {
 			if (!finalKeys.has(key)) {
 				removedKeys.push(key);
 				continue;
@@ -285,7 +288,7 @@ export function createConversationPublisher(options: ConversationPublisherOption
 				removedKeys.push(key);
 				continue;
 			}
-			if (canonicalJson(final) === canonicalJson(value)) continue;
+			if (canonicalJson(final) === handedJson) continue;
 			values.push({ entryId, key, value: final });
 		}
 		return { values, removedKeys };
@@ -494,7 +497,7 @@ export function createConversationPublisher(options: ConversationPublisherOption
 				slot = new Map();
 				deliveredValues.set(entryId, slot);
 			}
-			slot.set(key, value);
+			slot.set(key, canonicalJson(value));
 		},
 
 		subscribe(listener) {

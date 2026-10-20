@@ -59,7 +59,7 @@ interface EntryBase {
 ```
 
 Committed entries have their durable id, parent, and timestamp. In-flight
-(pending) entries are held under the id pi reserved for them (ADR 17) —
+(pending) entries are held under the id pi reserved for them —
 identity is stable from the first public event; only the metadata and file
 position complete at seal. `ord`, when present, is the zero-based position
 in the complete `SessionManager.getEntries()` list. It is assigned at the
@@ -122,7 +122,7 @@ entries in `entries`, updates status, and emits ordinary JSON-patch operations
 for streamed content. **Pending is `ord === undefined`** — the file position
 exists only on sealed entries, under either naming:
 
-- A reserved id (ADR 17): pi reserves the entry id before the first public
+- A reserved id: pi reserves the entry id before the first public
   event that bears the message and attaches it (`entryId`) to every
   `message_*` and `tool_execution_*` event for that entry. `applyEvent` holds
   the pending entry under that id from the start, so the seal keeps the id —
@@ -185,7 +185,7 @@ the seal and its status changes visible as complete patch transactions. Idle
 live and reconcile status without waiting for another turn; `navigate` changes
 `status.leafId` directly so it does not reset a chosen branch position.
 
-Abandonment covers the other outcome (ADR 17). A reservation pi exposed on an
+Abandonment covers the other outcome. A reservation pi exposed on an
 event but never appended — a failed attempt that produced no durable entry, a
 tool that never returned a result, a run interrupted outside the prompt
 wrapper — is released and published as one ordered `entries_abandoned`

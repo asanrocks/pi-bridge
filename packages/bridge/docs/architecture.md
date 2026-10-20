@@ -13,7 +13,7 @@ being viewed by more than one client. Sending raw events makes every client
 rebuild the same state machine and makes late join, lazy content, and partial
 turns transport concerns.
 
-pi-bridge instead serves a **conversation protocol** (ADR 17). The host owns
+pi-bridge instead serves a **conversation protocol**. The host owns
 one canonical Document for one live Session and derives from it an explicit
 lifecycle: entry references with content revisions, kind-specific
 descriptions, and payload bodies. pi remains the durable backing store and the
@@ -135,7 +135,7 @@ and pending steer messages. `entries` contains the complete wire-safe union:
 messages, tool results, user bash executions, compaction and branch summaries,
 model and thinking-level changes, labels, Session info, and custom entries.
 Sealed entries are immutable. During a turn, pending entries live beside them
-under the id pi reserved for them (ADR 17 stable ids) — identity is stable
+under the id pi reserved for them (stable ids) — identity is stable
 from the first public event; only the metadata and file position complete at
 seal.
 

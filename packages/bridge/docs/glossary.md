@@ -51,7 +51,7 @@ again; use the phrase given:
 | fold (abbreviation) | "elide" |
 | swatch | "kind-colored dot" |
 | family | "hue" ("kinds share a hue") |
-| mirror | "client replica" — retired with ADR 17; the persistence client is the conversation-data owner and holds no Document replica |
+| mirror | "client replica" — retired with the persistence protocol; the persistence client is the conversation-data owner and holds no Document replica |
 | lane | describe the serialization in words |
 | wants | "pending pulls" |
 
@@ -141,7 +141,7 @@ How Session content travels. Defined by the [core data model](core/data-model.md
    whose role is neither user nor assistant is not a conversation turn: a
    system-role message is a prompt-section diff.
 3. An Entry is **pending** *(bound)* or **sealed** *(bound)*. A pending entry
-   is held under the id pi reserved for it (ADR 17 stable ids), so identity
+   is held under the id pi reserved for it (stable ids), so identity
    is stable from the first public event; sealing completes its metadata and
    file position in place. The id never changes.
 4. **Reconcile** *(bound)* aligns the Document with the durable entries; it

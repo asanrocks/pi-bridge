@@ -253,7 +253,7 @@ beside the projection: the apply-patch module parses Codex-style
 sections for the web card, and feeds the action summary/header (`patch: <file>
 +N`), the `edit` kind (mutate hue), and the group summary's file list.
 
-### Browser persistence runtime (ADR 17 step 12)
+### Browser persistence runtime 
 
 `restoreSession` + `localView` are the browser's offline half: at boot the
 route address resolves through the localStorage address index to a durable id,
@@ -264,7 +264,7 @@ description and payload demand from `pendingDescriptionIds` and the document's
 `missingPayloads`. `restoreSession` returning null (unknown address, no hint)
 is the ordinary cold-boot path, not an error: the wire supplies everything.
 
-### Projection readiness (ADR 17)
+### Projection readiness
 
 `src/viewmodel/projection.ts` is the pure readiness layer above the
 persistence contracts. Each projection kind declares the descriptions it
@@ -348,7 +348,7 @@ conversation controller is the only writer of conversation state into the
 store. After cleanup the pipeline is frozen — a superseded connection never
 writes.
 
-Each connection owns one persistence client (ADR 17), created in `useConnection`
+Each connection owns one persistence client, created in `useConnection`
 from the tab-shared storage and address index and bound to the conversation
 controller while the socket lives; a rebind drops the previous conversation
 because its handles belong to the closed transport. The store keeps the last
@@ -361,8 +361,8 @@ original console call.
 
 ### The conversation controller
 
-`infra/state/conversation.ts` is the browser's conversation-data owner
-(ADR 17). Opening an address is `fetchSession` (read, no attach) then
+`infra/state/conversation.ts` is the browser's conversation-data owner.
+Opening an address is `fetchSession` (read, no attach) then
 `selectSession` (atomic, barrier-committed); adoption commits
 `currentProjectId`/`currentStem`/`activeSessionId`, the address index entry,
 and the route, then registers observation. The handle's observation events —
@@ -425,7 +425,7 @@ commit against the right baseline. All four are attachment-free and absolutely
 addressed; `openFileViewer` resolves a relative entry-point path against the
 current Project cwd (via `infra/lib/paths.ts`) before opening the browser.
 
-A session switch is the atomic selection of ADR 17: the host prepares the
+A session switch is an atomic selection: the host prepares the
 target activation while the current attachment stays live, and the client
 commits on the address-bearing barrier that carries the attempt's
 `selectionId`. The RPC wrapper stages the requested address optimistically
@@ -500,7 +500,7 @@ key, avoiding stale-scope writes during navigation. A `beforeunload` handler
 warns when either compose or edit text is unsent. Browser storage failure
 leaves the draft in memory.
 
-### Submission lifecycle (ADR 17)
+### Submission lifecycle
 
 `submissions.ts` records every first-prompt submission durably before
 anything can drop the tab: operation id, project, the draft scope it consumed
@@ -603,7 +603,7 @@ adoption re-establishes the current `activeSessionId`.
 
 Session-scoped expand and freeze state is preserved across reconnect because
 reconnect does not call `clearCurrentSession`. Republish pull ticks make
-visible lazy fields re-demand. Stable entry ids (ADR 17) mean a pending entry
+visible lazy fields re-demand. Stable entry ids mean a pending entry
 that seals during or around reconnect keeps its id, so manual expansion,
 frozen behavior, and keyboard focus survive. A deliberate detach, Project
 switch, or failed open does clear those session-scoped values through

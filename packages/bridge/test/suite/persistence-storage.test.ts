@@ -8,8 +8,10 @@
 import { describe, expect, it } from "vitest";
 import type {
 	Entry,
+	PayloadKey,
 	PersistenceStorage,
 	RepresentationFingerprint,
+	RepresentationVersion,
 	SealedEntryReference,
 } from "../../src/core/index.ts";
 import {
@@ -339,5 +341,65 @@ describe("session record store", () => {
 		expect(store.isSuspended(SESSION)).toBe(false);
 		expect(store.head(SESSION)?.count).toBe(before);
 		expect(REPRESENTATION_VERSION).toBeGreaterThan(0);
+	});
+});
+
+describe("memory persistence storage: version and bootstrap races (ADR 17 regressions 8/12)", () => {
+	it("invalidates only incompatible records when the representation version advances", async () => {
+		const entries = [entry("v0", "text 0", 0), entry("v1", "text 1", 1)];
+		const v1 = (await deriveIndex(SESSION, entries, 1 as RepresentationVersion)).references.filter(
+			(reference): reference is SealedEntryReference => reference.state === "sealed",
+		);
+		const store = createSessionRecordStore({
+			storage: createMemoryPersistenceStorage(createMemoryPersistenceDatabase()),
+		});
+		await store.authorize(SESSION, v1);
+		await store.recordSeal(SESSION, {
+			reference: v1[0] as SealedEntryReference,
+			description: descriptionOf(entries[0] as Entry, "sealed", 0, (v1[0] as SealedEntryReference).representation),
+			values: [{ key: "block:0" as PayloadKey, value: { type: "text", text: "text 0" } }],
+			removedKeys: [],
+		});
+
+		// Same content, advanced schema: every representation changes, so the
+		// stored prefix no longer matches and authorize repairs membership.
+		const v2 = (await deriveIndex(SESSION, entries, 2 as RepresentationVersion)).references.filter(
+			(reference): reference is SealedEntryReference => reference.state === "sealed",
+		);
+		expect(v2[0]?.representation).not.toBe(v1[0]?.representation);
+		const outcome = await store.authorize(SESSION, v2);
+		expect(outcome).not.toBe("conflict");
+		const restored = await store.restore(SESSION);
+		expect(restored?.references.map((reference) => reference.id)).toEqual(["v0", "v1"]);
+		// The v1-keyed description cannot fill a v2 read: it misses by key.
+		expect(await store.readDescription(SESSION, "v0", (v2[0] as SealedEntryReference).representation)).toBeNull();
+	});
+
+	it("buffers a live seal that arrives before the bootstrap write finishes", async () => {
+		const store = createSessionRecordStore({
+			storage: createMemoryPersistenceStorage(createMemoryPersistenceDatabase()),
+		});
+		const entries = [entry("b0", "boot 0", 0), entry("b1", "boot 1", 1)];
+		const refs = (await deriveIndex(SESSION, entries)).references.filter(
+			(reference): reference is SealedEntryReference => reference.state === "sealed",
+		);
+
+		// A live seal lands before any authorize: nothing is written or dropped —
+		// it is buffered for replay once the validated chain exists.
+		const buffered = await store.recordSeal(SESSION, {
+			reference: refs[1] as SealedEntryReference,
+			description: descriptionOf(entries[1] as Entry, "sealed", 0, (refs[1] as SealedEntryReference).representation),
+			values: [],
+			removedKeys: [],
+		});
+		expect(buffered).toBe("buffered");
+		expect(store.head(SESSION)).toBeNull();
+
+		// The bootstrap authorizes the prefix through the buffered entry; the
+		// buffered seal replays as part of the same contiguous chain.
+		await store.authorize(SESSION, refs);
+		expect(store.head(SESSION)?.count).toBe(2);
+		const restored = await store.restore(SESSION);
+		expect(restored?.references.map((reference) => reference.id)).toEqual(["b0", "b1"]);
 	});
 });

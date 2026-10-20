@@ -26,7 +26,7 @@ the conversation-data owner).
 | `sessions_changed` | `{ projectId, sessions, hasMore, nextCursor? }`, the refreshed first page for one Project. |
 | `active_sessions_changed` | `{ sessions }`, the global snapshot of active or streaming Sessions. |
 | `pinned_models_changed` | `{ pinnedModels }`, the daemon-global pinned list after a pin or unpin (ADR 15). |
-| `persistence` | `{ observeId, session, version, changes }`, one coherent conversation-lifecycle transaction (ADR 17). |
+| `persistence` | `{ observeId, session, version, changes }`, one coherent conversation-lifecycle transaction. |
 | `payload` | `{ watchId, session, entryId, key?, result, terminal? }`, a live payload delivery for one watch; `terminal` marks the slot's final delivery. |
 
 `SessionRef` is `{ projectId, sessionId, stem }`. `projectId` and `stem` are
@@ -49,7 +49,7 @@ at drain time from the canonical Document (streaming state, steer queue,
 in-flight anchors, context usage, recoverable turn, leaf), so a status-only
 change publishes without touching the index.
 
-### Conversation verbs (ADR 17)
+### Conversation verbs
 
 `newSession` requires an `operationId`: the daemon reserves a creation receipt
 before creating any activation, returns the admitted `SessionRef`, and does
@@ -175,6 +175,6 @@ persistence publisher's transactions.
 `CompactCodec` is stateful compaction for consecutive single-`append` patch
 frames targeting the same path: the first frame primes the path, subsequent
 values are sent as bare JSON strings, and the decoder restores the full
-operation. ADR 17 removed the patch wire path, so the codec is no longer wired
+operation. The patch wire path is retired, so the codec is no longer wired
 to `Connection` or `BridgeClient`; it is retained in core as a generic
 utility (removing it is no goal) with its invariants unit-tested directly.

@@ -3,9 +3,8 @@
 The browser-safe module `src/core/persistence.ts` declares the seam between
 the application and conversation data: fetching, observation, selection,
 creation, and local storage. It is types plus pure helpers — no I/O, no
-mutable state. The behavior these shapes describe is specified by
-[ADR 17](../adr/0017-conversation-persistence.md); this page states the
-contract model the types encode.
+mutable state. This page is the current truth for the behavior the types
+encode.
 
 ## Data by lifetime
 
@@ -176,7 +175,7 @@ and server watches are dropped, queued and later frames are ignored, retained
 demand is remembered, and its metadata becomes `suspended`. `resume()`
 re-registers observation against a fresh snapshot and re-acquires retained
 demand under a new baseline, so content sealed meanwhile resolves to its
-final value under the same id (ADR 17 stable ids: the seal keeps the id).
+final value under the same id (stable ids: the seal keeps the id).
 A release acquired before the suspension stays valid: it drops the owner's
 retained demand, and after a resume it releases the re-acquired watch.
 
