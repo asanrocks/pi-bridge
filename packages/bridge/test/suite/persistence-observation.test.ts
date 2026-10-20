@@ -333,4 +333,44 @@ describe("portable persistence client (ADR 17)", () => {
 		}
 		expect(handle.snapshot().metadata.freshness).toBe("current");
 	});
+
+	it("delivers live session metadata: streaming flip, rename, and leaf move", async () => {
+		const h = await create({ responses: [fauxAssistantMessage("metadata answer")], tokensPerSecond: 60 });
+		const { handle } = await openHandle(h);
+		const metadataEvents: Array<Record<string, unknown>> = [];
+		handle.observe((event) => {
+			if (event.type === "metadata") metadataEvents.push(event.metadata as unknown as Record<string, unknown>);
+		});
+		await h.flushAsync();
+
+		// A turn flips isStreaming live: at least one mid-run metadata change
+		// carries true, and the settled tail carries false.
+		await h.manager.prompt("hi");
+		await h.flushAsync();
+		await tick();
+		await h.flushAsync();
+		expect(metadataEvents.some((m) => m.isStreaming === true)).toBe(true);
+		expect(metadataEvents.at(-1)?.isStreaming).toBe(false);
+
+		// A rename is a metadata-only change (no index change).
+		const before = metadataEvents.length;
+		await h.manager.renameSession("renamed live");
+		await h.flushAsync();
+		await tick();
+		await h.flushAsync();
+		expect(metadataEvents.length).toBeGreaterThan(before);
+		expect(metadataEvents.at(-1)?.name).toBe("renamed live");
+
+		// A leaf move (branch) publishes the new leaf without an index change.
+		const leafTarget = handle.snapshot().index.find((reference) => {
+			const entry = h.manager.document.entries[reference.id];
+			return entry?.kind === "message" && entry.role === "user";
+		});
+		expect(leafTarget).toBeDefined();
+		await h.manager.navigate(leafTarget?.id ?? null);
+		await h.flushAsync();
+		await tick();
+		await h.flushAsync();
+		expect(metadataEvents.at(-1)?.leafId).toBe(leafTarget?.id);
+	});
 });

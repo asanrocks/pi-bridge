@@ -385,3 +385,75 @@ describe("conversation publisher through the production Manager", () => {
 		expect(gone.reference).toBeNull();
 	});
 });
+
+describe("conversation publisher: metadata", () => {
+	const ref = { projectId: "p", sessionId: SESSION_ID, stem: "s" };
+	const meta = (isStreaming: boolean, name = "session") => ({
+		ref,
+		leafId: null,
+		name,
+		model: { provider: "faux", modelId: "faux-1" },
+		thinkingLevel: "off",
+		isStreaming,
+		isCompacting: false,
+		stats: { tokens: { input: 0, output: 0, total: 0 }, cost: { total: 0 }, messages: 0 },
+		contextUsage: null,
+		pendingSteer: [],
+		recoverableTurn: null,
+		freshness: "current" as const,
+	});
+
+	it("delivers a metadata change only when the value changes", async () => {
+		const p = publisher();
+		const seen = collect(p);
+		let current = meta(false);
+		p.setMetadataSource(() => current);
+
+		p.refreshMetadata();
+		await p.drain();
+		// The first drain also announces the (empty) index; metadata rides along.
+		expect(seen.flatMap((t) => types(t))).toContain("metadata");
+
+		// An unchanged value publishes nothing.
+		p.refreshMetadata();
+		await p.drain();
+		expect(seen).toHaveLength(1);
+
+		// A status-only change publishes exactly one metadata change — no index.
+		current = meta(true);
+		p.refreshMetadata();
+		await p.drain();
+		expect(seen.map(types)).toContainEqual(["metadata"]);
+		const last = seen.at(-1)?.changes[0];
+		expect(last).toMatchObject({ type: "metadata", metadata: { isStreaming: true } });
+	});
+
+	it("collapses a burst of status flips into the final value", async () => {
+		const p = publisher();
+		const seen = collect(p);
+		let current = meta(false);
+		p.setMetadataSource(() => current);
+		p.refreshMetadata();
+		await p.drain();
+
+		// Flip twice with no drain between: one coherent final transaction.
+		current = meta(true);
+		p.refreshMetadata();
+		current = meta(false, "renamed");
+		p.refreshMetadata();
+		await p.drain();
+		expect(seen.at(-1)?.changes).toHaveLength(1);
+		expect(seen.at(-1)?.changes[0]).toMatchObject({
+			type: "metadata",
+			metadata: { isStreaming: false, name: "renamed" },
+		});
+	});
+
+	it("publishes nothing while no source (or ref) is set", async () => {
+		const p = publisher();
+		const seen = collect(p);
+		p.update([userEntry("a", "one", 0)]);
+		await p.drain();
+		expect(seen.flatMap((t) => types(t))).not.toContain("metadata");
+	});
+});

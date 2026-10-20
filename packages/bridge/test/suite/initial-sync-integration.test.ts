@@ -292,6 +292,7 @@ describe("initial sync: subscription reset", () => {
 			sessionFile: "/tmp/s-stub.jsonl",
 			createdAt: new Date(0).toISOString(),
 			onPatch: () => () => {},
+			setSessionRef: () => {},
 			onSettled: () => () => {},
 			onSourceFailure: () => () => {},
 			addConnection(handle) {

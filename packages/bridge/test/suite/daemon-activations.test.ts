@@ -126,6 +126,7 @@ function makeStubManager(opts: {
 			patchListeners.add(listener);
 			return () => patchListeners.delete(listener);
 		},
+		setSessionRef() {},
 		onSettled(listener) {
 			settledListeners.add(listener);
 			return () => settledListeners.delete(listener);

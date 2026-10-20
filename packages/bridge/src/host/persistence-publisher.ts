@@ -26,6 +26,7 @@ import type {
 	RepresentationFingerprint,
 	RepresentationVersion,
 	SealedEntryReference,
+	SessionMetadata,
 } from "../core/index.ts";
 import {
 	canonicalJson,
@@ -77,6 +78,15 @@ export interface ConversationPublisher {
 	/** Record the canonical entries after a Document change. Cheap: marks the
 	 * view dirty and schedules delivery; computes nothing yet. */
 	update(entries: readonly Entry[]): void;
+	/** Supply the session's mutable current values (ADR 17 metadata): the
+	 * source is read at drain time and diffed against what was delivered, so a
+	 * status-only change (streaming flip, steer queue, in-flight anchors)
+	 * publishes one metadata change without re-deriving the index. Null (no
+	 * source, or the ref not yet assigned) publishes nothing. */
+	setMetadataSource(source: (() => SessionMetadata | null) | null): void;
+	/** Mark the view dirty without new entries — a metadata-only change (leaf
+	 * move, recovery kind). Cheap like `update`; nothing is computed yet. */
+	refreshMetadata(): void;
 	/** Terminal ids that will never seal (ADR 17 abandonment). */
 	abandon(entryIds: readonly string[]): void;
 	/** The source store failed; pending entries end here. */
@@ -148,6 +158,10 @@ export function createConversationPublisher(options: ConversationPublisherOption
 
 	// ── Delivered baseline ────────────────────────────────────────────────
 	let deliveredIndex: readonly EntryReference[] | null = null;
+	/** Canonical JSON of the last delivered metadata, or null before the first. */
+	let deliveredMetadata: string | null = null;
+	/** The session's mutable current values, read at drain time (ADR 17). */
+	let metadataSource: (() => SessionMetadata | null) | null = null;
 	/** Sealed description revision emitted per entry id. */
 	let deliveredSealed = new Map<string, RepresentationFingerprint>();
 	/** Pending entry object whose description was emitted. */
@@ -328,6 +342,19 @@ export function createConversationPublisher(options: ConversationPublisherOption
 			deliveredIndex = index;
 		}
 
+		// Metadata is derived, not event-driven: read the source at drain time
+		// and deliver only a real value change. A status-only change therefore
+		// costs one canonical-JSON comparison, and a burst that flips streaming
+		// on and off before delivery collapses to the final value.
+		const metadata = metadataSource?.() ?? null;
+		if (metadata !== null) {
+			const encodedMetadata = canonicalJson(metadata as unknown as JsonValue);
+			if (encodedMetadata !== deliveredMetadata) {
+				changes.push({ type: "metadata", metadata });
+				deliveredMetadata = encodedMetadata;
+			}
+		}
+
 		// A pending entry that seals emits one seal transaction instead of an
 		// availability change: final layout, replacements, and removals together.
 		const sealedBySeal = new Set<string>();
@@ -439,6 +466,14 @@ export function createConversationPublisher(options: ConversationPublisherOption
 	return {
 		update(next) {
 			entries = next;
+			markDirty();
+		},
+
+		setMetadataSource(source) {
+			metadataSource = source;
+		},
+
+		refreshMetadata() {
 			markDirty();
 		},
 

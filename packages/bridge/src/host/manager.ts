@@ -39,6 +39,7 @@ import {
 } from "../core/index.ts";
 import { buildInterruptedToolsRelay } from "../core/recovery.ts";
 import { createGitStampExtensionWithTrigger, type GitStampTrigger } from "./git-stamp-extension.ts";
+import { sessionMetadataOf } from "./persistence.ts";
 import { type ConversationPublisher, createConversationPublisher } from "./persistence-publisher.ts";
 
 // ============================================================================
@@ -130,6 +131,11 @@ export interface Manager {
 	 * (sealed references with content revisions, pending revisions, abandons,
 	 * source failure). Delivery is coalesced and computed at drain time. */
 	readonly persistence: ConversationPublisher;
+
+	/** Tell the Manager its daemon-assigned address (ADR 17). The daemon calls
+	 * this exactly once at activation registration, before any Connection can
+	 * attach or observe, so live metadata transactions can carry the ref. */
+	setSessionRef(ref: SessionRef): void;
 
 	/** The current session id (from SessionManager). */
 	readonly liveSessionId: string;
@@ -238,8 +244,11 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 
 	// ADR 17: the explicit conversation lifecycle. Created before any event can
 	// arrive; the session id scopes the prefix chain and is fixed for this
-	// Activation's lifetime.
+	// Activation's lifetime. The metadata source reads `document` lazily (the
+	// closure runs only at drain time), so wiring it here is TDZ-safe.
 	const persistence = createConversationPublisher({ sessionId: sessionManager.getSessionId() });
+	let sessionRef: SessionRef | null = null;
+	persistence.setMetadataSource(() => (sessionRef === null ? null : sessionMetadataOf(sessionRef, document)));
 
 	const patchListeners = new Set<(patch: Patch) => void>();
 	const settledListeners = new Set<() => void>();
@@ -477,7 +486,8 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 
 	// Publish a leaf move (branch/reset) plus the re-derived recovery kind in
 	// one patch, so a client never renders a recovered turn parented onto the
-	// abandoned path (effects-via-push, §7.13).
+	// abandoned path (effects-via-push, §7.13). The leaf and recovery kind are
+	// metadata: the publisher re-reads them at its next drain.
 	const publishLeaf = (entryId: string | null): void => {
 		const ops: PatchOp[] = [];
 		if (document.status.leafId !== entryId) {
@@ -489,7 +499,10 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			document = setAtPath(document, "/status/recoverableTurn", kind);
 			ops.push({ op: "replace", path: "/status/recoverableTurn", value: kind as unknown as JsonValue });
 		}
-		if (ops.length > 0) emitPatch({ ops });
+		if (ops.length > 0) {
+			emitPatch({ ops });
+			persistence.refreshMetadata();
+		}
 	};
 
 	/** Turn-boundary reconcile shared by the event path and the recovery
@@ -572,7 +585,14 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			patchListeners.add(listener);
 			return () => patchListeners.delete(listener);
 		},
-		addConnection(handle, sessionRef, cursor = null) {
+		setSessionRef(ref) {
+			if (sessionRef !== null && sessionRef.sessionId !== ref.sessionId) {
+				throw new Error("Manager is never rebound to another session");
+			}
+			sessionRef = ref;
+			persistence.refreshMetadata();
+		},
+		addConnection(handle, ref, cursor = null) {
 			connectionHandles.add(handle);
 			// Refresh the in-flight anchors so a (re)connecting client recovers the
 			// elapsed of tools already running. Not emitted as a patch: live clients
@@ -581,10 +601,11 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 				document = applyPatch(document, [
 					{ op: "replace", path: "/status/inFlightTools", value: inFlightElapsed() },
 				]);
+				persistence.refreshMetadata();
 			}
 			// Initial sync is emitted synchronously at attach, before any later
 			// live patch on this Connection (ADR 09 invariant 7).
-			handle.onInitialSync(buildInitialSync(document, sessionManager.getEntries(), sessionRef, cursor));
+			handle.onInitialSync(buildInitialSync(document, sessionManager.getEntries(), ref, cursor));
 		},
 		removeConnection(handle) {
 			connectionHandles.delete(handle);

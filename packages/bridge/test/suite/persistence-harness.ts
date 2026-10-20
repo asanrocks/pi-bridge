@@ -266,6 +266,9 @@ export async function createPersistenceHarness(options: PersistenceHarnessOption
 		sessionId: mgr.liveSessionId,
 		stem: "test-session",
 	});
+	// The daemon assigns the address at registration; the harness mirrors that
+	// so live metadata transactions carry the ref like production.
+	manager.setSessionRef(refOf(manager));
 	const sessionRef = (): SessionRef => refOf(manager);
 
 	let selectionGate: Promise<void> | null = null;

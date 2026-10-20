@@ -83,6 +83,16 @@ removals; pending values not explicitly replaced are discarded. Each
 transaction names the version it was computed from, so a client that applied a
 newer snapshot drops it and no stale index can regress the view.
 
+Metadata is derived, not event-driven: the host reads the session's mutable
+current values from the canonical Document at drain time and delivers a
+`metadata` change only when the value actually changed. A status-only change
+(a streaming flip, a steer enqueue, an in-flight tool anchor, a rename, a
+leaf move) therefore publishes without touching the index, and a burst that
+flips a value back and forth before delivery collapses to the final value.
+The daemon assigns the session address at activation registration, before any
+connection can attach or observe, so live metadata transactions carry the
+`SessionRef`.
+
 ### Payload watches
 
 `createWatchRegistry(source)` owns per-`(entryId, key)` demand for one

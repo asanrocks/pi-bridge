@@ -641,6 +641,9 @@ export class Daemon {
 	}
 
 	private registerActivation(manager: Manager, ref: SessionRef, key: string): Activation {
+		// The address is fixed here, before any Connection can attach or observe,
+		// so the publisher's live metadata transactions can carry the ref.
+		manager.setSessionRef(ref);
 		const activation: Activation = {
 			id: randomUUID(),
 			ref,
