@@ -1,6 +1,6 @@
 # ADR 17 landing plan
 
-Baseline: `7440817cf`. **Sixteen
+Baseline: `7440817cf`. **Seventeen
 implementation commits have landed. Two remain (17–18)**;
 documentation-only commits are outside that count. This is a proposed
 sequence, not permission to commit.
@@ -33,6 +33,9 @@ inspection; it records no new test execution.
 | `fc91f52c5` | Network-free local restore, metadata hints in memory/IndexedDB, and public local views |
 | `6258afe80` | Portable ownership, identity, and reconnect hardening (unique creation ids, retained watch demand across suspension, evidence-based `resolveSelection` + `currentSelection`, handle-ownership promotion, listener isolation) |
 | `447cf12bb` | Browser reading, selection, and commands through the conversation controller |
+| `7440817cf` | Durable browser creation submissions with reserved selection (draft revisions, submission records, unconfirmed-outcome resolution, admitted-unopened notices) |
+| `ce070af3d` | Host lifecycle published directly under stable ids (reserved-id pending entries, seal-in-place, no provisional naming or move translation) |
+| `d30b37c70` | Live session metadata through observation (publisher-owned metadata source, `Manager.setSessionRef`, status-only changes without index re-derivation) — the correctness fix the retirement depends on, split out of step 17 for separate review |
 
 Do not repeat these implementations. Extend their tests through the public
 API and fix gaps before application cutover.
