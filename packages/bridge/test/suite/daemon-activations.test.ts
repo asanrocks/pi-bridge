@@ -13,7 +13,8 @@ import { AuthStorage, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import type { Document, Patch, RpcReply, SessionRef } from "../../src/core/index.ts";
-import { type ConnectionHandle, Daemon, type DaemonOptions, type Manager } from "../../src/host/index.ts";
+import { Daemon, type DaemonOptions, type Manager } from "../../src/host/index.ts";
+import { sessionMetadataOf } from "../../src/host/persistence.ts";
 import { createConversationPublisher } from "../../src/host/persistence-publisher.ts";
 
 // ---------------------------------------------------------------------------
@@ -22,7 +23,7 @@ import { createConversationPublisher } from "../../src/host/persistence-publishe
 
 interface StubHandles {
 	emitPatch: (patch: Patch) => void;
-	/** Ordered lifecycle events ("model" / "admit" / "attach") — ordering
+	/** Ordered lifecycle events ("model" / "admit") — ordering
 	 * assertions. */
 	events: () => string[];
 	/** Texts passed to promptAdmitted. */
@@ -110,7 +111,6 @@ function makeStubManager(opts: {
 	const setThinkingLevelCalls: string[] = [];
 	const settledListeners = new Set<() => void>();
 	const sourceFailureListeners = new Set<(error: Error) => void>();
-	const connectionHandles = new Set<ConnectionHandle>();
 	let wasDisposed = false;
 
 	const manager: Manager = {
@@ -127,6 +127,9 @@ function makeStubManager(opts: {
 			return () => patchListeners.delete(listener);
 		},
 		setSessionRef() {},
+		metadata() {
+			return sessionMetadataOf({ projectId: "p", sessionId, stem: "stub" }, document);
+		},
 		onSettled(listener) {
 			settledListeners.add(listener);
 			return () => settledListeners.delete(listener);
@@ -134,14 +137,6 @@ function makeStubManager(opts: {
 		onSourceFailure(listener) {
 			sourceFailureListeners.add(listener);
 			return () => sourceFailureListeners.delete(listener);
-		},
-		addConnection(handle, session: SessionRef) {
-			events.push("attach");
-			connectionHandles.add(handle);
-			handle.onInitialSync({ kind: "replace", session, document });
-		},
-		removeConnection(handle) {
-			connectionHandles.delete(handle);
 		},
 		async prompt() {},
 		async promptAdmitted(text: string, images?: unknown[]) {
@@ -179,7 +174,6 @@ function makeStubManager(opts: {
 
 	const emit = (patch: Patch) => {
 		for (const l of patchListeners) l(patch);
-		for (const h of connectionHandles) h.onPatch(patch);
 		// Keep the publisher in step with the stub document so lifecycle
 		// transactions are observable.
 		manager.persistence.update(Object.values(document.entries));
@@ -196,7 +190,7 @@ function makeStubManager(opts: {
 			document.status.isStreaming = streaming;
 			emit({ ops: [{ op: "replace", path: "/status/isStreaming", value: streaming }] });
 		},
-		patchListenerCount: () => patchListenerCount(patchListeners, connectionHandles),
+		patchListenerCount: () => patchListeners.size,
 		disposed: () => wasDisposed,
 		failSource(error) {
 			for (const listener of sourceFailureListeners) listener(error);
@@ -207,14 +201,8 @@ function makeStubManager(opts: {
 	return { manager, handles, sessionId, sessionFile };
 }
 
-function patchListenerCount(
-	patchListeners: Set<(patch: Patch) => void>,
-	connectionHandles: Set<ConnectionHandle>,
-): number {
-	// The daemon registers one onPatch listener per activation for the
-	// streaming-state broadcast; attached Connections add a handle each.
-	return patchListeners.size + connectionHandles.size;
-}
+// The daemon registers one onPatch listener per activation for the
+// streaming-state broadcast.
 
 // ---------------------------------------------------------------------------
 // Harness
@@ -737,19 +725,18 @@ describe("daemon: session scan containment", () => {
 });
 
 describe("daemon: session activation", () => {
-	it("newSession attaches, lists as active/unflushed, and is addressable", async () => {
+	it("newSession admits without attaching, lists as active/unflushed, and is addressable", async () => {
 		const { agentDir, a } = makeProjectRoots();
 		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
 		const projectId = basename(a).toLowerCase();
 
-		const id = send(ws, { verb: "newSession", projectId, text: "hello" });
+		const id = send(ws, { verb: "newSession", projectId, text: "hello", operationId: "create-active" });
 		const reply = (await waitForReply(frames, id)) as unknown as { ok: boolean; session: SessionRef };
 		expect(reply.ok).toBe(true);
 		expect(reply.session.projectId).toBe(projectId);
 		expect(reply.session.stem).toContain(reply.session.sessionId);
-		await waitForPush(frames, "replace");
 
 		const listId = send(ws, { verb: "listActiveSessions" });
 		const list = (await waitForReply(frames, listId)) as unknown as {
@@ -792,7 +779,7 @@ describe("daemon: session activation", () => {
 		const frames = collectFrames(ws);
 		const projectId = basename(a).toLowerCase();
 
-		const id = send(ws, { verb: "newSession", projectId, text: "first prompt" });
+		const id = send(ws, { verb: "newSession", projectId, text: "first prompt", operationId: "create-preview" });
 		await waitForReply(frames, id);
 
 		const listId = send(ws, { verb: "listActiveSessions" });
@@ -823,13 +810,13 @@ describe("daemon: session activation", () => {
 
 		const first = (await waitForReply(
 			frames,
-			send(ws, { verb: "newSession", projectId, text: "one" }),
+			send(ws, { verb: "newSession", projectId, text: "one", operationId: "create-two-1" }),
 		)) as unknown as {
 			session: SessionRef;
 		};
 		const second = (await waitForReply(
 			frames,
-			send(ws, { verb: "newSession", projectId, text: "two" }),
+			send(ws, { verb: "newSession", projectId, text: "two", operationId: "create-two-2" }),
 		)) as unknown as {
 			session: SessionRef;
 		};
@@ -841,7 +828,7 @@ describe("daemon: session activation", () => {
 		ws.close();
 	});
 
-	it("newSession admits the first prompt before the attach", async () => {
+	it("newSession admits the first prompt without attaching", async () => {
 		const { agentDir, a } = makeProjectRoots();
 		const stubRef: { current: StubManager | null } = { current: null };
 		const { port } = await startDaemon({
@@ -857,18 +844,17 @@ describe("daemon: session activation", () => {
 		const frames = collectFrames(ws);
 		const projectId = basename(a).toLowerCase();
 
-		const id = send(ws, { verb: "newSession", projectId, text: "hello world" });
+		const id = send(ws, { verb: "newSession", projectId, text: "hello world", operationId: "create-admit" });
 		const reply = (await waitForReply(frames, id)) as unknown as { ok: boolean; session: SessionRef };
 		expect(reply.ok).toBe(true);
-		// The initial sync the client navigates into follows the attach.
-		await waitForPush(frames, "replace");
+		// Admission never attaches (ADR 17): no selection barrier is pushed.
+		await settle();
+		expect(frames.some((f) => (f as { kind?: string }).kind === "selection")).toBe(false);
 
 		const stub = stubRef.current;
 		expect(stub).not.toBeNull();
 		expect(stub!.handles.admittedTexts()).toEqual(["hello world"]);
-		// Admission precedes the attach (ADR 12 slice): the daemon admits the
-		// prompt, then attaches the connection.
-		expect(stub!.handles.events()).toEqual(["admit", "attach"]);
+		expect(stub!.handles.events()).toEqual(["admit"]);
 
 		ws.close();
 	});
@@ -894,6 +880,7 @@ describe("daemon: session activation", () => {
 			verb: "newSession",
 			projectId,
 			text: "look at this",
+			operationId: "create-model",
 			images: [image],
 			model: { provider: "p", modelId: "m" },
 			thinkingLevel: "high",
@@ -903,12 +890,12 @@ describe("daemon: session activation", () => {
 
 		const stub = stubRef.current!;
 		// The model is applied first (the first turn runs on it), then the
-		// thinking level, then the prompt with its attachments is admitted,
-		// then the connection attaches into the already-streaming turn.
+		// thinking level, then the prompt with its attachments is admitted —
+		// with no attach in between (ADR 17: selection is explicit).
 		expect(stub.handles.setModelCalls()).toEqual([{ provider: "p", modelId: "m" }]);
 		expect(stub.handles.setThinkingLevelCalls()).toEqual(["high"]);
 		expect(stub.handles.admittedCalls()).toEqual([{ text: "look at this", images: [image] }]);
-		expect(stub.handles.events()).toEqual(["model", "level", "admit", "attach"]);
+		expect(stub.handles.events()).toEqual(["model", "level", "admit"]);
 
 		ws.close();
 	});
@@ -928,7 +915,13 @@ describe("daemon: session activation", () => {
 		const frames = collectFrames(ws);
 		const projectId = basename(a).toLowerCase();
 
-		const id = send(ws, { verb: "newSession", projectId, text: "hi", model: { provider: "p", modelId: "m" } });
+		const id = send(ws, {
+			verb: "newSession",
+			projectId,
+			text: "hi",
+			model: { provider: "p", modelId: "m" },
+			operationId: "create-badmodel",
+		});
 		const reply = (await waitForReply(frames, id)) as unknown as { ok: boolean; error?: string };
 		expect(reply.ok).toBe(false);
 		expect(reply.error).toContain("Model not found");
@@ -954,7 +947,7 @@ describe("daemon: session activation", () => {
 		const frames = collectFrames(ws);
 		const projectId = basename(a).toLowerCase();
 
-		const id = send(ws, { verb: "newSession", projectId, text: "hello" });
+		const id = send(ws, { verb: "newSession", projectId, text: "hello", operationId: "create-refused" });
 		const reply = (await waitForReply(frames, id)) as unknown as { ok: boolean; error?: string };
 		expect(reply.ok).toBe(false);
 		expect(reply.error).toContain("no model selected");
@@ -968,7 +961,7 @@ describe("daemon: session activation", () => {
 		const frames2 = collectFrames(ws2);
 		const retry = (await waitForReply(
 			frames2,
-			send(ws2, { verb: "newSession", projectId, text: "hello" }),
+			send(ws2, { verb: "newSession", projectId, text: "hello", operationId: "create-retry" }),
 		)) as unknown as { ok: boolean };
 		expect(retry.ok).toBe(true);
 		ws2.close();
@@ -986,11 +979,20 @@ describe("daemon: session activation", () => {
 		const badFrames: Array<[Record<string, unknown>, RegExp]> = [
 			[{ verb: "newSession", projectId }, /Missing `text`/],
 			[{ verb: "newSession", projectId, text: "  " }, /Missing `text`/],
+			// The creation operation id is required (ADR 17): admission is
+			// receipt-scoped, never anonymous.
+			[{ verb: "newSession", projectId, text: "hi" }, /Missing `operationId`/],
 			// Malformed optional fields are rejected before anything is created.
-			[{ verb: "newSession", projectId, text: "hi", images: "nope" }, /Invalid `images`/],
-			[{ verb: "newSession", projectId, text: "hi", model: { provider: 1, modelId: "m" } }, /Invalid `model`/],
-			[{ verb: "newSession", projectId, text: "hi", model: "p/m" }, /Invalid `model`/],
-			[{ verb: "newSession", projectId, text: "hi", thinkingLevel: 42 }, /Invalid `thinkingLevel`/],
+			[{ verb: "newSession", projectId, text: "hi", operationId: "bad-1", images: "nope" }, /Invalid `images`/],
+			[
+				{ verb: "newSession", projectId, text: "hi", operationId: "bad-2", model: { provider: 1, modelId: "m" } },
+				/Invalid `model`/,
+			],
+			[{ verb: "newSession", projectId, text: "hi", operationId: "bad-3", model: "p/m" }, /Invalid `model`/],
+			[
+				{ verb: "newSession", projectId, text: "hi", operationId: "bad-4", thinkingLevel: 42 },
+				/Invalid `thinkingLevel`/,
+			],
 		];
 		for (const [frame, errorRe] of badFrames) {
 			const reply = (await waitForReply(frames, send(ws, frame))) as unknown as { ok: boolean; error?: string };
@@ -1022,39 +1024,37 @@ describe("daemon: session activation", () => {
 
 		const ws1 = await openClient(port);
 		const frames1 = collectFrames(ws1);
-		const open1 = send(ws1, { verb: "openSession", projectId, stem });
+		const open1 = send(ws1, { verb: "selectSession", projectId, stem, operationId: "sel-1" });
 		expect((await waitForReply(frames1, open1)).ok).toBe(true);
-		await waitForPush(frames1, "replace");
+		await waitForPush(frames1, "selection");
 
 		// A second connection to the same address converges on the same runtime.
 		const ws2 = await openClient(port);
 		const frames2 = collectFrames(ws2);
-		const open2 = send(ws2, { verb: "openSession", projectId, stem });
+		const open2 = send(ws2, { verb: "selectSession", projectId, stem, operationId: "sel-2" });
 		expect((await waitForReply(frames2, open2)).ok).toBe(true);
-		await waitForPush(frames2, "replace");
+		await waitForPush(frames2, "selection");
 		expect(factoryCalls).toBe(1);
 
-		// A patch from the shared activation reaches both attached tabs.
+		// The shared activation's state change reaches both attached tabs: the
+		// daemon's streaming broadcast (active_sessions_changed), which is what
+		// the wire carries post-ADR 17.
 		const stub = stubRef.current;
 		if (!stub) throw new Error("stub not created");
 		const before1 = frames1.length;
 		const before2 = frames2.length;
-		stub.handles.emitPatch({ ops: [{ op: "replace", path: "/status/isStreaming", value: true }] });
-		await settle();
-		expect(frames1.length).toBeGreaterThan(before1);
-		expect(frames2.length).toBeGreaterThan(before2);
-
-		// Detach ws1: its own lazy patch stream stops, ws2 keeps receiving.
-		expect((await waitForReply(frames1, send(ws1, { verb: "detach" }))).ok).toBe(true);
-		const afterDetach = frames1.length;
-		stub.handles.emitPatch({ ops: [{ op: "replace", path: "/status/isStreaming", value: false }] });
-		await settle();
-		expect(frames1.length).toBe(afterDetach);
+		stub.handles.setStreaming(true);
+		await waitForCondition(() =>
+			frames1.some((f, i) => i >= before1 && (f as { kind?: string }).kind === "active_sessions_changed"),
+		);
+		await waitForCondition(() =>
+			frames2.some((f, i) => i >= before2 && (f as { kind?: string }).kind === "active_sessions_changed"),
+		);
 
 		// Re-opening the address reuses the live activation (no new Manager).
-		const reopen = send(ws1, { verb: "openSession", projectId, stem });
+		const reopen = send(ws1, { verb: "selectSession", projectId, stem, operationId: "sel-3" });
 		expect((await waitForReply(frames1, reopen)).ok).toBe(true);
-		await waitForPush(frames1, "replace");
+		await waitForPush(frames1, "selection");
 		expect(factoryCalls).toBe(1);
 
 		ws1.close();
@@ -1079,8 +1079,10 @@ describe("daemon: session activation", () => {
 
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
-		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
-		await waitForPush(frames, "replace");
+		expect(
+			(await waitForReply(frames, send(ws, { verb: "selectSession", projectId, stem, operationId: "sel-4" }))).ok,
+		).toBe(true);
+		await waitForPush(frames, "selection");
 		const failed = factories[0];
 		if (!failed) throw new Error("stub not created");
 
@@ -1089,9 +1091,9 @@ describe("daemon: session activation", () => {
 
 		// The address is freed after the non-writing disposal; a later open
 		// creates one fresh activation rather than reusing the failed Manager.
-		const reopen = send(ws, { verb: "openSession", projectId, stem });
+		const reopen = send(ws, { verb: "selectSession", projectId, stem, operationId: "sel-5" });
 		expect((await waitForReply(frames, reopen)).ok).toBe(true);
-		await waitForPush(frames, "replace");
+		await waitForPush(frames, "selection");
 		expect(factories.length).toBe(2);
 
 		ws.close();
@@ -1111,7 +1113,7 @@ describe("daemon: session activation", () => {
 		expect(Array.isArray(reply.index)).toBe(true);
 		expect(typeof reply.version).toBe("number");
 		// A read is not an attach: no initial sync is pushed.
-		expect(frames.some((f) => (f as { kind?: string }).kind === "replace")).toBe(false);
+		expect(frames.some((f) => (f as { kind?: string }).kind === "selection")).toBe(false);
 
 		ws.close();
 	});
@@ -1136,7 +1138,7 @@ describe("daemon: session activation", () => {
 		const reply = await waitForReply(frames, send(ws, { verb: "observe", projectId, stem }));
 		expect(reply.ok).toBe(true);
 		expect(typeof reply.observeId).toBe("string");
-		expect(frames.some((f) => (f as { kind?: string }).kind === "replace")).toBe(false);
+		expect(frames.some((f) => (f as { kind?: string }).kind === "selection")).toBe(false);
 
 		const stub = stubs[0];
 		if (!stub) throw new Error("stub not created");
@@ -1169,8 +1171,10 @@ describe("daemon: session activation", () => {
 
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
-		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
-		await waitForPush(frames, "replace");
+		expect(
+			(await waitForReply(frames, send(ws, { verb: "selectSession", projectId, stem, operationId: "sel-6" }))).ok,
+		).toBe(true);
+		await waitForPush(frames, "selection");
 		const failed = factories[0];
 		if (!failed) throw new Error("stub not created");
 
@@ -1180,7 +1184,10 @@ describe("daemon: session activation", () => {
 
 		// Cleanup failure never reuses the failed Manager or silently starts a
 		// second one: the address stays reserved and reports a recovery error.
-		const reply = await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }));
+		const reply = await waitForReply(
+			frames,
+			send(ws, { verb: "selectSession", projectId, stem, operationId: "sel-7" }),
+		);
 		expect(reply.ok).toBe(false);
 		expect(String(reply.error)).toMatch(/failed and could not be cleaned up/);
 		expect(factories.length).toBe(1);
@@ -1195,15 +1202,30 @@ describe("daemon: session activation", () => {
 		const frames = collectFrames(ws);
 		const projectId = basename(a).toLowerCase();
 
-		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId: "nope", stem: "x" }))).ok).toBe(
-			false,
-		);
-		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem: "missing" }))).ok).toBe(
-			false,
-		);
-		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem: "../escape" }))).ok).toBe(
-			false,
-		);
+		expect(
+			(
+				await waitForReply(
+					frames,
+					send(ws, { verb: "selectSession", operationId: "sel-bad-project", projectId: "nope", stem: "x" }),
+				)
+			).ok,
+		).toBe(false);
+		expect(
+			(
+				await waitForReply(
+					frames,
+					send(ws, { verb: "selectSession", operationId: "sel-missing-1", projectId, stem: "missing" }),
+				)
+			).ok,
+		).toBe(false);
+		expect(
+			(
+				await waitForReply(
+					frames,
+					send(ws, { verb: "selectSession", operationId: "sel-escape", projectId, stem: "../escape" }),
+				)
+			).ok,
+		).toBe(false);
 
 		ws.close();
 	});
@@ -1225,20 +1247,28 @@ describe("daemon: session activation", () => {
 
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
-		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
-		await waitForPush(frames, "replace");
+		expect(
+			(await waitForReply(frames, send(ws, { verb: "selectSession", projectId, stem, operationId: "sel-8" }))).ok,
+		).toBe(true);
+		await waitForPush(frames, "selection");
 
 		// The client restores its previous address on a failed open, which is
 		// only correct if the server kept the old attachment alive.
-		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem: "missing" }))).ok).toBe(
-			false,
-		);
+		expect(
+			(
+				await waitForReply(
+					frames,
+					send(ws, { verb: "selectSession", operationId: "sel-missing-1", projectId, stem: "missing" }),
+				)
+			).ok,
+		).toBe(false);
 		const stub = stubRef.current;
 		if (!stub) throw new Error("stub not created");
 		const before = frames.length;
-		stub.handles.emitPatch({ ops: [{ op: "replace", path: "/status/isStreaming", value: true }] });
-		await settle();
-		expect(frames.length).toBeGreaterThan(before);
+		stub.handles.setStreaming(true);
+		await waitForCondition(() =>
+			frames.some((f, i) => i >= before && (f as { kind?: string }).kind === "active_sessions_changed"),
+		);
 
 		ws.close();
 	});
@@ -1271,10 +1301,22 @@ describe("daemon: session activation", () => {
 		const frames = collectFrames(ws);
 		const projectId = basename(a).toLowerCase();
 
-		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem: first }))).ok).toBe(true);
+		expect(
+			(
+				await waitForReply(
+					frames,
+					send(ws, { verb: "selectSession", operationId: "sel-first", projectId, stem: first }),
+				)
+			).ok,
+		).toBe(true);
 		const conflict = await waitForReply(
 			frames,
-			send(ws, { verb: "openSession", projectId, stem: "2026-01-01T00-00-01-000Z_second" }),
+			send(ws, {
+				verb: "selectSession",
+				operationId: "sel-second",
+				projectId,
+				stem: "2026-01-01T00-00-01-000Z_second",
+			}),
 		);
 		expect(conflict.ok).toBe(false);
 
@@ -1301,8 +1343,10 @@ describe("daemon: idle GC", () => {
 
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
-		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
-		await waitForPush(frames, "replace");
+		expect(
+			(await waitForReply(frames, send(ws, { verb: "selectSession", projectId, stem, operationId: "sel-9" }))).ok,
+		).toBe(true);
+		await waitForPush(frames, "selection");
 		expect((await waitForReply(frames, send(ws, { verb: "detach" }))).ok).toBe(true);
 
 		// Let the GC fire, then observe the empty active snapshot.
@@ -1314,8 +1358,10 @@ describe("daemon: idle GC", () => {
 		expect(existsSync(join(sessionDirFor(a, agentDir), `${stem}.jsonl`))).toBe(true);
 
 		// Reopening rebuilds the activation from the file.
-		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
-		await waitForPush(frames, "replace");
+		expect(
+			(await waitForReply(frames, send(ws, { verb: "selectSession", projectId, stem, operationId: "sel-10" }))).ok,
+		).toBe(true);
+		await waitForPush(frames, "selection");
 		expect(factoryCalls).toBe(2);
 
 		ws.close();
@@ -1342,8 +1388,10 @@ describe("daemon: idle GC", () => {
 
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
-		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
-		await waitForPush(frames, "replace");
+		expect(
+			(await waitForReply(frames, send(ws, { verb: "selectSession", projectId, stem, operationId: "sel-11" }))).ok,
+		).toBe(true);
+		await waitForPush(frames, "selection");
 
 		await settle(150);
 		expect(stubRef.current?.handles.disposed()).toBe(false);
@@ -1388,8 +1436,10 @@ describe("daemon: idle GC", () => {
 
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
-		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
-		await waitForPush(frames, "replace");
+		expect(
+			(await waitForReply(frames, send(ws, { verb: "selectSession", projectId, stem, operationId: "sel-12" }))).ok,
+		).toBe(true);
+		await waitForPush(frames, "selection");
 		expect((await waitForReply(frames, send(ws, { verb: "detach" }))).ok).toBe(true);
 
 		// GC fires and blocks inside disposal.
@@ -1397,7 +1447,7 @@ describe("daemon: idle GC", () => {
 
 		// An open during disposal must wait for the reservation rather than
 		// create a second Manager for the same address (ADR 11 exclusivity).
-		const openId = send(ws, { verb: "openSession", projectId, stem });
+		const openId = send(ws, { verb: "selectSession", projectId, stem, operationId: "sel-13" });
 		await settle(80);
 		expect(frames.some((f) => (f as { id?: string }).id === openId)).toBe(false);
 		expect(factoryCalls).toBe(1);
@@ -1437,7 +1487,14 @@ describe("daemon: idle GC", () => {
 		const frames = collectFrames(ws);
 		const projectId = basename(a).toLowerCase();
 
-		expect((await waitForReply(frames, send(ws, { verb: "newSession", projectId, text: "hello" }))).ok).toBe(true);
+		expect(
+			(
+				await waitForReply(
+					frames,
+					send(ws, { verb: "newSession", projectId, text: "hello", operationId: "create-gc" }),
+				)
+			).ok,
+		).toBe(true);
 		expect((await waitForReply(frames, send(ws, { verb: "detach" }))).ok).toBe(true);
 
 		// Past the short idle delay: the longer unflushed cap still holds.
@@ -1476,8 +1533,10 @@ describe("daemon: idle GC", () => {
 
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
-		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
-		await waitForPush(frames, "replace");
+		expect(
+			(await waitForReply(frames, send(ws, { verb: "selectSession", projectId, stem, operationId: "sel-14" }))).ok,
+		).toBe(true);
+		await waitForPush(frames, "selection");
 
 		const stub = stubRef.current;
 		if (!stub) throw new Error("stub not created");
@@ -1530,7 +1589,7 @@ describe("daemon: idle GC", () => {
 		const stem = writeSessionFile(a, agentDir, "gc-dead");
 
 		const ws = await openClient(port);
-		send(ws, { verb: "openSession", projectId, stem });
+		send(ws, { verb: "selectSession", projectId, stem, operationId: "sel-15" });
 		await factoryCalled;
 
 		// Close while the activation is still being created. The close handler
@@ -1573,7 +1632,9 @@ describe("daemon: closeSession", () => {
 
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
-		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
+		expect(
+			(await waitForReply(frames, send(ws, { verb: "selectSession", projectId, stem, operationId: "sel-16" }))).ok,
+		).toBe(true);
 		const stub = [...stubs.values()][stubs.size - 1];
 		expect(stub).toBeDefined();
 
@@ -1594,8 +1655,10 @@ describe("daemon: closeSession", () => {
 
 		// Closing again fails (nothing is active) and re-opening resumes fresh.
 		expect((await waitForReply(frames, send(ws, { verb: "closeSession", projectId, stem }))).ok).toBe(false);
-		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
-		await waitForPush(frames, "replace");
+		expect(
+			(await waitForReply(frames, send(ws, { verb: "selectSession", projectId, stem, operationId: "sel-17" }))).ok,
+		).toBe(true);
+		await waitForPush(frames, "selection");
 		expect(factoryCalls).toBe(2);
 
 		ws.close();
@@ -1632,14 +1695,24 @@ describe("daemon: closeSession", () => {
 		// Two connections share one activation; one kills it.
 		const killer = await openClient(port);
 		const killerFrames = collectFrames(killer);
-		expect((await waitForReply(killerFrames, send(killer, { verb: "openSession", projectId, stem: stem1 }))).ok).toBe(
-			true,
-		);
+		expect(
+			(
+				await waitForReply(
+					killerFrames,
+					send(killer, { verb: "selectSession", operationId: "sel-kill-1", projectId, stem: stem1 }),
+				)
+			).ok,
+		).toBe(true);
 		const victim = await openClient(port);
 		const victimFrames = collectFrames(victim);
-		expect((await waitForReply(victimFrames, send(victim, { verb: "openSession", projectId, stem: stem1 }))).ok).toBe(
-			true,
-		);
+		expect(
+			(
+				await waitForReply(
+					victimFrames,
+					send(victim, { verb: "selectSession", operationId: "sel-victim-1", projectId, stem: stem1 }),
+				)
+			).ok,
+		).toBe(true);
 
 		expect(
 			(await waitForReply(killerFrames, send(killer, { verb: "closeSession", projectId, stem: stem1 }))).ok,
@@ -1648,10 +1721,15 @@ describe("daemon: closeSession", () => {
 		// The still-"attached" victim can navigate away and detach afterwards:
 		// the severed mapping must not arm GC on the disposed activation or
 		// reject the switch.
-		expect((await waitForReply(victimFrames, send(victim, { verb: "openSession", projectId, stem: stem2 }))).ok).toBe(
-			true,
-		);
-		await waitForPush(victimFrames, "replace");
+		expect(
+			(
+				await waitForReply(
+					victimFrames,
+					send(victim, { verb: "selectSession", operationId: "sel-victim-2", projectId, stem: stem2 }),
+				)
+			).ok,
+		).toBe(true);
+		await waitForPush(victimFrames, "selection");
 		expect((await waitForReply(victimFrames, send(victim, { verb: "detach" }))).ok).toBe(true);
 
 		killer.close();
@@ -1706,7 +1784,9 @@ describe("daemon: archiveSession", () => {
 
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
-		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
+		expect(
+			(await waitForReply(frames, send(ws, { verb: "selectSession", projectId, stem, operationId: "sel-18" }))).ok,
+		).toBe(true);
 		const stub = [...stubs.values()][stubs.size - 1];
 		expect(stub).toBeDefined();
 		stub!.handles.setStreaming(true);
@@ -1733,7 +1813,7 @@ describe("daemon: archiveSession", () => {
 		const frames = collectFrames(ws);
 		const created = (await waitForReply(
 			frames,
-			send(ws, { verb: "newSession", projectId, text: "hello" }),
+			send(ws, { verb: "newSession", projectId, text: "hello", operationId: "create-archive" }),
 		)) as unknown as {
 			session: SessionRef;
 		};
@@ -1838,7 +1918,7 @@ describe("daemon: session listing", () => {
 		expect(page2.hasMore).toBe(false);
 
 		// An unflushed active session is included as a normal row.
-		const newId = send(ws, { verb: "newSession", projectId, text: "hello" });
+		const newId = send(ws, { verb: "newSession", projectId, text: "hello", operationId: "create-listed" });
 		const created = (await waitForReply(frames, newId)) as unknown as { session: SessionRef };
 		const allId = send(ws, { verb: "listSessions", projectId });
 		const all = (await waitForReply(frames, allId)) as unknown as {
@@ -1969,8 +2049,10 @@ describe("daemon: session listing", () => {
 
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
-		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
-		await waitForPush(frames, "replace");
+		expect(
+			(await waitForReply(frames, send(ws, { verb: "selectSession", projectId, stem, operationId: "sel-19" }))).ok,
+		).toBe(true);
+		await waitForPush(frames, "selection");
 
 		// Rename triggers a project-scoped first-page refresh.
 		const renameId = send(ws, { verb: "renameSession", name: "renamed" });
@@ -2033,7 +2115,7 @@ describe("daemon: atomic selection (ADR 17)", () => {
 		};
 		expect(replyA.ok).toBe(true);
 		expect(replyA.outcome).toMatchObject({ state: "selected", selectionId: "op-a" });
-		const barrierA = await waitFor(frames, (f) => f.kind === "replace" && f.selectionId === "op-a");
+		const barrierA = await waitFor(frames, (f) => f.kind === "selection" && f.selectionId === "op-a");
 		expect(barrierA).toBeDefined();
 
 		// A command carrying A's selection id is accepted.

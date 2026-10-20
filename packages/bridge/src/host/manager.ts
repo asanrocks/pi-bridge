@@ -18,7 +18,6 @@ import {
 	abandonEntriesOps,
 	applyEvent,
 	applyPatch,
-	buildInitialSync,
 	type ContextUsage,
 	computeRecoverableTurn,
 	type Document,
@@ -27,13 +26,11 @@ import {
 	initFromEntries,
 	type JsonValue,
 	type Patch,
-	type PatchMessage,
 	type PatchOp,
-	type PrefixCursor,
 	type ReconcileOptions,
 	type RecoverableTurnKind,
-	type ReplaceMessage,
 	reconcile,
+	type SessionMetadata,
 	type SessionRef,
 	setAtPath,
 } from "../core/index.ts";
@@ -59,20 +56,6 @@ function toBridgeContextUsage(pi: PiContextUsage | undefined): ContextUsage | nu
 /** Get context usage from session, return it (or null) for inclusion in ReconcileOptions. */
 function getContextUsageOption(session: AgentSession | undefined): ContextUsage | null | undefined {
 	return toBridgeContextUsage(session?.getContextUsage());
-}
-
-/** True when the parent chain of `parentId` hits an id the Document does not
- * hold — the entry is parented into a suffix only the session file knows.
- * The walk stops at the first known ancestor, so it only ever walks the
- * current turn's in-flight suffix, not the whole history. */
-function hasUnknownAncestor(doc: Document, parentId: string | null | undefined): boolean {
-	let cursor = parentId ?? null;
-	while (cursor !== null) {
-		const entry = doc.entries[cursor];
-		if (!entry) return true;
-		cursor = entry.parentId;
-	}
-	return false;
 }
 
 /** The repair per recovery kind (ADR 16): whether recovery branches past
@@ -111,20 +94,9 @@ export interface CreateManagerOptions {
 	streamFn?: AgentSession["agent"]["streamFunction"];
 }
 
-/**
- * One attached wire Connection, addressed individually (ADR 09). The Manager
- * relays live patches via onPatch and the initial-sync frame (replace snapshot
- * or cursor delta, both carrying the session reference) via onInitialSync at
- * attach. There is no rebind: an activation serves exactly one session for its
- * lifetime (ADR 11).
- */
-export interface ConnectionHandle {
-	onPatch(patch: Patch): void;
-	onInitialSync(frame: PatchMessage | ReplaceMessage): void;
-}
-
 export interface Manager {
-	/** The canonical Document — mutated by the Manager, read by Connections. */
+	/** The canonical Document — the host's in-process view. Mutated by the
+	 * Manager; the persistence publisher is the wire-facing projection. */
 	document: Document;
 
 	/** ADR 17: the authoritative conversation lifecycle for this Activation
@@ -136,6 +108,10 @@ export interface Manager {
 	 * this exactly once at activation registration, before any Connection can
 	 * attach or observe, so live metadata transactions can carry the ref. */
 	setSessionRef(ref: SessionRef): void;
+	/** The session's mutable current values (ADR 17), computed from the
+	 * canonical Document plus the live in-flight anchors. Serves the
+	 * fetchSession/observe replies and the publisher's metadata changes. */
+	metadata(): SessionMetadata;
 
 	/** The current session id (from SessionManager). */
 	readonly liveSessionId: string;
@@ -153,14 +129,10 @@ export interface Manager {
 
 	// ── Callbacks (replaces BridgeBus) ────────────────────────────────────
 
-	/** Register a patch listener. Returns unsubscribe function. */
+	/** Register a patch listener (host-internal: the daemon's streaming
+	 * broadcast and tests). The wire-facing conversation lifecycle is the
+	 * persistence publisher, not this stream. */
 	onPatch(listener: (patch: Patch) => void): () => void;
-	/** Attach a Connection. Emits its initial sync synchronously (ADR 09):
-	 * a delta patch when `cursor` validates against the current session,
-	 * otherwise a full replace. */
-	addConnection(handle: ConnectionHandle, session: SessionRef, cursor?: PrefixCursor | null): void;
-	/** Detach a Connection. Removes its handle. */
-	removeConnection(handle: ConnectionHandle): void;
 	/**
 	 * Register a listener for session-settled events (agent_settled / turn_end).
 	 * The first such event on a new session triggers the deferred file write,
@@ -248,11 +220,19 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	// closure runs only at drain time), so wiring it here is TDZ-safe.
 	const persistence = createConversationPublisher({ sessionId: sessionManager.getSessionId() });
 	let sessionRef: SessionRef | null = null;
-	persistence.setMetadataSource(() => (sessionRef === null ? null : sessionMetadataOf(sessionRef, document)));
+	// In-flight anchors are bridge-only and ephemeral (never in the session
+	// file), and the document's own value is the last emission — not "now". The
+	// live metadata therefore recomputes the elapsed at read time, so a client
+	// attaching mid-run recovers a fresh baseline to rebase onto its clock.
+	const metadataNow = (): SessionMetadata | null => {
+		if (sessionRef === null) return null;
+		const meta = sessionMetadataOf(sessionRef, document);
+		return inFlightStart.size > 0 ? { ...meta, inFlightTools: inFlightElapsed() } : meta;
+	};
+	persistence.setMetadataSource(metadataNow);
 
 	const patchListeners = new Set<(patch: Patch) => void>();
 	const settledListeners = new Set<() => void>();
-	const connectionHandles = new Set<ConnectionHandle>();
 	// ADR 10: one bundle per Manager. An activation serves exactly one session
 	// for its lifetime (ADR 11), so the host trigger never rebinds.
 	const gitStampBundle = createGitStampExtensionWithTrigger();
@@ -287,7 +267,6 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	let unsubscribe: (() => void) | null = null;
 	const emitPatch = (patch: Patch) => {
 		for (const l of patchListeners) l(patch);
-		for (const h of connectionHandles) h.onPatch(patch);
 	};
 
 	/**
@@ -333,17 +312,12 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		// pi abandoned is a late duplicate and must not resurrect the entry.
 		const abandonedAppend = event.type === "entry_appended" && abandonedEntryIds.has(event.entry.id);
 
-		// An appended entry can reference ids only the session file knows (an
-		// entry appended outside this AgentSession's event flow, or a stamp
-		// parented on an id the document does not hold). Applying it would move
-		// the leaf onto an unresolvable chain — the path walk breaks, the
-		// ViewModel collapses, and the seal restore remounts every turn. Such
-		// entries defer to reconcile instead: it discovers them from the file
-		// (the same path that picks up silently-appended entries). Known-parent
-		// appends (prompt stamps, bash entries and their user_bash_end stamps)
-		// still apply live. The ancestor guard retires with the last provisional
-		// naming removal (ADR 17 step 17), after the original regressions pass.
-		const orphaned = event.type === "entry_appended" && hasUnknownAncestor(document, event.entry.parentId);
+		// ADR 17 stable ids: an append's parent is always resolvable in the
+		// Document (publication drains in append order and every AgentSession
+		// append publishes), so the provisional-naming ancestor guard is retired.
+		// Entries appended outside AgentSession's event flow (SDK/TUI setup,
+		// metadata appends like setLabel) remain reconcile-discovered — they emit
+		// no event at all.
 
 		// Ephemeral in-flight anchor — bridge-only, never persisted. A whole-object
 		// replace avoids toolCallId path escaping (ids are opaque). The client
@@ -363,7 +337,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			persistence.abandon(event.entryIds);
 		}
 
-		const eventPatch = orphaned || abandonedAppend ? null : applyEvent(document, event);
+		const eventPatch = abandonedAppend ? null : applyEvent(document, event);
 		const ops = [...(eventPatch?.ops ?? []), ...inFlightOps];
 		if (ops.length > 0) {
 			document = applyPatch(document, ops);
@@ -460,8 +434,8 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	}
 	document = setAtPath(document, "/status/thinkingLevel", session.thinkingLevel);
 	// Sync initial context usage into the document (no listeners subscribed yet
-	// during bootstrap, so this doesn't emit a patch). The first `replace` push
-	// sent by addConnection will include the value.
+	// during bootstrap, so this doesn't emit a patch). The first persistence
+	// snapshot a client reads will include the value.
 	{
 		const cu = getContextUsageOption(session);
 		if (cu !== undefined) {
@@ -592,23 +566,10 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			sessionRef = ref;
 			persistence.refreshMetadata();
 		},
-		addConnection(handle, ref, cursor = null) {
-			connectionHandles.add(handle);
-			// Refresh the in-flight anchors so a (re)connecting client recovers the
-			// elapsed of tools already running. Not emitted as a patch: live clients
-			// tick from their own local anchor, and only the fresh snapshot needs it.
-			if (inFlightStart.size > 0) {
-				document = applyPatch(document, [
-					{ op: "replace", path: "/status/inFlightTools", value: inFlightElapsed() },
-				]);
-				persistence.refreshMetadata();
-			}
-			// Initial sync is emitted synchronously at attach, before any later
-			// live patch on this Connection (ADR 09 invariant 7).
-			handle.onInitialSync(buildInitialSync(document, sessionManager.getEntries(), ref, cursor));
-		},
-		removeConnection(handle) {
-			connectionHandles.delete(handle);
+		metadata() {
+			const meta = metadataNow();
+			if (meta === null) throw new Error("Manager has no session address yet");
+			return meta;
 		},
 		onSettled(listener) {
 			settledListeners.add(listener);

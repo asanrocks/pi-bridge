@@ -3,9 +3,10 @@
 This document describes the current web client. It covers the mechanisms and
 invariants at the boundary between the browser UI, the browser-side protocol
 client, persistence, and the browser-safe `core` and `viewmodel` packages.
-The vocabulary is defined by the [glossary](../glossary.md). Document and wire
-semantics are specified in [core data model](../core/data-model.md), [core
-protocol](../core/protocol.md), and [incremental sync](../core/sync.md).
+The vocabulary is defined by the [glossary](../glossary.md). Document, wire,
+and persistence semantics are specified in [core data
+model](../core/data-model.md), [core protocol](../core/protocol.md), and
+[persistence](../core/persistence.md).
 
 The client is address-driven. A Project and stem identify the Session being
 viewed; the durable `sessionId` identifies the cache and the current Document.
@@ -21,7 +22,8 @@ The web source is divided by responsibility:
   the document-level keyboard ring. It composes the chrome and the active
   surface; it does not own feature-specific RPC or state wiring.
 - `infra/net/` owns the WebSocket, BridgeClient, RPC wrappers, route-driven
-  boot, push ingestion, lazy pulls, and connection recovery.
+  boot, registry-push ingestion, the lazy-pull demand channel, and connection
+  recovery.
 - `infra/state/` owns the single client store, its three slices, and the
   memoized store-to-ViewModel projection.
 - `infra/persist/` owns browser persistence adapters and address-to-cache
@@ -67,16 +69,17 @@ preference, with no stored preference and no state.
 
 `infra/state/store.ts` creates one Zustand vanilla store with
 `createClientStore()`. It is the single source of truth for the web UI. The
-store holds the current `Document` root, not the `DocumentMirror` object. A
-push is applied to the mirror by `BridgeClient`, then the resulting root is
-published through `applyReplace`; immutable root replacement gives selectors a
-stable change signal.
+store holds the current `Document` root — a read-only decode of the
+conversation controller's state, republished through `applyReplace`; immutable
+root replacement gives selectors a stable change signal. The controller is the
+only writer behind `applyReplace`.
 
 The protocol slice contains:
 
 - `document`, the current Document root;
-- `activeSessionId`, taken from the address-bearing initial-sync frame. It is
-  the durable Session cache key from ADR 09, not the URL address;
+- `activeSessionId`, committed by the conversation controller when it adopts
+  a session. It is the durable storage key for the persisted records, not the
+  URL address;
 - `currentProjectId` and `currentStem`, the address currently represented by
   the tab. A null stem is the Project home and a null Project is the launcher;
 - `connection`, a discriminated `ConnectionState`. Its wording and severity
@@ -99,8 +102,8 @@ and a failed open use this boundary rather than partially clearing fields.
 A session-to-session switch does not go through it (the address is committed
 optimistically), so `setCurrentSession` also closes the browser when the
 address actually changes — it held a path or a commit pair read from the
-session being left. A same-address re-assert (the initial-sync push after an
-optimistic open, a reconnect replace) keeps it open. The browser drops any
+session being left. A same-address re-assert (the adoption after an optimistic open, a reconnect
+re-adoption) keeps it open. The browser drops any
 reply whose fetch started under a different address, so a slow RPC cannot land
 under the new session's header. The TopBar changes badge carries the same
 guard in its own state: a sample read for a different stem is hidden until the
@@ -339,7 +342,7 @@ receives BridgeClient registry pushes only: a `sessions_changed` push
 refreshes an already loaded Project page (never loading a collapsed one), an
 `active_sessions_changed` push replaces the global active-session snapshot,
 and a `pinned_models_changed` push replaces the pinned list. Conversation
-frames (`replace`, `patch`, `persistence`, `payload`) do not pass through the
+frames (`selection`, `persistence`, `payload`) do not pass through the
 pipeline at all: the connection's persistence client consumes them, and the
 conversation controller is the only writer of conversation state into the
 store. After cleanup the pipeline is frozen — a superseded connection never
@@ -387,8 +390,7 @@ recovery facts render from them), and thinking, tool-result content/details,
 and system sections arrive on demand through the pull queue. A pending
 entry's slot is a live watch that streams and ends at its seal; a sealed slot
 is a one-shot cache-first read. A seal's authoritative replacements land
-directly; ids that leave the index (the provisional id a seal renames away)
-drop their descriptions and bodies.
+directly; ids that leave the index drop their descriptions and bodies.
 
 Boot is two halves. The local half, `restoreLocalConversation`, runs at mount
 before the wire: a persistence client over an offline (no-op) transport reads
@@ -401,7 +403,7 @@ Project route, because the address no longer resolves or an unflushed session
 disappeared with the daemon. Reconnect keeps the painted document as the
 stale view while the fresh selection revalidates.
 
-### RPC and candidates
+### RPC wrappers
 
 `useRpc` exposes typed wrappers for Session verbs (`prompt`, `abort`,
 `discardSteer`, model and thinking changes, rename, and branch navigation),
@@ -459,19 +461,18 @@ reconnect's re-adoption does the same against fresh data.
 
 `addressIndex.ts` stores a bounded localStorage map from
 `(projectId, stem)` to durable `sessionId`. The URL and Session list use the
-address, while the ADR 09 cache uses the durable id. A miss is harmless: the
-client opens without a cursor and receives a correct full replace.
+address, while the persisted records use the durable id. A miss only skips
+the offline paint: the wire half of boot re-opens the address and the server
+snapshot is authoritative.
 
 `persistenceRuntime.ts` provides the tab-shared persistence adapters: one
 `PersistenceStorage` (the IndexedDB adapter of `persistenceStorage.ts`,
 degrading explicitly to the in-memory reference adapter when the database is
 unavailable or blocked — the conversation stays usable, only durability
 across reloads is lost) and the address → durable-id index over the existing
-localStorage map. The ADR 09 entry cache (`entryCache.ts`) is no longer on
-the live path: conversation records persist through the record store under
-complete fingerprints, and old stripped-cache records never count as complete
-payloads. Its retirement with the remaining superseded adapters is a later
-ADR 17 step.
+localStorage map. Conversation records persist through the record store under
+complete fingerprints; the retired ADR 09 stripped-entry cache adapter is
+gone.
 
 `public/sw.js` is the service worker: the notification vehicle (OS-channel
 `showNotification`, which displays while the browser is backgrounded on
@@ -490,10 +491,6 @@ secure-context-only and failure is non-fatal. The worker only helps from the
 second visit onward — a first visit with the daemon down has no installed
 worker and no cached shell. The fetch policy is unit-tested by executing the
 shipped `sw.js` with stubbed `caches`/`fetch` (`test/suite/sw-fetch-policy.test.ts`).
-
-`prepareSwitch` loads a target Session's records and status hint, derives a
-contiguous prefix cursor, and seeds the candidate mirror only when that cursor
-is valid. Otherwise the switch uses a full replace path.
 
 `draftPersistence.ts` persists only compose text, not edit drafts or image
 payloads. An attached Session uses `s:<sessionId>`; the Project home uses
@@ -566,12 +563,11 @@ active snapshot already fetched by initialization; when none is live it
 falls back to the most recent durable Session across Projects (each Project's
 first `listSessions` row) and opens it, which activates it — only when no
 Session exists at all does it land on the launcher. While the alias view
-holds, the pipeline suppresses the route write on address-bearing initial-sync
-frames, so the URL keeps the alias form and the store holds the resolved
-address. Any explicit navigation (open, Project switch, detach, first prompt)
-clears the alias view and commits a real URL; a reload re-resolves, possibly
-onto a newer session. The alias never enters the address index or the cache
-key.
+holds, adoption suppresses the route write, so the URL keeps the alias form
+and the store holds the resolved address. Any explicit navigation (open,
+Project switch, detach, first prompt) clears the alias view and commits a
+real URL; a reload re-resolves, possibly onto a newer session. The alias never
+enters the address index or the storage key.
 
 Other `infra/lib` modules have narrow boundaries:
 
@@ -597,24 +593,21 @@ Other `infra/lib` modules have narrow boundaries:
 ## Reconnect Invariants
 
 Reconnect is a new transport, not a continuation of the old WebSocket. The
-old pipeline is frozen before a new one is installed. Initialization refreshes
-Project metadata and the global active-session snapshot, drops cached sidebar
-pages, and reopens the address currently in the URL.
-
-When an address-to-session mapping and cache prefix are available, the client
-paints the cached seed immediately and sends the cursor. A valid cursor yields
-a delta initial sync; an invalid or absent cursor yields a full replace. Every
-replace repairs the cache from the server and removes stale suffixes. The
-server's address-bearing initial-sync frame replaces the seed's status and
-scoped model data and establishes the current `activeSessionId`.
+old pipeline is frozen before a new one is installed, and the conversation
+controller is re-bound to the new connection's persistence client. Initialization
+refreshes Project metadata and the global active-session snapshot, drops
+cached sidebar pages, and re-selects the address currently in the URL. The
+painted document stays as the stale view while the fresh selection
+revalidates: the server's snapshot supersedes the cached metadata hint, and
+adoption re-establishes the current `activeSessionId`.
 
 Session-scoped expand and freeze state is preserved across reconnect because
-reconnect does not call `clearCurrentSession`. Initial sync and pull ticks make
-visible lazy fields re-register. A provisional entry that seals during or
-around reconnect is handled by the same move-key migration as a live patch, so
-manual expansion, frozen behavior, and keyboard focus survive the identity
-change. A deliberate detach, Project switch, or failed open does clear those
-session-scoped values through `clearCurrentSession`.
+reconnect does not call `clearCurrentSession`. Republish pull ticks make
+visible lazy fields re-demand. Stable entry ids (ADR 17) mean a pending entry
+that seals during or around reconnect keeps its id, so manual expansion,
+frozen behavior, and keyboard focus survive. A deliberate detach, Project
+switch, or failed open does clear those session-scoped values through
+`clearCurrentSession`.
 
 Offline rendering is that invariant seen from boot: the document is always
 last-known-state and always renderable, and a cold boot of a remembered

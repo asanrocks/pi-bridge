@@ -7,10 +7,12 @@ Activations are daemon-internal; the wire carries Session addresses and
 references, never an Activation.
 
 The canonical Session content is a `Document` owned by its Manager. The
-Document and its patch protocol are defined in [the core data model](../core/data-model.md).
-The host's initial-sync and lazy-field behavior uses the wire contract in
-[core protocol](../core/protocol.md); this document covers the host ownership
-and routing around that contract.
+Document and its derivation rules are defined in [the core data
+model](../core/data-model.md); the conversation lifecycle derived from it —
+references, descriptions, payloads — is defined in [core
+persistence](../core/persistence.md). The wire contract is [core
+protocol](../core/protocol.md); this document covers the host ownership and
+routing around that contract.
 
 ## Projects and Session Addresses
 
@@ -50,9 +52,11 @@ Session can have an address and a live Activation before its file exists. A
 nested stem remains a relative address, for example `work/review` resolves to
 `work/review.jsonl` inside that Project's Session directory.
 
-The durable `sessionId` comes from the pi Session header. It is the cache key,
-not the address and not a replacement for the stem. A `SessionRef` combines
-`projectId`, `stem`, and `sessionId` for initial sync. The daemon rejects a
+The durable `sessionId` comes from the pi Session header. It is the storage
+key for the persisted conversation records, not the address and not a
+replacement for the stem. A `SessionRef` combines `projectId`, `stem`, and
+`sessionId` for the selection barrier and session-scoped reads. The daemon
+rejects a
 `sessionId` claimed by two different `(projectId, stem)` addresses both during
 startup scanning and when opening a Session. The storage path and the header
 id are intentionally separate: a file can be addressed by its stem while its
@@ -75,8 +79,9 @@ existing Activation.
 The Manager applies pi events to its Document and emits patches to registered
 listeners. At `turn_end` or `agent_settled` it reconciles against the durable
 pi entries, updates live model, thinking, and context data, and then notifies
-settled listeners. Reconcile seals provisional entries and assigns durable
-entry positions. Idle model, thinking-level, and rename operations reconcile
+settled listeners. Reconcile discovers silent entries, seals any pending
+entry whose durable record publication was missed, and assigns durable entry
+positions. Idle model, thinking-level, and rename operations reconcile
 when necessary; navigation updates the Document leaf directly so it preserves
 the selected branch.
 
@@ -86,19 +91,17 @@ projects `status.inFlightTools[toolCallId]` as the elapsed at emission time;
 on `tool_execution_end` it clears the entry. Nothing is persisted or written
 back into pi's model — the map exists so a client attaching mid-run, or
 reconnecting after the browser closed, recovers the running tool's elapsed
-from the initial sync. The client rebases the value onto its own clock, so
-host/client clock skew does not leak into the displayed elapsed.
+from the live session metadata (the elapsed is recomputed at read time, so it
+is fresh rather than the tool-start value). The client rebases the value onto
+its own clock, so host/client clock skew does not leak into the displayed
+elapsed.
 
-An `entry_appended` whose parent chain does not resolve in the Document is
-not applied live. Under ADR 17 stable ids the mid-turn parent (the streaming
-assistant, held under its reserved id) is known, so an append at that
-boundary — the git-stamp `tool_end` anchor — applies live; the guard remains
-for appends referencing ids only the session file knows (entries appended
-outside this `AgentSession`'s event flow). Applying such an unknown-parent
-append would move the leaf onto an unresolvable chain and collapse the leaf
-path, so those entries defer to reconcile, which discovers them from the
-durable entries like any other silently-appended entry. The guard retires
-with the legacy provisional naming's removal.
+Under ADR 17 stable ids, an `entry_appended`'s parent always resolves in the
+Document: publication drains in append order, so the parent's entry is known
+before any child. The provisional-naming ancestor guard is retired. Entries
+appended outside `AgentSession`'s event flow (SDK/TUI session setup,
+metadata-only appends like `setLabel`) emit no event and remain
+reconcile-discovered.
 
 The Manager API has these Session operations:
 
@@ -119,13 +122,11 @@ of `newSession`.
 - `dispose` aborts and flushes the current runtime, unsubscribes from pi, and
   disposes the runtime.
 
-`addConnection(handle, session, cursor?)` registers one Connection handle and
-synchronously emits exactly one initial-sync frame before later live patches.
-The frame is a cursor-aware patch when the supplied prefix cursor validates
-against the current Session; otherwise it is a full replace. Both initial-sync
-forms carry the supplied `SessionRef`. `removeConnection` removes the handle.
-The Manager sends unfiltered patches; each Connection applies its own lazy
-subscription filtering.
+The Manager no longer registers Connection handles: the daemon tracks
+attachment in its own registry, and `Connection.attach` emits the selection
+barrier itself. The Manager's patch stream is host-internal (the daemon's
+streaming broadcast and tests); the wire-facing conversation lifecycle is the
+publisher.
 
 ### Conversation lifecycle
 
@@ -147,7 +148,11 @@ delivered. A burst that starts, updates, and seals an entry before delivery
 therefore emits one coherent transaction, and `hold()` lets a stalled
 subscriber defer the computation instead of queueing already-computed frames.
 A transaction carries the complete index when membership, order, or a pending
-revision changed; an `availability` change for a description that became
+revision changed; a `metadata` change when the session's mutable current
+values changed (streaming state, steer queue, in-flight anchors, context
+usage, recoverable turn, leaf — derived from the canonical Document at drain
+time, so a status-only change never re-derives the index and a burst collapses
+to the final value); an `availability` change for a description that became
 available; one `seal` change per pending entry that reached its durable id; and
 `abandoned` or `source_failure` terminal outcomes. Abandoned ids are consumed
 per id: a drain that computed against a stale view (an abandonment landing
@@ -176,39 +181,38 @@ contract is in [git-stamps.md](git-stamps.md).
 
 A Connection owns exactly one WebSocket. It starts detached and can be attached
 to at most one Manager and one `SessionRef` at a time. `attach` first detaches
-any current Manager, records the new Session reference, resets the
-connection-local `CompactCodec`, and asks the Manager for initial sync.
-`detach` removes the Manager handle and clears the attached Session reference.
-A socket close disposes the Connection and releases its daemon attachment.
-
-The codec reset is part of attachment correctness: an append-compression path
-remembered for one Session must not be reused for another. Initial-sync frames
-are sent unfiltered and clear lazy subscriptions. Live patches are filtered by
-those subscriptions before the Connection sends them. A `pull` request reads
-values from the attached Manager's canonical Document; pulling a provisional
-lazy path also registers that path for subsequent live patches.
+any current Manager, records the new Session reference and the committing
+selection id, and synchronously emits the `selection` barrier — the
+address-bearing frame a client commits on, before any persistence frame for
+that session on this Connection. `detach` clears the attached Session
+reference. A socket close disposes the Connection and releases its daemon
+attachment. Conversation data itself travels through the persistence protocol
+(`fetchSession`, `observe`, `fetchEntries`, `fetchPayload`, `watchPayload`),
+never through the barrier.
 
 The Connection demultiplexes RPC frames by verb. Attached Session verbs are:
 `prompt`, `abort`, `discardSteer`, `setModel`, `setThinkingLevel`,
-`renameSession`, and `navigate`. They require an attachment and route to that
-Manager. The host validates prompt image envelopes and enforces the shared
-image-count and image-size limits.
+`renameSession`, `setLabel`, `navigate`, and `recoverTurn`. They require an
+attachment (and, when a `selectionId` is supplied, that it still owns the
+attachment) and route to that Manager. The host validates prompt image
+envelopes and enforces the shared image-count and image-size limits.
 
-Navigation verbs are `openSession`, `newSession`, `detach`, `closeSession`,
-and `archiveSession`. They route to the Daemon because they change attachment
-or Activation state. Query verbs are `listSessions`, `listActiveSessions`,
-`getDaemonInfo`, `listFiles`, `readFile`, `listDirectory`, `gitShow`,
-`gitBase`, and `gitDiff`. `listFiles` is Project-addressed; `readFile`,
-`listDirectory`, `gitBase`, and `gitDiff` are absolutely addressed (ADR 14),
-so their base travels in the request and they need no attachment. `gitShow`
-alone remains attachment-bound: it reads the attached Session's Project cwd.
-`pull` is Connection-local, as is `currentSelection` (ADR 17's selection
-reconciliation query). `console` is accepted only when the daemon is in
-dev mode and is a no-op acknowledgement.
+Navigation verbs are `selectSession`, `cancelSelection`, `newSession`,
+`resolveCreation`, `detach`, `closeSession`, and `archiveSession`. They route
+to the Daemon because they change attachment or Activation state. Query verbs
+are `listSessions`, `listActiveSessions`, `getDaemonInfo`, `listFiles`,
+`readFile`, `listDirectory`, `gitShow`, `gitBase`, and `gitDiff`. `listFiles`
+is Project-addressed; `readFile`, `listDirectory`, `gitBase`, and `gitDiff`
+are absolutely addressed (ADR 14), so their base travels in the request and
+they need no attachment. `gitShow` alone remains attachment-bound: it reads
+the attached Session's Project cwd. `currentSelection` is Connection-local
+(ADR 17's selection reconciliation query). `console` is accepted only when the
+daemon is in dev mode and is a no-op acknowledgement.
 
-RPC replies carry the request id and success or error fields. Document changes
-never ride in replies: they arrive through initial-sync or live push frames.
-The daemon can also use `push` on a Connection for registry broadcasts.
+RPC replies carry the request id and success or error fields. Conversation
+changes never ride in replies: they arrive through the barrier, persistence
+transactions, or payload deliveries. The daemon can also use `push` on a
+Connection for registry broadcasts.
 
 ## Activation Registry
 
@@ -228,8 +232,8 @@ other opens for the same address. A collecting Activation is awaited and the
 address is retried after disposal, which prevents a GC race from creating a
 second Manager. Otherwise the daemon resolves the contained stem, creates a
 Manager through the injected factory, checks the header `sessionId` owner, and
-registers a new Activation. The Connection is then attached to that Manager
-with its optional cursor.
+registers a new Activation. A committed selection then attaches the
+Connection to that Manager; the barrier carries the selection id.
 
 An Activation never serves another Session. Several Connections may share one
 Activation, while each Connection has at most one attachment. Attaching a
@@ -249,7 +253,7 @@ drop entries that have not reached disk. These delays are daemon policy and
 are injectable for tests, not client configuration.
 
 The timer callback rechecks attachment and streaming state under the same
-`collecting` reservation used by `openSession`. Collection calls the shared
+`collecting` reservation used by `selectSession`. Collection calls the shared
 Manager disposal path, keeps the address reserved through async disposal,
 removes the Activation and Session ownership indexes, clears Connection
 bookkeeping, and broadcasts the resulting active-session snapshot. Collection
@@ -284,26 +288,33 @@ The timer model and its reservation invariant govern this runtime.
 
 ### `newSession`
 
-`newSession` requires a non-empty text prompt and a Project id. The Daemon
-creates a fresh Manager, derives its allocated stem from the Manager's session
-file, and registers the Activation. Before attaching the Connection it applies
-an optional `model` and `thinkingLevel`, then calls `promptAdmitted` with the
-text and optional images. Events that arrive before attachment remain in the
-canonical Document and are covered by the synchronous initial sync.
+`newSession` requires a non-empty text prompt, a Project id, and a creation
+`operationId` (ADR 17). The Daemon reserves the receipt before creating any
+activation, then creates a fresh Manager, derives its allocated stem from the
+Manager's session file, and registers the Activation. It applies an optional
+`model` and `thinkingLevel`, then calls `promptAdmitted` with the text and
+optional images. Admission never attaches: an admitted run stays alive under
+normal streaming/idle-GC rules, and selection is the separate, explicit step.
+An equal repeat request joins the original attempt; conflicting input for the
+same operation id fails.
 
 If model selection is unknown or prompt admission fails, the fresh Activation
 is disposed and the RPC returns an error; no empty Session is left behind. On
-success the Connection attaches with no cursor and receives its initial sync,
-then the RPC returns the `SessionRef`. The Project home can hold a client-side draft, but daemon Session creation
-always has a first message.
+success the RPC returns the `SessionRef`, and the receipt is retained for the
+daemon lifetime (`resolveCreation` queries it; queries never resend). The
+Project home can hold a client-side draft, but daemon Session creation always
+has a first message.
 
-### `openSession`
+### `selectSession`
 
-`openSession` takes a Project id, normalized stem, and optional prefix cursor.
-It resolves or creates the address, waits through any collecting Activation,
-and attaches the Connection to the resulting Manager. It is not a
-transactional switch: the Connection releases its existing attachment before
-the new attach is completed. A failed open returns an error from the Daemon.
+`selectSession` takes a Project id, a normalized stem, and an operation id. It
+resolves or creates the address, waits through any collecting Activation, and
+atomically commits the swap — unless the attempt's `cancelSelection` won the
+race, in which case the outcome reports whether the cancel landed before or
+after commitment. The Connection's existing attachment stays live while the
+target is prepared, and a committed attach emits the selection barrier
+carrying the operation id before the reply. A failed preparation returns an
+error and leaves the previous attachment untouched.
 
 Resuming a dormant Session uses verified reopening (ADR 17). pi-core's
 verified loader parses every complete nonblank record, validates the header,

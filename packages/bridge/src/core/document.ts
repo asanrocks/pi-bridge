@@ -14,26 +14,23 @@ import type {
 	SessionEntry,
 	SessionMessageEntry,
 } from "@earendil-works/pi-coding-agent";
-import {
-	type AppendOp,
-	type BashExecutionEntry,
-	type CompactionEntry,
-	type Content,
-	type ContextUsage,
-	type Document,
-	type Entry,
-	isLazyFieldPath,
-	type JsonValue,
-	type ModelRef,
-	type Patch,
-	type PatchOp,
-	type RecoverableTurnKind,
-	type RpcReply,
-	type ServerPushMessage,
-	type Stats,
-	type Status,
-	type ToolResultEntry,
-	type Usage,
+import type {
+	AppendOp,
+	BashExecutionEntry,
+	CompactionEntry,
+	Content,
+	ContextUsage,
+	Document,
+	Entry,
+	JsonValue,
+	ModelRef,
+	Patch,
+	PatchOp,
+	RecoverableTurnKind,
+	Stats,
+	Status,
+	ToolResultEntry,
+	Usage,
 } from "./types.ts";
 
 // ============================================================================
@@ -749,138 +746,6 @@ function parsePath(path: string): string[] {
 	return segments.split("/").map((s) => s.replace(/~1/g, "/").replace(/~0/g, "~"));
 }
 
-// ============================================================================
-// snapshotForWire — strip lazy fields for the wire (Init message)
-// ============================================================================
-
-export function snapshotForWire(doc: Document): Document {
-	const entries: Record<string, Entry> = {};
-	for (const [id, entry] of Object.entries(doc.entries)) {
-		entries[id] = stripLazyFields(entry);
-	}
-	return { status: doc.status, entries };
-}
-
-export function stripLazyFields(entry: Entry): Entry {
-	const clone = { ...entry } as AnyRecord;
-	if (clone.kind === "message" && clone.sections != null) {
-		// System-prompt diff text is lazy — pulled on card expansion.
-		clone.sections = null;
-	}
-	if ("content" in clone) {
-		const content = clone.content;
-		if (clone.kind === "tool_result") {
-			// Tool result content is lazy — null the entire array
-			clone.content = null;
-		} else if (Array.isArray(content)) {
-			clone.content = content.map((block: AnyRecord) => {
-				const b = { ...block };
-				if (b.type === "thinking" && "thinking" in b) b.thinking = null;
-				if (b.type === "toolCall" && "arguments" in b) b.arguments = null;
-				return b;
-			});
-		}
-	}
-	if ("details" in clone && clone.kind === "tool_result") {
-		clone.details = null;
-	}
-	return clone as unknown as Entry;
-}
-
-// ============================================================================
-// filterPatchForSocket — drop ops on lazy paths the socket hasn't subscribed
-// to, and sanitize lazy content embedded in parent-path op values (ADR 09).
-// ============================================================================
-
-export function filterPatchForSocket(ops: PatchOp[], subscriptions: Set<string>): PatchOp[] {
-	const result: PatchOp[] = [];
-	for (const op of ops) {
-		const path = op.op === "move" ? op.from : op.path;
-		if (isLazyFieldPath(path)) {
-			if (isSubscribedPath(path, subscriptions)) result.push(op);
-			continue;
-		}
-		// Non-lazy path: the op itself passes, but its value may embed lazy
-		// content (entry-root add from reconcile/entry_appended, block-level
-		// replace from toolcall_end). Strip unsubscribed lazy subfields.
-		if ((op.op === "add" || op.op === "replace") && op.value !== null && typeof op.value === "object") {
-			const sanitized = sanitizeOpValue(op.path, op.value as AnyRecord, subscriptions);
-			if (sanitized !== op.value) {
-				result.push({ ...op, value: sanitized as unknown as JsonValue });
-				continue;
-			}
-		}
-		result.push(op);
-	}
-	return result;
-}
-
-/** Exact or ancestor subscription match. */
-function isSubscribedPath(path: string, subscriptions: Set<string>): boolean {
-	if (subscriptions.has(path)) return true;
-	// Walk up parent paths: /entries/<id>/content/0/text → check
-	//   /entries/<id>/content/0, /entries/<id>/content, /entries/<id>
-	let parent = path;
-	while (parent.includes("/")) {
-		parent = parent.replace(/\/[^/]+$/, "");
-		if (subscriptions.has(parent)) return true;
-	}
-	return false;
-}
-
-const ENTRY_ROOT_RE = /^\/entries\/[^/]+$/;
-const CONTENT_BLOCK_RE = /^\/entries\/[^/]+\/content\/\d+$/;
-
-/**
- * Strip lazy subfields embedded in a parent-path op value, honoring
- * subscriptions. Returns the original reference when nothing changes —
- * never mutates the input.
- */
-function sanitizeOpValue(path: string, value: AnyRecord, subscriptions: Set<string>): AnyRecord {
-	if (ENTRY_ROOT_RE.test(path)) return sanitizeEntryValue(path, value, subscriptions);
-	if (CONTENT_BLOCK_RE.test(path)) return sanitizeBlockValue(path, value, subscriptions);
-	return value;
-}
-
-function sanitizeEntryValue(path: string, entry: AnyRecord, subscriptions: Set<string>): AnyRecord {
-	if (entry.kind === "tool_result") {
-		// Tool result content/details are lazy as whole fields.
-		const stripContent = entry.content != null && !isSubscribedPath(`${path}/content`, subscriptions);
-		const stripDetails = entry.details != null && !isSubscribedPath(`${path}/details`, subscriptions);
-		if (!stripContent && !stripDetails) return entry;
-		const clone = { ...entry };
-		if (stripContent) clone.content = null;
-		if (stripDetails) clone.details = null;
-		return clone;
-	}
-	let result = entry;
-	// System-prompt diff text is lazy as a whole field.
-	if (entry.kind === "message" && entry.sections != null && !isSubscribedPath(`${path}/sections`, subscriptions)) {
-		result = { ...result, sections: null };
-	}
-	const content = result.content;
-	if (Array.isArray(content)) {
-		let changed = false;
-		const sanitizedContent = content.map((block, i) => {
-			const sanitized = sanitizeBlockValue(`${path}/content/${i}`, block as AnyRecord, subscriptions);
-			if (sanitized !== block) changed = true;
-			return sanitized;
-		});
-		if (changed) result = { ...result, content: sanitizedContent };
-	}
-	return result;
-}
-
-function sanitizeBlockValue(path: string, block: AnyRecord, subscriptions: Set<string>): AnyRecord {
-	if (block.type === "thinking" && block.thinking != null && !isSubscribedPath(`${path}/thinking`, subscriptions)) {
-		return { ...block, thinking: null };
-	}
-	if (block.type === "toolCall" && block.arguments != null && !isSubscribedPath(`${path}/arguments`, subscriptions)) {
-		return { ...block, arguments: null };
-	}
-	return block;
-}
-
 // ---------------------------------------------------------------------------
 // CompactCodec — stateful wire-frame compaction for streaming appends
 // ---------------------------------------------------------------------------
@@ -890,11 +755,11 @@ function sanitizeBlockValue(path: string, block: AnyRecord, subscriptions: Set<s
 // JSON-Patch frame envelope (`{"kind":"patch","ops":[{"op":"append",
 // "path":"...","value":"x"}]}`) is ~100 bytes to deliver a ~7-byte token.
 //
-// CompactCodec sits at the WS serialization boundary. When consecutive
-// single-op `append` patches target the *same* path, the encoder emits the
-// value as a bare JSON string (no envelope); the decoder restores the append
-// op before handing the frame up. Upper layers (diff engine, mirror, onPush)
-// are untouched — they keep emitting and consuming full patch frames.
+// When consecutive single-op `append` patches target the *same* path, the
+// encoder emits the value as a bare JSON string (no envelope); the decoder
+// restores the append op before handing the frame up. ADR 17 removed the
+// patch wire path, so the codec is no longer wired to Connection/BridgeClient;
+// it is retained as a generic utility (removing it is no goal).
 //
 // Invariants:
 //  - The remembered path is only valid across consecutive single-op
@@ -936,7 +801,7 @@ export class CompactCodec {
 	 * passes objects through and updates remembered state. Throws if a compact
 	 * frame arrives with no remembered path — a protocol violation that can't
 	 * happen under reliable-ordered delivery + the encoder's prime-first rule. */
-	decodeIncoming(raw: string): ServerPushMessage | RpcReply {
+	decodeIncoming(raw: string): unknown {
 		const msg: JsonValue = JSON.parse(raw) as JsonValue;
 		if (typeof msg === "string") {
 			if (this.lastAppendPath === null) {
@@ -949,7 +814,7 @@ export class CompactCodec {
 		}
 		const op = singleAppendOp(msg);
 		this.lastAppendPath = op ? op.path : null;
-		return msg as ServerPushMessage | RpcReply;
+		return msg;
 	}
 }
 
@@ -1339,9 +1204,8 @@ export function reconcile(doc: Document, piEntries: SessionEntry[], options?: Re
 			// ADR 09: the sealed entry becomes cacheable — it now has ord.
 			ops.push({ op: "add", path: `/entries/${piEntry.id}/ord`, value: i });
 		} else {
-			// ADR 09 invariant 2: the canonical document holds real values.
-			// Lazy stripping happens only at the wire boundary
-			// (snapshotForWire + filterPatchForSocket).
+			// The canonical document holds real values; laziness exists only in
+			// the persistence protocol's payload slots.
 			const projected = toEntry(piEntry);
 			projected.ord = i;
 			ops.push({ op: "add", path: `/entries/${piEntry.id}`, value: projected as unknown as JsonValue });

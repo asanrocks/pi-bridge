@@ -345,27 +345,17 @@ export interface Patch {
 
 // ── Push (server → client, no `id`) ──────────────────────────────────────
 
-export interface ReplaceMessage {
-	kind: "replace";
-	/** Session reference (ADR 11). Always present: a replace is an initial sync. */
+/** The selection barrier (ADR 17): the address-bearing frame an attachment
+ * commits with. The client commits selection, freshness, and watch routing on
+ * this frame — never on the RPC reply alone. Conversation data arrives
+ * through the persistence protocol (fetch/observe/watch), so the barrier
+ * carries identity only. */
+export interface SelectionBarrierMessage {
+	kind: "selection";
 	session: SessionRef;
-	/** The selection operation that committed this attachment (ADR 17). Absent
-	 * for an attach that is not a selection (reconnect, `openSession`). The
-	 * initial-sync frame bearing it is the barrier the client commits on. */
-	selectionId?: string;
-	document: Document;
-}
-
-export interface PatchMessage {
-	kind: "patch";
-	/**
-	 * Present only for a cursor-aware initial-sync patch (ADR 09 + ADR 11).
-	 * A patch without it is a live Document patch and carries no address.
-	 */
-	session?: SessionRef;
-	/** The selection operation whose barrier this cursor-aware patch is. */
-	selectionId?: string;
-	ops: PatchOp[];
+	/** The selection operation that committed this attachment, or null for an
+	 * attach that is not a selection (daemon-internal attaches). */
+	selectionId: string | null;
 }
 
 export interface SessionsChangedMessage {
@@ -418,8 +408,7 @@ export interface PayloadPush {
 }
 
 export type ServerPushMessage =
-	| ReplaceMessage
-	| PatchMessage
+	| SelectionBarrierMessage
 	| SessionsChangedMessage
 	| ActiveSessionsChangedMessage
 	| PinnedModelsChangedMessage
@@ -528,26 +517,17 @@ export interface RecoverTurnRequest {
 /** Resolve-or-activate a session by its address (ADR 11). If a live activation
  * for the session exists the Connection reattaches to it; otherwise one is
  * created from the session file. */
-export interface OpenSessionRequest {
-	verb: "openSession";
-	projectId: string;
-	stem: string;
-	/** Optional client cache prefix cursor (ADR 09). */
-	cursor?: PrefixCursor;
-}
-
 /**
  * Atomically select one session (ADR 17). `operationId` scopes the attempt so a
  * cancel can race it: the host prepares the activation while the current
- * attachment stays live, then either commits (the address-bearing
- * initial-sync barrier carries this id) or reports the cancellation stage.
+ * attachment stays live, then either commits (the selection barrier carries
+ * this id) or reports the cancellation stage.
  */
 export interface SelectSessionRequest {
 	verb: "selectSession";
 	operationId: string;
 	projectId: string;
 	stem: string;
-	cursor?: PrefixCursor;
 }
 
 /** Cancel one selection attempt (ADR 17). Serialized with commitment: before
@@ -567,10 +547,9 @@ export interface CurrentSelectionRequest {
 }
 
 /** Create a new (initially unflushed) session in a Project (ADR 11). The
- * first prompt's `text` is required: it is admitted server-side before the
- * Connection attaches (an ADR 12 slice), so the initial sync the client
- * navigates into already carries the in-flight turn, and a refused prompt
- * disposes the fresh activation — no empty session is ever created. */
+ * first prompt's `text` is required and admitted server-side without
+ * attaching; a refused prompt disposes the fresh activation, so no empty
+ * session is ever created. */
 export interface NewSessionRequest {
 	verb: "newSession";
 	projectId: string;
@@ -584,12 +563,11 @@ export interface NewSessionRequest {
 	/** Optional thinking level, applied after the model (pi clamps to the
 	 * model's supported levels). */
 	thinkingLevel?: string;
-	/** Creation operation id (ADR 17). With it the daemon reserves the attempt
-	 * before creating any activation, retains its receipt for the daemon
-	 * lifetime, joins an equal repeat request, and admits the first prompt
-	 * *without* attaching — selection is a separate, explicit step. Without it
-	 * the legacy Project-home behavior (create and attach) applies. */
-	operationId?: string;
+	/** Creation operation id (ADR 17). Required: the daemon reserves the
+	 * attempt before creating any activation, retains its receipt for the
+	 * daemon lifetime, joins an equal repeat request, and admits the first
+	 * prompt *without* attaching — selection is a separate, explicit step. */
+	operationId: string;
 }
 
 /** Paginated history query for one Project (ADR 11). */
@@ -602,11 +580,6 @@ export interface ListSessionsRequest {
 
 export interface GetDaemonInfoRequest {
 	verb: "getDaemonInfo";
-}
-
-export interface PullRequest {
-	verb: "pull";
-	requests: { entryId: string; fieldPath: string }[];
 }
 
 /** Resolve or activate one session for reading (ADR 17) without attaching it.
@@ -822,8 +795,9 @@ export interface GitDiffReply {
 
 // ── Project / session address shapes (ADR 11) ────────────────────────
 
-/** Client cache prefix cursor (ADR 09). Identifies the committed entry
- * prefix a client already holds, so initial sync can send only the suffix. */
+/** The resumable sealed-prefix cursor of a session's persisted records
+ * (ADR 17): identifies the contiguous sealed prefix local storage already
+ * holds, so restoration can validate it without re-reading content. */
 export interface PrefixCursor {
 	sessionId: string;
 	/** Entry id at ord = entryCount - 1 (the prefix anchor). */
@@ -915,7 +889,6 @@ export type RpcRequestBody =
 	| SetLabelRequest
 	| NavigateRequest
 	| RecoverTurnRequest
-	| OpenSessionRequest
 	| SelectSessionRequest
 	| CancelSelectionRequest
 	| CurrentSelectionRequest
@@ -924,7 +897,6 @@ export type RpcRequestBody =
 	| ListSessionsRequest
 	| ListActiveSessionsRequest
 	| GetDaemonInfoRequest
-	| PullRequest
 	| ListFilesRequest
 	| FetchSessionRequest
 	| ObserveSessionRequest
@@ -1111,12 +1083,6 @@ export interface FetchPayloadReply {
 	/** The authoritative reference the result belongs to, read in the same step
 	 * (ADR 17). Null when the entry no longer exists. */
 	reference?: EntryReference | null;
-}
-
-export interface PullReply {
-	id: string;
-	ok: true;
-	values: { entryId: string; fieldPath: string; value: JsonValue }[];
 }
 
 export interface ListFilesReply {

@@ -1,20 +1,20 @@
 // ADR 17 commit 1: the serialized harness drives the production Manager and
 // Connection through a JSON-round-tripped link with controlled delivery. These
-// tests pin the harness invariants later slices depend on: initial sync
-// crosses the boundary, held frames are not applied, RPCs are accounted,
-// client recreation resumes from a cursor, and deferred work is counted.
+// tests pin the harness invariants later slices depend on: the selection
+// barrier crosses the boundary, held frames are not applied, RPCs are
+// accounted, client recreation restores from local records, and deferred work
+// is counted.
 
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
 import type { EntryReference, EntrySnapshot, ObservationEvent, PayloadResult } from "../../src/core/index.ts";
 import {
-	cacheRecordsOfDocument,
-	computeCursor,
 	contentPayloadKey,
+	createMemoryAddressIndex,
+	createMemoryPersistenceDatabase,
+	createMemoryPersistenceStorage,
 	createPersistenceClient,
-	type PrefixCursor,
 } from "../../src/core/index.ts";
-import { deepEqual, normalizeForComparison } from "./harness.ts";
 import {
 	createPersistenceHarness,
 	deferred,
@@ -40,24 +40,11 @@ describe("persistence harness: serialized delivery", () => {
 		return h;
 	};
 
-	const assertClientInSync = (h: PersistenceHarness, label: string): void => {
-		const mirror = normalizeForComparison(h.client.mirror.document);
-		const canonical = normalizeForComparison(h.manager.document);
-		if (!deepEqual(mirror, canonical)) {
-			const ids = new Set([...Object.keys(mirror.entries), ...Object.keys(canonical.entries)]);
-			const differing = [...ids].filter((id) => !deepEqual(mirror.entries[id], canonical.entries[id]));
-			throw new Error(
-				`[${label}] client mirror diverged: entries=${differing.join(",")} statusEqual=${deepEqual(mirror.status, canonical.status)}`,
-			);
-		}
-	};
-
-	it("delivers initial sync only when the held link flushes", async () => {
+	it("delivers the selection barrier only when the held link flushes", async () => {
 		const h = await create();
 		h.attach();
 
 		expect(h.pendingFrames()).toBe(1);
-		expect(Object.keys(h.client.mirror.document.entries)).toHaveLength(0);
 		expect(h.metrics.serverToClient).toBe(0);
 
 		h.flush();
@@ -65,8 +52,6 @@ describe("persistence harness: serialized delivery", () => {
 		expect(h.pendingFrames()).toBe(0);
 		expect(h.metrics.serverToClient).toBe(1);
 		expect(h.metrics.copiedBytes).toBeGreaterThan(0);
-		expect(Object.keys(h.client.mirror.document.entries).length).toBeGreaterThan(0);
-		assertClientInSync(h, "initial sync");
 	});
 
 	it("accounts RPC requests and delivers replies through both queues", async () => {
@@ -85,49 +70,76 @@ describe("persistence harness: serialized delivery", () => {
 		expect(h.metrics.serverToClient).toBe(2);
 	});
 
-	it("holds live patches until flush and then converges", async () => {
+	it("holds persistence frames until flush and then converges", async () => {
 		const h = await create({
 			responses: [fauxAssistantMessage("held delivery")],
 		});
 		h.attach();
 		h.flush();
-		const entriesBefore = Object.keys(h.client.mirror.document.entries).length;
+
+		const persistence = createPersistenceClient(h.client);
+		const handlePromise = persistence.fetchSession({ projectId: "test-project", stem: "test-session" });
+		await h.flushAsync();
+		const handle = await handlePromise;
+		const events: ObservationEvent[] = [];
+		handle.observe((event) => events.push(event));
+		await h.flushAsync();
+		const indexBefore = handle.snapshot().index.length;
 
 		h.hold();
 		await h.manager.prompt("hello");
+		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(h.pendingFrames()).toBeGreaterThan(0);
-		expect(Object.keys(h.client.mirror.document.entries)).toHaveLength(entriesBefore);
-		expect(h.manager.document.status.isStreaming).toBe(false);
+		expect(handle.snapshot().index).toHaveLength(indexBefore);
 
 		h.flush();
+		await h.flushAsync();
 		expect(h.pendingFrames()).toBe(0);
-		assertClientInSync(h, "after held turn");
-		expect(Object.keys(h.client.mirror.document.entries).length).toBeGreaterThan(entriesBefore);
+		// The observed index converged with the manager's canonical view.
+		const observed = handle.snapshot().index;
+		expect(observed.length).toBeGreaterThan(indexBefore);
+		const derived = await h.deriveIndex();
+		expect(observed.map((reference) => reference.id)).toEqual(
+			derived.references.filter((reference) => reference.state === "sealed").map((reference) => reference.id),
+		);
 	});
 
-	it("recreates a client and resumes from the durable prefix cursor", async () => {
+	it("recreates a client and restores the session from local records", async () => {
 		const h = await create({
 			responses: [fauxAssistantMessage("first turn")],
 		});
-		h.attach();
-		h.flush();
+		const storage = createMemoryPersistenceStorage(createMemoryPersistenceDatabase());
+		const address = { projectId: "test-project", stem: "test-session" };
+		const addressIndex = createMemoryAddressIndex();
+
+		// The wire client persists the turn's sealed records as it observes.
+		const wire = createPersistenceClient(h.client, { storage, addressIndex });
+		const opened = wire.fetchSession(address);
+		await h.flushAsync();
+		const wireHandle = await opened;
+		wireHandle.observe(() => {});
+		await h.flushAsync();
 		await h.manager.prompt("say something");
-		h.flush();
-		assertClientInSync(h, "before recreate");
+		await h.flushAsync();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		await h.flushAsync();
+		await wireHandle.settled();
 
-		const records = cacheRecordsOfDocument(h.manager.liveSessionId, h.manager.document);
-		const cursor: PrefixCursor | null = computeCursor(records);
-		expect(cursor).not.toBeNull();
-		if (!cursor) throw new Error("expected a durable prefix cursor");
-
-		const serverToClientBefore = h.metrics.serverToClient;
+		// A page reload: a fresh client over a fresh link restores from storage,
+		// reading the persisted index with no server frames.
 		h.recreateClient();
-		h.seedClient(records);
-		h.attach(cursor);
-		h.flush();
-
-		expect(h.metrics.serverToClient).toBe(serverToClientBefore + 1);
-		assertClientInSync(h, "recreated client with cursor");
+		const framesBefore = h.metrics.serverToClient;
+		const reloaded = createPersistenceClient(h.client, { storage, addressIndex });
+		const restored = await reloaded.restoreSession(address);
+		expect(restored).not.toBeNull();
+		expect(h.metrics.serverToClient).toBe(framesBefore);
+		const view = await restored!.localView();
+		const sealed = view.index.filter((reference) => reference.state === "sealed");
+		expect(sealed.length).toBeGreaterThan(0);
+		const derived = await h.deriveIndex();
+		expect(sealed.map((reference) => reference.id)).toEqual(
+			derived.references.filter((reference) => reference.state === "sealed").map((reference) => reference.id),
+		);
 	});
 
 	it("derives content revisions over the production document", async () => {

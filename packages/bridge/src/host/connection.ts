@@ -23,18 +23,16 @@ import type {
 	NavigateRequest,
 	NewSessionRequest,
 	ObserveSessionRequest,
-	OpenSessionRequest,
 	PayloadKey,
 	PayloadResult,
 	PersistencePush,
 	PinnedModelInfo,
-	PrefixCursor,
 	ProjectInfo,
 	PromptRequest,
-	PullRequest,
 	ReadFileRequest,
 	RenameSessionRequest,
 	ResolveCreationRequest,
+	SelectionBarrierMessage,
 	SelectionOutcome,
 	SelectSessionRequest,
 	SessionInfo,
@@ -49,18 +47,9 @@ import type {
 	UnwatchPayloadRequest,
 	WatchPayloadRequest,
 } from "../core/index.ts";
-import {
-	CompactCodec,
-	filterPatchForSocket,
-	MAX_IMAGE_BASE64_LENGTH,
-	MAX_IMAGES_PER_MESSAGE,
-	type Patch,
-	payloadKeyOfFieldPath,
-	resolveFieldPath,
-} from "../core/index.ts";
+import { MAX_IMAGE_BASE64_LENGTH, MAX_IMAGES_PER_MESSAGE } from "../core/index.ts";
 import type { TrafficLogger } from "./logger.ts";
-import type { ConnectionHandle, Manager } from "./manager.ts";
-import { sessionMetadataOf } from "./persistence.ts";
+import type { Manager } from "./manager.ts";
 import type { PersistenceTransaction } from "./persistence-publisher.ts";
 
 // ============================================================================
@@ -110,29 +99,20 @@ export interface DaemonVerbs {
 		stem: string,
 		conn: Connection,
 		operationId: string,
-		cursor?: PrefixCursor | null,
 	) => Promise<{ ok: boolean; error?: string; outcome?: SelectionOutcome }>;
 	/** Cancel one selection attempt (ADR 17), serialized with its commitment. */
 	cancelSelection: (conn: Connection, operationId: string) => Promise<SelectionOutcome>;
-	/** Resolve-or-activate `(projectId, stem)` and attach this Connection. */
-	openSession: (
-		projectId: string,
-		stem: string,
-		conn: Connection,
-		cursor?: PrefixCursor | null,
-	) => Promise<{ ok: boolean; error?: string; session?: SessionRef }>;
-	/** Create a new unflushed session in a Project and attach this Connection. */
-	/** Create a new unflushed session in a Project and attach this Connection.
-	 * The first prompt's `text` is required and admitted server-side before
-	 * the attach (ADR 12 slice); a refused admission disposes the fresh
-	 * activation, so no empty session is ever created. Optional `images`
-	 * attach to the first prompt; optional `model` is applied before
-	 * admission (the Project home's pre-session model choice). */
+	/** Create a new unflushed session in a Project (ADR 17). The first
+	 * prompt's `text` is required and admitted without attaching: the daemon
+	 * reserves `operationId` before creating any activation and retains the
+	 * receipt; a refused admission disposes the fresh activation, so no empty
+	 * session is ever created. Optional `images` attach to the first prompt;
+	 * `model`/`thinkingLevel` are applied before admission. */
 	newSession: (
 		projectId: string,
 		conn: Connection,
 		text: string,
-		options?: { images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string; operationId?: string },
+		options: { operationId: string; images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string },
 	) => Promise<{ ok: boolean; error?: string; session?: SessionRef }>;
 	/** Query one creation receipt (ADR 17): null when absent from this daemon
 	 * lifetime. Queries never resend the prompt. */
@@ -195,9 +175,6 @@ export class Connection {
 	private daemonVerbs: DaemonVerbs;
 	private logger: TrafficLogger | null;
 	private devMode: boolean;
-	private subscriptions = new Set<string>();
-	private codec = new CompactCodec();
-	private handle: ConnectionHandle;
 	private _attachedManager: Manager | null = null;
 	private _attachedSession: SessionRef | null = null;
 	private _disposed = false;
@@ -242,31 +219,8 @@ export class Connection {
 		this.logger = logger;
 		this.devMode = devMode;
 
-		// The Manager-facing handle (ADR 09). Initial-sync frames are sent
-		// unfiltered — construction already stripped lazy fields — and reset
-		// connection-local lazy subscriptions.
-		this.handle = {
-			onPatch: (patch: Patch) => {
-				const filtered = filterPatchForSocket(patch.ops, this.subscriptions);
-				if (filtered.length > 0) {
-					const frame = { kind: "patch", ops: filtered };
-					this.send(frame);
-				}
-			},
-			onInitialSync: (frame) => {
-				this.subscriptions.clear();
-				// The address-bearing initial sync is the selection barrier: the id
-				// lets the client commit exactly the attempt it started.
-				const selectionId = this._attachedSelectionId;
-				this.send(
-					selectionId === null
-						? (frame as unknown as Record<string, unknown>)
-						: { ...(frame as unknown as Record<string, unknown>), selectionId },
-				);
-			},
-		};
-
-		// A Connection starts unattached. The Daemon attaches it via openSession.
+		// A Connection starts unattached. The Daemon attaches it via
+		// selectSession (ADR 17).
 		ws.on("message", (data) => {
 			try {
 				const msg = JSON.parse(data.toString()) as ClientMessage;
@@ -296,23 +250,22 @@ export class Connection {
 		return this._disposed;
 	}
 
-	attach(manager: Manager, session: SessionRef, cursor?: PrefixCursor | null, selectionId?: string): void {
+	attach(manager: Manager, session: SessionRef, selectionId: string | null = null): void {
 		this.detach();
 		this._attachedManager = manager;
 		this._attachedSession = session;
-		// The barrier must carry the id, so it is set before addConnection emits
-		// the initial-sync frame synchronously.
-		this._attachedSelectionId = selectionId ?? null;
-		// A stale remembered append path must not survive an attach (ADR 11):
-		// initial-sync frames carry `session` and are never compacted.
-		this.codec.reset();
-		manager.addConnection(this.handle, session, cursor ?? null);
+		this._attachedSelectionId = selectionId;
+		// The selection barrier (ADR 17): the address-bearing frame the client
+		// commits on, sent synchronously at attach — before any persistence
+		// frame for this session can flow on this Connection. Conversation
+		// data itself arrives through the persistence protocol, so the barrier
+		// carries identity only.
+		const barrier: SelectionBarrierMessage = { kind: "selection", session, selectionId };
+		this.send(barrier as unknown as Record<string, unknown>);
 	}
 
 	detach(): void {
 		this._attachedSelectionId = null;
-		if (!this._attachedManager) return;
-		this._attachedManager.removeConnection(this.handle);
 		this._attachedManager = null;
 		this._attachedSession = null;
 	}
@@ -478,15 +431,6 @@ export class Connection {
 				}
 
 				// ── Navigation verbs (Daemon, side-effectful) ──────────────
-				case "openSession": {
-					const m = msg as unknown as OpenSessionRequest;
-					if (typeof m.projectId !== "string" || m.projectId === "") throw new Error("Missing `projectId`");
-					if (typeof m.stem !== "string" || m.stem === "") throw new Error("Missing `stem`");
-					const result = await this.daemonVerbs.openSession(m.projectId, m.stem, this, m.cursor ?? null);
-					if (result.ok) this.send({ id, ok: true, session: (result.session ?? null) as unknown as JsonValue });
-					else this.sendReply(id, false, result.error);
-					break;
-				}
 				case "resolveCreation": {
 					const m = msg as unknown as ResolveCreationRequest;
 					if (typeof m.operationId !== "string" || m.operationId === "") {
@@ -503,13 +447,7 @@ export class Connection {
 					}
 					if (typeof m.projectId !== "string" || m.projectId === "") throw new Error("Missing `projectId`");
 					if (typeof m.stem !== "string" || m.stem === "") throw new Error("Missing `stem`");
-					const result = await this.daemonVerbs.selectSession(
-						m.projectId,
-						m.stem,
-						this,
-						m.operationId,
-						m.cursor ?? null,
-					);
+					const result = await this.daemonVerbs.selectSession(m.projectId, m.stem, this, m.operationId);
 					if (result.ok) this.send({ id, ok: true, outcome: result.outcome as unknown as JsonValue });
 					else this.sendReply(id, false, result.error);
 					break;
@@ -557,14 +495,14 @@ export class Connection {
 					if (m.thinkingLevel !== undefined && typeof m.thinkingLevel !== "string") {
 						throw new Error("Invalid `thinkingLevel`");
 					}
-					if (m.operationId !== undefined && (typeof m.operationId !== "string" || m.operationId === "")) {
-						throw new Error("Invalid `operationId`");
+					if (typeof m.operationId !== "string" || m.operationId === "") {
+						throw new Error("Missing `operationId`");
 					}
 					const result = await this.daemonVerbs.newSession(m.projectId, this, m.text, {
+						operationId: m.operationId,
 						images: m.images,
 						model: m.model,
 						thinkingLevel: m.thinkingLevel,
-						operationId: m.operationId,
 					});
 					if (result.ok) this.send({ id, ok: true, session: (result.session ?? null) as unknown as JsonValue });
 					else this.sendReply(id, false, result.error);
@@ -740,7 +678,7 @@ export class Connection {
 						id,
 						ok: true,
 						session,
-						metadata: sessionMetadataOf(session, manager.document),
+						metadata: manager.metadata(),
 						index: snapshot.index,
 						version: snapshot.version,
 					});
@@ -765,7 +703,7 @@ export class Connection {
 						ok: true,
 						observeId,
 						session,
-						metadata: sessionMetadataOf(session, manager.document),
+						metadata: manager.metadata(),
 						index: snapshot.index,
 						version: snapshot.version,
 					});
@@ -826,33 +764,6 @@ export class Connection {
 						}
 					}
 					this.sendReply(id, true);
-					break;
-				}
-
-				// ── Connection-local verb ──────────────────────────────────
-				case "pull": {
-					const manager = this.attachedFor(msg.selectionId);
-					const m = msg as unknown as PullRequest;
-					if (!m.requests || !Array.isArray(m.requests)) throw new Error("Missing `requests` array");
-					const values: { entryId: string; fieldPath: string; value: JsonValue }[] = [];
-					for (const req of m.requests) {
-						const entry = manager.document.entries[req.entryId];
-						if (!entry) continue;
-						const value = resolveFieldPath(entry as unknown as Record<string, unknown>, req.fieldPath);
-						if (value !== undefined) {
-							values.push({ entryId: req.entryId, fieldPath: req.fieldPath, value: value as JsonValue });
-							// A pull of a pending field is a live subscription: later updates
-							// on that path stream until the seal (ADR 17: pending is
-							// `ord === undefined`, under either naming). The same check
-							// records the delivered pending value a seal replaces/removes.
-							if (entry.ord === undefined) {
-								this.subscriptions.add(req.fieldPath);
-								const key = payloadKeyOfFieldPath(req.fieldPath);
-								if (key) manager.persistence.recordDelivered(req.entryId, key, value as JsonValue);
-							}
-						}
-					}
-					this.send({ id, ok: true, values });
 					break;
 				}
 
@@ -1065,7 +976,7 @@ export class Connection {
 
 	private send(data: Record<string, unknown>): void {
 		try {
-			this.ws.send(this.codec.encodeOutgoing(data));
+			this.ws.send(JSON.stringify(data));
 			this.logger?.log("out", data);
 		} catch {
 			// Socket closed

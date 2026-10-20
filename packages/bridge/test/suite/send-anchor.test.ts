@@ -11,8 +11,7 @@
 
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Patch } from "../../src/core/index.ts";
-import { DocumentMirror, snapshotForWire } from "../../src/core/index.ts";
+import { applyPatch, type Document, type Patch } from "../../src/core/index.ts";
 import type { Entry } from "../../src/core/types.ts";
 import {
 	consumeSendAnchor,
@@ -25,23 +24,24 @@ import { createBridgeHarness } from "./harness.ts";
 
 const FIXTURE_URL = new URL("../../../coding-agent/test/fixtures/before-compaction.jsonl", import.meta.url);
 
-/** The §3b state machine minus the DOM: mirrors every patch, arms like
- * armSendAnchor does, and records the first id consumeSendAnchor returns. */
+/** The §3b state machine minus the DOM: replays every patch onto a local
+ * document, arms like armSendAnchor does, and records the first id
+ * consumeSendAnchor returns. */
 class SendAnchorSim {
-	private mirror = new DocumentMirror();
+	private doc: Document;
 	baseline: SendAnchorBaseline | null = null;
 	anchored: Array<{ id: string; text: string }> = [];
 
 	constructor(harness: BridgeHarness) {
-		this.mirror.applyReplace(snapshotForWire(harness.manager.document));
+		this.doc = JSON.parse(JSON.stringify(harness.manager.document)) as Document;
 		harness.manager.onPatch((p: Patch) => {
-			this.mirror.applyPatch(p.ops);
+			this.doc = applyPatch(this.doc, p.ops);
 			this.tick();
 		});
 	}
 
 	private text(id: string): string {
-		const entry = this.mirror.document.entries[id] as unknown as {
+		const entry = this.doc.entries[id] as unknown as {
 			content?: Array<{ type: string; text?: string }>;
 		};
 		return (entry?.content ?? [])
@@ -53,17 +53,15 @@ class SendAnchorSim {
 	/** Runs on every patch — the same cadence as the §3b effect's vm dep. */
 	private tick(): void {
 		if (this.baseline === null) return;
-		const doc = this.mirror.document;
-		const id = consumeSendAnchor(doc.entries, doc.status.leafId, this.baseline);
+		const id = consumeSendAnchor(this.doc.entries, this.doc.status.leafId, this.baseline);
 		if (id === null) return;
 		this.anchored.push({ id, text: this.text(id) });
 		this.baseline = null;
 	}
 
 	arm(): void {
-		const doc = this.mirror.document;
-		const id = lastUserEntryIdOnPath(doc.entries, doc.status.leafId);
-		this.baseline = { id, fingerprint: messageFingerprint(doc.entries, id) };
+		const id = lastUserEntryIdOnPath(this.doc.entries, this.doc.status.leafId);
+		this.baseline = { id, fingerprint: messageFingerprint(this.doc.entries, id) };
 	}
 }
 

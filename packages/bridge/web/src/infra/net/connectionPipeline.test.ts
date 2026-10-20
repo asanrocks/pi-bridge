@@ -59,17 +59,17 @@ describe("connectionPipeline registry pushes", () => {
 		if (page?.kind === "ready") expect(page.sessions).toEqual(sessions);
 	});
 
-	it("ignores conversation frames — persistence owns them", () => {
+	it("ignores a selection barrier — persistence owns it", () => {
 		pipeline = createConnectionPipeline(fakeClient());
 		const store = getStore();
 		const before = store.getState().document;
 		const beforeActive = store.getState().activeSessions;
-		// A replace push is an initial sync of some session: the pipeline must
+		// A selection barrier commits a session's attachment: the pipeline must
 		// not commit its address, id, or document.
 		pipeline.onPush({
-			kind: "replace",
+			kind: "selection",
 			session: { projectId: "p", sessionId: "s9", stem: "other" },
-			document: before,
+			selectionId: "select-1",
 		} as unknown as ServerPushMessage);
 		expect(store.getState().document).toBe(before);
 		expect(store.getState().activeSessionId).toBeNull();

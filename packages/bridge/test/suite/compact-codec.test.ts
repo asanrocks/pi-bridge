@@ -39,10 +39,10 @@ function reply(): RpcReply {
 // Drive `frames` through a fresh encoder, then each wire string through a
 // fresh decoder; return the sequence of decoded messages. Asserts the two
 // sides stay in lockstep (the contract that makes the compact form safe).
-function roundTrip(frames: Record<string, unknown>[]): Array<ServerPushMessage | RpcReply> {
+function roundTrip(frames: Record<string, unknown>[]): unknown[] {
 	const enc = new CompactCodec();
 	const dec = new CompactCodec();
-	const out: Array<ServerPushMessage | RpcReply> = [];
+	const out: unknown[] = [];
 	for (const f of frames) {
 		const wire = enc.encodeOutgoing(f);
 		out.push(dec.decodeIncoming(wire));

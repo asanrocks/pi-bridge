@@ -50,7 +50,7 @@ describe("readFile verb", () => {
 		const conn = new Connection(serverWs, readFileVerbs, null, false);
 		if (attach) {
 			conn.attach(bh.manager, mockSessionRef);
-			await waitForFrame(frames, (f) => (f as Record<string, unknown>).kind === "replace");
+			await waitForFrame(frames, (f) => (f as Record<string, unknown>).kind === "selection");
 		} else {
 			await new Promise<void>((resolve) => clientWs.once("open", resolve));
 		}

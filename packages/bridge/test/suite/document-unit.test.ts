@@ -3,17 +3,13 @@ import { describe, expect, it } from "vitest";
 import {
 	applyEvent,
 	applyPatch,
-	type Content,
 	computeObjectDiff,
 	type Document,
 	type Entry,
-	filterPatchForSocket,
 	initFromEntries,
-	type PatchOp,
 	reconcile,
 	resolveFieldPath,
 	setAtPath,
-	snapshotForWire,
 } from "../../src/core/index.ts";
 
 // For tests: cast Entry to a loose shape for property access.
@@ -335,21 +331,6 @@ describe("initFromEntries", () => {
 		// Names are eager so the collapsed card summarizes without the text.
 		expect(msg.sectionNames).toEqual(["rules"]);
 		expect(msg.removedSectionNames).toEqual(["docs"]);
-	});
-
-	it("strips a system message's section text for the wire", () => {
-		const entry = {
-			type: "message",
-			id: "s1",
-			parentId: null,
-			timestamp: "t",
-			message: { role: "system", content: "", sections: { rules: "be nice" } },
-		} as unknown as SessionEntry;
-		const doc = initFromEntries([entry]);
-		const wire = snapshotForWire(doc);
-		const msg = wire.entries.s1 as Extract<Entry, { kind: "message" }>;
-		expect(msg.sections).toBeNull();
-		expect(msg.sectionNames).toEqual(["rules"]);
 	});
 
 	it("names context edits and usage records as internal, not unknown", () => {
@@ -1516,167 +1497,6 @@ describe("reconcile", () => {
 		expect(lo(doc.entries.a1).content[0].thinking).toBe("");
 		// Absent tool result details → {} (not null)
 		expect(lo(doc.entries.tr1).details).toEqual({});
-	});
-});
-
-// ---------------------------------------------------------------------------
-// filterPatchForSocket
-// ---------------------------------------------------------------------------
-
-describe("filterPatchForSocket", () => {
-	it("passes through non-lazy ops", () => {
-		const ops: PatchOp[] = [
-			{ op: "replace", path: "/status/isStreaming", value: true },
-			{ op: "add", path: "/entries/e1", value: {} },
-			{ op: "move", from: "/entries/old", path: "/entries/new" },
-		];
-		const filtered = filterPatchForSocket(ops, new Set());
-		expect(filtered).toEqual(ops);
-	});
-
-	it("drops lazy-field ops when not subscribed (text is non-lazy, always passes)", () => {
-		const ops: PatchOp[] = [
-			{ op: "append", path: "/entries/e1/content/0/thinking", value: "hmm" },
-			{ op: "replace", path: "/entries/e1/content/2/arguments", value: "{}" },
-			{ op: "replace", path: "/entries/e2/content", value: [] },
-			{ op: "replace", path: "/entries/e2/details", value: {} },
-		];
-		const filtered = filterPatchForSocket(ops, new Set());
-		expect(filtered).toEqual([]);
-	});
-
-	it("passes lazy-field ops that have exact subscriptions", () => {
-		const ops: PatchOp[] = [
-			{ op: "append", path: "/entries/e1/content/0/thinking", value: "hmm" },
-			{ op: "replace", path: "/entries/e2/details", value: {} },
-		];
-		const subs = new Set(["/entries/e1/content/0/thinking", "/entries/e2/details"]);
-		const filtered = filterPatchForSocket(ops, subs);
-		expect(filtered).toEqual(ops);
-	});
-
-	it("passes lazy-field ops covered by parent subscription (entry content)", () => {
-		const ops: PatchOp[] = [
-			{ op: "append", path: "/entries/e1/content/0/thinking", value: "hm" },
-			{ op: "replace", path: "/entries/e1/content/1/thinking", value: "hmm" },
-		];
-		// Subscribed to the parent path /entries/e1/content
-		const subs = new Set(["/entries/e1/content"]);
-		const filtered = filterPatchForSocket(ops, subs);
-		expect(filtered).toEqual(ops);
-	});
-
-	it("handles move ops on lazy paths correctly", () => {
-		const ops: PatchOp[] = [{ op: "move", from: "/entries/pending:msg/content", path: "/entries/real-msg/content" }];
-		const subs = new Set(["/entries/pending:msg/content"]);
-		const filtered = filterPatchForSocket(ops, subs);
-		expect(filtered).toEqual(ops);
-	});
-});
-
-// ---------------------------------------------------------------------------
-// snapshotForWire
-// ---------------------------------------------------------------------------
-
-describe("snapshotForWire", () => {
-	it("strips lazy content fields (thinking, arguments) but not text", () => {
-		const doc = emptyDoc();
-		doc.entries.e1 = {
-			kind: "message",
-			role: "assistant",
-			id: "e1",
-			parentId: "p1",
-			timestamp: "t",
-			content: [
-				{ type: "text", text: "visible text" },
-				{ type: "thinking", thinking: "secret reasoning" },
-				{ type: "toolCall", id: "tc1", name: "read", arguments: '{"path":"/x"}' },
-			],
-		};
-
-		const snapshot = snapshotForWire(doc);
-		const content = (snapshot.entries.e1 as { content: Content[] }).content;
-		expect(content[0].type).toBe("text");
-		expect((content[0] as { text: string }).text).toBe("visible text");
-		expect(content[1].type).toBe("thinking");
-		expect((content[1] as { thinking: string | null }).thinking).toBeNull();
-		expect(content[2].type).toBe("toolCall");
-		expect((content[2] as { arguments: string | null }).arguments).toBeNull();
-	});
-
-	it("preserves non-lazy fields in content blocks", () => {
-		const doc = emptyDoc();
-		doc.entries.e1 = {
-			kind: "message",
-			role: "assistant",
-			id: "e1",
-			parentId: "p1",
-			timestamp: "t",
-			content: [
-				{ type: "text", text: "x", textSignature: "sig1" },
-				{ type: "thinking", thinking: "y", thinkingSignature: "sig2", redacted: true },
-				{ type: "toolCall", id: "tc1", name: "read", arguments: "{}", thoughtSignature: "sig3" },
-			],
-		};
-
-		const snapshot = snapshotForWire(doc);
-		const c = (snapshot.entries.e1 as { content: Content[] }).content;
-		expect((c[0] as { textSignature?: string }).textSignature).toBe("sig1");
-		expect((c[1] as { thinkingSignature?: string }).thinkingSignature).toBe("sig2");
-		expect((c[1] as { redacted?: boolean }).redacted).toBe(true);
-		expect((c[2] as { id: string }).id).toBe("tc1");
-		expect((c[2] as { thoughtSignature?: string }).thoughtSignature).toBe("sig3");
-	});
-
-	it("strips tool result content and details", () => {
-		const doc = emptyDoc();
-		doc.entries.e1 = {
-			kind: "tool_result",
-			id: "e1",
-			parentId: "p1",
-			timestamp: "t",
-			toolCallId: "tc1",
-			toolName: "read",
-			content: [{ type: "text", text: "output" }],
-			details: { lines: 10 },
-			isError: false,
-		};
-
-		const snapshot = snapshotForWire(doc);
-		const entry = snapshot.entries.e1 as Extract<Entry, { kind: "tool_result" }>;
-		expect(entry.content).toBeNull();
-		expect(entry.details).toBeNull();
-	});
-
-	it("preserves non-lazy entry fields", () => {
-		const doc = emptyDoc();
-		doc.entries.e1 = {
-			kind: "message",
-			role: "assistant",
-			id: "e1",
-			parentId: "p1",
-			timestamp: "t",
-			api: "anthropic",
-			provider: "anthropic",
-			model: "claude",
-			stopReason: "stop",
-			content: [],
-		};
-
-		const snapshot = snapshotForWire(doc);
-		const entry = snapshot.entries.e1 as Extract<Entry, { kind: "message" }>;
-		expect(entry.id).toBe("e1");
-		expect(entry.api).toBe("anthropic");
-		expect(entry.stopReason).toBe("stop");
-	});
-
-	it("preserves status unchanged", () => {
-		const doc = emptyDoc();
-		doc.status.leafId = "e1";
-		doc.status.isStreaming = true;
-		const snapshot = snapshotForWire(doc);
-		expect(snapshot.status.leafId).toBe("e1");
-		expect(snapshot.status.isStreaming).toBe(true);
 	});
 });
 

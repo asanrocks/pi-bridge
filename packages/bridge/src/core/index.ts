@@ -1,15 +1,5 @@
-export type { CacheEntryRecord, EntryCacheStore, SessionStatusHint } from "./cache.ts";
-export {
-	cacheRecordsOfDocument,
-	computeCursor,
-	entryForCache,
-	InMemoryEntryCacheStore,
-	planCacheWrites,
-	seedDocument,
-	statusHintOfDocument,
-} from "./cache.ts";
 export type { BridgeTransport, PullRequestItem, PullResponseItem } from "./client.ts";
-export { BridgeClient, DocumentMirror, planPull } from "./client.ts";
+export { BridgeClient } from "./client.ts";
 export type { ReconcileOptions } from "./document.ts";
 export {
 	__enableInvariantChecks,
@@ -18,7 +8,6 @@ export {
 	applyPatch,
 	CompactCodec,
 	computeObjectDiff,
-	filterPatchForSocket,
 	getAtPath,
 	initFromEntries,
 	PROVISIONAL_MESSAGE_ID,
@@ -26,7 +15,6 @@ export {
 	reconcile,
 	resolveFieldPath,
 	setAtPath,
-	snapshotForWire,
 } from "./document.ts";
 export type { GitIdentity, GitStampAnchor, GitStampData, GitStampDataV1, GitStampDataV2 } from "./git-stamp.ts";
 export {
@@ -148,7 +136,6 @@ export type { PayloadListener, PersistenceWatchRegistry, WatchSource } from "./p
 export { createWatchRegistry } from "./persistence-watch.ts";
 export type { RecoverableFacts, RecoverableTurnInfo } from "./recovery.ts";
 export { computeRecoverableTurn, recoverableFactsOf, recoverableTurnFromFacts } from "./recovery.ts";
-export { buildInitialSync, validateCursor } from "./sync.ts";
 export type {
 	AbortRequest,
 	ActiveSessionsChangedMessage,
@@ -211,9 +198,7 @@ export type {
 	NewSessionRequest,
 	ObserveSessionReply,
 	ObserveSessionRequest,
-	OpenSessionRequest,
 	Patch,
-	PatchMessage,
 	PatchOp,
 	PayloadPush,
 	PersistencePush,
@@ -221,21 +206,19 @@ export type {
 	PrefixCursor,
 	ProjectInfo,
 	PromptRequest,
-	PullReply,
-	PullRequest,
 	ReadFileReply,
 	ReadFileRequest,
 	RecoverableTurnKind,
 	RecoverTurnRequest,
 	RemoveOp,
 	RenameSessionRequest,
-	ReplaceMessage,
 	ReplaceOp,
 	ResolveCreationReply,
 	ResolveCreationRequest,
 	RpcReply,
 	RpcRequest,
 	RpcRequestBody,
+	SelectionBarrierMessage,
 	SelectionOutcome,
 	SelectSessionRequest,
 	ServerMessage,

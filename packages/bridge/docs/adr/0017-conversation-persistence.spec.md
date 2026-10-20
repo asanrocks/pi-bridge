@@ -1,7 +1,7 @@
 # ADR 17 landing plan
 
-Baseline: `7440817cf`. **Seventeen
-implementation commits have landed. Two remain (17–18)**;
+Baseline: `ce070af3d`. **Eighteen
+implementation commits have landed. One remains (18)**;
 documentation-only commits are outside that count. This is a proposed
 sequence, not permission to commit.
 
@@ -412,7 +412,7 @@ Acceptance:
 
 ADR acceptance: 1, 2, 6, 9, 10, 13, 15; stable-id cutover.
 
-### 17. Retire superseded conversation owners and adapters
+### 17. Retire superseded conversation owners and adapters — landed
 
 Scope: old application mirror/pull/cache/candidate paths, exports,
 browser-smoke, glossary, and permanent docs.

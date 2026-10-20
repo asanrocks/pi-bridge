@@ -1,10 +1,11 @@
 # Document Data Model
 
-The bridge synchronizes a canonical `Document`, not an event stream. The
-Manager owns the canonical value for one Session; a web `DocumentMirror` is a
-client replica. The wire representation and RPC envelope are described in
-[protocol.md](protocol.md), and cursor-based initial sync and cache projection
-are described in [sync.md](sync.md). The vocabulary follows
+The bridge derives a canonical `Document`, not an event stream. The Manager
+owns the canonical value for one Session; the wire-facing projection is the
+persistence protocol ([persistence.md](persistence.md)), whose entry
+references, descriptions, and payload slots are derived from this Document.
+The wire representation and RPC envelope are described in
+[protocol.md](protocol.md). The vocabulary follows
 [the glossary](../glossary.md).
 
 ## Document
@@ -38,9 +39,10 @@ from pi's global `enabledModels` and delivered by `getDaemonInfo` and the
 recomputed by the pure document functions; live model and context state can
 also be supplied by the host during reconcile.
 
-The server's document is full fidelity. A client mirror is never authoritative
-and is replaced by the next initial-sync snapshot after reconnect or a failed
-incremental attach.
+The host's document is full fidelity. The web client holds no replica of it:
+the conversation controller decodes the persistence protocol's references,
+descriptions, and payloads into a read-only Document for the ViewModel, and
+re-derives it from the server snapshot after a reconnect.
 
 ## Entries
 
@@ -62,8 +64,9 @@ identity is stable from the first public event; only the metadata and file
 position complete at seal. `ord`, when present, is the zero-based position
 in the complete `SessionManager.getEntries()` list. It is assigned at the
 seal (the `entry_appended` carries it), never by streaming events, and its
-absence is the pending marker. Its sync and cache meaning is specified in
-[sync.md](sync.md).
+absence is the pending marker. Sealed references carry it into the
+persistence index, where the record store's resumable prefix cursor is
+derived from it.
 
 The union has exactly these thirteen variants:
 
@@ -78,7 +81,9 @@ The union has exactly these thirteen variants:
   `content: Content[] | null`, `details: JsonValue | null`, `isError`, and
   pi's recorded execution time (`durationMs`, nullable when pi did not record
   it). The bridge carries these durations verbatim from pi's messages; it
-  performs no timing of its own.
+  performs no timing of its own. Null `content`/`details` here and in the
+  block-level fields below mean "not pulled" in a client-side decoded
+  projection, never an absent canonical value.
 - `BashExecutionEntry`, `kind: "bash_execution"`: the user command, eager
   output, nullable `exitCode`, `cancelled`, `truncated`, nullable
   `fullOutputPath`, and `excludeFromContext`.
@@ -202,33 +207,18 @@ its document effects arrive through pushes.
 
 ## Lazy values
 
-Laziness is a wire projection and delivery policy, not a property of the
-canonical document. `snapshotForWire` strips these fields from every entry:
+Laziness is a delivery policy of the persistence protocol, not a property of
+the canonical document. The payload slots (`payloadKeysOf` in core) name
+exactly these values: thinking text, tool-call arguments, tool-result content
+and details, and a system message's section text. Text, image data, tool names
+and ids, entry metadata, and status are eager — they travel in descriptions
+and metadata.
 
-- `/entries/<id>/content/<i>/thinking`
-- `/entries/<id>/content/<i>/arguments`
-- `/entries/<id>/content` for a `tool_result`
-- `/entries/<id>/details` for a `tool_result`
-
-These are the exact roots in `LAZY_FIELD_PATTERNS`. `isLazyFieldPath` also
-recognizes descendants of the object-valued `arguments` and `details` roots,
-so a granular patch cannot bypass the subscription check. Text, image data,
-tool names and ids, entry metadata, status, and scoped models are eager.
-
-The canonical document holds real lazy values. Wire snapshots and unsubscribed
-patches use `null`; `filterPatchForSocket` also sanitizes lazy fields embedded
-inside an entry-root or content-block `add`/`replace` value. A connection's
-`pull` request returns the current requested values. Pulling a provisional
-entry registers a live subscription for later patches on that path; pulling a
-committed entry is one-shot because it cannot change. The client mirror
-requests only paths still null and merges pull replies through the same
-immutable path update mechanism.
-
-Projection normalizes genuinely absent values so null has one meaning: not
-pulled. Missing thinking text becomes an empty string in canonical projections,
-and missing tool-result details become an empty object. A committed entry is
-therefore never canonically left with a lazy null merely because its wire
-projection was lazy.
+The canonical document holds real values. A client-side decoded projection
+uses `null` for a slot whose payload has not been demanded (`buildSessionDocument`
+with `allowMissingPayloads`); demand is a live `watchPayload` while the entry
+is pending and a one-shot, cache-first `fetchPayload` once sealed. Projection
+normalizes genuinely absent values so null has one meaning: not pulled.
 
 ## Bootstrap and reconnect
 
@@ -237,13 +227,13 @@ fidelity document and assigns `ord` in file order. Manager bootstrap then
 overlays live model, thinking-level, context-usage, and scoped-model values.
 No client event replay is required.
 
-When a Connection attaches, the host emits exactly one initial-sync frame
-before later live patches. It is a full `replace` or a cursor-aware `patch`,
-and both carry the `SessionRef`; the rules are in [sync.md](sync.md). A
-Connection clears its lazy subscriptions and resets its compact-wire state on
-attach. On reconnect the client seeds, or starts with, its local mirror, then
-reissues pulls for visible lazy paths. A full replacement always wins over the
-old mirror and current server state wins over cached status hints.
+When a Connection attaches — only through a committed `selectSession` — the
+host emits exactly one `selection` barrier before any persistence frame for
+that session on that Connection. Conversation data itself arrives through
+`fetchSession`/`observe`: a coherent index snapshot at the publisher version,
+then ordered transactions. On reconnect the client restores from local records
+first (`restoreSession`), then re-selects the route's session; the server
+snapshot always supersedes the cached metadata hint.
 
 The permanent wire contract is defined by the core types and is shared by the
 Node host and the web client. Host routing details belong with the runtime

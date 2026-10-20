@@ -917,11 +917,11 @@ export function createPersistenceClient(
 		};
 	};
 
-	// The barrier: the address-bearing initial-sync frame naming our operation.
+	// The barrier: the selection push naming our operation (ADR 17).
 	client.addPushListener((msg) => {
-		const frame = msg as unknown as { kind?: string; selectionId?: string };
-		if (frame.kind !== "replace" && frame.kind !== "patch") return;
-		if (frame.selectionId === undefined) return;
+		const frame = msg as unknown as { kind?: string; selectionId?: string | null };
+		if (frame.kind !== "selection") return;
+		if (frame.selectionId === undefined || frame.selectionId === null) return;
 		if (pendingBarrier?.operationId === frame.selectionId) {
 			pendingBarrier.seen();
 			return;

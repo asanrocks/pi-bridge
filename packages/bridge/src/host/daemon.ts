@@ -28,7 +28,6 @@ import type {
 	ModelInfo,
 	ModelRef,
 	PinnedModelInfo,
-	PrefixCursor,
 	ProjectInfo,
 	SessionInfo,
 	SessionListCursor,
@@ -254,7 +253,7 @@ export class Daemon {
 		// in getDaemonInfo before any session is activated.
 		await this.loadExtensions();
 
-		// No auto-created activations — created on demand via openSession/newSession.
+		// No auto-created activations — created on demand via selectSession/newSession.
 
 		await this.startServer();
 	}
@@ -679,7 +678,7 @@ export class Daemon {
 
 	/**
 	 * Idle collection. The eligibility check and the disposal share the
-	 * activation's `collecting` reservation, so a concurrent `openSession`
+	 * activation's `collecting` reservation, so a concurrent `selectSession`
 	 * cannot dispose an activation it has just reattached.
 	 */
 	private armGc(activation: Activation): void {
@@ -765,7 +764,7 @@ export class Daemon {
 
 	private async disposeActivation(activation: Activation): Promise<void> {
 		// Dispose first, then release the address. Releasing it before disposal
-		// would let a concurrent openSession create a second activation for a
+		// would let a concurrent selectSession create a second activation for a
 		// session whose first Manager is still shutting down, violating the
 		// ADR 11 exclusivity invariant. The address (and its pending-open
 		// promise) stays reserved for the whole disposal.
@@ -788,13 +787,8 @@ export class Daemon {
 		activation.connections.clear();
 	}
 
-	private attachConnection(
-		conn: Connection,
-		activation: Activation,
-		cursor: PrefixCursor | null,
-		selectionId?: string,
-	): void {
-		// A socket that closed while its openSession/newSession RPC was in
+	private attachConnection(conn: Connection, activation: Activation, selectionId?: string): void {
+		// A socket that closed while its selectSession/newSession RPC was in
 		// flight: the close handler already ran (and released nothing — the
 		// connection was not yet attached), so attaching now would pin the
 		// activation forever with an unreleasable Connection. Arm GC instead;
@@ -804,7 +798,7 @@ export class Daemon {
 			return;
 		}
 		this.releaseConnection(conn);
-		conn.attach(activation.manager, activation.ref, cursor, selectionId);
+		conn.attach(activation.manager, activation.ref, selectionId ?? null);
 		activation.connections.add(conn);
 		this.connectionActivation.set(conn, activation);
 		this.cancelGc(activation);
@@ -886,7 +880,7 @@ export class Daemon {
 			return { session: activation.ref, manager: activation.manager };
 		},
 
-		selectSession: async (projectId, stem, conn, operationId, cursor) => {
+		selectSession: async (projectId, stem, conn, operationId) => {
 			if (!conn.beginSelection(operationId)) return { ok: false, error: "Selection operation already used" };
 			try {
 				const project = this.projects.get(projectId);
@@ -904,7 +898,7 @@ export class Daemon {
 					// was never attached, so nothing needs detaching.
 					return { ok: true, outcome: { state: "cancelled", stage: "before_commit" } };
 				}
-				this.attachConnection(conn, activation, cursor ?? null, operationId);
+				this.attachConnection(conn, activation, operationId);
 				return {
 					ok: true,
 					outcome: { state: "selected", session: activation.ref, selectionId: operationId },
@@ -929,61 +923,37 @@ export class Daemon {
 			return { state: "stale" };
 		},
 
-		openSession: async (projectId, stem, conn, cursor) => {
-			try {
-				const project = this.projects.get(projectId);
-				if (!project) return { ok: false, error: `Unknown project: ${projectId}` };
-				const normalized = normalizeStem(stem);
-				const abs = resolveStemPath(project.sessionDir, normalized);
-				const activation = await this.reserveActivation(project, normalized, abs);
-				this.attachConnection(conn, activation, cursor ?? null);
-				return { ok: true, session: activation.ref };
-			} catch (err) {
-				return { ok: false, error: (err as Error).message };
-			}
-		},
-
-		newSession: async (projectId, conn, text, options) => {
-			const { operationId } = options ?? {};
-			if (operationId !== undefined) {
-				// Operation-scoped creation (ADR 17): the receipt is reserved
-				// before any activation exists, an equal repeat request joins the
-				// original, and admission does *not* attach — selection is explicit.
-				const input = creationInput(projectId, text, options ?? {});
-				const existing = this.creations.get(operationId);
-				if (existing) {
-					if (existing.input !== input) {
-						return { ok: false, error: "Creation operation conflicts with its original input" };
-					}
-					await existing.promise;
-					return existing.state === "admitted" && existing.session
-						? { ok: true, session: existing.session }
-						: { ok: false, error: existing.error ?? "Creation was rejected" };
+		newSession: async (projectId, _conn, text, options) => {
+			// Operation-scoped creation (ADR 17): the receipt is reserved before
+			// any activation exists, an equal repeat request joins the original,
+			// and admission does *not* attach — selection is explicit. (The
+			// connection parameter stays in the seam for the reply's routing
+			// context; creation itself never touches it.)
+			const { operationId } = options;
+			const input = creationInput(projectId, text, options);
+			const existing = this.creations.get(operationId);
+			if (existing) {
+				if (existing.input !== input) {
+					return { ok: false, error: "Creation operation conflicts with its original input" };
 				}
-				const record: CreationRecord = {
-					input,
-					state: "pending",
-					session: null,
-					error: null,
-					promise: Promise.resolve(),
-				};
-				this.creations.set(operationId, record);
-				record.promise = this.createAdmittedSession(projectId, text, options ?? {}, record);
-				await record.promise;
-				return record.state === "admitted" && record.session
-					? { ok: true, session: record.session }
-					: { ok: false, error: record.error ?? "Creation was rejected" };
+				await existing.promise;
+				return existing.state === "admitted" && existing.session
+					? { ok: true, session: existing.session }
+					: { ok: false, error: existing.error ?? "Creation was rejected" };
 			}
-			// Legacy Project-home flow: create, admit, and attach in one verb.
-			try {
-				const project = this.projects.get(projectId);
-				if (!project) return { ok: false, error: `Unknown project: ${projectId}` };
-				const activation = await this.createAdmittedActivation(projectId, text, options ?? {});
-				this.attachConnection(conn, activation, null);
-				return { ok: true, session: activation.ref };
-			} catch (err) {
-				return { ok: false, error: (err as Error).message };
-			}
+			const record: CreationRecord = {
+				input,
+				state: "pending",
+				session: null,
+				error: null,
+				promise: Promise.resolve(),
+			};
+			this.creations.set(operationId, record);
+			record.promise = this.createAdmittedSession(projectId, text, options, record);
+			await record.promise;
+			return record.state === "admitted" && record.session
+				? { ok: true, session: record.session }
+				: { ok: false, error: record.error ?? "Creation was rejected" };
 		},
 
 		resolveCreation: async (operationId) => {

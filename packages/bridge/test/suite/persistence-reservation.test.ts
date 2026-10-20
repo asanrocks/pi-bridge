@@ -46,13 +46,12 @@ describe("selection reservation (ADR 17)", () => {
 	};
 
 	/** Barriers in arrival order: each committed selection emits one
-	 *  address-bearing initial-sync frame carrying its operation id. */
+	 *  selection push carrying its operation id. */
 	const barriers = (h: PersistenceHarness): Array<{ kind: string; selectionId?: string }> => {
 		const seen: Array<{ kind: string; selectionId?: string }> = [];
 		h.client.addPushListener((msg: ServerPushMessage) => {
 			const frame = msg as unknown as { kind?: string; selectionId?: string };
-			if (frame.kind === "replace" || frame.kind === "patch")
-				seen.push({ kind: frame.kind, selectionId: frame.selectionId });
+			if (frame.kind === "selection") seen.push({ kind: frame.kind, selectionId: frame.selectionId });
 		});
 		return seen;
 	};

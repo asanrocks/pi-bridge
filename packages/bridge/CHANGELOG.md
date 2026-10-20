@@ -4,6 +4,7 @@
 
 ### Breaking Changes
 
+- The ADR 17 cutover removed the legacy conversation wire path (server and client cut over together; there is no v1/v2 compatibility): the `pull` and `openSession` verbs are gone, `replace`/`patch` document pushes are gone (a committed attachment now emits a minimal `selection` barrier carrying the `SessionRef` and the owning selection id), `newSession` requires an `operationId` (creation always admits without attaching — the legacy create-and-attach path is removed), and `BridgeClient` no longer holds a `DocumentMirror` (`mirror`/`document` properties, `planPull`, `snapshotForWire`, `filterPatchForSocket`, the `core/cache.ts` ADR 09 cache policy, and `core/sync.ts` initial-sync construction are removed from the public surface; `CompactCodec` remains exported as an unwired utility). The manager's provisional-naming ancestor guard is removed — under stable ids an `entry_appended`'s parent always resolves, so the mid-turn git-stamp regression now applies live instead of deferring to the seal.
 - The daemon no longer auto-starts a session; clients land in a "No instance selected" initial state. Instances are created on demand via the `[+]` button.
 - `liveSessionId` removed from `GetDaemonInfoReply`. Per-instance session ids are now in `InstanceInfo.sessionId` from the `listInstances` verb.
 - `Connection` constructor no longer takes a `Manager` parameter. Connections start unattached; call `attach(manager, instanceId)` to attach.

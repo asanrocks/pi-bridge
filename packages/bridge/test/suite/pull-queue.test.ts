@@ -1,109 +1,14 @@
 /**
- * Pull queue + planPull unit tests (ADR 09).
- * Tests the pure batching step (planPull) and per-action pull derivation
- * (actionPulls), plus the microtask-scheduled drainer lifecycle.
+ * Pull queue + per-action pull derivation tests (ADR 17 demand channel).
+ * Tests per-action pull derivation (actionPulls) and the
+ * microtask-scheduled drainer lifecycle.
  */
 
 import { afterEach, describe, expect, it } from "vitest";
-import { DocumentMirror, type PullRequestItem, planPull } from "../../src/core/index.ts";
-import type { Document } from "../../src/core/types.ts";
+import type { PullRequestItem } from "../../src/core/index.ts";
 import type { ThinkActionVM, ToolActionVM } from "../../src/viewmodel/index.ts";
 import { actionPulls } from "../../src/viewmodel/index.ts";
 import { drainPullQueue, enqueuePulls, setDrainer } from "../../web/src/infra/net/pullQueue.ts";
-
-// ── planPull (pure batching step) ──────────────────────────────────────────
-
-function emptyMirror(doc?: Document): DocumentMirror {
-	return new DocumentMirror(doc);
-}
-
-function defaultStatus(): Document["status"] {
-	return {
-		leafId: null,
-		name: "",
-		model: { provider: "", modelId: "" },
-		thinkingLevel: "off",
-		isStreaming: false,
-		isCompacting: false,
-		stats: { tokens: { input: 0, output: 0, total: 0 }, cost: { total: 0 }, messages: 0 },
-		contextUsage: null,
-		pendingSteer: [],
-	};
-}
-
-function makeDoc(overrides: Partial<Document> = {}): Document {
-	const doc: Document = { status: defaultStatus(), entries: {} };
-	Object.assign(doc, overrides);
-	return doc;
-}
-
-function pull(item: { entryId: string; fieldPath: string }): PullRequestItem {
-	return item;
-}
-
-describe("planPull", () => {
-	it("deduplicates by fieldPath", () => {
-		const mirror = emptyMirror();
-		const items = [
-			pull({ entryId: "a1", fieldPath: "/entries/a1/content/0/arguments" }),
-			pull({ entryId: "a1", fieldPath: "/entries/a1/content/0/arguments" }),
-			pull({ entryId: "a1", fieldPath: "/entries/a1/content/1/arguments" }),
-		];
-		const result = planPull(items, mirror, new Set());
-		expect(result).toHaveLength(2);
-		expect(result.map((r) => r.fieldPath).sort()).toEqual([
-			"/entries/a1/content/0/arguments",
-			"/entries/a1/content/1/arguments",
-		]);
-	});
-
-	it("filters out already-populated fields (needsPull)", () => {
-		const doc = makeDoc({
-			entries: {
-				a1: {
-					kind: "message",
-					id: "a1",
-					parentId: null,
-					timestamp: "t",
-					role: "assistant",
-					content: [
-						{ type: "toolCall", id: "tc1", name: "read", arguments: '{"path":"/x"}' },
-						{ type: "toolCall", id: "tc2", name: "write", arguments: null },
-					],
-				},
-			},
-		});
-		const mirror = emptyMirror(doc);
-
-		const items = [
-			pull({ entryId: "a1", fieldPath: "/entries/a1/content/0/arguments" }), // populated
-			pull({ entryId: "a1", fieldPath: "/entries/a1/content/1/arguments" }), // null — keep
-		];
-		const result = planPull(items, mirror, new Set());
-		expect(result).toHaveLength(1);
-		expect(result[0].fieldPath).toBe("/entries/a1/content/1/arguments");
-	});
-
-	it("filters out paths with in-flight pulls (loadingPaths)", () => {
-		const doc = makeDoc({
-			entries: {
-				a1: {
-					kind: "message",
-					id: "a1",
-					parentId: null,
-					timestamp: "t",
-					role: "assistant",
-					content: [{ type: "toolCall", id: "tc1", name: "read", arguments: null }],
-				},
-			},
-		});
-		const mirror = emptyMirror(doc);
-
-		const items = [pull({ entryId: "a1", fieldPath: "/entries/a1/content/0/arguments" })];
-		const result = planPull(items, mirror, new Set(["/entries/a1/content/0/arguments"]));
-		expect(result).toHaveLength(0);
-	});
-});
 
 // ── actionPulls ───────────────────────────────────────────────────────────
 
@@ -207,7 +112,7 @@ describe("pull queue", () => {
 		expect(drainPullQueue()).toHaveLength(1);
 	});
 
-	it("two renders before microtask fire accumulate (dedup handled by planPull)", () => {
+	it("two renders before microtask fire accumulate (dedup handled by the controller)", () => {
 		const drained: PullRequestItem[][] = [];
 		setDrainer(() => {
 			drained.push(drainPullQueue());

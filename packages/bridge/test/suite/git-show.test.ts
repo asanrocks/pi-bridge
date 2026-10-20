@@ -39,7 +39,7 @@ describe("gitShow verb", () => {
 		const frames = collectFrames(clientWs);
 		const conn = new Connection(serverWs, gitShowVerbs, null, false);
 		conn.attach(bh.manager, mockSessionRef);
-		await waitForFrame(frames, (f) => (f as Record<string, unknown>).kind === "replace");
+		await waitForFrame(frames, (f) => (f as Record<string, unknown>).kind === "selection");
 
 		try {
 			await fn(clientWs, frames, commit);

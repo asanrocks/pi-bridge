@@ -7,7 +7,7 @@ import { registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { AuthStorage, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { Document, Patch, PatchOp } from "../../src/core/index.ts";
-import { DocumentMirror, snapshotForWire } from "../../src/core/index.ts";
+import { applyPatch } from "../../src/core/index.ts";
 import { type CreateManagerOptions, createManager, type Manager } from "../../src/host/index.ts";
 
 export interface BridgeHarnessOptions {
@@ -121,6 +121,10 @@ export async function createBridgeHarness(opts: BridgeHarnessOptions): Promise<B
 		gitStamps: opts.gitStamps ?? false,
 	});
 
+	// The daemon assigns the address at registration; the harness mirrors that
+	// so the persistence publisher's metadata can carry the ref like production.
+	manager.setSessionRef({ projectId: "p", sessionId: manager.liveSessionId, stem: "s" });
+
 	const patches: Patch[] = [];
 	const allOps: PatchOp[] = [];
 	manager.onPatch((patch) => {
@@ -188,36 +192,41 @@ export function deepEqual(a: unknown, b: unknown): boolean {
 }
 
 /**
- * Normalize a Document for comparison: snapshotForWire (strip lazy fields),
- * then JSON round-trip (eliminates undefined vs missing).
+ * Normalize a Document for comparison: JSON round-trip (eliminates undefined
+ * vs missing).
  */
 export function normalizeForComparison(doc: Document): Document {
-	return JSON.parse(JSON.stringify(snapshotForWire(doc))) as Document;
+	return JSON.parse(JSON.stringify(doc)) as Document;
 }
 
-/** A BridgeHarness paired with a DocumentMirror subscribed to the Manager. */
+/** A patch-stream replica: replays every Manager patch through `applyPatch`.
+ * Not a wire client — ADR 17 removed the patch wire path — but the manager
+ * still emits its patch stream (daemon broadcast, tests), and this checks the
+ * invariant it must keep: replaying the stream reproduces the canonical
+ * document exactly, lazy fields included (a stronger check than the old
+ * stripped-wire comparison). */
 export interface MirrorHarness {
 	manager: Manager;
 	faux: FauxProviderRegistration;
-	mirror: DocumentMirror;
+	mirror: { document: Document };
 	cleanup: () => void;
 }
 
-/** Create a MirrorHarness: init mirror from canonical snapshot, subscribe to Manager patches. */
+/** Create a MirrorHarness: seed the replica from the canonical document, then
+ * subscribe to Manager patches. */
 export function createMirrorHarness(bh: BridgeHarness): MirrorHarness {
-	const mirror = new DocumentMirror();
-	mirror.applyReplace(snapshotForWire(bh.manager.document));
+	const state = { document: normalizeForComparison(bh.manager.document) };
 
 	bh.manager.onPatch((patch) => {
-		mirror.applyPatch(patch.ops);
+		state.document = applyPatch(state.document, patch.ops);
 	});
 
-	return { manager: bh.manager, faux: bh.faux, mirror, cleanup: bh.cleanup };
+	return { manager: bh.manager, faux: bh.faux, mirror: state, cleanup: bh.cleanup };
 }
 
 /**
- * Assert the mirror matches the canonical document.
- * Normalizes both sides (strip lazy fields + JSON round-trip) before comparing.
+ * Assert the patch-stream replica matches the canonical document.
+ * Normalizes both sides (JSON round-trip) before comparing.
  */
 export function assertMirrorInSync(mh: MirrorHarness, label: string): void {
 	const normMirror = normalizeForComparison(mh.mirror.document);

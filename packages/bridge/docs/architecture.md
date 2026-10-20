@@ -13,20 +13,26 @@ being viewed by more than one client. Sending raw events makes every client
 rebuild the same state machine and makes late join, lazy content, and partial
 turns transport concerns.
 
-pi-bridge instead synchronizes a **Document**. The host owns one canonical
-Document for one live Session. pi remains the durable backing store and the
-source of events; the bridge projects events and durable entries into
-immutable patches. A client holds a `DocumentMirror`, applies the same patches,
-and pulls only the lazy values it needs. A reconnect gets an authoritative
-initial sync rather than a replay of an event history.
+pi-bridge instead serves a **conversation protocol** (ADR 17). The host owns
+one canonical Document for one live Session and derives from it an explicit
+lifecycle: entry references with content revisions, kind-specific
+descriptions, and payload bodies. pi remains the durable backing store and the
+source of events; the bridge projects events and durable entries into the
+canonical Document, and the publisher derives its wire view at drain time. A
+client reads through `fetchSession`/`observe`, demands payload bodies
+explicitly, and stores sealed records locally. A reconnect gets an
+authorative snapshot rather than a replay of an event history, and a reload
+paints from local records before the wire answers.
 
 This separation gives each concern one owner:
 
 - pi owns persistence, model execution, tool execution, and event ordering.
 - the host owns Project routing, live Activations, the canonical Document, and
   the WebSocket protocol.
-- core owns the wire-safe types and pure Document, patch, and sync functions.
-- the web client owns the URL projection, cache seed, ViewModel, and rendering.
+- core owns the wire-safe types, the pure Document functions, and the
+  portable persistence contracts.
+- the web client owns the URL projection, the conversation controller, local
+  records, the ViewModel, and rendering.
 
 ## 2. Domain model
 
@@ -73,14 +79,14 @@ Session created only to hold a draft.
 pi runtime
   | ordered events and durable entries
   v
-Manager: canonical Document for one Session
-  | unfiltered patches and initial-sync frame
+Manager: canonical Document + conversation publisher for one Session
+  | persistence transactions, payload deliveries, patch stream (host-internal)
   v
-Connection: one WebSocket, subscriptions, RPC demux, compact transport
-  | replace/patch pushes, registry pushes, RPC replies
+Connection: one WebSocket, RPC demux, selection barrier
+  | selection/persistence/payload pushes, registry pushes, RPC replies
   v
-BridgeClient + DocumentMirror: browser-side replica and typed RPC
-  | store root, ViewModel, pull queue, URL and cache orchestration
+BridgeClient + persistence client: typed RPC and the conversation-data owner
+  | conversation controller, store root, ViewModel, pull queue, records
   v
 React web client: Session reading, steering, and rendering
 ```
@@ -89,27 +95,28 @@ The layers are logically separate even though the daemon runs them in one
 Node process.
 
 **Core and ViewModel.** `core` is pure and browser-safe. It defines the
-Document and Entry types, JSON Patch plus `append`, event application,
-reconciliation, mirror operations, lazy-path filtering, compact transport, and
-cache/sync policy. The ViewModel is also pure and maps the active Document
-branch into turns, actions, git observations, sibling navigation, and pull
-requests. Neither layer knows about WebSockets, the DOM, or the filesystem.
+Document and Entry types, JSON Patch plus `append`, event application, and
+reconciliation, together with the persistence contracts: derivation
+(fingerprints, references, descriptions, payload slots), the portable
+persistence client, the record store, and the watch registry. The ViewModel is
+also pure and maps the active Document branch into turns, actions, git
+observations, sibling navigation, and pull requests. Neither layer knows about
+WebSockets, the DOM, or the filesystem.
 
 **Host.** The Manager subscribes to pi, applies events in order, reconciles
-against durable entries at settle boundaries, and sends patches to its
-listeners. A Connection owns one WebSocket and one attachment. It filters
-lazy paths using its own subscriptions, handles `pull`, demultiplexes typed
-RPC verbs, and sends initial sync before later live patches. The Daemon owns
-Projects, Activation reservations and collection, Connection registration,
-Project/session queries, and HTTP serving.
+against durable entries at settle boundaries, and records the canonical view
+into its conversation publisher, which derives transactions at drain time. A
+Connection owns one WebSocket and one attachment, demultiplexes typed RPC
+verbs, and emits the selection barrier when an attachment commits. The Daemon
+owns Projects, Activation reservations and collection, Connection
+registration, creation receipts, Project/session queries, and HTTP serving.
 
-**Web.** `BridgeClient` is the only browser-side wire envelope owner. Its
-DocumentMirror applies `replace` and `patch` pushes with immutable structural
-sharing. The web store holds the current Document root, the current
-Project/stem address, Project metadata, active Session snapshots, draft and
-UI state. The route-driven connection layer seeds an optional cache mirror,
-opens the URL address, promotes the target after an address-bearing initial
-sync, and reissues visible lazy pulls.
+**Web.** `BridgeClient` is the only browser-side wire envelope owner: typed
+RPC plus push demux, holding no document replica. The persistence client over
+it is the conversation-data owner; the conversation controller decodes its
+observations into the read-only Document the store publishes. The route-driven
+connection layer restores the URL address from local records, selects it
+atomically, and re-demands visible lazy bodies.
 
 ## 4. Data model
 
@@ -127,35 +134,34 @@ level, streaming and compaction flags, token/cost statistics, context usage,
 and pending steer messages. `entries` contains the complete wire-safe union:
 messages, tool results, user bash executions, compaction and branch summaries,
 model and thinking-level changes, labels, Session info, and custom entries.
-Committed entries are immutable. During a turn, streamed entries live beside
-them under provisional ids such as `pending:message` and
-`pending:<toolCallId>`.
+Sealed entries are immutable. During a turn, pending entries live beside them
+under the id pi reserved for them (ADR 17 stable ids) — identity is stable
+from the first public event; only the metadata and file position complete at
+seal.
 
 The event path is delta-driven:
 
-- `applyEvent(document, event)` creates provisional skeletons, updates status,
+- `applyEvent(document, event)` creates pending skeletons, updates status,
   appends streamed strings, and applies authoritative end values.
 - `reconcile(document, piEntries, options)` walks the complete durable list in
-  file order, discovers silent entries, repairs status, assigns `ord`, and
-  seals provisional entries by moving them to durable ids.
+  file order, discovers silent entries, repairs status, and assigns `ord`.
 
-A seal is one atomic Patch. The patch includes the move, durable metadata,
-any needed lazy backfill, and related status changes. Cancellation finalizes
-assistant and tool-result entries as aborted or error entries; it does not
-remove a partial entry.
+A seal is the authoritative `entry_appended` for an id the Document already
+holds pending: one in-place transaction installs the durable record — never a
+rename. Cancellation finalizes assistant and tool-result entries as aborted or
+error entries; it does not remove a partial entry.
 
 `ord` is the zero-based position in the complete durable Session entry list.
-It is sync and cache metadata, not render order. It is assigned only when the
-ordered list is available, so a provisional or newly observed entry may lack
-it until reconciliation or initial-sync construction.
+It is sync and cache metadata, not render order. It is assigned by the seal
+(the `entry_appended` carries it); its absence is the pending marker.
 
-Laziness is a wire projection, not a canonical storage property. The canonical
+Laziness is a delivery policy, not a canonical storage property. The canonical
 Document holds real values. Thinking text, tool-call arguments, tool-result
-content, and tool-result details are null only in a wire or cache projection
-when they have not been pulled. Text, metadata, summaries, and Session state
-are wire-eager. Git stamps are ordinary custom entries: they persist, seal,
-cache, and synchronize through the same Document while remaining inert in pi
-context.
+content, and a system message's section text travel as payload slots, demanded
+explicitly; a null body in a client-side decoded projection means "not
+pulled". Text, metadata, summaries, and Session state are eager. Git stamps
+are ordinary custom entries: they persist, seal, and synchronize through the
+same lifecycle while remaining inert in pi context.
 
 ## 5. Sync model
 
@@ -163,67 +169,48 @@ context.
 
 One WebSocket carries two typed channels. Frames with an `id` are RPC calls or
 replies. Frames without an `id` are server pushes. RPC replies carry
-acknowledgement, query data, or an error; Document state arrives only through
-pushes.
+acknowledgement, query data, or an error; conversation state arrives only
+through pushes.
 
 The push contract is:
 
-- `replace` carries a `SessionRef` and a complete wire-projected Document.
-- `patch` carries ordered Patch operations. Only a cursor-aware initial-sync
-  patch carries a `SessionRef`; live patches do not.
+- `selection` carries a `SessionRef` and the committing selection operation
+  id. It is the barrier a client commits an attachment on.
+- `persistence` carries one coherent conversation-lifecycle transaction for a
+  registered observation: index, metadata, availability, seal, abandonment, or
+  source failure, at a publisher version.
+- `payload` carries one live payload delivery for a registered watch.
 - `sessions_changed` carries the refreshed first page for one Project.
 - `active_sessions_changed` carries the global active or streaming Session
   snapshot.
+- `pinned_models_changed` carries the daemon-global pinned model list.
 
-The host sends exactly one initial-sync frame when a Connection attaches. The
-frame is sent before later live patches and before the successful navigation
-reply. `openSession` resolves a Project/stem address; `newSession` admits the
-first prompt before attaching. `detach` releases the Connection without
-creating a new address.
+Only `selectSession` changes an attachment, and it is atomic: the host
+prepares the target activation while the current attachment stays live, then
+commits — emitting the selection barrier — unless a cancel won the race.
+`newSession` requires a creation operation id, admits the first prompt without
+attaching, and retains a daemon-lifetime receipt; selection is a separate,
+explicit step. `detach` releases the Connection without creating a new
+address.
 
-### Prefix sync and cache
+### Local records and restoration
 
-The durable entry list is the ordering authority. The browser cache stores only
-committed, lazy-stripped entries with `ord`, keyed by durable `sessionId` and
-position. It derives a `PrefixCursor` from a contiguous prefix:
+The durable entry list is the ordering authority. The client's persisted
+records are the sealed index references, final descriptions, and immutable
+payloads of the persistence protocol, keyed by durable `sessionId` and content
+fingerprint. Writes are compare-and-set on a never-reused index head, so two
+tabs cannot corrupt each other's prefix. Restoration reads the records
+network-free and paints before the wire answers; the server snapshot always
+supersedes the cached metadata hint.
 
-```text
-PrefixCursor {
-  sessionId
-  lastKnownId
-  entryCount
-}
-```
-
-The server validates the cursor against the current Session id, length, and
-anchor. A valid cursor produces one address-bearing multi-operation patch for
-the missing committed suffix, current provisional skeletons, full status, and
-scoped models. An absent or invalid cursor produces one address-bearing
-replace. Either form repairs the mirror's authority; a replace also repairs
-the Session's cache records and removes stale suffixes.
-
-A client may seed a candidate mirror while opening another address, but the
-current mirror is promoted only when the initial-sync frame names the target
-`SessionRef`. A failed open leaves the current mirror and route intact. Cache
-absence, corruption, or a stale cursor changes performance only: the server
-falls back to replace.
-
-### Lazy pulls and transport compaction
+### Lazy demand
 
 The web ViewModel declares pending lazy paths while rendering. One pull-loop
-drainer deduplicates them against the mirror and in-flight requests, sends one
-batch, and ingests the values. Pulling a provisional field also subscribes the
-Connection to later updates on that path; pulling a committed field is
-one-shot. The Connection filters live patches per subscription and sanitizes
-lazy fields embedded inside parent add/replace values, so filtered replay and
-fresh wire initialization converge.
-
-At the WebSocket boundary, `CompactCodec` may encode consecutive ordinary
-single-append patches to one path as bare JSON strings. The first append primes
-the path. Replace, initial-sync frames, multi-operation patches, non-append
-operations, broadcasts, RPC replies, and attachment changes clear the codec
-state. The decoder restores the full append operation before the mirror sees
-it.
+drainer hands them to the conversation controller, which maps each to a
+payload slot: a live `watchPayload` while the entry is pending (streams until
+its seal), a one-shot cache-first `fetchPayload` once sealed. There is no
+polling and no retry loop — deliveries republish the decoded Document, so
+anything still missing re-declares on the next render.
 
 ## 6. State machines
 
@@ -232,8 +219,8 @@ it.
 ```text
 bootstrap --initFromEntries--> idle
 idle --live pi event--> streaming
-streaming --turn_end / agent_settled--> sealing
-sealing --reconcile and seal--> idle
+streaming --entry_appended--> sealed entry (in place)
+streaming --turn_end / agent_settled--> reconcile --> idle
 idle --idle Session verb--> idle
 ```
 
@@ -250,14 +237,14 @@ Connection: connecting -> connected
             connected --socket drop--> reconnecting -> unreachable
             connected --init failure--> init_failed
 
-Attachment: detached --openSession/newSession--> attached(Project, stem)
-            attached --openSession(other address)--> attached(other address)
-            attached --detach--> detached
+Attachment: detached --selectSession(committed)--> attached(Project, stem)
+            attached --selectSession(other, committed)--> attached(other address)
+            attached --detach / cancelSelection(after_commit)--> detached
 ```
 
 Connection recovery refreshes daemon metadata and active Sessions, reads the
-current URL, optionally seeds the address from IndexedDB, and resolves the
-address again. An Activation may continue a turn after its last Connection
+current URL, restores the address's records from local storage, and re-selects
+the address. An Activation may continue a turn after its last Connection
 detaches. Collection happens only after the host's attachment, streaming, and
 compaction conditions are checked; collection never deletes the Session file.
 
@@ -266,65 +253,77 @@ compaction conditions are checked; collection never deletes the Session file.
 These are the load-bearing rules for changes across layers:
 
 1. **The Manager owns the canonical Document.** No other path writes that
-   canonical root; pi is the durable backing store.
-2. **Committed entries are immutable.** Only provisional entries change during
-   streaming, and every provisional eventually seals or is finalized by pi.
-3. **A Patch is the transaction boundary.** Every complete Patch leaves a
-   domain-valid Document; seal moves and metadata changes are one transaction.
+   canonical root; pi is the durable backing store. The publisher derives the
+   wire view from it — there is no second writable data owner, in the host or
+   the browser.
+2. **Sealed entries are immutable.** Only pending entries change during
+   streaming, and every pending entry seals in place, is abandoned, or is
+   finalized by pi — never renamed.
+3. **A Patch is the manager's transaction boundary.** Every complete Patch
+   leaves a domain-valid Document; a publisher transaction is the wire
+   equivalent, one coherent unit at a version.
 4. **Core and ViewModel are pure and browser-safe.** They have no filesystem,
-   network, DOM, or Node runtime dependency.
+   network, DOM, or Node runtime dependency. The portable persistence
+   coordinator uses injected transport and storage; its derivation helpers
+   are pure.
 5. **The pi event loop is serial.** The bridge observes event order and adds
    no competing turn lifecycle.
 6. **A Manager serves exactly one Session.** An Activation is never rebound;
    Project/stem resolution and activation reservations enforce exclusivity.
-7. **Lazy values exist only at the wire/cache boundary.** The canonical
-   Document contains real values; null in a projection means not pulled.
+7. **Lazy values exist only as payload slots.** The canonical Document
+   contains real values; a null body in a decoded projection means not pulled.
 8. **Cancellation finalizes.** Aborted turns produce durable or pending error
    outcomes instead of silently removing entries.
 9. **The bridge observes pi's turn loop.** `prompt` uses steering semantics;
-   pushes report effects and RPC replies do not carry Document state.
-10. **Initial sync precedes live patches.** A valid cursor selects a delta;
-    otherwise the server sends replace. The address-bearing frame establishes
-    the active Session and cache identity.
-11. **Reconnect replaces authority, then repulls.** No operation history is
-    retained across a WebSocket; visible lazy values are requested again.
-12. **The pull loop is the sole fetcher.** Components declare pending paths;
-    no component calls the pull RPC directly.
-13. **Filtered delivery converges.** Lazy filtering sanitizes parent values as
-    well as leaf operations, so filtered replay matches a fresh projection.
+   pushes report effects and RPC replies do not carry conversation state.
+10. **Only selection changes attachment, and commitment is the barrier.** The
+    client commits selection on the address-bearing `selection` push, never on
+    the reply alone; attachment-bound commands carry the owning selection id.
+11. **Reconnect replaces authority, then re-demands.** No operation history
+    is retained across a WebSocket; visible lazy bodies are demanded again.
+12. **The pull queue is the sole demand channel.** Components declare pending
+    paths; no component demands a payload directly.
+13. **Local records are disposable derived state.** Server validation and the
+    authoritative snapshot determine correctness, not IndexedDB contents.
 14. **Wire frames have one owner.** BridgeClient and Connection construct the
     envelopes; feature code uses typed methods and push data.
 15. **The URL selects navigation.** The client does not maintain a competing
-    session navigation state machine; initial sync commits the resolved
+    session navigation state machine; adoption commits the resolved
     Project/stem address.
-16. **The cache is disposable derived state.** Server validation and
-    authoritative initial sync determine correctness, not IndexedDB contents.
+16. **Creation admission is a receipt, not an attachment.** `newSession`
+    reserves its operation before creating anything, never attaches, and an
+    admitted prompt can never be relabeled unsent.
 
 ## 8. Test design
 
 Tests preserve the same boundaries used in production.
 
 - Pure unit tests exercise `applyEvent`, `reconcile`, patch application,
-  immutable mirror updates, lazy filtering, compact transport, cursor/cache
-  policy, git-stamp parsing, and ViewModel/tree projection with hand-built
-  inputs.
-- Raw-object integration tests subscribe to Manager patch callbacks and use
-  Connection/Daemon seams without requiring a real network. Initial-sync tests
-  assert cursor validation, SessionRef pairing, subscription reset, and
-  ordering before RPC replies.
+  the persistence derivation (fingerprints, references, descriptions, payload
+  slots), record-store authorization, watch-registry ownership, git-stamp
+  parsing, and ViewModel/tree projection with hand-built inputs.
+- The serialized persistence harness drives the production Manager,
+  Connection, and persistence client through a JSON-round-tripped link with
+  held delivery and accounting, so ordering and deferred-computation
+  guarantees are tested over the real wire shape.
 - Fixture-resumed integration tests use the production `createManager` path
   with injected memory services and a faux provider. They drive full turns,
-  parallel tools, aborts, silent entries, navigation, Project activation,
-  and collection. This catches event ordering and seal interleavings that
-  isolated reducers cannot.
-- Web store, route, candidate-mirror, pull-loop, and cache tests remain
+  parallel tools, aborts, silent entries, navigation, recovery, Project
+  activation, and collection. A patch-stream replica (`createMirrorHarness`)
+  checks that replaying the manager's patch stream reproduces the canonical
+  Document. This catches event ordering and seal interleavings that isolated
+  reducers cannot.
+- Real-Daemon WebSocket tests cover selection, creation receipts, activation
+  sharing, idle GC, failure/reopen, and the attachment-free browser verbs.
+- Web conversation-controller, store, pull-queue, and storage tests remain
   browser-independent where possible. The web TypeScript gate and the curated
-  browser-smoke bundle protect the core/ViewModel boundary.
+  browser-smoke bundle protect the core/ViewModel boundary, and the IndexedDB
+  adapter is covered against a real `fake-indexeddb`.
 
-The important test oracle is convergence: a mirror seeded from cache and
-advanced by a valid initial-sync patch must equal the server's full initial
-projection after lazy values are pulled. The same Document behavior is checked
-through direct callbacks, the wire protocol, and the browser store.
+The important test oracle is convergence: a client restored from local
+records and advanced by the server snapshot must equal a freshly opened
+client after demanded payloads arrive. The same conversation behavior is
+checked through the publisher, the serialized wire, and the browser store.
 
 ## 9. Documentation map
 

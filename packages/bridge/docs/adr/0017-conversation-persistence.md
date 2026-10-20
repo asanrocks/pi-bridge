@@ -745,7 +745,7 @@ every acceptance regression has passed.
   and boolean creation results; implement projection description requirements
   and persist uncertain submissions. Verify real Daemon failure/reopen before
   browser cutover.
-- [ ] **7. Cutover.** Remove competing conversation owners/adapters; update
+- [x] **7. Cutover.** Remove competing conversation owners/adapters; update
   exports, browser-smoke, glossary, permanent docs, and package instructions.
   Record automated/manual verification before marking Implemented.
 

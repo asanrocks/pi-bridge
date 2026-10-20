@@ -10,23 +10,14 @@
 
 import type {
 	BridgeTransport,
-	CacheEntryRecord,
 	DerivedIndex,
 	PayloadKey,
 	PayloadListener,
 	PayloadResult,
-	PrefixCursor,
 	ReleaseWatch,
 	SessionRef,
-	SessionStatusHint,
 } from "../../src/core/index.ts";
-import {
-	BridgeClient,
-	createWatchRegistry,
-	deriveIndex,
-	seedDocument,
-	statusHintOfDocument,
-} from "../../src/core/index.ts";
+import { BridgeClient, createWatchRegistry, deriveIndex } from "../../src/core/index.ts";
 import type { ConnectionSocket, DaemonVerbs } from "../../src/host/connection.ts";
 import { Connection } from "../../src/host/connection.ts";
 import type { Manager } from "../../src/host/index.ts";
@@ -213,8 +204,9 @@ export interface PersistenceHarness {
 
 	/** Resolve the manager's own SessionRef. */
 	sessionRef(): SessionRef;
-	/** Attach the current Connection, emitting initial sync through the link. */
-	attach(cursor?: PrefixCursor | null): void;
+	/** Attach the current Connection, emitting the selection barrier through
+	 * the link. */
+	attach(): void;
 	detach(): void;
 
 	/** Hold the host's selection preparation open (a test-only seam), so a
@@ -232,8 +224,6 @@ export interface PersistenceHarness {
 	/** Drop the client, its Connection, and the link, then build fresh ones
 	 * against the same Manager (a page reload). Returns the new client. */
 	recreateClient(): BridgeClient;
-	/** Seed the current client mirror from local cache records (cold boot). */
-	seedClient(records: readonly CacheEntryRecord[], hint?: SessionStatusHint): void;
 	/** Derive the persistence index (sealed references with content revisions,
 	 * then pending references) from the manager's canonical document. */
 	deriveIndex(): Promise<DerivedIndex>;
@@ -310,8 +300,8 @@ export async function createPersistenceHarness(options: PersistenceHarnessOption
 		},
 
 		sessionRef,
-		attach(cursor) {
-			connection.attach(manager, sessionRef(), cursor ?? null);
+		attach() {
+			connection.attach(manager, sessionRef());
 		},
 		detach() {
 			connection.detach();
@@ -361,9 +351,6 @@ export async function createPersistenceHarness(options: PersistenceHarnessOption
 			);
 			return client;
 		},
-		seedClient(records, hint) {
-			client.mirror.applyReplace(seedDocument([...records], hint ?? statusHintOfDocument(manager.document)));
-		},
 		deriveIndex() {
 			return deriveIndex(manager.liveSessionId, Object.values(manager.document.entries));
 		},
@@ -401,13 +388,13 @@ export async function createPersistenceHarness(options: PersistenceHarnessOption
 	return harness;
 }
 
-/** Daemon verbs for the harness: openSession attaches the production Manager
+/** Daemon verbs for the harness: selectSession attaches the production Manager
  * to the supplied Connection; unrelated daemon queries reuse the mock verbs. */
 function daemonVerbs(manager: Manager, ref: () => SessionRef, selectionGate: () => Promise<void> | null): DaemonVerbs {
 	return {
 		...mockDaemonVerbs,
 		resolveSession: async () => ({ session: ref(), manager }),
-		selectSession: async (_projectId, stem, conn, operationId, cursor) => {
+		selectSession: async (_projectId, stem, conn, operationId) => {
 			if (stem === "error-session") return { ok: false, error: `No such session: ${stem}` };
 			if (!conn.beginSelection(operationId)) return { ok: false, error: "Selection operation already used" };
 			// Preparation is where the real host verifies history and builds the
@@ -416,7 +403,7 @@ function daemonVerbs(manager: Manager, ref: () => SessionRef, selectionGate: () 
 			if (conn.commitSelection(operationId) === "cancelled") {
 				return { ok: true, outcome: { state: "cancelled", stage: "before_commit" } };
 			}
-			conn.attach(manager, ref(), cursor ?? null, operationId);
+			conn.attach(manager, ref(), operationId);
 			return { ok: true, outcome: { state: "selected", session: ref(), selectionId: operationId } };
 		},
 		cancelSelection: async (conn, operationId) => {
@@ -425,9 +412,5 @@ function daemonVerbs(manager: Manager, ref: () => SessionRef, selectionGate: () 
 			return stage === "stale" ? { state: "stale" } : { state: "cancelled", stage };
 		},
 		detach: (conn) => conn.detach(),
-		openSession: async (_projectId, _stem, conn, cursor) => {
-			conn.attach(manager, ref(), cursor ?? null);
-			return { ok: true, session: ref() };
-		},
 	};
 }

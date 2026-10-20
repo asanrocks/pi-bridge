@@ -1,21 +1,18 @@
 // ============================================================================
-// Client-side document mirror + BridgeClient — pure, browser-safe.
-// Syncs to the server's canonical Document via Replace snapshots + Patches,
-// plus lazy-field pull orchestration.
+// BridgeClient — pure, browser-safe. Typed RPC over an injected transport
+// plus push demux (ADR 17): conversation data arrives through the
+// persistence protocol (fetch/observe/watch frames), so the client holds no
+// document replica — push listeners own what each frame means.
 //
 // Does NOT include: WebSocket transport, rendering.
 // ============================================================================
 
-import { applyPatch, CompactCodec, getAtPath, setAtPath } from "./document.ts";
 import type { PayloadKey } from "./persistence.ts";
 import type {
-	Document,
 	GitDiffState,
 	ImageContent,
 	JsonValue,
 	ModelRef,
-	PatchOp,
-	PrefixCursor,
 	RpcReply,
 	RpcRequestBody,
 	ServerPushMessage,
@@ -40,83 +37,6 @@ export interface PullResponseItem {
 }
 
 // ---------------------------------------------------------------------------
-// DocumentMirror
-// ---------------------------------------------------------------------------
-
-export class DocumentMirror {
-	/** The local mirror. Never authoritative — replaced on reconnect. */
-	document: Document;
-
-	constructor(document?: Document) {
-		this.document = document ?? emptyMirror();
-	}
-
-	/**
-	 * Replace the entire document with a server snapshot (Replace push).
-	 * Called on connect, reconnect, and session switch.
-	 * Reassigns the root — consumers holding the old reference see it stale.
-	 */
-	applyReplace(snapshot: Document): void {
-		this.document = snapshot;
-	}
-
-	/**
-	 * Apply an incremental patch batch from the server.
-	 * Produces a new Document root; replaces the mirror reference.
-	 * Each Patch is an atomic transaction.
-	 */
-	applyPatch(ops: PatchOp[]): void {
-		this.document = applyPatch(this.document, ops);
-	}
-
-	/**
-	 * Given a set of lazy field paths the UI needs to display,
-	 * return the subset that are still `null` (not yet fetched).
-	 *
-	 * Call this before sending a PullRequest to the server.
-	 * Paths already populated are filtered out — no redundant pulls.
-	 */
-	needsPull(pending: PullRequestItem[]): PullRequestItem[] {
-		return pending.filter((w) => {
-			const value = getAtPath(this.document, w.fieldPath);
-			return value === null || value === undefined;
-		});
-	}
-
-	/**
-	 * Merge pull response values into the document.
-	 * Produces a new Document root with each field set; replaces the mirror.
-	 */
-	ingestPullResponse(values: PullResponseItem[]): void {
-		this.document = values.reduce((doc, v) => setAtPath(doc, v.fieldPath, v.value), this.document);
-	}
-}
-
-// ---------------------------------------------------------------------------
-// planPull — pure batching step for the pull queue (ADR 09)
-// ---------------------------------------------------------------------------
-
-/**
- * Filter a raw pending list down to the items worth pulling: dedupe by
- * fieldPath, drop fields already populated in the mirror (`needsPull`),
- * drop fields with an in-flight pull (`loadingPaths`).
- */
-export function planPull(
-	pending: PullRequestItem[],
-	mirror: DocumentMirror,
-	loadingPaths: ReadonlySet<string>,
-): PullRequestItem[] {
-	const seen = new Set<string>();
-	const deduped: PullRequestItem[] = [];
-	for (const w of pending) {
-		if (seen.has(w.fieldPath)) continue;
-		seen.add(w.fieldPath);
-		deduped.push(w);
-	}
-	return mirror.needsPull(deduped).filter((w) => !loadingPaths.has(w.fieldPath));
-}
-
-// ---------------------------------------------------------------------------
 // Transport interface (constructor-injected, browser-safe)
 // ---------------------------------------------------------------------------
 
@@ -135,30 +55,26 @@ type PendingRpc = {
 };
 
 export class BridgeClient {
-	readonly mirror: DocumentMirror;
 	private transport: BridgeTransport;
 	private pending = new Map<string, PendingRpc>();
 	private nextId = 0;
-	private codec = new CompactCodec();
 	private _onPush: ((msg: ServerPushMessage) => void) | null = null;
 	private readonly pushListeners = new Set<(msg: ServerPushMessage) => void>();
 	private readonly disconnectListeners = new Set<() => void>();
 
 	constructor(transport: BridgeTransport) {
-		this.mirror = new DocumentMirror();
 		this.transport = transport;
 
 		this.transport.onMessage = (data: string) => {
 			try {
-				const msg = this.codec.decodeIncoming(data);
-				this.handleMessage(msg as unknown as Record<string, unknown>);
+				this.handleMessage(JSON.parse(data) as unknown as Record<string, unknown>);
 			} catch {
 				// Ignore malformed messages
 			}
 		};
 	}
 
-	/** Register a push listener (replace + patch). Called by the UI. */
+	/** Register a push listener. Called by the UI. */
 	set onPush(listener: ((msg: ServerPushMessage) => void) | null) {
 		this._onPush = listener;
 	}
@@ -167,11 +83,6 @@ export class BridgeClient {
 	addPushListener(listener: (msg: ServerPushMessage) => void): () => void {
 		this.pushListeners.add(listener);
 		return () => this.pushListeners.delete(listener);
-	}
-
-	/** The underlying DocumentMirror (read-only convenience). */
-	get document(): DocumentMirror {
-		return this.mirror;
 	}
 
 	// ── Verb methods ─────────────────────────────────────────────────────
@@ -233,22 +144,11 @@ export class BridgeClient {
 		return this.call({ verb: "resolveCreation", operationId });
 	}
 
-	/** Resolve-or-activate a session by address (ADR 11). */
-	openSession(projectId: string, stem: string, cursor?: PrefixCursor): Promise<RpcReply> {
-		return this.call(
-			cursor ? { verb: "openSession", projectId, stem, cursor } : { verb: "openSession", projectId, stem },
-		);
-	}
-
 	/** Atomically select a session (ADR 17). The reply's `outcome` reports what
-	 * committed; the address-bearing initial-sync barrier carries the same
-	 * `selectionId` and is what the persistence client commits on. */
-	selectSession(projectId: string, stem: string, operationId: string, cursor?: PrefixCursor): Promise<RpcReply> {
-		return this.call(
-			cursor
-				? { verb: "selectSession", operationId, projectId, stem, cursor }
-				: { verb: "selectSession", operationId, projectId, stem },
-		);
+	 * committed; the selection barrier push carries the same `selectionId`
+	 * and is what the persistence client commits on. */
+	selectSession(projectId: string, stem: string, operationId: string): Promise<RpcReply> {
+		return this.call({ verb: "selectSession", operationId, projectId, stem });
 	}
 
 	/** Cancel one selection attempt (ADR 17). Idempotent and operation-scoped. */
@@ -264,13 +164,15 @@ export class BridgeClient {
 	}
 
 	/** Create a new unflushed session in a Project (ADR 11). The first
-	 * prompt's text is admitted before attach (ADR 12 slice); optional
-	 * `images` attach to it and `model`/`thinkingLevel` are applied before
-	 * admission (the Project home's pre-session choices). */
+	 * prompt's text is admitted without attaching (ADR 17): the daemon
+	 * reserves `operationId` before creating any activation and retains its
+	 * receipt; optional `images` attach to the prompt and
+	 * `model`/`thinkingLevel` are applied before admission (the Project
+	 * home's pre-session choices). */
 	newSession(
 		projectId: string,
 		text: string,
-		options?: { images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string; operationId?: string },
+		options: { operationId: string; images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string },
 	): Promise<RpcReply> {
 		return this.call({ verb: "newSession", projectId, text, ...options });
 	}
@@ -288,10 +190,6 @@ export class BridgeClient {
 
 	getDaemonInfo(): Promise<RpcReply> {
 		return this.call({ verb: "getDaemonInfo" });
-	}
-
-	pull(requests: { entryId: string; fieldPath: string }[]): Promise<RpcReply> {
-		return this.call({ verb: "pull", requests });
 	}
 
 	/** Resolve or activate one session for reading (ADR 17). Never attaches. */
@@ -443,11 +341,6 @@ export class BridgeClient {
 		// Push frames have no `id`
 		if (!("id" in msg) || msg.id === undefined) {
 			const push = msg as unknown as ServerPushMessage;
-			if (push.kind === "replace") {
-				this.mirror.applyReplace(push.document);
-			} else if (push.kind === "patch") {
-				this.mirror.applyPatch(push.ops);
-			}
 			if (this._onPush) this._onPush(push);
 			for (const listener of this.pushListeners) listener(push);
 			return;
@@ -471,26 +364,4 @@ export class BridgeClient {
 function withSelection(body: Record<string, unknown>, selectionId: string | undefined): RpcRequestBody {
 	if (selectionId !== undefined) body.selectionId = selectionId;
 	return body as unknown as RpcRequestBody;
-}
-
-function emptyMirror(): Document {
-	return {
-		status: {
-			leafId: null,
-			name: "",
-			model: { provider: "", modelId: "" },
-			thinkingLevel: "off",
-			isStreaming: false,
-			isCompacting: false,
-			stats: {
-				tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-				cost: { total: 0 },
-				messages: 0,
-			},
-			contextUsage: null,
-			pendingSteer: [],
-			inFlightTools: {},
-		},
-		entries: {},
-	};
 }

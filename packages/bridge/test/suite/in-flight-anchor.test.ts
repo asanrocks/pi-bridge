@@ -8,7 +8,6 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/compat
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
-import type { ConnectionHandle } from "../../src/host/index.ts";
 import type { BridgeHarness } from "./harness.ts";
 import { createBridgeHarness } from "./harness.ts";
 
@@ -106,27 +105,16 @@ describe("in-flight tool anchor", () => {
 	it("recovers the elapsed for a client attaching mid-run", async () => {
 		const { h, toolCallId } = await runningTool();
 		await new Promise((r) => setTimeout(r, 30));
-		let frame: unknown;
-		const handle: ConnectionHandle = {
-			onInitialSync: (f) => {
-				frame = f;
-			},
-			onPatch: () => {},
-		};
-		h.manager.addConnection(handle, {
-			projectId: "p",
-			sessionId: h.manager.liveSessionId,
-			stem: "s",
-		});
-		const snapshot = frame as {
-			document: { status: { inFlightTools?: Record<string, number> }; entries: Record<string, unknown> };
-		};
-		expect(snapshot.document.status.inFlightTools?.[toolCallId]).toBeGreaterThanOrEqual(25);
-		// The pending entry travels in the same snapshot, so the client can
-		// associate the anchor with the running tool. Under ADR 17 stable ids it
-		// is held under its reserved id — find it by the tool call and its
-		// missing ord (the pending marker), not by a provisional name.
-		const pending = Object.values(snapshot.document.entries).find(
+		// A client attaching mid-run reads the session metadata (the
+		// fetchSession/observe reply path): the live anchor is recomputed at
+		// read time, so the elapsed is fresh rather than the tool-start value.
+		const metadata = h.manager.metadata();
+		expect(metadata.inFlightTools?.[toolCallId]).toBeGreaterThanOrEqual(25);
+		// The pending entry is in the same view, so the client can associate the
+		// anchor with the running tool. Under ADR 17 stable ids it is held under
+		// its reserved id — find it by the tool call and its missing ord (the
+		// pending marker), not by a provisional name.
+		const pending = Object.values(h.manager.document.entries).find(
 			(entry) =>
 				(entry as { kind?: string; toolCallId?: string; ord?: number }).kind === "tool_result" &&
 				(entry as { toolCallId?: string }).toolCallId === toolCallId &&

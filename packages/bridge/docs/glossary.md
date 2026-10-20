@@ -16,8 +16,8 @@ Words are paid for at three rates:
   stamp). Expensive: the reader pays a learning cost once, and a
   disambiguation cost on every use. The coined budget is **three**; a fourth
   requires amending this document and passing all criteria below.
-- **Bound** — an established word bound to a precise local meaning (mirror,
-  cursor, reconcile, turn). Cheap: one sentence pays for it; the reader
+- **Bound** — an established word bound to a precise local meaning (cursor,
+  reconcile, turn, barrier). Cheap: one sentence pays for it; the reader
   brings the word, we supply only the claim.
 - **Composed** — existing terms plus common words ("action group", "initial
   sync"). Free.
@@ -51,6 +51,7 @@ again; use the phrase given:
 | fold (abbreviation) | "elide" |
 | swatch | "kind-colored dot" |
 | family | "hue" ("kinds share a hue") |
+| mirror | "client replica" — retired with ADR 17; the persistence client is the conversation-data owner and holds no Document replica |
 | lane | describe the serialization in words |
 | wants | "pending pulls" |
 
@@ -118,17 +119,19 @@ and [core protocol](core/protocol.md).
 5. A **verb** *(bound, after HTTP)* is an RPC request type. Verbs are
    session, navigation, or query verbs.
 6. A Connection demultiplexes verbs: attached Session verbs route to its
-   Manager, daemon verbs route to the Daemon, and `pull` is Connection-local.
-   Each handler owns its asynchronous work and replies through the same
-   Connection.
+   Manager, daemon verbs route to the Daemon, and `currentSelection` is
+   Connection-local. Each handler owns its asynchronous work and replies
+   through the same Connection.
 
 ## C. Document sync
 
 How Session content travels. Defined by the [core data model](core/data-model.md),
-[core protocol](core/protocol.md), and [incremental sync](core/sync.md).
+[core protocol](core/protocol.md), and [persistence](core/persistence.md).
 
 1. A **Document** *(bound)* is the canonical content of a Session: status
-   plus entry map. Clients sync to a Document, not to an event stream.
+   plus entry map. The host derives it, never replays an event stream to a
+   client; the web client decodes a read-only Document from the persistence
+   protocol for its ViewModel.
 2. An **Entry** *(bound)* is one item in a Session: the unit of sync,
    persistence, and rendering. Its **kind** names how it renders. An
    upstream entry type the projection cannot classify is an **unrecognized
@@ -137,30 +140,35 @@ How Session content travels. Defined by the [core data model](core/data-model.md
    edit, a usage record) is an **internal entry** and is hidden. A message
    whose role is neither user nor assistant is not a conversation turn: a
    system-role message is a prompt-section diff.
-3. An Entry is **committed** *(bound)* or **provisional** *(bound)*;
-   provisional identity is mutable until it is sealed.
+3. An Entry is **pending** *(bound)* or **sealed** *(bound)*. A pending entry
+   is held under the id pi reserved for it (ADR 17 stable ids), so identity
+   is stable from the first public event; sealing completes its metadata and
+   file position in place. The id never changes.
 4. **Reconcile** *(bound)* aligns the Document with the durable entries; it
    runs at **settle** *(bound)* — the end of a turn, when streaming stops —
-   and on idle-state verbs. Reconcile **seals** *(coined)* provisional
-   entries: each provisional id is replaced by its durable id, emitted as a
-   `move` op. Settle is the event; sealing is the identity transition at that
-   event. `sealed` and `seal timestamp` name the resulting state, so "on
-   seal" means "when the entry is sealed" — never a second event.
-5. A **Mirror** *(bound)* is the synchronized client-side replica of a
-   Document.
-6. Entry fields are **lazy** *(bound)* or **eager** *(bound)*. Lazy fields
-   are withheld on the wire and fetched on demand; the canonical Document
-   always holds real content. Text is eager; thinking, tool arguments, tool
-   results, and a system message's section text are lazy.
-7. A **pull** *(bound)* fetches withheld content: on a provisional Entry it
-   is a live subscription that streams until commit; on a committed Entry
-   it is one-shot. A Mirror declares its demand as **pending pulls**
-   *(composed)*, drained by the pull loop.
-8. A **push** *(bound)* is daemon-initiated delivery: `replace` or `patch`
-   frames, plus broadcasts.
-9. A **cursor** *(bound)* records how much of a Session a Mirror already
-   holds. At attach it yields the **initial sync** *(composed)*: a patch
-   when the cursor validates, a full replace otherwise.
+   and on idle-state verbs, discovering silent records and repairing file
+   positions. **Seal** *(coined)* is the pending→sealed transition: the
+   authoritative `entry_appended` installs the durable record under the id
+   the entry already holds — one in-place transaction, never a rename.
+   `sealed` names the resulting state, so "on seal" means "when the entry is
+   sealed" — never a second event.
+5. Entry bodies are **lazy** *(bound)* or **eager** *(bound)*. Lazy values
+   (thinking, tool arguments, tool results, a system message's section text)
+   travel as payload slots, demanded explicitly; the canonical Document
+   always holds real content. Text is eager.
+6. A **pull** *(bound)* is the client's demand for one lazy body: a live
+   `watchPayload` while the entry is pending, a one-shot cache-first
+   `fetchPayload` once sealed. The web pull queue is the render-side channel
+   that declares **pending pulls** *(composed)*, drained into the
+   conversation controller.
+7. A **push** *(bound)* is daemon-initiated delivery: the selection barrier,
+   persistence transactions, payload deliveries, and registry broadcasts.
+8. A **cursor** *(bound)* records the contiguous sealed prefix local
+   storage already holds, so restoration can validate it without re-reading
+   content.
+9. The **selection barrier** *(composed)* is the address-bearing frame a
+   committed attachment emits; a client commits selection on it, never on
+   the reply alone.
 10. A **git stamp** *(coined)* is a custom Entry recording a git identity
     transition; its **anchor** *(bound)* names the observation boundary
     (prompt, tool end, turn end, user bash end). The **identity** *(bound)*

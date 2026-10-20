@@ -1,10 +1,10 @@
 // ============================================================================
-// Pull queue (ADR 09) — a write-only channel from render to the pull loop.
-// Components enqueue the lazy-field paths they need while rendering; the
-// connection layer drains the queue (microtask-scheduled) and issues one
-// batched pull. Appends are idempotent: duplicates and already-populated
-// fields are filtered by planPull; extra requests from discarded concurrent
-// renders cost at most one redundant pull of already-fetched data.
+// Pull queue (ADR 17 demand channel) — a write-only channel from render to
+// the conversation controller. Components enqueue the lazy-field paths they
+// need while rendering; the drainer maps each to a payload slot (a live watch
+// for a pending entry, a one-shot cache-first read for a sealed one).
+// Appends are idempotent: duplicates cost at most one redundant demand, and
+// slots already held, in flight, or watched are skipped by the controller.
 // ============================================================================
 
 import type { PullRequestItem } from "../../../../src/core/index.ts";

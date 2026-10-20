@@ -15,10 +15,11 @@
 // The completion notification is decided in the store subscription below,
 // not in a render effect: backgrounded tabs suspend their timers (and
 // rAF), so anything decided after render — or deferred via setTimeout,
-// such as a grace window — cannot run while hidden. The pipeline flushes
-// status-op patches synchronously (see connectionPipeline), so the
-// subscription observes the streaming→idle transition at frame-arrival
-// time, when document.hidden is still trustworthy. The remaining race —
+// such as a grace window — cannot run while hidden. The conversation
+// controller's coalesced republish flushes a metadata change (the
+// streaming→idle transition) on a 1s hidden-tab timer, so the store
+// subscription observes the transition while document.hidden is still
+// trustworthy. The remaining race —
 // a completion frame arriving in the narrow resume window, before the
 // visibilitychange task — is covered by re-checking document.hidden inside
 // showNotification after its async registration hop; focus-close cleans

@@ -27,9 +27,9 @@ describe("Connection + Daemon", () => {
 		while (harnesses.length) harnesses.pop()?.cleanup();
 	});
 
-	// ── replace on attach ────────────────────────────────────────────────
+	// ── barrier on attach ────────────────────────────────────────────────
 
-	it("sends replace push on attach", async () => {
+	it("sends the selection barrier on attach, carrying the session and operation id", async () => {
 		const bh = await createBridgeHarness({ fixturePath: FIXTURE_URL.pathname });
 		harnesses.push(bh);
 
@@ -37,15 +37,26 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		conn.attach(bh.manager, mockSessionRef);
+		conn.attach(bh.manager, mockSessionRef, "select-7");
 
-		const replace = await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
-		expect(replace).toBeDefined();
+		const barrier = await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "selection");
+		expect(barrier).toBeDefined();
+		const frame = barrier as Record<string, unknown>;
+		expect(frame.selectionId).toBe("select-7");
+		const session = frame.session as Record<string, unknown>;
+		expect(session.projectId).toBe("proj");
+		expect(session.stem).toBe("2024-01-01_s1");
+		expect(session.sessionId).toBe(mockSessionRef.sessionId);
 
-		const doc = (replace as Record<string, unknown>).document as Record<string, unknown>;
-		expect(doc).toBeDefined();
-		expect((doc as { status: Record<string, unknown> }).status).toBeDefined();
-		expect(doc.entries).toBeDefined();
+		// An attach without a selection reports null, not undefined absence.
+		const conn2 = new Connection(serverWs, mockDaemonVerbs, null, false);
+		conn2.attach(bh.manager, mockSessionRef);
+		const bare = await waitForFrame(clientFrames, (f) => {
+			const r = f as Record<string, unknown>;
+			return r.kind === "selection" && r.selectionId === null;
+		});
+		expect(bare).toBeDefined();
+		conn2.detach();
 
 		serverWs.close();
 		clientWs.close();
@@ -53,7 +64,7 @@ describe("Connection + Daemon", () => {
 
 	// ── prompt via RPC ───────────────────────────────────────────────────
 
-	it("handles prompt RPC and receives patches", async () => {
+	it("handles prompt RPC and runs the turn", async () => {
 		const bh = await createBridgeHarness({
 			fixturePath: FIXTURE_URL.pathname,
 			responses: [fauxAssistantMessage("Hello from faux!")],
@@ -65,23 +76,18 @@ describe("Connection + Daemon", () => {
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
 		conn.attach(bh.manager, mockSessionRef);
-
-		// Wait for initial replace
-		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
+		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "selection");
 
 		// Send prompt RPC
 		clientWs.send(JSON.stringify({ id: "1", verb: "prompt", text: "Say hello" }));
 
-		// Should receive patch frames during streaming
-		const patch = await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "patch");
-		expect(patch).toBeDefined();
-
-		// Should receive RPC reply
+		// Should receive RPC reply after the turn ran
 		const reply = await waitForFrame(clientFrames, (f) => {
 			const r = f as Record<string, unknown>;
 			return r.id === "1" && r.ok !== undefined;
 		});
 		expect((reply as Record<string, unknown>).ok).toBe(true);
+		expect(bh.manager.document.status.isStreaming).toBe(false);
 
 		serverWs.close();
 		clientWs.close();
@@ -98,7 +104,7 @@ describe("Connection + Daemon", () => {
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
 		conn.attach(bh.manager, mockSessionRef);
-		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
+		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "selection");
 
 		const images = Array.from({ length: MAX_IMAGES_PER_MESSAGE + 1 }, () => ({
 			type: "image",
@@ -126,7 +132,7 @@ describe("Connection + Daemon", () => {
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
 		conn.attach(bh.manager, mockSessionRef);
-		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
+		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "selection");
 
 		const images = [{ type: "image", data: "a".repeat(MAX_IMAGE_BASE64_LENGTH + 1), mimeType: "image/png" }];
 		clientWs.send(JSON.stringify({ id: "1", verb: "prompt", text: "go", images }));
@@ -154,7 +160,7 @@ describe("Connection + Daemon", () => {
 		conn.attach(bh.manager, mockSessionRef);
 
 		// Wait for replace
-		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
+		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "selection");
 
 		clientWs.send(JSON.stringify({ id: "2", verb: "listSessions", projectId: "proj" }));
 
@@ -230,7 +236,7 @@ describe("Connection + Daemon", () => {
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
 		conn.attach(bh.manager, mockSessionRef);
 
-		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
+		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "selection");
 
 		clientWs.send(JSON.stringify({ id: "3", verb: "getDaemonInfo" }));
 
@@ -249,43 +255,6 @@ describe("Connection + Daemon", () => {
 		clientWs.close();
 	});
 
-	// ── pull via RPC ─────────────────────────────────────────────────────
-
-	it("pull resolves lazy content from the canonical document", async () => {
-		const bh = await createBridgeHarness({ fixturePath: FIXTURE_URL.pathname });
-		harnesses.push(bh);
-
-		const { serverWs, clientWs } = await createWsPair();
-		const clientFrames = collectFrames(clientWs);
-
-		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		conn.attach(bh.manager, mockSessionRef);
-
-		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
-
-		// Pick a real entry that has lazy content
-		const entryIds = Object.keys(bh.manager.document.entries).filter((id) => !id.startsWith("pending:"));
-		const testId = entryIds[0];
-
-		clientWs.send(
-			JSON.stringify({
-				id: "4",
-				verb: "pull",
-				requests: [{ entryId: testId, fieldPath: `/entries/${testId}/content/0/text` }],
-			}),
-		);
-
-		const reply = await waitForFrame(clientFrames, (f) => {
-			const r = f as Record<string, unknown>;
-			return r.id === "4" && r.ok !== undefined;
-		});
-		const r = reply as Record<string, unknown>;
-		expect(r.ok).toBe(true);
-
-		serverWs.close();
-		clientWs.close();
-	});
-
 	// ── error handling ───────────────────────────────────────────────────
 
 	it("returns error for unknown verb", async () => {
@@ -298,7 +267,7 @@ describe("Connection + Daemon", () => {
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
 		conn.attach(bh.manager, mockSessionRef);
 
-		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
+		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "selection");
 
 		clientWs.send(JSON.stringify({ id: "99", verb: "nonexistentVerb" }));
 
@@ -309,36 +278,6 @@ describe("Connection + Daemon", () => {
 		const r = reply as Record<string, unknown>;
 		expect(r.ok).toBe(false);
 		expect(r.error).toBeDefined();
-
-		serverWs.close();
-		clientWs.close();
-	});
-
-	// ── subscription filtering ───────────────────────────────────────────
-
-	it("patch pushes are filtered against pull-based subscriptions", async () => {
-		const bh = await createBridgeHarness({
-			fixturePath: FIXTURE_URL.pathname,
-			responses: [fauxAssistantMessage("Hello!")],
-		});
-		harnesses.push(bh);
-
-		const { serverWs, clientWs } = await createWsPair();
-		const clientFrames = collectFrames(clientWs);
-
-		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		conn.attach(bh.manager, mockSessionRef);
-
-		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
-
-		// Start a turn — should receive patches (non-lazy ops pass filter)
-		clientWs.send(JSON.stringify({ id: "1", verb: "prompt", text: "go" }));
-
-		const patch = await waitForFrame(clientFrames, (f) => {
-			const r = f as Record<string, unknown>;
-			return r.kind === "patch";
-		});
-		expect(patch).toBeDefined();
 
 		serverWs.close();
 		clientWs.close();
@@ -356,7 +295,7 @@ describe("Connection + Daemon", () => {
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
 		conn.attach(bh.manager, mockSessionRef);
 
-		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
+		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "selection");
 
 		const patchCountBefore = bh.patches.length;
 
@@ -379,11 +318,10 @@ describe("Connection + Daemon", () => {
 
 	// ── dispose + detach ─────────────────────────────────────────────────
 
-	it("dispose removes listeners from Manager", async () => {
+	it("detach stops the connection's frames without touching the manager", async () => {
 		const bh = await createBridgeHarness({ fixturePath: FIXTURE_URL.pathname });
 		harnesses.push(bh);
 
-		// Count initial listeners
 		let patchFired = false;
 		const unsub = bh.manager.onPatch(() => {
 			patchFired = true;
@@ -395,8 +333,8 @@ describe("Connection + Daemon", () => {
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
 		conn.attach(bh.manager, mockSessionRef);
 
-		// Wait for replace push (proves Connection listener is attached)
-		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
+		// Wait for the barrier push (proves the connection is attached)
+		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "selection");
 
 		// Detach the connection
 		conn.detach();
@@ -410,33 +348,10 @@ describe("Connection + Daemon", () => {
 
 		// The detached Connection's socket should receive no new frames
 		const framesAfter = clientFrames.length;
-		// Brief settle time for any async delivery
 		await new Promise((r) => setTimeout(r, 50));
 		expect(clientFrames.length).toBe(framesAfter);
 
 		unsub();
-		serverWs.close();
-		clientWs.close();
-	});
-
-	// ── initial-sync address (ADR 11) ────────────────────────────────────
-
-	it("the initial-sync replace carries the session reference", async () => {
-		const bh = await createBridgeHarness({ fixturePath: FIXTURE_URL.pathname });
-		harnesses.push(bh);
-
-		const { serverWs, clientWs } = await createWsPair();
-		const clientFrames = collectFrames(clientWs);
-
-		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		conn.attach(bh.manager, mockSessionRef);
-
-		const replace = await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
-		const session = (replace as { session: Record<string, unknown> }).session;
-		expect(session.projectId).toBe("proj");
-		expect(session.stem).toBe("2024-01-01_s1");
-		expect(session.sessionId).toBe(mockSessionRef.sessionId);
-
 		serverWs.close();
 		clientWs.close();
 	});
