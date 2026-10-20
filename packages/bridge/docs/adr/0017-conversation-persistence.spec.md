@@ -1,6 +1,6 @@
 # ADR 17 landing plan
 
-Baseline: `ce070af3d`. **Eighteen
+Baseline: `4f8f3c261`. **Nineteen
 implementation commits have landed. One remains (18)**;
 documentation-only commits are outside that count. This is a proposed
 sequence, not permission to commit.
@@ -36,6 +36,7 @@ inspection; it records no new test execution.
 | `7440817cf` | Durable browser creation submissions with reserved selection (draft revisions, submission records, unconfirmed-outcome resolution, admitted-unopened notices) |
 | `ce070af3d` | Host lifecycle published directly under stable ids (reserved-id pending entries, seal-in-place, no provisional naming or move translation) |
 | `d30b37c70` | Live session metadata through observation (publisher-owned metadata source, `Manager.setSessionRef`, status-only changes without index re-derivation) — the correctness fix the retirement depends on, split out of step 17 for separate review |
+| `4f8f3c261` | Ownership retirement: the `pull`/`openSession` verbs, replace/patch document pushes, per-connection lazy subscriptions, the ADR 09 cache policy, `DocumentMirror`, and the ancestor guard are removed; a minimal `selection` barrier replaces initial sync; `Manager.metadata()` serves live metadata; superseded tests deleted or migrated to the patch-replica harness and `selectSession` |
 
 Do not repeat these implementations. Extend their tests through the public
 API and fix gaps before application cutover.
