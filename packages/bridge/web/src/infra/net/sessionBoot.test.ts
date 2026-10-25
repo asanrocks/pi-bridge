@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { CacheEntryRecord, Document, Entry, SessionStatusHint } from "../../../../src/core/index.ts";
 import { seedDocument } from "../../../../src/core/index.ts";
 import { getStore } from "../state/store.tsx";
+import { DEFAULT_ENDPOINT_ID } from "./endpoints.ts";
 import { type LocalRestoreDeps, restoreLocalSession } from "./sessionBoot.ts";
 
 // ---------------------------------------------------------------------------
@@ -82,9 +83,22 @@ beforeEach(() => {
 });
 
 describe("restoreLocalSession", () => {
+	it("refuses a restore that belongs to another endpoint (ADR 18)", async () => {
+		const records = [msgRecord("s1", 0, "a"), msgRecord("s1", 1, "b")];
+		await restoreLocalSession("remote", "proj", "stem", deps(records));
+
+		// The routed endpoint is still the default one: a cache read started under
+		// another daemon must not claim this view's address or document.
+		const s = getStore().getState();
+		expect(s.currentProjectId).toBeNull();
+		expect(s.currentStem).toBeNull();
+		expect(s.activeSessionId).toBeNull();
+		expect(s.document.entries).toEqual({});
+	});
+
 	it("seeds the store from the cache, claiming address and session id", async () => {
 		const records = [msgRecord("s1", 0, "a"), msgRecord("s1", 1, "b")];
-		await restoreLocalSession("proj", "stem", deps(records));
+		await restoreLocalSession(DEFAULT_ENDPOINT_ID, "proj", "stem", deps(records));
 
 		const s = getStore().getState();
 		expect(s.currentProjectId).toBe("proj");
@@ -96,7 +110,7 @@ describe("restoreLocalSession", () => {
 	it("quiesces volatile status flags from the cached hint", async () => {
 		const records = [msgRecord("s1", 0, "a")];
 		const hint: SessionStatusHint = { isStreaming: true, isCompacting: true, pendingSteer: ["queued"] };
-		await restoreLocalSession("proj", "stem", deps(records, hint));
+		await restoreLocalSession(DEFAULT_ENDPOINT_ID, "proj", "stem", deps(records, hint));
 
 		const status = getStore().getState().document.status;
 		expect(status.isStreaming).toBe(false);
@@ -106,13 +120,18 @@ describe("restoreLocalSession", () => {
 
 	it("keeps the cached hint's non-volatile fields", async () => {
 		const records = [msgRecord("s1", 0, "a")];
-		await restoreLocalSession("proj", "stem", deps(records, { name: "my session" }));
+		await restoreLocalSession(DEFAULT_ENDPOINT_ID, "proj", "stem", deps(records, { name: "my session" }));
 
 		expect(getStore().getState().document.status.name).toBe("my session");
 	});
 
 	it("is a no-op when the address has no remembered session id", async () => {
-		await restoreLocalSession("proj", "stem", deps([msgRecord("s1", 0, "a")], null, { knownAddress: false }));
+		await restoreLocalSession(
+			DEFAULT_ENDPOINT_ID,
+			"proj",
+			"stem",
+			deps([msgRecord("s1", 0, "a")], null, { knownAddress: false }),
+		);
 
 		const s = getStore().getState();
 		expect(s.currentProjectId).toBeNull();
@@ -122,20 +141,25 @@ describe("restoreLocalSession", () => {
 	});
 
 	it("is a no-op on a cache read failure", async () => {
-		await restoreLocalSession("proj", "stem", deps([msgRecord("s1", 0, "a")], null, { failRead: true }));
+		await restoreLocalSession(
+			DEFAULT_ENDPOINT_ID,
+			"proj",
+			"stem",
+			deps([msgRecord("s1", 0, "a")], null, { failRead: true }),
+		);
 
 		expect(getStore().getState().currentStem).toBeNull();
 	});
 
 	it("is a no-op when the cache holds no records", async () => {
-		await restoreLocalSession("proj", "stem", deps([]));
+		await restoreLocalSession(DEFAULT_ENDPOINT_ID, "proj", "stem", deps([]));
 
 		expect(getStore().getState().currentStem).toBeNull();
 	});
 
 	it("never overwrites wire data: address claimed by another address", async () => {
 		getStore().setState({ currentProjectId: "other", currentStem: "other-stem" });
-		await restoreLocalSession("proj", "stem", deps([msgRecord("s1", 0, "a")]));
+		await restoreLocalSession(DEFAULT_ENDPOINT_ID, "proj", "stem", deps([msgRecord("s1", 0, "a")]));
 
 		const s = getStore().getState();
 		expect(s.currentProjectId).toBe("other");
@@ -150,7 +174,7 @@ describe("restoreLocalSession", () => {
 			activeSessionId: "s1",
 			document: wireDoc,
 		});
-		await restoreLocalSession("proj", "stem", deps([msgRecord("s1", 0, "cache")]));
+		await restoreLocalSession(DEFAULT_ENDPOINT_ID, "proj", "stem", deps([msgRecord("s1", 0, "cache")]));
 
 		const s = getStore().getState();
 		expect(s.document).toBe(wireDoc);
@@ -159,7 +183,7 @@ describe("restoreLocalSession", () => {
 
 	it("never overwrites wire data: an empty session already synced (activeSessionId set)", async () => {
 		getStore().setState({ currentProjectId: "proj", currentStem: "stem", activeSessionId: "s1" });
-		await restoreLocalSession("proj", "stem", deps([msgRecord("s1", 0, "a")]));
+		await restoreLocalSession(DEFAULT_ENDPOINT_ID, "proj", "stem", deps([msgRecord("s1", 0, "a")]));
 
 		const s = getStore().getState();
 		expect(s.activeSessionId).toBe("s1");
@@ -170,7 +194,7 @@ describe("restoreLocalSession", () => {
 		// openSessionAddress commits the address before its RPC resolves; the
 		// local restore may land in that window and must still paint.
 		getStore().setState({ currentProjectId: "proj", currentStem: "stem" });
-		await restoreLocalSession("proj", "stem", deps([msgRecord("s1", 0, "a")]));
+		await restoreLocalSession(DEFAULT_ENDPOINT_ID, "proj", "stem", deps([msgRecord("s1", 0, "a")]));
 
 		const s = getStore().getState();
 		expect(s.activeSessionId).toBe("s1");

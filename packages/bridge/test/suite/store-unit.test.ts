@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import type { Document, ImageContent } from "../../src/core/types.ts";
 import {
+	backendOf,
 	createClientStore,
 	type ExpandKeySets,
 	migrateExpandKeys,
@@ -48,6 +49,8 @@ function docWithStatus(overrides: Partial<Document["status"]>): Document {
 // createClientStore
 // ---------------------------------------------------------------------------
 
+const EP = "default";
+
 describe("createClientStore", () => {
 	it("initial state matches expectations", () => {
 		const store = createClientStore();
@@ -57,15 +60,15 @@ describe("createClientStore", () => {
 		expect(state.connection).toEqual({ kind: "connecting" });
 		expect(state.currentProjectId).toBeNull();
 		expect(state.currentStem).toBeNull();
-		expect(state.projects).toEqual([]);
-		expect(state.activeSessions).toEqual([]);
+		expect(backendOf(state, EP).projects).toEqual([]);
+		expect(backendOf(state, EP).activeSessions).toEqual([]);
 		expect(state.expandedActionGroups).toEqual(new Set());
 		expect(state.expandedActions).toEqual(new Set());
 		expect(state.frozenActionGroups).toEqual(new Set());
 		expect(state.frozenActions).toEqual(new Set());
 		expect(state.loadingPaths).toEqual(new Set());
-		expect(state.models).toEqual([]);
-		expect(state.thinkingLevels).toEqual([]);
+		expect(backendOf(state, EP).models).toEqual([]);
+		expect(backendOf(state, EP).thinkingLevels).toEqual([]);
 		expect(state.cardWrap).toBe(true);
 		expect(state.cardMarkdown).toBe(true);
 	});
@@ -104,8 +107,8 @@ describe("createClientStore", () => {
 			{ id: "a", cwd: "/a", defaultModel: null, defaultThinkingLevel: null },
 			{ id: "b", cwd: "/b", defaultModel: null, defaultThinkingLevel: null },
 		];
-		store.getState().setProjects(projects);
-		expect(store.getState().projects).toEqual(projects);
+		store.getState().setProjects(EP, projects);
+		expect(backendOf(store.getState(), EP).projects).toEqual(projects);
 
 		const sessions = [
 			{
@@ -117,14 +120,14 @@ describe("createClientStore", () => {
 				timestamp: new Date(0).toISOString(),
 			},
 		];
-		store.getState().setActiveSessions(sessions);
-		expect(store.getState().activeSessions).toEqual(sessions);
+		store.getState().setActiveSessions(EP, sessions);
+		expect(backendOf(store.getState(), EP).activeSessions).toEqual(sessions);
 	});
 
 	it("clearCurrentSession resets to initial state but keeps the registries", () => {
 		const store = createClientStore();
 
-		store.getState().setProjects([{ id: "a", cwd: "/a", defaultModel: null, defaultThinkingLevel: null }]);
+		store.getState().setProjects(EP, [{ id: "a", cwd: "/a", defaultModel: null, defaultThinkingLevel: null }]);
 		store.getState().setCurrentSession("a", "2024-01-01_s1");
 		store.getState().toggleActionGroup("e1:0");
 
@@ -132,7 +135,9 @@ describe("createClientStore", () => {
 
 		const state = store.getState();
 		expect(state.currentProjectId).toBeNull();
-		expect(state.projects).toEqual([{ id: "a", cwd: "/a", defaultModel: null, defaultThinkingLevel: null }]);
+		expect(backendOf(state, EP).projects).toEqual([
+			{ id: "a", cwd: "/a", defaultModel: null, defaultThinkingLevel: null },
+		]);
 		expect(state.expandedActionGroups).toEqual(new Set());
 		expect(state.loadingPaths).toEqual(new Set());
 	});
@@ -142,11 +147,11 @@ describe("createClientStore", () => {
 		const models = [{ provider: "faux", id: "faux-1", name: "Faux 1", reasoning: false }];
 		const pinnedModels = [{ provider: "faux", id: "faux-1", name: "Faux 1" }];
 		const visibleModels = ["faux/faux-1"];
-		store.getState().setModels(models, ["off", "low", "high"], pinnedModels, visibleModels);
-		expect(store.getState().models).toEqual(models);
-		expect(store.getState().thinkingLevels).toEqual(["off", "low", "high"]);
-		expect(store.getState().pinnedModels).toEqual(pinnedModels);
-		expect(store.getState().visibleModels).toEqual(visibleModels);
+		store.getState().setModels(EP, models, ["off", "low", "high"], pinnedModels, visibleModels);
+		expect(backendOf(store.getState(), EP).models).toEqual(models);
+		expect(backendOf(store.getState(), EP).thinkingLevels).toEqual(["off", "low", "high"]);
+		expect(backendOf(store.getState(), EP).pinnedModels).toEqual(pinnedModels);
+		expect(backendOf(store.getState(), EP).visibleModels).toEqual(visibleModels);
 	});
 
 	it("applyReplace replaces document root", () => {

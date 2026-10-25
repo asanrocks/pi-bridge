@@ -158,15 +158,12 @@ export function getEntryCache(): Promise<EntryCacheStore> {
 
 /**
  * Load a target Session's cache for a switch: the prefix cursor and the seed
- * document. The seed belongs to the new observation's Mirror, so no candidate
- * slot is needed (ADR 18).
- *
- * The cursor carries the hint's authorization, like the boot path does: the
- * server only resumes a prefix authorized by the registration that owns the
- * Project, so a cursor without it silently degrades every switch to a full
- * replace (ADR 18).
+ * document. The seed travels through that endpoint's candidate slot, because
+ * an interactive switch keeps the old session attached until the new initial
+ * sync lands (ADR 09), and one page may hold several daemons (ADR 18).
  */
 export async function prepareSwitch(
+	endpointId: string,
 	scope: string,
 	sessionId: string,
 ): Promise<{ cursor?: PrefixCursor; seed: Document | null }> {
@@ -183,7 +180,7 @@ export async function prepareSwitch(
 	const seed = seedDocument(records, hint ?? undefined);
 	// The switch's Mirror seed still travels through the candidate slot; it is
 	// keyed by the durable id, which is what a delta's session ref carries.
-	beginSessionCandidate(sessionId, seed);
+	beginSessionCandidate(endpointId, sessionId, seed);
 	return { cursor, seed };
 }
 

@@ -8,7 +8,7 @@ import { memo, useCallback, useState } from "react";
 import type { SystemTurn } from "../../../../src/viewmodel/index.ts";
 import { formatTimestamp } from "../../infra/lib/time.ts";
 import { enqueuePulls } from "../../infra/net/pullQueue.ts";
-import { useStore } from "../../infra/state/store.tsx";
+import { selectModels, useStore } from "../../infra/state/store.tsx";
 import { CodeSnippet } from "../../render/CodeSnippet.tsx";
 import { Markdown } from "../../render/markdown.tsx";
 import { displayModelLabel } from "../../render/modelNames.ts";
@@ -90,7 +90,7 @@ const SystemPromptCard = memo(function SystemPromptCard({ turn, isDimmed }: { tu
 
 export const SystemTurnView = memo(function SystemTurnView({ turn }: { turn: SystemTurn }) {
 	const isDimmed = useStore(useCallback((s) => s.draft.kind === "edit" && turn.index >= s.draft.index, [turn.index]));
-	const models = useStore(useCallback((s) => s.models, []));
+	const models = useStore(selectModels);
 
 	if (turn.type === "model_switch" && turn.switchTo) {
 		const { provider, modelId, thinkingLevel } = turn.switchTo;

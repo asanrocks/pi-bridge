@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GitDiffFileStat } from "../../../../src/core/index.ts";
 import { gitDiffRpc } from "../../infra/net/useRpc.ts";
-import { useStore } from "../../infra/state/store.tsx";
+import { projectCwdOf, useStore } from "../../infra/state/store.tsx";
 import { AnchoredMenu, type MenuItem } from "../../render/AnchoredMenu.tsx";
 import styles from "./TopBar.module.css";
 
@@ -25,7 +25,7 @@ type Uncommitted =
 export function ChangesBadge() {
 	const openDiffView = useStore((s) => s.openDiffView);
 	const currentStem = useStore((s) => s.currentStem);
-	const projectCwd = useStore((s) => s.projects.find((p) => p.id === s.currentProjectId)?.cwd ?? null);
+	const projectCwd = useStore(projectCwdOf);
 	const leafId = useStore((s) => s.document.status.leafId);
 	const isStreaming = useStore((s) => s.document.status.isStreaming);
 	const [state, setState] = useState<Uncommitted>({ status: "idle" });

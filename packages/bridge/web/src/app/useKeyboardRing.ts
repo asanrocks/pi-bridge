@@ -21,7 +21,7 @@ import {
 	turnKeyOf,
 } from "../../../src/viewmodel/index.ts";
 import { copyToClipboard } from "../features/conversation/clipboard.ts";
-import { getStore } from "../infra/state/store.tsx";
+import { getStore, selectActiveSessions, selectProjects } from "../infra/state/store.tsx";
 import type { AppKeyHandlers } from "./keybindings.ts";
 
 export interface KeyboardRingDeps {
@@ -160,7 +160,7 @@ export function useKeyboardRing(deps: KeyboardRingDeps): AppKeyHandlers {
 	const onCycleActiveSession = useCallback(
 		(direction: "prev" | "next") => {
 			const s = getStore().getState();
-			const list = s.activeSessions;
+			const list = selectActiveSessions(s);
 			if (list.length === 0) return;
 			const idx = list.findIndex(
 				(r) =>
@@ -179,9 +179,9 @@ export function useKeyboardRing(deps: KeyboardRingDeps): AppKeyHandlers {
 	// rather than guess.
 	const onNewSession = useCallback(() => {
 		const s = getStore().getState();
-		if (s.projects.length === 1) {
-			onOpenProject(s.projects[0].id);
-		} else if (s.projects.length > 1) {
+		if (selectProjects(s).length === 1) {
+			onOpenProject(selectProjects(s)[0].id);
+		} else if (selectProjects(s).length > 1) {
 			newSession();
 		}
 	}, [onOpenProject, newSession]);

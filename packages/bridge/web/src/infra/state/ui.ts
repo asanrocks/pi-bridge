@@ -10,13 +10,10 @@ import type { StateCreator } from "zustand/vanilla";
 import type { Entry, SnapshotState } from "../../../../src/core/types.ts";
 import type { DiffWindow } from "../../../../src/viewmodel/index.ts";
 import { isHomePath, isUnder, parentDirectory, resolveAgainst } from "../lib/paths.ts";
+import { projectCwdOf } from "./protocol.ts";
 import type { ClientStore } from "./store.ts";
 
-/** The current Project's cwd — the browser's default root and the base for
- * relative entry-point paths. Null before the Projects list arrives. */
-export function projectCwdOf(s: ClientStore): string | null {
-	return s.projects.find((p) => p.id === s.currentProjectId)?.cwd ?? null;
-}
+export { projectCwdOf };
 
 // ---------------------------------------------------------------------------
 // Toast notification

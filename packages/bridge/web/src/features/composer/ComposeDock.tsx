@@ -24,7 +24,13 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { sessionAccounting } from "../../../../src/viewmodel/index.ts";
 import { useRpc } from "../../infra/net/useRpc.ts";
 import type { ClientStore } from "../../infra/state/store.ts";
-import { useStore } from "../../infra/state/store.tsx";
+import {
+	selectModels,
+	selectPinnedModels,
+	selectThinkingLevels,
+	selectVisibleModels,
+	useStore,
+} from "../../infra/state/store.tsx";
 import { selectRenderDiverged } from "../../infra/state/ui.ts";
 import { ComposeBar, type ComposeDot } from "./ComposeBar.tsx";
 import cardStyles from "./ComposeCard.module.css";
@@ -44,7 +50,7 @@ interface ComposeDockProps {
  * when a message seals), never per streaming patch. The scan itself runs per
  * store write, the same O(entries) class as the projection's
  * buildToolResultMap; the per-model breakdown is computed inside the popover. */
-const selectCostLabel = (s: ClientStore) => formatCost(sessionAccounting(s.document.entries, s.models).cost);
+const selectCostLabel = (s: ClientStore) => formatCost(sessionAccounting(s.document.entries, selectModels(s)).cost);
 
 export const ComposeDock = memo(function ComposeDock({ onCommit }: ComposeDockProps) {
 	const rpc = useRpc();
@@ -79,7 +85,7 @@ export const ComposeDock = memo(function ComposeDock({ onCommit }: ComposeDockPr
 	// selected through a string selector (selectCostLabel below) — subscribing
 	// the entries object (its identity changes per delta) re-rendered the whole
 	// dock per token; the per-model breakdown lives in the popover.
-	const models = useStore((s) => s.models);
+	const models = useStore(selectModels);
 	const costLabel = useStore(selectCostLabel);
 	const contextUsage = useStore((s) => s.document.status.contextUsage);
 	// Pending steers queued mid-stream (AgentSession queue_update →
@@ -96,9 +102,9 @@ export const ComposeDock = memo(function ComposeDock({ onCommit }: ComposeDockPr
 	const connected = useStore((s) => s.connection.kind === "connected");
 	const model = useStore((s) => s.document.status.model);
 	const thinkingLevel = useStore((s) => s.document.status.thinkingLevel);
-	const pinnedModels = useStore((s) => s.pinnedModels);
-	const visibleModels = useStore((s) => s.visibleModels);
-	const thinkingLevels = useStore((s) => s.thinkingLevels);
+	const pinnedModels = useStore(selectPinnedModels);
+	const visibleModels = useStore(selectVisibleModels);
+	const thinkingLevels = useStore(selectThinkingLevels);
 
 	// Cost-breakdown popover state
 	const [costOpen, setCostOpen] = useState(false);

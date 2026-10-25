@@ -14,7 +14,7 @@ import {
 	type TurnRecovery,
 } from "../../../../src/viewmodel/index.ts";
 import { formatTimestamp } from "../../infra/lib/time.ts";
-import { useStore } from "../../infra/state/store.tsx";
+import { selectModels, useStore } from "../../infra/state/store.tsx";
 import { displayModelLabel } from "../../render/modelNames.ts";
 import { ActionGroupView } from "./ActionGroupView.tsx";
 import { GitChangeView } from "./GitChangeView.tsx";
@@ -68,7 +68,7 @@ export const AssistantTurnView = memo(function AssistantTurnView({
 	const groupGit = useMemo(() => assignGroupGitChanges(segments, turn.gitChanges ?? []), [segments, turn.gitChanges]);
 	const lastIdx = segments.length - 1;
 	const ts = formatTimestamp(turn.timestamp);
-	const models = useStore(useCallback((s) => s.models, []));
+	const models = useStore(selectModels);
 	const modelLabel = turn.model ? displayModelLabel(turn.provider ?? "", turn.model, models) : "";
 
 	// Context occupancy for this turn: "26%" absolute, "(+1%)" the change

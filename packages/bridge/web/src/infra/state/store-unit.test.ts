@@ -6,8 +6,11 @@
 
 import { describe, expect, it } from "vitest";
 import type { Entry, SessionInfo } from "../../../../src/core/index.ts";
-import { createClientStore } from "./store.ts";
+import { backendOf, createClientStore, selectedEndpointId, selectProjects } from "./store.ts";
 import { resolveRenderLeafTarget } from "./ui.ts";
+
+/** The endpoint every legacy-shaped call in this file means: the page's own daemon. */
+const EP = "default";
 
 function session(stem: string): SessionInfo {
 	return {
@@ -63,18 +66,18 @@ describe("clearCurrentSession", () => {
 		expect(s.document.entries).toEqual({});
 	});
 
-	it("keeps the static Project list and the global active snapshot", () => {
+	it("keeps the routed endpoint's Project list and active snapshot", () => {
 		const store = createClientStore();
-		store.getState().setProjects([{ id: "proj", cwd: "/proj", defaultModel: null, defaultThinkingLevel: null }]);
-		store.getState().setActiveSessions([session("a")]);
+		store.getState().setProjects(EP, [{ id: "proj", cwd: "/proj", defaultModel: null, defaultThinkingLevel: null }]);
+		store.getState().setActiveSessions(EP, [session("a")]);
 		openAndDirty(store);
 
 		store.getState().clearCurrentSession();
 
-		expect(store.getState().projects).toEqual([
+		expect(backendOf(store.getState(), EP).projects).toEqual([
 			{ id: "proj", cwd: "/proj", defaultModel: null, defaultThinkingLevel: null },
 		]);
-		expect(store.getState().activeSessions).toHaveLength(1);
+		expect(backendOf(store.getState(), EP).activeSessions).toHaveLength(1);
 	});
 
 	it("resets the alias view (ADR 13)", () => {
@@ -227,14 +230,14 @@ describe("resolveRenderLeafTarget", () => {
 describe("sidebar folder pages", () => {
 	it("begin/set cycle commits a ready page and error marks failure", () => {
 		const store = createClientStore();
-		store.getState().beginSessionPage("proj");
-		expect(store.getState().sessionPages.proj).toEqual({ kind: "loading" });
+		store.getState().beginSessionPage(EP, "proj");
+		expect(backendOf(store.getState(), EP).sessionPages.proj).toEqual({ kind: "loading" });
 
-		store.getState().setSessionPageError("proj");
-		expect(store.getState().sessionPages.proj).toEqual({ kind: "error" });
+		store.getState().setSessionPageError(EP, "proj");
+		expect(backendOf(store.getState(), EP).sessionPages.proj).toEqual({ kind: "error" });
 
-		store.getState().setSessionPage("proj", [session("a")], true, { sortTimeMs: 10, stem: "a" });
-		expect(store.getState().sessionPages.proj).toEqual({
+		store.getState().setSessionPage(EP, "proj", [session("a")], true, { sortTimeMs: 10, stem: "a" });
+		expect(backendOf(store.getState(), EP).sessionPages.proj).toEqual({
 			kind: "ready",
 			sessions: [session("a")],
 			hasMore: true,
@@ -251,12 +254,12 @@ describe("sidebar folder pages", () => {
 			delete row.sessionId;
 			return row;
 		};
-		store.getState().setSessionPage("proj", [headerless("a"), headerless("c")], true, null);
+		store.getState().setSessionPage(EP, "proj", [headerless("a"), headerless("c")], true, null);
 		// A load-more page returns "b" plus a changed "c": "c" updates in place,
 		// "b" is appended, and the headerless "a" survives.
-		store.getState().appendSessionPage("proj", [{ ...headerless("c"), name: "renamed" }, headerless("b")], false);
+		store.getState().appendSessionPage(EP, "proj", [{ ...headerless("c"), name: "renamed" }, headerless("b")], false);
 
-		const page = store.getState().sessionPages.proj;
+		const page = backendOf(store.getState(), EP).sessionPages.proj;
 		expect(page?.kind).toBe("ready");
 		if (page?.kind !== "ready") return;
 		expect(page.sessions.map((x) => x.stem).sort()).toEqual(["a", "b", "c"]);
@@ -265,10 +268,10 @@ describe("sidebar folder pages", () => {
 
 	it("appendSessionPage upserts by sessionId and keeps the cursor when omitted", () => {
 		const store = createClientStore();
-		store.getState().setSessionPage("proj", [session("a")], true, { sortTimeMs: 10, stem: "a" });
-		store.getState().appendSessionPage("proj", [session("b")], false);
+		store.getState().setSessionPage(EP, "proj", [session("a")], true, { sortTimeMs: 10, stem: "a" });
+		store.getState().appendSessionPage(EP, "proj", [session("b")], false);
 
-		const page = store.getState().sessionPages.proj;
+		const page = backendOf(store.getState(), EP).sessionPages.proj;
 		expect(page?.kind).toBe("ready");
 		if (page?.kind !== "ready") return;
 		expect(page.sessions.map((x) => x.stem).sort()).toEqual(["a", "b"]);
@@ -278,27 +281,27 @@ describe("sidebar folder pages", () => {
 
 	it("appendSessionPage is a no-op without a ready page", () => {
 		const store = createClientStore();
-		store.getState().beginSessionPage("proj");
-		store.getState().appendSessionPage("proj", [session("a")], false);
-		expect(store.getState().sessionPages.proj).toEqual({ kind: "loading" });
+		store.getState().beginSessionPage(EP, "proj");
+		store.getState().appendSessionPage(EP, "proj", [session("a")], false);
+		expect(backendOf(store.getState(), EP).sessionPages.proj).toEqual({ kind: "loading" });
 	});
 
 	it("folder pages are per-Project and reset only wholesale", () => {
 		const store = createClientStore();
-		store.getState().setSessionPage("proj", [session("a")], false, null);
-		store.getState().setSessionPage("other", [], false, null);
-		expect(Object.keys(store.getState().sessionPages).sort()).toEqual(["other", "proj"]);
+		store.getState().setSessionPage(EP, "proj", [session("a")], false, null);
+		store.getState().setSessionPage(EP, "other", [], false, null);
+		expect(Object.keys(backendOf(store.getState(), EP).sessionPages).sort()).toEqual(["other", "proj"]);
 
-		store.getState().resetSessionPages();
-		expect(store.getState().sessionPages).toEqual({});
+		store.getState().resetSessionPages(EP);
+		expect(backendOf(store.getState(), EP).sessionPages).toEqual({});
 	});
 
 	it("survives clearCurrentSession (pure UI cache, not session state)", () => {
 		const store = createClientStore();
-		store.getState().setSessionPage("proj", [session("a")], false, null);
+		store.getState().setSessionPage(EP, "proj", [session("a")], false, null);
 		openAndDirty(store);
 		store.getState().clearCurrentSession("proj");
-		expect(store.getState().sessionPages.proj?.kind).toBe("ready");
+		expect(backendOf(store.getState(), EP).sessionPages.proj?.kind).toBe("ready");
 	});
 });
 
@@ -307,7 +310,7 @@ describe("setCurrentSession", () => {
 	// change closes it; a same-address re-assert (the initial-sync push after an
 	// optimistic open, a reconnect replace) leaves it alone.
 	function withOpenBrowser(store: ReturnType<typeof createClientStore>) {
-		store.getState().setProjects([{ id: "proj", cwd: "/repo", defaultModel: null, defaultThinkingLevel: null }]);
+		store.getState().setProjects(EP, [{ id: "proj", cwd: "/repo", defaultModel: null, defaultThinkingLevel: null }]);
 		store.getState().setCurrentSession("proj", "2024-01-01_x");
 		store.getState().openFileViewer("src/a.ts");
 	}
@@ -368,7 +371,7 @@ describe("setCurrentSession", () => {
 
 describe("adoptBrowserPath", () => {
 	function withHomeTarget(store: ReturnType<typeof createClientStore>) {
-		store.getState().setProjects([{ id: "proj", cwd: "/repo", defaultModel: null, defaultThinkingLevel: null }]);
+		store.getState().setProjects(EP, [{ id: "proj", cwd: "/repo", defaultModel: null, defaultThinkingLevel: null }]);
 		store.getState().setCurrentSession("proj", "2024-01-01_x");
 		store.getState().openFileViewer("~/notes/todo.md");
 	}
@@ -392,5 +395,57 @@ describe("adoptBrowserPath", () => {
 		store.getState().adoptBrowserPath("~/other.md", "/home/u/other.md");
 
 		expect(store.getState().browser).toMatchObject({ path: "~/notes/todo.md" });
+	});
+});
+
+describe("endpoint records (ADR 18)", () => {
+	it("keeps two daemons' Projects, snapshots and pages apart", () => {
+		const store = createClientStore();
+		const proj = (id: string) => ({ id, cwd: `/${id}`, defaultModel: null, defaultThinkingLevel: null });
+		store.getState().setProjects("default", [proj("alpha")]);
+		store.getState().setProjects("remote", [proj("beta")]);
+		store.getState().setActiveSessions("default", [session("a")]);
+		store.getState().setActiveSessions("remote", []);
+		store.getState().setSessionPage("default", "alpha", [session("a")], false, null);
+		store.getState().setSessionPage("remote", "beta", [], false, null);
+
+		// Display follows the routed endpoint; each record keeps its own rows.
+		expect(selectedEndpointId(store.getState())).toBe("default");
+		expect(selectProjects(store.getState()).map((project) => project.id)).toEqual(["alpha"]);
+		expect(backendOf(store.getState(), "remote").projects.map((project) => project.id)).toEqual(["beta"]);
+		expect(Object.keys(backendOf(store.getState(), "remote").sessionPages)).toEqual(["beta"]);
+		expect(backendOf(store.getState(), "default").sessionPages.alpha?.kind).toBe("ready");
+		expect(backendOf(store.getState(), "remote").sessionPages.alpha).toBeUndefined();
+	});
+
+	it("switching endpoints clears session state and bumps the selection revision", () => {
+		const store = createClientStore();
+		store
+			.getState()
+			.setProjects("remote", [{ id: "proj", cwd: "/p", defaultModel: null, defaultThinkingLevel: null }]);
+		store.getState().setCurrentSession("proj", "2024-01-01_x");
+		store.getState().setActiveSessionId("sess-x");
+		const before = store.getState().selectionRevision;
+
+		store.getState().setCurrentEndpoint("remote");
+
+		expect(store.getState().currentEndpointId).toBe("remote");
+		expect(store.getState().selectionRevision).toBe(before + 1);
+		expect(store.getState().currentStem).toBeNull();
+		expect(store.getState().activeSessionId).toBeNull();
+		expect(store.getState().document.entries).toEqual({});
+		// The routed record is the one the view reads.
+		expect(selectProjects(store.getState()).map((project) => project.id)).toEqual(["proj"]);
+	});
+
+	it("dropBackend forgets one daemon's record only", () => {
+		const store = createClientStore();
+		store.getState().setProjects("default", [{ id: "a", cwd: "/a", defaultModel: null, defaultThinkingLevel: null }]);
+		store.getState().setProjects("remote", [{ id: "b", cwd: "/b", defaultModel: null, defaultThinkingLevel: null }]);
+
+		store.getState().dropBackend("remote");
+
+		expect(backendOf(store.getState(), "remote").projects).toEqual([]);
+		expect(backendOf(store.getState(), "default").projects).toHaveLength(1);
 	});
 });

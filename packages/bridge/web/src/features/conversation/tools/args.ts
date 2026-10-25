@@ -8,7 +8,7 @@ import { useCallback } from "react";
 import type { ImageContent, JsonValue } from "../../../../../src/core/types.ts";
 import type { ToolActionVM } from "../../../../../src/viewmodel/index.ts";
 import { displayPath } from "../../../../../src/viewmodel/index.ts";
-import { useStore } from "../../../infra/state/store.tsx";
+import { projectCwdOf, useStore } from "../../../infra/state/store.tsx";
 import { sanitizeOutputText } from "./sanitize.ts";
 
 /** Parsed tool arguments keyed by field name. Use type-narrowing at usage sites. */
@@ -136,7 +136,7 @@ export function useCwd(): string | null {
 	return useStore(
 		useCallback((s) => {
 			if (!s.currentProjectId) return null;
-			return s.projects.find((p) => p.id === s.currentProjectId)?.cwd ?? null;
+			return projectCwdOf(s);
 		}, []),
 	);
 }

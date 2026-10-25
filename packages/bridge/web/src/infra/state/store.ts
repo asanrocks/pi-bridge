@@ -41,6 +41,19 @@ export function createClientStore() {
 
 export type { ComposerDraft } from "./composer.ts";
 export { selectDraftImages } from "./composer.ts";
-export type { ConnectionState, SessionFolderPage } from "./protocol.ts";
+export type { BackendState, ConnectionState, SessionFolderPage } from "./protocol.ts";
+export {
+	backendOf,
+	projectCwdOf,
+	selectActiveSessions,
+	selectBackend,
+	selectedEndpointId,
+	selectModels,
+	selectPinnedModels,
+	selectProjects,
+	selectSessionPages,
+	selectThinkingLevels,
+	selectVisibleModels,
+} from "./protocol.ts";
 export type { ExpandKeySets, Toast } from "./ui.ts";
 export { migrateExpandKeys } from "./ui.ts";

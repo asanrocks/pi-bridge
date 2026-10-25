@@ -1,7 +1,11 @@
 // ============================================================================
-// useRpc — typed verb wrappers around the singleton BridgeClient.
-// Available immediately via ref pattern (getGlobalClient), no null-on-first-
+// useRpc — typed verb wrappers around the routed endpoint's BridgeClient.
+// Available immediately through the connection registry, no null-on-first-
 // render issue. Toasts on failure.
+//
+// Every user action captures the routed endpoint at its start and files its
+// reply under that endpoint (ADR 18); nothing here re-reads "which endpoint is
+// active" after an await.
 // ============================================================================
 
 import { useCallback, useMemo } from "react";
@@ -29,10 +33,10 @@ import { projectPath, sessionPath, writeRoute } from "../lib/routes.ts";
 import { rememberAddress } from "../persist/addressIndex.ts";
 import { prepareSwitch } from "../persist/entryCache.ts";
 import { cacheScope } from "../persist/scope.ts";
-import { getStore } from "../state/store.tsx";
+import { backendOf, getStore } from "../state/store.tsx";
 import { selectRenderDiverged } from "../state/ui.ts";
-import { getGlobalClient } from "./client.ts";
-import { DEFAULT_ENDPOINT_ID } from "./endpoints.ts";
+import { activeEndpointId } from "./activeEndpoint.ts";
+import { activeClient } from "./connectionRegistry.ts";
 import { resolveLatestSession } from "./latestSession.ts";
 import { openSessionAddress } from "./sessionBoot.ts";
 import { discardSessionCandidate, sessionCandidatePending } from "./sessionCandidate.ts";
@@ -76,56 +80,57 @@ function rememberRows(rows: SessionInfo[] | undefined): void {
 
 export function useRpc() {
 	const prompt = useCallback(
-		(text: string, images?: ImageContent[]) => rpc(() => getGlobalClient()?.prompt(text, images), "prompt failed"),
+		(text: string, images?: ImageContent[]) => rpc(() => activeClient()?.prompt(text, images), "prompt failed"),
 		[],
 	);
 
-	const abort = useCallback(() => rpc(() => getGlobalClient()?.abort(), "abort failed"), []);
+	const abort = useCallback(() => rpc(() => activeClient()?.abort(), "abort failed"), []);
 
-	const discardSteer = useCallback(() => rpc(() => getGlobalClient()?.discardSteer(), "discard steer failed"), []);
+	const discardSteer = useCallback(() => rpc(() => activeClient()?.discardSteer(), "discard steer failed"), []);
 
 	const setModel = useCallback(
-		(provider: string, model: string) => rpc(() => getGlobalClient()?.setModel(provider, model), "set model failed"),
+		(provider: string, model: string) => rpc(() => activeClient()?.setModel(provider, model), "set model failed"),
 		[],
 	);
 
 	const setThinkingLevel = useCallback(
-		(level: string) => rpc(() => getGlobalClient()?.setThinkingLevel(level), "set thinking level failed"),
+		(level: string) => rpc(() => activeClient()?.setThinkingLevel(level), "set thinking level failed"),
 		[],
 	);
 
 	const setModelPinned = useCallback(
 		(provider: string, modelId: string, pinned: boolean) =>
-			rpc(() => getGlobalClient()?.setModelPinned(provider, modelId, pinned), "pin model failed"),
+			rpc(() => activeClient()?.setModelPinned(provider, modelId, pinned), "pin model failed"),
 		[],
 	);
 
 	const renameSession = useCallback(async (name: string) => {
 		// The server broadcasts sessions_changed for the Project (ADR 11), so
 		// no client-side refresh is needed.
-		await rpc(() => getGlobalClient()?.renameSession(name), "rename session failed");
+		await rpc(() => activeClient()?.renameSession(name), "rename session failed");
 	}, []);
 
 	const setLabel = useCallback(
-		(entryId: string, label: string) => rpc(() => getGlobalClient()?.setLabel(entryId, label), "set label failed"),
+		(entryId: string, label: string) => rpc(() => activeClient()?.setLabel(entryId, label), "set label failed"),
 		[],
 	);
 
 	const navigate = useCallback(
-		(entryId: string | null) => rpc(() => getGlobalClient()?.navigate(entryId), "navigate failed"),
+		(entryId: string | null) => rpc(() => activeClient()?.navigate(entryId), "navigate failed"),
 		[],
 	);
 
 	/** Recover the broken tail turn (ADR 16). The run's first event flips
 	 * streaming state, so — like a prompt — the reply arrives after the turn;
 	 * the client's in-flight treatment is the composer's own isBusy gate. */
-	const recoverTurn = useCallback(() => rpc(() => getGlobalClient()?.recoverTurn(), "recover turn failed"), []);
+	const recoverTurn = useCallback(() => rpc(() => activeClient()?.recoverTurn(), "recover turn failed"), []);
 
 	/** Resolve-or-activate a session by address and make it the current one. */
 	const openSession = useCallback(async (projectId: string, stem: string, sessionId?: string) => {
 		// Serial-switch rule (ADR 09): a second open while a candidate is
 		// pending would race the first promotion.
-		if (sessionCandidatePending()) return;
+		const endpointId = activeEndpointId();
+		if (sessionCandidatePending(endpointId)) return;
 		const store = getStore();
 		// An explicit open is a real navigation: it leaves the alias view and
 		// commits a real URL (ADR 13).
@@ -142,12 +147,12 @@ export function useRpc() {
 
 		let cursor: PrefixCursor | undefined;
 		if (sessionId) {
-			const prepared = await prepareSwitch(cacheScope(DEFAULT_ENDPOINT_ID, projectId, sessionId), sessionId);
+			const prepared = await prepareSwitch(endpointId, cacheScope(endpointId, projectId, sessionId), sessionId);
 			cursor = prepared.cursor;
 		}
-		const reply = await rpc(() => getGlobalClient()?.openSession(projectId, stem, cursor), "open session failed");
+		const reply = await rpc(() => activeClient()?.openSession(projectId, stem, cursor), "open session failed");
 		// The initial-sync push already promoted (or the open failed).
-		discardSessionCandidate();
+		discardSessionCandidate(endpointId);
 		if (!reply?.ok) {
 			// A failed open leaves the server's previous attachment untouched, so
 			// restore the previous address instead of clearing to the launcher —
@@ -169,8 +174,8 @@ export function useRpc() {
 	const openProject = useCallback(async (projectId: string) => {
 		const store = getStore();
 		if (store.getState().currentStem !== null) {
-			await rpc(() => getGlobalClient()?.detach(), "detach failed");
-			discardSessionCandidate();
+			await rpc(() => activeClient()?.detach(), "detach failed");
+			discardSessionCandidate(activeEndpointId());
 		}
 		store.getState().setAddressViaAlias(false);
 		store.getState().setCurrentSession(projectId, null);
@@ -188,7 +193,7 @@ export function useRpc() {
 			text: string,
 			options?: { images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string },
 		) => {
-			const reply = await rpc(() => getGlobalClient()?.newSession(projectId, text, options), "new session failed");
+			const reply = await rpc(() => activeClient()?.newSession(projectId, text, options), "new session failed");
 			if (reply?.ok) {
 				const ref = (reply as unknown as { session?: SessionRef }).session;
 				if (ref) {
@@ -209,15 +214,16 @@ export function useRpc() {
 	 * navigation rewrites the URL to the real address; a reload re-resolves
 	 * the alias, possibly onto a newer session. */
 	const openLatest = useCallback(async () => {
-		if (sessionCandidatePending()) return;
-		const client = getGlobalClient();
+		const endpointId = activeEndpointId();
+		if (sessionCandidatePending(endpointId)) return;
+		const client = activeClient();
 		if (!client) return;
-		const store = getStore();
-		const target = await resolveLatestSession(client, store.getState().projects, store.getState().activeSessions);
+		const backend = backendOf(getStore().getState(), endpointId);
+		const target = await resolveLatestSession(client, backend.projects, backend.activeSessions);
 		if (!target) return;
 		writeRoute({ kind: "alias", alias: "latest" });
 		try {
-			await openSessionAddress(client, target.projectId, target.stem, () => false, { viaAlias: true });
+			await openSessionAddress(client, target.projectId, target.stem, () => false, { endpointId, viaAlias: true });
 		} catch (err) {
 			rpcErrorToast(err, "open latest failed");
 		}
@@ -225,9 +231,9 @@ export function useRpc() {
 
 	/** Back to the Launcher: unbind server-side, then clear local state. */
 	const detach = useCallback(async () => {
-		const reply = await rpc(() => getGlobalClient()?.detach(), "detach failed");
+		const reply = await rpc(() => activeClient()?.detach(), "detach failed");
 		if (reply?.ok) {
-			discardSessionCandidate();
+			discardSessionCandidate(activeEndpointId());
 			getStore().getState().clearCurrentSession();
 			writeRoute({ kind: "launcher" });
 		}
@@ -239,7 +245,7 @@ export function useRpc() {
 	 * the row simply drops from the active snapshot. */
 	const closeSession = useCallback(
 		async (projectId: string, stem: string) => {
-			const reply = await rpc(() => getGlobalClient()?.closeSession(projectId, stem), "close session failed");
+			const reply = await rpc(() => activeClient()?.closeSession(projectId, stem), "close session failed");
 			if (!reply?.ok) return;
 			const store = getStore();
 			if (store.getState().currentProjectId === projectId && store.getState().currentStem === stem) {
@@ -260,7 +266,7 @@ export function useRpc() {
 	 * severed either way. */
 	const archiveSession = useCallback(
 		async (projectId: string, stem: string) => {
-			const reply = await rpc(() => getGlobalClient()?.archiveSession(projectId, stem), "archive session failed");
+			const reply = await rpc(() => activeClient()?.archiveSession(projectId, stem), "archive session failed");
 			if (!reply?.ok) return;
 			const store = getStore();
 			if (store.getState().currentProjectId === projectId && store.getState().currentStem === stem) {
@@ -272,13 +278,14 @@ export function useRpc() {
 
 	/** Refresh the global active/streaming snapshot without side effects. */
 	const refreshActiveSessions = useCallback(async () => {
-		const reply = await getGlobalClient()?.listActiveSessions();
+		const endpointId = activeEndpointId();
+		const reply = await activeClient()?.listActiveSessions();
 		if (reply?.ok) {
 			const data = reply as unknown as ListActiveSessionsReply;
 			rememberRows(data.sessions);
 			getStore()
 				.getState()
-				.setActiveSessions(data.sessions ?? []);
+				.setActiveSessions(endpointId, data.sessions ?? []);
 		}
 	}, []);
 
@@ -287,31 +294,30 @@ export function useRpc() {
 	 * left alone. A missing client (offline expand) lands in the error state
 	 * without a toast — the folder shows Retry and heals on reconnect. */
 	const loadFolderSessions = useCallback(async (projectId: string) => {
+		const endpointId = activeEndpointId();
 		const store = getStore();
-		const existing = store.getState().sessionPages[projectId];
+		const existing = backendOf(store.getState(), endpointId).sessionPages[projectId];
 		if (existing && existing.kind !== "error") return;
-		store.getState().beginSessionPage(projectId);
-		const reply = await rpc(
-			() => getGlobalClient()?.listSessions(projectId, SESSION_PAGE_SIZE),
-			"load sessions failed",
-		);
+		store.getState().beginSessionPage(endpointId, projectId);
+		const reply = await rpc(() => activeClient()?.listSessions(projectId, SESSION_PAGE_SIZE), "load sessions failed");
 		// Superseded (reconnect reset or a concurrent retry re-began the load):
 		// leave the newer state alone.
-		if (store.getState().sessionPages[projectId]?.kind !== "loading") return;
+		if (backendOf(store.getState(), endpointId).sessionPages[projectId]?.kind !== "loading") return;
 		const page = projectPageFromReply(reply);
 		if (page) {
-			store.getState().setSessionPage(projectId, page.sessions, page.hasMore, page.nextCursor);
+			store.getState().setSessionPage(endpointId, projectId, page.sessions, page.hasMore, page.nextCursor);
 		} else {
-			store.getState().setSessionPageError(projectId);
+			store.getState().setSessionPageError(endpointId, projectId);
 		}
 	}, []);
 
 	/** Load the next page of a sidebar folder's history. */
 	const loadMoreFolderSessions = useCallback(async (projectId: string) => {
-		const page = getStore().getState().sessionPages[projectId];
+		const endpointId = activeEndpointId();
+		const page = backendOf(getStore().getState(), endpointId).sessionPages[projectId];
 		if (!page || page.kind !== "ready") return;
 		const reply = await rpc(
-			() => getGlobalClient()?.listSessions(projectId, SESSION_PAGE_SIZE, page.nextCursor),
+			() => activeClient()?.listSessions(projectId, SESSION_PAGE_SIZE, page.nextCursor),
 			"load more sessions failed",
 		);
 		if (reply?.ok) {
@@ -320,7 +326,7 @@ export function useRpc() {
 			rememberRows(sessions);
 			getStore()
 				.getState()
-				.appendSessionPage(projectId, sessions, r.hasMore === true, r.nextCursor ?? null);
+				.appendSessionPage(endpointId, projectId, sessions, r.hasMore === true, r.nextCursor ?? null);
 		}
 	}, []);
 
@@ -378,7 +384,7 @@ export async function listFilesRpc(
 	projectId: string,
 	prefix: string,
 ): Promise<Array<{ path: string; isDirectory: boolean }>> {
-	const client = getGlobalClient();
+	const client = activeClient();
 	if (!client) return [];
 	try {
 		const reply = await client.listFiles(projectId, prefix);
@@ -420,7 +426,7 @@ export function useBranchSelect() {
  * graceful "not available" state; no toast, the failure is expected for
  * rebased-away commits. */
 export async function gitShowRpc(commit: string): Promise<{ output: string; truncated: boolean } | null> {
-	const client = getGlobalClient();
+	const client = activeClient();
 	if (!client) return null;
 	try {
 		const reply = await client.gitShow(commit);
@@ -437,7 +443,7 @@ export async function gitShowRpc(commit: string): Promise<{ output: string; trun
  * Returns null on any failure — the same graceful contract as gitShowRpc; an
  * unreachable commit is expected after a rebase and has nothing to show. */
 export async function gitBaseRpc(directory: string, commit: string): Promise<string | null> {
-	const client = getGlobalClient();
+	const client = activeClient();
 	if (!client) return null;
 	try {
 		const reply = await client.gitBase(directory, commit);
@@ -458,7 +464,7 @@ export async function gitDiffRpc(
 	oldState: GitDiffState,
 	newState: GitDiffState,
 ): Promise<GitDiffReply | null> {
-	const client = getGlobalClient();
+	const client = activeClient();
 	if (!client) return null;
 	try {
 		const reply = await client.gitDiff(directory, oldState, newState);
@@ -475,7 +481,7 @@ export async function gitDiffRpc(
  * commit's blob, `"index"` is the staged blob. Returns null on transport
  * failure; `absent` and `binary` come back as values, not failures. */
 export async function readFileRpc(path: string, state?: SnapshotState): Promise<SnapshotFile | null> {
-	const client = getGlobalClient();
+	const client = activeClient();
 	if (!client) return null;
 	try {
 		const reply = await client.readFile(path, state);
@@ -491,7 +497,7 @@ export async function readFileRpc(path: string, state?: SnapshotState): Promise<
  * (see ListDirectoryRequest). Returns null on transport failure; a missing
  * directory comes back as an `absent` listing, not a failure. */
 export async function listDirectoryRpc(path: string, state?: SnapshotState): Promise<DirectoryListing | null> {
-	const client = getGlobalClient();
+	const client = activeClient();
 	if (!client) return null;
 	try {
 		const reply = await client.listDirectory(path, state);

@@ -150,10 +150,10 @@ describe("cacheRecordsOfDocument / statusHintOfDocument", () => {
 describe("sessionCandidate", () => {
 	it("tracks a pending candidate and promotes on matching delta", () => {
 		const base = seedDocument(recordsOf("s2", docOf([userEntry("a")])));
-		beginSessionCandidate("s2", base);
-		expect(sessionCandidatePending()).toBe(true);
+		beginSessionCandidate("default", "s2", base);
+		expect(sessionCandidatePending("default")).toBe(true);
 
-		const promoted = promoteSessionCandidate("s2", [
+		const promoted = promoteSessionCandidate("default", "s2", [
 			{
 				op: "add",
 				path: "/entries/new",
@@ -165,16 +165,16 @@ describe("sessionCandidate", () => {
 		// `before` is the pre-promotion seed — the cache-write base.
 		expect(promoted?.before.entries.new).toBeUndefined();
 		// Promotion clears the candidate — a second switch may start.
-		expect(sessionCandidatePending()).toBe(false);
-		expect(promoteSessionCandidate("s2", [])).toBeNull();
+		expect(sessionCandidatePending("default")).toBe(false);
+		expect(promoteSessionCandidate("default", "s2", [])).toBeNull();
 	});
 
 	it("does not promote on a session mismatch — the candidate survives", () => {
-		beginSessionCandidate("s2", seedDocument([]));
-		expect(promoteSessionCandidate("other", [])).toBeNull();
-		expect(sessionCandidatePending()).toBe(true);
-		discardSessionCandidate();
-		expect(sessionCandidatePending()).toBe(false);
+		beginSessionCandidate("default", "s2", seedDocument([]));
+		expect(promoteSessionCandidate("default", "other", [])).toBeNull();
+		expect(sessionCandidatePending("default")).toBe(true);
+		discardSessionCandidate("default");
+		expect(sessionCandidatePending("default")).toBe(false);
 	});
 });
 
@@ -198,10 +198,10 @@ describe("client restore convergence", () => {
 
 		// prepareSwitch equivalent: seed the candidate.
 		const candidate = seedDocument(loaded, hint ?? undefined);
-		beginSessionCandidate("s", candidate);
+		beginSessionCandidate("default", "s", candidate);
 
 		// The server's delta for the missing suffix + current status.
-		const promoted = promoteSessionCandidate("s", [
+		const promoted = promoteSessionCandidate("default", "s", [
 			{ op: "add", path: "/entries/c", value: { ...full.entries.c } as never },
 			{ op: "replace", path: "/status", value: full.status as never },
 		]);

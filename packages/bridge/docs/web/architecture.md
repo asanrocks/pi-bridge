@@ -72,22 +72,34 @@ push is applied to the mirror by `BridgeClient`, then the resulting root is
 published through `applyReplace`; immutable root replacement gives selectors a
 stable change signal.
 
-The protocol slice contains:
+The protocol slice separates selection from backend data. Selection is the
+routed endpoint and address; everything a daemon reported lives in that
+endpoint's record under `backends`, written only by that endpoint's connection
+(ADR 18):
 
 - `document`, the current Document root;
 - `activeSessionId`, taken from the address-bearing initial-sync frame. It is
   the durable Session cache key from ADR 09, not the URL address;
+- `currentEndpointId`, the endpoint the tab renders (`null` = the daemon that
+  served the page), and `selectionRevision`, the monotonic revision a
+  cache-first restore captures so a slow local read cannot overwrite newer wire
+  data;
+- `backends`, one record per endpoint: its `projects`, `activeSessions`,
+  `sessionPages`, `models`, `pinnedModels`, `visibleModels`, and
+  `thinkingLevels`. Every write names its endpoint, so a completion that
+  outlives a navigation still describes the daemon that produced it;
 - `currentProjectId` and `currentStem`, the address currently represented by
   the tab. A null stem is the Project home and a null Project is the launcher;
 - `connection`, a discriminated `ConnectionState`. Its wording and severity
   live in `infra/state/connectionStatus.ts` — the single mapping consumed by
   both down-state surfaces (the TopBar chip and the Launcher full panel), so
   no other module phrases connection state;
-- `projects`, models, thinking levels, and `devMode` from daemon information;
-- `activeSessions`, the global active/streaming Session snapshot; and
-- `sessionPages`, lazily fetched Project history pages. Each page is
-  `loading`, `error`, or `ready` with `sessions`, `hasMore`, and the compound
-  `SessionListCursor` in `nextCursor`.
+- `devMode` of the routed daemon. The routed endpoint's `projects`, models,
+  thinking levels, `activeSessions` (the active/streaming snapshot), and
+  `sessionPages` (lazily fetched Project history pages, each `loading`,
+  `error`, or `ready` with `sessions`, `hasMore`, and the compound
+  `SessionListCursor` in `nextCursor`) are read through the `select*` helpers,
+  never from a flat field.
 
 `clearCurrentSession` is the one teardown operation for leaving a Session. It
 clears the Document, `activeSessionId`, address, session-scoped expansion and
@@ -254,8 +266,14 @@ sections for the web card, and feeds the action summary/header (`patch: <file>
 
 ### Connection lifecycle
 
-`useConnection` creates one `WebSocket` and one `BridgeClient` per connection.
-The state machine is:
+`infra/net/connectionRegistry.ts` owns one `WebSocket`, one `BridgeClient`, one
+push pipeline, and one retry schedule per daemon endpoint. `useConnection` is a
+thin mount-time hook over it: it commits the routed endpoint, runs the local
+half of boot, installs the pull drainer, and forwards manual retry. Only the
+routed connection writes the store, so a page may hold several daemons without
+one daemon's replies repainting another's view.
+
+The state machine, applied per endpoint, is:
 
 ```text
 connecting -> connected | init_failed
@@ -264,9 +282,11 @@ connected connection drop -> reconnecting -> unreachable
 
 A socket being open is not enough to become connected. Initialization must
 complete `getDaemonInfo` and `listActiveSessions` within 8 seconds, populate
-Projects, model metadata, development mode, and the global active-session
-snapshot, then open the route-driven address. Failure after the socket opens
-is `init_failed` and can be retried without replacing the socket.
+that endpoint's Projects, model metadata, development mode, and active-session
+snapshot, then open the route-driven address. Failure after the socket opens is
+`init_failed` and can be retried without replacing the socket. A background
+endpoint's socket, Mirror, and retry loop are kept; it is re-initialized when it
+is routed again.
 
 After a successful connection, drops count from one. Attempts below five are
 `reconnecting`; attempt five and later are `unreachable`. `unreachable` still

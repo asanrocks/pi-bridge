@@ -17,7 +17,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ImageContent, ModelInfo, ModelRef, PinnedModelInfo } from "../../../../src/core/index.ts";
 import { findNextModel } from "../../../../src/viewmodel/index.ts";
-import { getStore, useStore } from "../../infra/state/store.tsx";
+import { getStore, projectCwdOf, selectThinkingLevels, useStore } from "../../infra/state/store.tsx";
 import { ComposeCard } from "./ComposeCard.tsx";
 import styles from "./HomeCompose.module.css";
 import { clampToSupportedLevels } from "./thinkingLevels.ts";
@@ -135,10 +135,10 @@ export const HomeCompose = memo(function HomeCompose({
 		: "";
 	const effectiveLevel = choice?.thinkingLevel ?? fallbackLevel;
 
-	const thinkingLevels = useStore((s) => s.thinkingLevels);
+	const thinkingLevels = useStore(selectThinkingLevels);
 	// ADR 14 entry point: the Project home browses the worktree from the
 	// Project cwd, with no file selected and no baseline.
-	const projectCwd = useStore((s) => s.projects.find((p) => p.id === s.currentProjectId)?.cwd ?? null);
+	const projectCwd = useStore(projectCwdOf);
 	const openBrowser = useStore((s) => s.openBrowser);
 
 	const handleSetModel = useCallback(

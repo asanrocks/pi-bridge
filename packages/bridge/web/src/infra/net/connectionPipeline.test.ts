@@ -50,7 +50,7 @@ describe("connectionPipeline live-patch flush policy", () => {
 	it("flushes a status-op patch synchronously", () => {
 		stubDom();
 		const { client, mirror } = fakeClient();
-		pipeline = createConnectionPipeline(client);
+		pipeline = createConnectionPipeline(client, "default");
 		const next = initFromEntries([]);
 		mirror.document = next;
 
@@ -64,7 +64,7 @@ describe("connectionPipeline live-patch flush policy", () => {
 	it("flushes a mixed status + append batch synchronously", () => {
 		stubDom();
 		const { client, mirror } = fakeClient();
-		pipeline = createConnectionPipeline(client);
+		pipeline = createConnectionPipeline(client, "default");
 		const next = initFromEntries([]);
 		mirror.document = next;
 
@@ -78,10 +78,26 @@ describe("connectionPipeline live-patch flush policy", () => {
 		expect(getStore().getState().document).toBe(next);
 	});
 
+	it("does not paint while its endpoint is not routed (ADR 18)", () => {
+		stubDom();
+		const { client, mirror } = fakeClient();
+		let routed = false;
+		pipeline = createConnectionPipeline(client, "default", () => routed);
+		const next = initFromEntries([]);
+		mirror.document = next;
+
+		pipeline.onPush(patch([{ op: "replace", path: "/status/isStreaming", value: false }]));
+		expect(getStore().getState().document).not.toBe(next);
+
+		routed = true;
+		pipeline.onPush(patch([{ op: "replace", path: "/status/isStreaming", value: false }]));
+		expect(getStore().getState().document).toBe(next);
+	});
+
 	it("defers a non-status patch to the coalescing schedule", () => {
 		stubDom();
 		const { client, mirror } = fakeClient();
-		pipeline = createConnectionPipeline(client);
+		pipeline = createConnectionPipeline(client, "default");
 		const next = initFromEntries([]);
 		mirror.document = next;
 

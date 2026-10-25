@@ -19,11 +19,11 @@
 import { useMemo, useRef } from "react";
 import type { ViewModel } from "../../../../src/viewmodel/index.ts";
 import { computeViewModel, viewModelCacheKey } from "../../../../src/viewmodel/index.ts";
-import { useStore } from "./store.tsx";
+import { selectModels, useStore } from "./store.tsx";
 
 export function useViewModel(): ViewModel {
 	const doc = useStore((s) => s.document);
-	const models = useStore((s) => s.models);
+	const models = useStore(selectModels);
 	const scope = useStore((s) => s.currentStem);
 	const pullTick = useStore((s) => s.pullTick);
 	// Rendered-leaf override (peek). `null` follows the live leaf; the key

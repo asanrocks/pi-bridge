@@ -12,18 +12,18 @@
 import { useCallback, useRef, useState } from "react";
 import { useMediaQuery } from "../../infra/lib/useMediaQuery.ts";
 import { useRpc } from "../../infra/net/useRpc.ts";
-import { useStore } from "../../infra/state/store.tsx";
+import { selectActiveSessions, selectProjects, selectSessionPages, useStore } from "../../infra/state/store.tsx";
 import { usePaneMode } from "../../render/usePaneMode.ts";
 import { Sidebar } from "./Sidebar.tsx";
 
 const SIDEBAR_BREAKPOINT = "(min-width: 768px)";
 
 export function useSidebarShell() {
-	const projects = useStore((s) => s.projects);
+	const projects = useStore(selectProjects);
 	const currentProjectId = useStore((s) => s.currentProjectId);
 	const currentStem = useStore((s) => s.currentStem);
-	const activeSessions = useStore((s) => s.activeSessions);
-	const sessionPages = useStore((s) => s.sessionPages);
+	const activeSessions = useStore(selectActiveSessions);
+	const sessionPages = useStore(selectSessionPages);
 	const rpc = useRpc();
 	const isWide = useMediaQuery(SIDEBAR_BREAKPOINT);
 

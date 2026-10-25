@@ -9,7 +9,7 @@
 
 import { useEffect, useMemo } from "react";
 import { sessionAccounting } from "../../../../src/viewmodel/index.ts";
-import { useStore } from "../../infra/state/store.tsx";
+import { selectModels, useStore } from "../../infra/state/store.tsx";
 import { displayModelLabel } from "../../render/modelNames.ts";
 import styles from "./ComposeCard.module.css";
 import { formatCost, formatTokens } from "./formatters.ts";
@@ -19,7 +19,7 @@ import { formatCost, formatTokens } from "./formatters.ts";
 // breakdown lives here, computed only while the popover is open (it then
 // re-renders per patch — a transient surface, and live-updating is a feature).
 export function CostPopover({ anchorRect, onClose }: { anchorRect: DOMRect | null; onClose: () => void }) {
-	const models = useStore((s) => s.models);
+	const models = useStore(selectModels);
 	const entries = useStore((s) => s.document.entries);
 	// sessionAccounting returns a fresh object, so it cannot be a useStore
 	// selector: an unstable getSnapshot makes useSyncExternalStore re-render

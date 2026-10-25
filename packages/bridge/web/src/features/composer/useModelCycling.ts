@@ -8,11 +8,11 @@
 import { useCallback, useMemo } from "react";
 import { findNextModel } from "../../../../src/viewmodel/index.ts";
 import { useRpc } from "../../infra/net/useRpc.ts";
-import { useStore } from "../../infra/state/store.tsx";
+import { selectModels, selectPinnedModels, useStore } from "../../infra/state/store.tsx";
 
 export function useModelCycling(): (direction: "forward" | "backward") => void {
-	const models = useStore((s) => s.models);
-	const pinnedModels = useStore((s) => s.pinnedModels);
+	const models = useStore(selectModels);
+	const pinnedModels = useStore(selectPinnedModels);
 	const statusModel = useStore((s) => s.document.status.model);
 	const rpc = useRpc();
 

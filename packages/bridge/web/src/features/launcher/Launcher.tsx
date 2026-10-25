@@ -17,23 +17,30 @@ import { memo, useMemo } from "react";
 import { sortByLastActivity } from "../../infra/lib/sortByLastActivity.ts";
 import { useRpc } from "../../infra/net/useRpc.ts";
 import { connectionStatus } from "../../infra/state/connectionStatus.ts";
-import { useStore } from "../../infra/state/store.tsx";
+import {
+	selectActiveSessions,
+	selectModels,
+	selectPinnedModels,
+	selectProjects,
+	selectVisibleModels,
+	useStore,
+} from "../../infra/state/store.tsx";
 import { HomeCompose } from "../composer/HomeCompose.tsx";
 import { relativeTime } from "../sidebar/timeUtils.ts";
 import styles from "./Launcher.module.css";
 
 export const Launcher = memo(function Launcher({ retry }: { retry: () => void }) {
 	const connection = useStore((s) => s.connection);
-	const projects = useStore((s) => s.projects);
-	const activeSessions = useStore((s) => s.activeSessions);
+	const projects = useStore(selectProjects);
+	const activeSessions = useStore(selectActiveSessions);
 	/** When set, the Launcher is the Project home (compose only). */
 	const projectId = useStore((s) => s.currentProjectId);
 	/** The daemon's model list (getDaemonInfo) — feeds the home's picker. */
-	const models = useStore((s) => s.models);
+	const models = useStore(selectModels);
 	/** The daemon's global `enabledModels` scope — the home's Pinned group. */
-	const pinnedModels = useStore((s) => s.pinnedModels);
+	const pinnedModels = useStore(selectPinnedModels);
 	/** The daemon's resolved normal-tier keys (ADR 15) — the home's folded boundary. */
-	const visibleModels = useStore((s) => s.visibleModels);
+	const visibleModels = useStore(selectVisibleModels);
 	const rpc = useRpc();
 	const active = useMemo(() => sortByLastActivity(activeSessions), [activeSessions]);
 	/** ADR 13: the launcher's discovery entry for the `@latest` alias — the

@@ -7,7 +7,7 @@
 
 import { type JsonValue, planPull } from "../../../../src/core/index.ts";
 import { getStore } from "../state/store.tsx";
-import { getGlobalClient } from "./client.ts";
+import { activeClient } from "./connectionRegistry.ts";
 import { drainPullQueue } from "./pullQueue.ts";
 
 /** Consecutive-failure backoff for pull retries: 1s doubling, capped at 30s. */
@@ -26,7 +26,7 @@ function scheduleRetryBump(): void {
 }
 
 export async function flushPullQueue(): Promise<void> {
-	const client = getGlobalClient();
+	const client = activeClient();
 	const pending = drainPullQueue();
 	// Disconnected: drop the pending pulls. On reconnect the replace push bumps
 	// pullTick, components re-render and re-register.

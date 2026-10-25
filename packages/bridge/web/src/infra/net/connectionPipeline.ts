@@ -24,8 +24,7 @@ import { writeRoute } from "../lib/routes.ts";
 import { rememberAddress } from "../persist/addressIndex.ts";
 import { getEntryCache } from "../persist/entryCache.ts";
 import { cacheScope } from "../persist/scope.ts";
-import { getStore } from "../state/store.tsx";
-import { DEFAULT_ENDPOINT_ID } from "./endpoints.ts";
+import { backendOf, getStore } from "../state/store.tsx";
 import { promoteSessionCandidate } from "./sessionCandidate.ts";
 
 // Last cache-written base per session (ADR 09): planCacheWrites only sees
@@ -40,12 +39,6 @@ import { promoteSessionCandidate } from "./sessionCandidate.ts";
 // writer).
 export const cacheBase: { value: { scope: string; doc: Document } | null } = { value: null };
 
-/** The cache scope for one Session at this stage: one daemon per page, so the
- * endpoint segment always names the page's own daemon. */
-function scopeOf(projectId: string, sessionId: string): string {
-	return cacheScope(DEFAULT_ENDPOINT_ID, projectId, sessionId);
-}
-
 export interface ConnectionPipeline {
 	/** Push handler for BridgeClient.onPush. No-op after cleanup. */
 	onPush(push: ServerPushMessage): void;
@@ -53,7 +46,18 @@ export interface ConnectionPipeline {
 	cleanup(): void;
 }
 
-export function createConnectionPipeline(client: BridgeClient): ConnectionPipeline {
+/**
+ * One pipeline per socket. `endpointId` names the daemon it answers for, and
+ * `isActive` gates every store and cache write: several endpoint connections
+ * are live at once, but only the routed one may paint. A background
+ * connection's BridgeClient still applies frames to its own Mirror — that is
+ * what makes switching back cheap — while this pipeline stays silent.
+ */
+export function createConnectionPipeline(
+	client: BridgeClient,
+	endpointId: string,
+	isActive: () => boolean = () => true,
+): ConnectionPipeline {
 	let disposed = false;
 
 	// ── Patch coalescing ────────────────────────────────────────────────
@@ -83,9 +87,10 @@ export function createConnectionPipeline(client: BridgeClient): ConnectionPipeli
 		cancelPending();
 		const ops = pendingOps;
 		pendingOps = null;
-		// Frozen pipeline: a dead or superseded connection must not write
-		// its (frozen) mirror into the store.
-		if (disposed) return;
+		// Frozen pipeline: a dead or superseded connection must not write its
+		// (frozen) mirror into the store. The same applies to a live but background
+		// endpoint, whose state belongs to its own connection.
+		if (disposed || !isActive()) return;
 		const store = getStore();
 		if (ops) {
 			for (const op of ops) {
@@ -109,7 +114,7 @@ export function createConnectionPipeline(client: BridgeClient): ConnectionPipeli
 			const sessionId = store.getState().activeSessionId;
 			const projectId = store.getState().currentProjectId;
 			if (sessionId && projectId) {
-				const scope = scopeOf(projectId, sessionId);
+				const scope = cacheScope(endpointId, projectId, sessionId);
 				const baseDoc: Document =
 					cacheBase.value !== null && cacheBase.value.scope === scope
 						? cacheBase.value.doc
@@ -162,28 +167,40 @@ export function createConnectionPipeline(client: BridgeClient): ConnectionPipeli
 		// cache is the only consumer: refresh a page that is already cached;
 		// never load one just because the push arrived (folders fetch on
 		// expand). Loading pages heal via their in-flight fetch.
+		// Registry data describes the daemon that sent it, so it lands in that
+		// endpoint's record whether or not the endpoint is on screen (ADR 18).
 		if (push.kind === "sessions_changed") {
 			for (const row of push.sessions) rememberAddress(row.projectId, row.stem, row.sessionId);
-			if (store.getState().sessionPages[push.projectId]?.kind === "ready") {
+			if (backendOf(store.getState(), endpointId).sessionPages[push.projectId]?.kind === "ready") {
 				store
 					.getState()
-					.setSessionPage(push.projectId, push.sessions, push.hasMore === true, push.nextCursor ?? null);
+					.setSessionPage(
+						endpointId,
+						push.projectId,
+						push.sessions,
+						push.hasMore === true,
+						push.nextCursor ?? null,
+					);
 			}
 			return;
 		}
 
-		// Global active/streaming snapshot.
+		// Active/streaming snapshot of one daemon.
 		if (push.kind === "active_sessions_changed") {
 			for (const row of push.sessions) rememberAddress(row.projectId, row.stem, row.sessionId);
-			store.getState().setActiveSessions(push.sessions);
+			store.getState().setActiveSessions(endpointId, push.sessions);
 			return;
 		}
 
-		// Daemon-global pinned list (ADR 15): one concept, replaced wholesale.
+		// This daemon's pinned list (ADR 15): one list, replaced wholesale.
 		if (push.kind === "pinned_models_changed") {
-			store.getState().setPinnedModels(push.pinnedModels);
+			store.getState().setPinnedModels(endpointId, push.pinnedModels);
 			return;
 		}
+
+		// Everything below paints the routed view. A background endpoint keeps its
+		// socket and Mirror, but writes nothing the user can see.
+		if (!isActive()) return;
 
 		// replace: flush barrier + cache repair (ADR 09). The mirror already
 		// holds the snapshot. A replace always carries the session ref
@@ -203,7 +220,7 @@ export function createConnectionPipeline(client: BridgeClient): ConnectionPipeli
 			const repairRecords = cacheRecordsOfDocument(ref.sessionId, doc);
 			// The repair rewrites the whole session by design — the snapshot
 			// becomes the new cache base.
-			const scope = scopeOf(ref.projectId, ref.sessionId);
+			const scope = cacheScope(endpointId, ref.projectId, ref.sessionId);
 			cacheBase.value = { scope, doc };
 			void getEntryCache()
 				.then((cache) => cache.replaceSession(scope, repairRecords, statusHintOfDocument(doc)))
@@ -218,13 +235,13 @@ export function createConnectionPipeline(client: BridgeClient): ConnectionPipeli
 		// application ran against the old-session base and is discarded.
 		if (push.kind === "patch" && push.session) {
 			const ref = push.session;
-			const promoted = promoteSessionCandidate(ref.sessionId, push.ops);
+			const promoted = promoteSessionCandidate(endpointId, ref.sessionId, push.ops);
 			if (promoted) {
 				client.mirror.applyReplace(promoted.doc);
 				// The candidate was seeded from the cached records — its
 				// pre-promotion document IS the cache base, so the flush below
 				// persists only the delta's new entries.
-				cacheBase.value = { scope: scopeOf(ref.projectId, ref.sessionId), doc: promoted.before };
+				cacheBase.value = { scope: cacheScope(endpointId, ref.projectId, ref.sessionId), doc: promoted.before };
 			}
 			// Address first, then the id (see the replace handler).
 			store.getState().setCurrentSession(ref.projectId, ref.stem);
