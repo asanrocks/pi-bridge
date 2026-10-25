@@ -23,8 +23,10 @@ import {
 import { writeRoute } from "../lib/routes.ts";
 import { lookupSessionId } from "../persist/addressIndex.ts";
 import { getEntryCache } from "../persist/entryCache.ts";
+import { cacheScope } from "../persist/scope.ts";
 import { getStore } from "../state/store.tsx";
 import { cacheBase } from "./connectionPipeline.ts";
+import { DEFAULT_ENDPOINT_ID } from "./endpoints.ts";
 
 /** A failed open falls back to the Project page (ADR 11): the stem no longer
  *  resolves (deleted file, or an unflushed session after a daemon restart),
@@ -41,12 +43,12 @@ function fallbackToProjectPage(projectId: string): void {
 /** Injectable seams (tests): the address→id map and the cache read. */
 export interface LocalRestoreDeps {
 	lookupSessionId: (projectId: string, stem: string) => string | undefined;
-	loadSession: (sessionId: string) => Promise<{ records: CacheEntryRecord[]; hint: SessionStatusHint | null }>;
+	loadSession: (scope: string) => Promise<{ records: CacheEntryRecord[]; hint: SessionStatusHint | null }>;
 }
 
 const defaultLocalRestoreDeps: LocalRestoreDeps = {
 	lookupSessionId,
-	loadSession: (sessionId) => getEntryCache().then((cache) => cache.loadSession(sessionId)),
+	loadSession: (scope) => getEntryCache().then((cache) => cache.loadSession(scope)),
 };
 
 /**
@@ -72,7 +74,7 @@ export async function restoreLocalSession(
 	let records: CacheEntryRecord[] = [];
 	let hint: SessionStatusHint | null = null;
 	try {
-		({ records, hint } = await deps.loadSession(sessionId));
+		({ records, hint } = await deps.loadSession(cacheScope(DEFAULT_ENDPOINT_ID, projectId, sessionId)));
 	} catch {
 		return; // cache read failure: no local truth to render
 	}
@@ -144,7 +146,9 @@ export async function openSessionAddress(
 	let records: CacheEntryRecord[] = [];
 	let hint: SessionStatusHint | null = null;
 	try {
-		({ records, hint } = await (await getEntryCache()).loadSession(sessionId));
+		({ records, hint } = await (await getEntryCache()).loadSession(
+			cacheScope(DEFAULT_ENDPOINT_ID, projectId, sessionId),
+		));
 	} catch {
 		// Cache read failure: plain open, full replace.
 	}
@@ -155,7 +159,7 @@ export async function openSessionAddress(
 	client.mirror.applyReplace(seed);
 	// The seed mirrors the cache content — it becomes the session's cache
 	// base so the initial-sync delta's flush persists only new entries.
-	cacheBase.value = { sessionId, doc: seed };
+	cacheBase.value = { scope: cacheScope(DEFAULT_ENDPOINT_ID, projectId, sessionId), doc: seed };
 	if (!sameSession && records.length > 0) {
 		store.getState().applyReplace(seed);
 	}

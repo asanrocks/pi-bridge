@@ -2,8 +2,12 @@
 // entryCache — IndexedDB adapter for the ADR 09 client cache.
 //
 // Storage layout (one database, shared across tabs):
-//   entries  — object store keyed by [sessionId, ord], index on sessionId.
-//   sessions — object store keyed by sessionId: { formatVersion, statusHint }.
+//   entries  — object store keyed by [scope, ord], index on scope.
+//   sessions — object store keyed by scope: { formatVersion, statusHint }.
+//
+// `scope` is the endpoint-scoped Session key from `cacheScope` (ADR 18): a
+// durable sessionId identifies a Session inside one daemon, not across daemons.
+// Records keep the real sessionId, which prefix validation compares against.
 //
 // The cache is a disposable derivative of server data. Cache-format changes
 // bump FORMAT_VERSION; the IDB upgrade recreates both stores, clearing
@@ -18,7 +22,13 @@
 // and is therefore not importable from test/suite.
 // ============================================================================
 
-import type { CacheEntryRecord, EntryCacheStore, PrefixCursor, SessionStatusHint } from "../../../../src/core/index.ts";
+import type {
+	CacheEntryRecord,
+	Document,
+	EntryCacheStore,
+	PrefixCursor,
+	SessionStatusHint,
+} from "../../../../src/core/index.ts";
 import { computeCursor, InMemoryEntryCacheStore, seedDocument } from "../../../../src/core/index.ts";
 import { beginSessionCandidate } from "../net/sessionCandidate.ts";
 
@@ -26,17 +36,20 @@ const DB_NAME = "pi-bridge-cache";
 const ENTRIES_STORE = "entries";
 const SESSIONS_STORE = "sessions";
 /** Bump to invalidate every cached session (projection or format change). */
-const FORMAT_VERSION = 1;
+const FORMAT_VERSION = 2;
 
 interface SessionRecord {
-	sessionId: string;
+	scope: string;
 	formatVersion: number;
 	hint: SessionStatusHint | null;
 }
 
-/** All entries of one session: [sessionId, -Infinity] .. [sessionId, +Infinity]. */
-function sessionKeyRange(sessionId: string): IDBKeyRange {
-	return IDBKeyRange.bound([sessionId, -Infinity], [sessionId, Infinity]);
+/** A stored entry record: the pure record plus the key it was written under. */
+type StoredRecord = CacheEntryRecord & { scope: string };
+
+/** All entries of one scope: [scope, -Infinity] .. [scope, +Infinity]. */
+function sessionKeyRange(scope: string): IDBKeyRange {
+	return IDBKeyRange.bound([scope, -Infinity], [scope, Infinity]);
 }
 
 class IdbEntryCacheStore implements EntryCacheStore {
@@ -46,17 +59,17 @@ class IdbEntryCacheStore implements EntryCacheStore {
 		this.db = db;
 	}
 
-	async loadSession(sessionId: string): Promise<{ records: CacheEntryRecord[]; hint: SessionStatusHint | null }> {
+	async loadSession(scope: string): Promise<{ records: CacheEntryRecord[]; hint: SessionStatusHint | null }> {
 		// One transaction for both reads, so a concurrent tab write cannot
 		// interleave between them.
 		let records: CacheEntryRecord[] = [];
 		let hint: SessionStatusHint | null = null;
 		await this.run("readonly", [ENTRIES_STORE, SESSIONS_STORE], (tx) => {
-			const getAll = tx.objectStore(ENTRIES_STORE).getAll(sessionKeyRange(sessionId));
+			const getAll = tx.objectStore(ENTRIES_STORE).getAll(sessionKeyRange(scope));
 			getAll.onsuccess = () => {
 				records = ((getAll.result as CacheEntryRecord[]) ?? []).slice();
 			};
-			const getSession = tx.objectStore(SESSIONS_STORE).get(sessionId);
+			const getSession = tx.objectStore(SESSIONS_STORE).get(scope);
 			getSession.onsuccess = () => {
 				hint = (getSession.result as SessionRecord | undefined)?.hint ?? null;
 			};
@@ -65,27 +78,31 @@ class IdbEntryCacheStore implements EntryCacheStore {
 		return { records, hint };
 	}
 
-	async writeEntries(sessionId: string, records: CacheEntryRecord[], hint?: SessionStatusHint): Promise<void> {
+	async writeEntries(scope: string, records: CacheEntryRecord[], hint?: SessionStatusHint): Promise<void> {
 		if (records.length === 0 && hint === undefined) return;
 		await this.run("readwrite", [ENTRIES_STORE, SESSIONS_STORE], (tx) => {
 			const entries = tx.objectStore(ENTRIES_STORE);
 			const sessions = tx.objectStore(SESSIONS_STORE);
-			for (const record of records) entries.put(record);
+			for (const record of records) entries.put({ ...record, scope } satisfies StoredRecord);
 			if (hint !== undefined) {
-				sessions.put({ sessionId, formatVersion: FORMAT_VERSION, hint });
+				sessions.put({ scope, formatVersion: FORMAT_VERSION, hint } satisfies SessionRecord);
 			}
 		});
 	}
 
-	async replaceSession(sessionId: string, records: CacheEntryRecord[], hint?: SessionStatusHint): Promise<void> {
+	async replaceSession(scope: string, records: CacheEntryRecord[], hint?: SessionStatusHint): Promise<void> {
 		await this.run("readwrite", [ENTRIES_STORE, SESSIONS_STORE], (tx) => {
 			const entries = tx.objectStore(ENTRIES_STORE);
 			// Delete-then-insert in one read-write transaction — a failed
 			// transaction rolls back both, leaving the previous prefix intact
 			// and removing any stale suffix (ADR 09 cache repair path).
-			entries.delete(sessionKeyRange(sessionId));
-			for (const record of records) entries.put(record);
-			tx.objectStore(SESSIONS_STORE).put({ sessionId, formatVersion: FORMAT_VERSION, hint: hint ?? null });
+			entries.delete(sessionKeyRange(scope));
+			for (const record of records) entries.put({ ...record, scope } satisfies StoredRecord);
+			tx.objectStore(SESSIONS_STORE).put({
+				scope,
+				formatVersion: FORMAT_VERSION,
+				hint: hint ?? null,
+			} satisfies SessionRecord);
 		});
 	}
 
@@ -139,18 +156,35 @@ export function getEntryCache(): Promise<EntryCacheStore> {
 // full replace. A cache read failure degrades the same way.
 // ---------------------------------------------------------------------------
 
-export async function prepareSwitch(sessionId: string): Promise<PrefixCursor | undefined> {
+/**
+ * Load a target Session's cache for a switch: the prefix cursor and the seed
+ * document. The seed belongs to the new observation's Mirror, so no candidate
+ * slot is needed (ADR 18).
+ *
+ * The cursor carries the hint's authorization, like the boot path does: the
+ * server only resumes a prefix authorized by the registration that owns the
+ * Project, so a cursor without it silently degrades every switch to a full
+ * replace (ADR 18).
+ */
+export async function prepareSwitch(
+	scope: string,
+	sessionId: string,
+): Promise<{ cursor?: PrefixCursor; seed: Document | null }> {
 	let records: CacheEntryRecord[] = [];
 	let hint: SessionStatusHint | null = null;
 	try {
-		({ records, hint } = await (await getEntryCache()).loadSession(sessionId));
+		({ records, hint } = await (await getEntryCache()).loadSession(scope));
 	} catch {
 		// Cache read failure: plain switch, full replace.
-		return undefined;
+		return { seed: null };
 	}
 	const cursor = computeCursor(records);
-	if (cursor) beginSessionCandidate(sessionId, seedDocument(records, hint ?? undefined));
-	return cursor ?? undefined;
+	if (!cursor) return { seed: null };
+	const seed = seedDocument(records, hint ?? undefined);
+	// The switch's Mirror seed still travels through the candidate slot; it is
+	// keyed by the durable id, which is what a delta's session ref carries.
+	beginSessionCandidate(sessionId, seed);
+	return { cursor, seed };
 }
 
 function open(): Promise<EntryCacheStore> {
@@ -164,9 +198,9 @@ function open(): Promise<EntryCacheStore> {
 			const db = request.result;
 			// Any prior version is a different cache format — drop it wholesale.
 			for (const name of [...db.objectStoreNames]) db.deleteObjectStore(name);
-			const entries = db.createObjectStore(ENTRIES_STORE, { keyPath: ["sessionId", "ord"] });
-			entries.createIndex("sessionId", "sessionId", { unique: false });
-			db.createObjectStore(SESSIONS_STORE, { keyPath: "sessionId" });
+			const entries = db.createObjectStore(ENTRIES_STORE, { keyPath: ["scope", "ord"] });
+			entries.createIndex("scope", "scope", { unique: false });
+			db.createObjectStore(SESSIONS_STORE, { keyPath: "scope" });
 		};
 		request.onsuccess = () => resolve(new IdbEntryCacheStore(request.result));
 		request.onerror = () => reject(request.error ?? new Error("indexedDB open failed"));

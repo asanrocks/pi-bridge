@@ -28,9 +28,11 @@ import type {
 import { projectPath, sessionPath, writeRoute } from "../lib/routes.ts";
 import { rememberAddress } from "../persist/addressIndex.ts";
 import { prepareSwitch } from "../persist/entryCache.ts";
+import { cacheScope } from "../persist/scope.ts";
 import { getStore } from "../state/store.tsx";
 import { selectRenderDiverged } from "../state/ui.ts";
 import { getGlobalClient } from "./client.ts";
+import { DEFAULT_ENDPOINT_ID } from "./endpoints.ts";
 import { resolveLatestSession } from "./latestSession.ts";
 import { openSessionAddress } from "./sessionBoot.ts";
 import { discardSessionCandidate, sessionCandidatePending } from "./sessionCandidate.ts";
@@ -139,7 +141,10 @@ export function useRpc() {
 		writeRoute({ kind: "session", projectId, stem });
 
 		let cursor: PrefixCursor | undefined;
-		if (sessionId) cursor = await prepareSwitch(sessionId);
+		if (sessionId) {
+			const prepared = await prepareSwitch(cacheScope(DEFAULT_ENDPOINT_ID, projectId, sessionId), sessionId);
+			cursor = prepared.cursor;
+		}
 		const reply = await rpc(() => getGlobalClient()?.openSession(projectId, stem, cursor), "open session failed");
 		// The initial-sync push already promoted (or the open failed).
 		discardSessionCandidate();

@@ -23,7 +23,9 @@ import {
 import { writeRoute } from "../lib/routes.ts";
 import { rememberAddress } from "../persist/addressIndex.ts";
 import { getEntryCache } from "../persist/entryCache.ts";
+import { cacheScope } from "../persist/scope.ts";
 import { getStore } from "../state/store.tsx";
+import { DEFAULT_ENDPOINT_ID } from "./endpoints.ts";
 import { promoteSessionCandidate } from "./sessionCandidate.ts";
 
 // Last cache-written base per session (ADR 09): planCacheWrites only sees
@@ -36,7 +38,13 @@ import { promoteSessionCandidate } from "./sessionCandidate.ts";
 // scope: both the boot path (sessionBoot) and this pipeline write it, and
 // the tab has at most one live connection (staleness guards protect every
 // writer).
-export const cacheBase: { value: { sessionId: string; doc: Document } | null } = { value: null };
+export const cacheBase: { value: { scope: string; doc: Document } | null } = { value: null };
+
+/** The cache scope for one Session at this stage: one daemon per page, so the
+ * endpoint segment always names the page's own daemon. */
+function scopeOf(projectId: string, sessionId: string): string {
+	return cacheScope(DEFAULT_ENDPOINT_ID, projectId, sessionId);
+}
 
 export interface ConnectionPipeline {
 	/** Push handler for BridgeClient.onPush. No-op after cleanup. */
@@ -99,16 +107,18 @@ export function createConnectionPipeline(client: BridgeClient): ConnectionPipeli
 		// active session, planned against the session's cache base.
 		if (cacheMode === "delta") {
 			const sessionId = store.getState().activeSessionId;
-			if (sessionId) {
+			const projectId = store.getState().currentProjectId;
+			if (sessionId && projectId) {
+				const scope = scopeOf(projectId, sessionId);
 				const baseDoc: Document =
-					cacheBase.value !== null && cacheBase.value.sessionId === sessionId
+					cacheBase.value !== null && cacheBase.value.scope === scope
 						? cacheBase.value.doc
 						: { status: after.status, entries: {} };
 				const writes = planCacheWrites(sessionId, baseDoc, after);
-				cacheBase.value = { sessionId, doc: after };
+				cacheBase.value = { scope, doc: after };
 				if (writes.length > 0) {
 					void getEntryCache()
-						.then((cache) => cache.writeEntries(sessionId, writes))
+						.then((cache) => cache.writeEntries(scope, writes))
 						.catch(() => {});
 				}
 			}
@@ -193,9 +203,10 @@ export function createConnectionPipeline(client: BridgeClient): ConnectionPipeli
 			const repairRecords = cacheRecordsOfDocument(ref.sessionId, doc);
 			// The repair rewrites the whole session by design — the snapshot
 			// becomes the new cache base.
-			cacheBase.value = { sessionId: ref.sessionId, doc };
+			const scope = scopeOf(ref.projectId, ref.sessionId);
+			cacheBase.value = { scope, doc };
 			void getEntryCache()
-				.then((cache) => cache.replaceSession(ref.sessionId, repairRecords, statusHintOfDocument(doc)))
+				.then((cache) => cache.replaceSession(scope, repairRecords, statusHintOfDocument(doc)))
 				.catch(() => {});
 			store.getState().bumpPullTick();
 			return;
@@ -213,7 +224,7 @@ export function createConnectionPipeline(client: BridgeClient): ConnectionPipeli
 				// The candidate was seeded from the cached records — its
 				// pre-promotion document IS the cache base, so the flush below
 				// persists only the delta's new entries.
-				cacheBase.value = { sessionId: ref.sessionId, doc: promoted.before };
+				cacheBase.value = { scope: scopeOf(ref.projectId, ref.sessionId), doc: promoted.before };
 			}
 			// Address first, then the id (see the replace handler).
 			store.getState().setCurrentSession(ref.projectId, ref.stem);
