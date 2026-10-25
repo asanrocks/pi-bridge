@@ -8,9 +8,17 @@ import { BridgeClient, type BridgeTransport, getAtPath, type ServerPushMessage }
 class MockTransport implements BridgeTransport {
 	sent: string[] = [];
 	onMessage: ((data: string) => void) | null = null;
+	/** Answers every request from inside `send`, like an in-process link. */
+	answerInsideSend = false;
+	/** Fails every request from inside `send`, like a closed socket. */
+	throwInsideSend: Error | null = null;
 
 	send(data: string): void {
 		this.sent.push(data);
+		if (this.throwInsideSend) throw this.throwInsideSend;
+		if (!this.answerInsideSend) return;
+		const frame = JSON.parse(data) as { id: string };
+		this.inject({ id: frame.id, ok: true });
 	}
 
 	inject(msg: unknown): void {
@@ -45,6 +53,33 @@ describe("BridgeClient", () => {
 		transport.inject({ id: sent.id, ok: true });
 		const reply = await promise;
 		expect(reply.ok).toBe(true);
+	});
+
+	it("keeps the reply of a transport that answers inside send", async () => {
+		const { client, transport } = makeClient();
+		// The record must exist before the request leaves: a transport that replies
+		// synchronously would otherwise find nothing and drop the reply.
+		transport.answerInsideSend = true;
+
+		const reply = await client.prompt("hello");
+		expect(reply.ok).toBe(true);
+		expect(transport.sent.length).toBe(1);
+	});
+
+	it("rejects with the transport's error instead of throwing synchronously", async () => {
+		const { client, transport } = makeClient();
+		transport.throwInsideSend = new Error("socket closed");
+
+		// A caller uses the documented Promise shape, so a failing transport must
+		// reject. Before the record was installed first, `call` threw out of the
+		// function and this expression never produced a promise.
+		await expect(client.prompt("hello")).rejects.toThrow("socket closed");
+
+		// The failed call leaves the client usable: the next request correlates.
+		transport.throwInsideSend = null;
+		const next = client.prompt("hello");
+		transport.inject({ id: "2", ok: true });
+		expect((await next).ok).toBe(true);
 	});
 
 	it("ignores RPC reply with mismatched id", async () => {

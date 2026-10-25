@@ -323,10 +323,19 @@ export class BridgeClient {
 	private call(body: RpcRequestBody): Promise<RpcReply> {
 		const id = String(++this.nextId);
 		const request: Record<string, unknown> = { id, ...body };
-		this.transport.send(JSON.stringify(request));
-
+		// The correlation record is installed before the request leaves. A transport
+		// may answer synchronously — an in-process link, or a `send` that fails
+		// immediately — and a reply delivered inside `send` must find its pending
+		// record instead of being dropped, which would leave the caller on a promise
+		// no later event can settle.
 		return new Promise<RpcReply>((resolve, reject) => {
 			this.pending.set(id, { resolve, reject });
+			try {
+				this.transport.send(JSON.stringify(request));
+			} catch (err) {
+				this.pending.delete(id);
+				reject(err instanceof Error ? err : new Error(String(err)));
+			}
 		});
 	}
 

@@ -242,6 +242,27 @@ describe("sidebar folder pages", () => {
 		});
 	});
 
+	it("appendSessionPage keeps headerless rows distinct and upserts them by stem", () => {
+		const store = createClientStore();
+		// A row whose file header carries no id has no `sessionId`. Keying the merge
+		// by it would collapse both rows into one entry and drop the other.
+		const headerless = (stem: string): SessionInfo => {
+			const row = session(stem);
+			delete row.sessionId;
+			return row;
+		};
+		store.getState().setSessionPage("proj", [headerless("a"), headerless("c")], true, null);
+		// A load-more page returns "b" plus a changed "c": "c" updates in place,
+		// "b" is appended, and the headerless "a" survives.
+		store.getState().appendSessionPage("proj", [{ ...headerless("c"), name: "renamed" }, headerless("b")], false);
+
+		const page = store.getState().sessionPages.proj;
+		expect(page?.kind).toBe("ready");
+		if (page?.kind !== "ready") return;
+		expect(page.sessions.map((x) => x.stem).sort()).toEqual(["a", "b", "c"]);
+		expect(page.sessions.find((x) => x.stem === "c")?.name).toBe("renamed");
+	});
+
 	it("appendSessionPage upserts by sessionId and keeps the cursor when omitted", () => {
 		const store = createClientStore();
 		store.getState().setSessionPage("proj", [session("a")], true, { sortTimeMs: 10, stem: "a" });
