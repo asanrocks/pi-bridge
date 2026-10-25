@@ -31,8 +31,10 @@ function read(): AddressMap {
 	}
 }
 
-/** Record an address → session id mapping. Best-effort; never throws. */
-export function rememberAddress(projectId: string, stem: string, sessionId: string): void {
+/** Record an address → session id mapping. Best-effort; never throws. A row
+ * without a durable id (an unreadable session file) records nothing: a cold load
+ * then opens without a cursor, which is a full replace, never a wrong hit. */
+export function rememberAddress(projectId: string, stem: string, sessionId: string | undefined): void {
 	if (!projectId || !stem || !sessionId) return;
 	try {
 		const map = read();

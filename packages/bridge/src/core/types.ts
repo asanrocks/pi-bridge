@@ -807,7 +807,11 @@ export type RpcRequestBody =
  * a durable session, the in-memory header creation time before flush. */
 export interface SessionInfo {
 	projectId: string;
-	sessionId: string;
+	/** Durable id from the file header. Absent only when no durable identity is
+	 * knowable — a header that is missing, unreadable, or carries no id. The row
+	 * stays addressable by `stem`; a fabricated id would bind cached history to a
+	 * Session it never described, so none is reported rather than a guess. */
+	sessionId?: string;
 	/** Relative session path minus the `.jsonl` extension. */
 	stem: string;
 	/** A live activation exists for this session. */

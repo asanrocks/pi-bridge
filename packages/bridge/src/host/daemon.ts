@@ -97,7 +97,9 @@ export interface DaemonOptions {
 }
 
 interface FileMeta {
-	sessionId: string;
+	/** The durable id from the header. Absent when the header exists but carries no
+	 * readable id: the row stays navigable by stem and no cache key is invented. */
+	sessionId?: string;
 	name?: string;
 	firstMessageText?: string;
 	lastMessageText?: string;
@@ -440,10 +442,11 @@ export class Daemon {
 		const durable = existsSync(entry.abs);
 		const meta = durable ? this.readFileMeta(entry.abs) : null;
 		if (!meta && !activation) {
-			// Unreadable file: surface a minimal row rather than dropping it.
+			// Unreadable file: surface a minimal row rather than dropping it. It has
+			// no knowable durable identity, so `sessionId` is omitted: the stem is an
+			// address, not a cache key.
 			return {
 				projectId: project.id,
-				sessionId: entry.stem,
 				stem: entry.stem,
 				active: false,
 				isStreaming: false,
@@ -452,9 +455,12 @@ export class Daemon {
 		}
 		const doc = activation?.manager.document;
 		const live = doc ? documentSummary(doc) : undefined;
+		// An unreadable file has no durable identity, and a live Activation's ref always
+		// carries one. Never substitute the stem: it is an address, not a cache key.
+		const sessionId = meta?.sessionId ?? activation?.ref.sessionId;
 		return {
 			projectId: project.id,
-			sessionId: meta?.sessionId ?? activation?.ref.sessionId ?? entry.stem,
+			...(sessionId === undefined ? {} : { sessionId }),
 			stem: entry.stem,
 			active: activation !== undefined,
 			isStreaming: activation ? activation.manager.document.status.isStreaming : false,
@@ -1194,7 +1200,7 @@ function parseSessionFile(filePath: string): FileMeta | null {
 		if (!foundHeader) return null;
 
 		return {
-			sessionId: sessionId ?? basename(filePath),
+			...(sessionId === null ? {} : { sessionId }),
 			name,
 			firstMessageText: firstMessageText || undefined,
 			lastMessageText: lastMessageText ? clampPreview(lastMessageText) : undefined,

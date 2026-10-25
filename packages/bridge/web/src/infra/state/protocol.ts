@@ -270,14 +270,16 @@ export const createProtocolSlice: StateCreator<ClientStore, [], [], ProtocolSlic
 		set((s) => {
 			const page = s.sessionPages[projectId];
 			if (page?.kind !== "ready") return s;
-			// Upsert by sessionId: update existing, append new, preserve unmatched
-			const incomingMap = new Map(incoming.map((x) => [x.sessionId, x]));
+			// Upsert by stem: it is the address and is always present. `sessionId` is
+			// optional — a Session whose header is unreadable has none — so keying by
+			// it would collapse every such row into one entry and lose the rest.
+			const incomingMap = new Map(incoming.map((x) => [x.stem, x]));
 			const merged: SessionInfo[] = [];
 			for (const cur of page.sessions) {
-				const upd = incomingMap.get(cur.sessionId);
+				const upd = incomingMap.get(cur.stem);
 				if (upd) {
 					merged.push(upd);
-					incomingMap.delete(cur.sessionId);
+					incomingMap.delete(cur.stem);
 				} else {
 					merged.push(cur);
 				}
