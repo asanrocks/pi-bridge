@@ -23,15 +23,14 @@ import {
 	type Document,
 	GIT_STAMP_CUSTOM_TYPE,
 	type ImageContent,
+	type InitialSyncFrame,
 	initFromEntries,
 	type JsonValue,
 	type Patch,
-	type PatchMessage,
 	type PatchOp,
 	type PrefixCursor,
 	type ReconcileOptions,
 	type RecoverableTurnKind,
-	type ReplaceMessage,
 	reconcile,
 	type SessionRef,
 	setAtPath,
@@ -115,7 +114,7 @@ export interface CreateManagerOptions {
  */
 export interface ConnectionHandle {
 	onPatch(patch: Patch): void;
-	onInitialSync(frame: PatchMessage | ReplaceMessage): void;
+	onInitialSync(frame: InitialSyncFrame): void;
 }
 
 export interface Manager {
@@ -488,7 +487,14 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			}
 			// Initial sync is emitted synchronously at attach, before any later
 			// live patch on this Connection (ADR 09 invariant 7).
-			handle.onInitialSync(buildInitialSync(document, sessionManager.getEntries(), sessionRef, cursor));
+			try {
+				handle.onInitialSync(buildInitialSync(document, sessionManager.getEntries(), sessionRef, cursor));
+			} catch (err) {
+				// A handle whose snapshot could not be delivered is not attached: it must
+				// not receive later patches for an observation its owner has abandoned.
+				connectionHandles.delete(handle);
+				throw err;
+			}
 		},
 		removeConnection(handle) {
 			connectionHandles.delete(handle);

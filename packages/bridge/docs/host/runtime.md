@@ -184,9 +184,8 @@ boundary is also the test seam.
 
 A Manager is never rebound to another Session. Its runtime, Document,
 The durable session id, cwd, session file, and creation timestamp all remain those of
-the Session selected when it was created. This one-to-one rule prevents one
-Connection or a group of Connections from changing the Session served by an
-existing Activation.
+the Session selected when it was created. This one-to-one rule prevents an observation — or a
+group of them — from changing the Session served by an existing Activation.
 
 The Manager applies pi events to its Document and emits patches to registered
 listeners. At `turn_end` or `agent_settled` it reconciles against the durable
@@ -250,40 +249,40 @@ contract is in [git-stamps.md](git-stamps.md).
 
 ## Connection
 
-A Connection owns exactly one WebSocket. It starts detached and can be attached
-to at most one Manager and one `SessionRef` at a time. `attach` first detaches
-any current Manager, records the new Session reference, resets the
-connection-local `CompactCodec`, and asks the Manager for initial sync.
-`detach` removes the Manager handle and clears the attached Session reference.
-A socket close disposes the Connection and releases its daemon attachment.
+A Connection owns exactly one WebSocket and zero or more **observations**. An
+observation is one Document sync: the Worker-side lease that retains the
+Activation, its initial sync, its live patches, and its lazy demand. The wire
+names each observation, so one socket can carry several Documents and a frame
+never reaches another observation's mirror. `release` ends one observation
+without closing the Session or cancelling an admitted turn; a socket close
+disposes the Connection and releases every observation it held. `detach` is not
+a wire verb.
 
-The codec reset is part of attachment correctness: an append-compression path
-remembered for one Session must not be reused for another. Initial-sync frames
-are sent unfiltered and clear lazy subscriptions. Live patches are filtered by
-those subscriptions before the Connection sends them. A `pull` request reads
-values from the attached Manager's canonical Document; pulling a provisional
-lazy path also registers that path for subsequent live patches.
+Opening an observation asks the Daemon for the addressed Session; the Daemon
+asks the Worker for a lease and installs a record before the request leaves, so
+a release during acquisition frees whatever the acquisition later produces.
+Initial sync is delivered before the acquisition reply, which is what makes the
+reply a readiness boundary. Initial-sync frames are sent unfiltered and clear
+that observation's lazy subscriptions; live patches are filtered against them
+before the Connection sends them. A `pull` request names its observation and
+reads from the lease's canonical Document; pulling a provisional path also
+registers that path for that observation's subsequent live patches.
 
-The Connection demultiplexes RPC frames by verb. Attached Session verbs are:
-`prompt`, `abort`, `discardSteer`, `setModel`, `setThinkingLevel`,
-`renameSession`, and `navigate`. They require an attachment and route to that
-Manager. The host validates prompt image envelopes and enforces the shared
+Session commands are addressed to the Connection's confirmed Session. One socket
+follows one Session in this build, so the address is the most recent
+observation's; the explicit target that removes the ambiguity arrives with
+registration. The host validates prompt image envelopes and enforces the shared
 image-count and image-size limits.
 
-Navigation verbs are `openSession`, `newSession`, `detach`, `closeSession`,
-and `archiveSession`. They route to the Daemon because they change attachment
-or Activation state. Query verbs are `listSessions`, `listActiveSessions`,
-`getDaemonInfo`, `listFiles`, `readFile`, `listDirectory`, `gitShow`,
-`gitBase`, and `gitDiff`. `listFiles` is Project-addressed; `readFile`,
-`listDirectory`, `gitBase`, and `gitDiff` are absolutely addressed (ADR 14),
-so their base travels in the request and they need no attachment. `gitShow`
-alone remains attachment-bound: it reads the attached Session's Project cwd.
-`pull` is Connection-local. `console` is accepted only when the daemon is in
-dev mode and is a no-op acknowledgement.
-
-RPC replies carry the request id and success or error fields. Document changes
-never ride in replies: they arrive through initial-sync or live push frames.
-The daemon can also use `push` on a Connection for registry broadcasts.
+Navigation verbs are `openSession`, `newSession`, `release`, `closeSession`, and
+`archiveSession`; they change observation or Activation state and route to the
+Daemon. Query verbs are `listSessions`, `listActiveSessions`, `getDaemonInfo`,
+`listFiles`, `readFile`, `listDirectory`, `gitShow`, `gitBase`, and `gitDiff`.
+`listFiles` is Project-addressed; `readFile`, `listDirectory`, `gitBase`, and
+`gitDiff` are absolutely addressed (ADR 14), so their base travels in the
+request and they need no observation. `gitShow` reads the addressed Session's
+Project cwd. `pull` is Connection-local. `console` is accepted only in dev mode
+and is a no-op acknowledgement.
 
 ## Activation Registry
 
@@ -425,12 +424,13 @@ agent-settle event follows. It therefore gets no automatic retry or overflow
 handling, which is an accepted limitation. Recovery never re-runs interrupted
 work or manufactures missing tool results.
 
-### `detach`
+### `release`
 
-`detach` releases the Connection's registry attachment but leaves its
-Activation available for later opening or idle collection. It sends only the
-RPC acknowledgement; the Activation remains live until the collection policy
-allows disposal.
+`release` ends the named observation's lease, subscription, and access hold. It
+acknowledges that release without closing the Session or cancelling an admitted
+turn; other observations and command holds remain independent. Connection
+teardown releases every observation. `detach()` is an internal Connection
+method, not a wire verb.
 
 ### Session listing
 

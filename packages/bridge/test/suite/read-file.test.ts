@@ -56,7 +56,7 @@ describe("readFile verb", () => {
 		const frames = collectFrames(clientWs);
 		const conn = new Connection(serverWs, readFileVerbs, null, false);
 		if (attach) {
-			attachManager(conn, bh.manager, mockSessionRef);
+			await attachManager(conn, bh.manager, mockSessionRef);
 			await waitForFrame(frames, (f) => (f as Record<string, unknown>).kind === "replace");
 		} else {
 			await new Promise<void>((resolve) => clientWs.once("open", resolve));

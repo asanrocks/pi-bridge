@@ -28,16 +28,21 @@ the caller. A throwing `send` removes the record and rejects exactly once.
 
 | `kind` | Payload and contract |
 | --- | --- |
-| `replace` | `{ session: SessionRef, document: Document }`. Always an initial sync. It replaces the mirror wholesale. |
-| `patch` | `{ ops: PatchOp[], session?: SessionRef }`. A live patch has no `session`; a cursor-aware initial-sync patch has one. |
+| `replace` | `{ observation, session: SessionRef, document: Document }`. Always an initial sync. It replaces that observation's mirror wholesale. |
+| `patch` | `{ observation, ops: PatchOp[], session?: SessionRef }`. A live patch has no `session`; a cursor-aware initial-sync patch has one. |
+| `observation_ended` | `{ observation, reason }`. The runtime behind that observation is gone; the view must not mutate through it again. |
 | `sessions_changed` | `{ projectId, sessions, hasMore, nextCursor? }`, the refreshed first page for one Project. |
 | `active_sessions_changed` | `{ sessions }`, the global snapshot of active or streaming Sessions. |
 | `pinned_models_changed` | `{ pinnedModels }`, the daemon-global pinned list after a pin or unpin (ADR 15). |
 
+Every Document frame carries the `observation` it belongs to: one socket may
+hold several observations, and a frame must never mutate another Session's
+mirror.
+
 `replace` always carries a `SessionRef`. A `patch` carries a `SessionRef` only
 when it is the initial-sync delta selected by cursor validation. A live patch
-is attached to the already selected session and has no address. The initial
-sync is emitted before later live patches on that Connection.
+carries no address: it advances the session its observation already names. The
+initial sync is emitted before later live patches on that observation.
 
 `SessionRef` is `{ projectId, sessionId, stem }`. `projectId` and `stem` are
 the client address; `sessionId` is the durable cache and activation key. A
@@ -127,29 +132,18 @@ The initial-sync contract is cursor-aware:
 The cursor is checked against the session file's ordered ids and the referenced
 `sessionId`; it does not authenticate arbitrary client cache contents. Both
 forms are address-bearing, so they establish the client's active cache key.
-The initial-sync patch is never compacted, even when one of its operations
-could otherwise look like a single append.
 
-A Connection clears its lazy subscriptions when initial sync is sent and resets
-its `CompactCodec` when it attaches. This prevents pull state and streaming
-append state from crossing Session boundaries.
+Each observation owns its lazy subscriptions and clears them when its own
+initial sync is sent. This prevents pull state from crossing Session boundaries
+while several observations share one socket.
 
-## CompactCodec
+## No transport compaction
 
-`CompactCodec` is stateful transport compaction at the WebSocket boundary. For
-consecutive ordinary live `patch` frames containing exactly one string-valued
-`append` to the same path, the first frame is sent in full to prime the path;
-subsequent frames are sent as a bare JSON string containing only the appended
-value. The decoder restores each bare string to a normal `patch` with an
-`append` operation before the mirror sees it.
+Every Document frame is sent in full. A bare append value was compaction's
+encoding, and it carries no observation, so a socket that multiplexes several
+Documents cannot route it. Envelope overhead is accepted: routing correctness is
+not negotiable, and compaction can return only as an observation-scoped encoding
+with its own frame shape.
 
-The remembered path is cleared by every other frame: multi-operation patches,
-non-append operations including `move`, `replace`, broadcasts, and RPC replies.
-A frame with `session` is never compacted because the compact form cannot carry
-its `SessionRef`. `append` values are always strings, so a bare JSON string is
-unambiguous. `reset()` is called on attach or reconnect. Reliable ordered
-WebSocket delivery and the prime-first rule mean a compact frame cannot arrive
-without a remembered path; the decoder treats that as a protocol violation.
-
-The compaction is invisible above the transport. Core producers, the
-`DocumentMirror`, and push listeners use the full typed frame shape.
+Core producers, the `DocumentMirror`, and push listeners see only the full typed
+frame shape, so a future compaction remains a transport concern.

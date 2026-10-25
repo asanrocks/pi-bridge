@@ -103,9 +103,8 @@ export const mockDaemonVerbs: DaemonVerbs = {
 		devMode: false,
 	}),
 	setModelPinned: async () => {},
-	openSession: async () => ({ ok: true, session: mockSessionRef }),
-	newSession: async () => ({ ok: true, session: mockSessionRef }),
-	detach: () => {},
+	openSession: async () => ({ observation: "srv-1", session: mockSessionRef }),
+	newSession: async () => mockSessionRef,
 	closeSession: async () => ({ ok: true }),
 	archiveSession: async () => ({ ok: true }),
 	prompt: async () => {},
@@ -137,40 +136,43 @@ export const mockDaemonVerbs: DaemonVerbs = {
 
 /**
  * Attach a Manager to a Connection the way the in-process Worker does: the
- * Connection's sink becomes the Manager's ConnectionHandle, initial sync is
- * delivered synchronously, and a lease releases the subscription.
+ * Connection's observation sink becomes the Manager's ConnectionHandle, initial
+ * sync is delivered synchronously, and the lease releases the subscription.
+ * Resolves with the observation id once the Connection has committed it.
  */
-export function attachManager(
+export async function attachManager(
 	conn: Connection,
 	manager: Manager,
 	session: SessionRef,
 	cursor: PrefixCursor | null = null,
-): void {
-	const sink = conn.beginAttach();
-	const handle: ConnectionHandle = {
-		onPatch: (patch) => sink({ kind: "patch", ops: patch.ops }),
-		onInitialSync: (frame) => sink(frame),
-	};
-	manager.addConnection(handle, session, cursor);
-	conn.finishAttach(
-		{
-			ready: Promise.resolve(session),
-			pull: async (requests) => {
-				const values: PullResponseItem[] = [];
-				for (const req of requests) {
-					const entry = manager.document.entries[req.entryId];
-					if (!entry) continue;
-					const value = resolveFieldPath(entry as unknown as Record<string, unknown>, req.fieldPath);
-					if (value !== undefined) {
-						values.push({ entryId: req.entryId, fieldPath: req.fieldPath, value: value as JsonValue });
+): Promise<string> {
+	const result = await conn.observe({
+		open: (_id, sink) => {
+			const handle: ConnectionHandle = {
+				onPatch: (patch) => sink({ kind: "patch", ops: patch.ops }),
+				onInitialSync: (frame) => sink(frame),
+			};
+			manager.addConnection(handle, session, cursor);
+			return {
+				ready: Promise.resolve(session),
+				pull: async (requests) => {
+					const values: PullResponseItem[] = [];
+					for (const req of requests) {
+						const entry = manager.document.entries[req.entryId];
+						if (!entry) continue;
+						const value = resolveFieldPath(entry as unknown as Record<string, unknown>, req.fieldPath);
+						if (value !== undefined) {
+							values.push({ entryId: req.entryId, fieldPath: req.fieldPath, value: value as JsonValue });
+						}
 					}
-				}
-				return values;
-			},
-			release: () => manager.removeConnection(handle),
+					return values;
+				},
+				release: () => manager.removeConnection(handle),
+			};
 		},
-		session,
-	);
+	});
+	if (result === null) throw new Error("Connection was disposed before the observation started");
+	return result.observation;
 }
 
 /**

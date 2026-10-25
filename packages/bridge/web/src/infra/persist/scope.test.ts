@@ -92,11 +92,11 @@ describe("cacheScope", () => {
 		const scope = cacheScope("default", "prepared", SESSION_ID);
 		await store.replaceSession(scope, recordsFor("prepared"));
 
-		const hit = await prepareSwitch("default", scope, SESSION_ID);
+		const hit = await prepareSwitch(scope);
 		expect(hit.cursor).toMatchObject({ sessionId: SESSION_ID, lastKnownId: "e1", entryCount: 1 });
 		expect(hit.seed).not.toBeNull();
 
-		const miss = await prepareSwitch("default", cacheScope("default", "elsewhere", SESSION_ID), SESSION_ID);
+		const miss = await prepareSwitch(cacheScope("default", "elsewhere", SESSION_ID));
 		expect(miss.cursor).toBeUndefined();
 		expect(miss.seed).toBeNull();
 	});

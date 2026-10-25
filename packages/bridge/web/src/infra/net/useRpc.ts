@@ -11,6 +11,7 @@
 import { useCallback, useMemo } from "react";
 import type {
 	DirectoryListing,
+	Document,
 	GitBaseReply,
 	GitDiffReply,
 	GitDiffState,
@@ -35,10 +36,10 @@ import { cacheScope } from "../persist/scope.ts";
 import { backendOf, getStore } from "../state/store.tsx";
 import { selectRenderDiverged } from "../state/ui.ts";
 import { activeEndpointId } from "./activeEndpoint.ts";
+import { cacheBase } from "./connectionPipeline.ts";
 import { activeClient } from "./connectionRegistry.ts";
 import { resolveLatestSession } from "./latestSession.ts";
 import { openSessionAddress } from "./sessionBoot.ts";
-import { discardSessionCandidate, sessionCandidatePending } from "./sessionCandidate.ts";
 import { loadFolderPage, loadMoreFolderPage } from "./sessionPages.ts";
 
 // ---------------------------------------------------------------------------
@@ -126,10 +127,7 @@ export function useRpc() {
 
 	/** Resolve-or-activate a session by address and make it the current one. */
 	const openSession = useCallback(async (projectId: string, stem: string, sessionId?: string) => {
-		// Serial-switch rule (ADR 09): a second open while a candidate is
-		// pending would race the first promotion.
 		const endpointId = activeEndpointId();
-		if (sessionCandidatePending(endpointId)) return;
 		const store = getStore();
 		// An explicit open is a real navigation: it leaves the alias view and
 		// commits a real URL (ADR 13).
@@ -145,14 +143,22 @@ export function useRpc() {
 		writeRoute({ kind: "session", endpointId, projectId, stem });
 
 		let cursor: PrefixCursor | undefined;
+		let seed: Document | null = null;
 		if (sessionId) {
-			const prepared = await prepareSwitch(endpointId, cacheScope(endpointId, projectId, sessionId), sessionId);
-			cursor = prepared.cursor;
+			({ cursor, seed } = await prepareSwitch(cacheScope(endpointId, projectId, sessionId)));
+			if (seed !== null) cacheBase.value = { scope: cacheScope(endpointId, projectId, sessionId), doc: seed };
 		}
-		const reply = await rpc(() => activeClient()?.openSession(projectId, stem, cursor), "open session failed");
-		// The initial-sync push already promoted (or the open failed).
-		discardSessionCandidate(endpointId);
+		const client = activeClient();
+		if (!client) return;
+		const observation = client.beginObservation({ projectId, stem }, { cursor, seed: seed ?? undefined });
+		const reply = await observation.reply.catch((err: unknown) => {
+			rpcErrorToast(err, "open session failed");
+			return undefined;
+		});
+		// The previous observation keeps its stream until this one's initial sync
+		// committed; a failed or superseded open must not hold the successor's lease.
 		if (!reply?.ok) {
+			client.abandonObservation(observation);
 			// A failed open leaves the server's previous attachment untouched, so
 			// restore the previous address instead of clearing to the launcher —
 			// otherwise the client would show no session while the server keeps
@@ -173,8 +179,7 @@ export function useRpc() {
 	const openProject = useCallback(async (projectId: string) => {
 		const store = getStore();
 		if (store.getState().currentStem !== null) {
-			await rpc(() => activeClient()?.detach(), "detach failed");
-			discardSessionCandidate(activeEndpointId());
+			activeClient()?.releaseObservation();
 		}
 		store.getState().setAddressViaAlias(false);
 		store.getState().setCurrentSession(projectId, null);
@@ -201,6 +206,9 @@ export function useRpc() {
 					getStore().getState().setAddressViaAlias(false);
 					getStore().getState().setCurrentSession(ref.projectId, ref.stem);
 					writeRoute({ kind: "session", endpointId, projectId: ref.projectId, stem: ref.stem });
+					// Creation is a command, not an observation: the client observes the
+					// address it allocated, and that initial sync carries the admitted turn.
+					activeClient()?.beginObservation({ projectId: ref.projectId, stem: ref.stem });
 				}
 			}
 			return reply?.ok === true;
@@ -215,7 +223,6 @@ export function useRpc() {
 	 * the alias, possibly onto a newer session. */
 	const openLatest = useCallback(async () => {
 		const endpointId = activeEndpointId();
-		if (sessionCandidatePending(endpointId)) return;
 		const client = activeClient();
 		if (!client) return;
 		const backend = backendOf(getStore().getState(), endpointId);
@@ -229,14 +236,13 @@ export function useRpc() {
 		}
 	}, []);
 
-	/** Back to the Launcher: unbind server-side, then clear local state. */
+	/** Back to the Launcher: release the observation, then clear local state. A
+	 * failed release is not worth blocking the view change on — the socket close
+	 * releases it too. */
 	const detach = useCallback(async () => {
-		const reply = await rpc(() => activeClient()?.detach(), "detach failed");
-		if (reply?.ok) {
-			discardSessionCandidate(activeEndpointId());
-			getStore().getState().clearCurrentSession();
-			writeRoute({ kind: "launcher" });
-		}
+		activeClient()?.releaseObservation();
+		getStore().getState().clearCurrentSession();
+		writeRoute({ kind: "launcher" });
 	}, []);
 
 	/** Terminate a session's live instance (closeSession verb). Destructive

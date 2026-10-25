@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BridgeClient, type BridgeTransport, getAtPath, type ServerPushMessage } from "../../src/core/index.ts";
+import { BridgeClient, type BridgeTransport } from "../../src/core/index.ts";
 
 // ---------------------------------------------------------------------------
 // Mock transport
@@ -31,6 +31,42 @@ function makeClient(): { client: BridgeClient; transport: MockTransport } {
 	const client = new BridgeClient(transport);
 	return { client, transport };
 }
+
+const STATUS_ONLY = {
+	status: {
+		leafId: null,
+		name: "",
+		model: { provider: "", modelId: "" },
+		thinkingLevel: "off",
+		isStreaming: false,
+		isCompacting: false,
+		contextUsage: null,
+		pendingSteer: [],
+		inFlightTools: {},
+		stats: {
+			tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			cost: { total: 0 },
+			messages: 0,
+		},
+	},
+	entries: {},
+};
+
+/** Answer the openSession a `beginObservation` sent, the way the server does. */
+function answerOpen(transport: MockTransport, observation: string, ok = true): void {
+	const last = JSON.parse(transport.sent[transport.sent.length - 1]) as { id: string };
+	transport.inject({ id: last.id, ok, observation });
+}
+
+/** Begin an observation and commit it with an initial sync. */
+function beginCommitted(client: BridgeClient, transport: MockTransport): string {
+	const observation = client.beginObservation({ projectId: "proj", stem: "s" });
+	answerOpen(transport, observation.id);
+	transport.inject({ kind: "replace", observation: observation.id, session: ref, document: STATUS_ONLY });
+	return observation.id;
+}
+
+const ref = { projectId: "proj", sessionId: "s1", stem: "s" };
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -120,21 +156,18 @@ describe("BridgeClient", () => {
 
 	// ── Push frames ──────────────────────────────────────────────────────
 
-	it("applyReplace on replace push", () => {
+	it("applies a replace push to the followed observation's Mirror", () => {
 		const { client, transport } = makeClient();
+		const observation = client.beginObservation({ projectId: "proj", stem: "s" });
+		answerOpen(transport, observation.id);
 
 		transport.inject({
 			kind: "replace",
+			observation: observation.id,
+			session: ref,
 			document: {
-				status: {
-					leafId: "e1",
-					name: "test",
-					model: { provider: "openai", modelId: "gpt-5" },
-					thinkingLevel: "off",
-					isStreaming: false,
-					isCompacting: false,
-					stats: { tokens: { input: 0, output: 0, total: 0 }, cost: { total: 0 }, messages: 0 },
-				},
+				...STATUS_ONLY,
+				status: { ...STATUS_ONLY.status, leafId: "e1", name: "test" },
 				entries: {
 					e1: {
 						kind: "message",
@@ -153,31 +186,85 @@ describe("BridgeClient", () => {
 		expect(client.mirror.document.entries.e1).toBeDefined();
 	});
 
-	it("applyPatch on patch push", () => {
+	it("applies a live patch to the committed observation", () => {
 		const { client, transport } = makeClient();
-
-		transport.inject({
-			kind: "replace",
-			document: {
-				status: {
-					leafId: null,
-					name: "",
-					model: { provider: "", modelId: "" },
-					thinkingLevel: "off",
-					isStreaming: false,
-					isCompacting: false,
-					stats: { tokens: { input: 0, output: 0, total: 0 }, cost: { total: 0 }, messages: 0 },
-				},
-				entries: {},
-			},
-		});
+		const id = beginCommitted(client, transport);
 
 		transport.inject({
 			kind: "patch",
+			observation: id,
 			ops: [{ op: "replace", path: "/status/model", value: { provider: "anthropic", modelId: "claude" } }],
 		});
 
 		expect(client.mirror.document.status.model).toEqual({ provider: "anthropic", modelId: "claude" });
+	});
+
+	it("commits an acquisition only when its initial sync arrives, then releases the view it replaced", () => {
+		const { client, transport } = makeClient();
+		const first = beginCommitted(client, transport);
+		expect(client.currentObservation()?.id).toBe(first);
+
+		const second = client.beginObservation({ projectId: "proj", stem: "other" });
+		// The acquisition exists, but the visible observation and its Mirror are the
+		// previous ones until the successor's authority is established.
+		expect(client.acquiringObservation()?.id).toBe(second.id);
+		expect(client.currentObservation()?.id).toBe(first);
+		// A live patch for the successor cannot paint over the visible document.
+		transport.inject({
+			kind: "patch",
+			observation: second.id,
+			ops: [{ op: "replace", path: "/status/name", value: "early" }],
+		});
+		expect(client.mirror.document.status.name).toBe("");
+
+		transport.inject({
+			kind: "replace",
+			observation: second.id,
+			session: { ...ref, stem: "other" },
+			document: { ...STATUS_ONLY, status: { ...STATUS_ONLY.status, name: "second" } },
+		});
+		expect(client.currentObservation()?.id).toBe(second.id);
+		expect(client.mirror.document.status.name).toBe("second");
+		// The replaced observation is released on the wire.
+		const released = transport.sent.map((raw) => JSON.parse(raw) as Record<string, unknown>);
+		expect(released.some((frame) => frame.verb === "release" && frame.observation === first)).toBe(true);
+	});
+
+	it("keeps the visible observation when a superseded acquisition is abandoned", () => {
+		const { client, transport } = makeClient();
+		const first = beginCommitted(client, transport);
+		const second = client.beginObservation({ projectId: "proj", stem: "other" });
+		answerOpen(transport, second.id, false);
+
+		client.abandonObservation(second);
+
+		expect(client.currentObservation()?.id).toBe(first);
+		expect(client.acquiringObservation()).toBeNull();
+	});
+
+	it("a terminal frame ends the observation without sending a release", () => {
+		const { client, transport } = makeClient();
+		const id = beginCommitted(client, transport);
+		const sentBefore = transport.sent.length;
+
+		transport.inject({ kind: "observation_ended", observation: id, reason: "Session closed" });
+
+		expect(client.currentObservation()).toBeNull();
+		expect(transport.sent.length).toBe(sentBefore);
+	});
+
+	it("drops a Document frame that names an observation this client does not follow", () => {
+		const { client, transport } = makeClient();
+		beginCommitted(client, transport);
+
+		transport.inject({
+			kind: "replace",
+			observation: "obs-999",
+			session: ref,
+			document: { ...STATUS_ONLY, status: { ...STATUS_ONLY.status, name: "stale" } },
+		});
+
+		expect(client.mirror.document.status.name).toBe("");
 	});
 
 	it("fires onPush callback for push frames", () => {
@@ -186,25 +273,8 @@ describe("BridgeClient", () => {
 		const pushes: string[] = [];
 		client.onPush = (msg) => pushes.push(msg.kind);
 
-		transport.inject({
-			kind: "replace",
-			document: {
-				status: {
-					leafId: null,
-					name: "",
-					model: { provider: "", modelId: "" },
-					thinkingLevel: "off",
-					isStreaming: false,
-					isCompacting: false,
-					stats: { tokens: { input: 0, output: 0, total: 0 }, cost: { total: 0 }, messages: 0 },
-				},
-				entries: {},
-			},
-		});
-		transport.inject({
-			kind: "patch",
-			ops: [{ op: "replace", path: "/status/model", value: { provider: "x", modelId: "m" } }],
-		});
+		const id = beginCommitted(client, transport);
+		transport.inject({ kind: "patch", observation: id, ops: [{ op: "replace", path: "/status/name", value: "x" }] });
 
 		expect(pushes).toEqual(["replace", "patch"]);
 	});
@@ -220,39 +290,6 @@ describe("BridgeClient", () => {
 		transport.inject({ id: "1", ok: true });
 
 		expect(pushes).toEqual([]);
-	});
-
-	// ── Compact wire form (bare-string append) ─────────────────────────────
-
-	it("decodes a compact bare-string frame as an append to the remembered path", () => {
-		const { client, transport } = makeClient();
-
-		const path = "/entries/pending:message/content/0/thinking";
-
-		// Prime the client's remembered path with a full append-patch frame.
-		transport.inject({ kind: "patch", ops: [{ op: "append", path, value: "Hello" }] });
-		expect(getAtPath(client.mirror.document, path)).toBe("Hello");
-
-		// A bare JSON string on the wire = compact append to the remembered path.
-		if (transport.onMessage) transport.onMessage(JSON.stringify(" world"));
-
-		expect(getAtPath(client.mirror.document, path)).toBe("Hello world");
-	});
-
-	it("fires onPush with the restored patch for a compact frame", () => {
-		const { client, transport } = makeClient();
-
-		const pushes: ServerPushMessage[] = [];
-		client.onPush = (msg) => pushes.push(msg);
-
-		const path = "/entries/pending:message/content/0/thinking";
-		transport.inject({ kind: "patch", ops: [{ op: "append", path, value: "a" }] });
-		transport.inject({ kind: "patch", ops: [{ op: "append", path, value: "b" }] }); // also compact
-
-		if (transport.onMessage) transport.onMessage(JSON.stringify("c")); // bare string
-
-		expect(pushes.length).toBe(3);
-		expect(pushes[2]).toEqual({ kind: "patch", ops: [{ op: "append", path, value: "c" }] });
 	});
 
 	// ── Typed verb wire frames ───────────────────────────────────────────
@@ -299,19 +336,35 @@ describe("BridgeClient", () => {
 		expect(frame.entryId).toBe("entry-42");
 	});
 
-	it("openSession sends projectId, stem, and optional cursor", () => {
+	it("beginObservation sends the address, its observation id, and an optional cursor", () => {
 		const { client, transport } = makeClient();
-		client.openSession("proj", "2024-01-01_abc");
+		const first = client.beginObservation({ projectId: "proj", stem: "2024-01-01_abc" });
 		const frame = JSON.parse(transport.sent[0]);
 		expect(frame.verb).toBe("openSession");
 		expect(frame.projectId).toBe("proj");
 		expect(frame.stem).toBe("2024-01-01_abc");
+		expect(frame.observation).toBe(first.id);
 		expect(frame.cursor).toBeUndefined();
 
-		client.openSession("proj", "other", { sessionId: "s", lastKnownId: "e2", entryCount: 3 });
-		const withCursor = JSON.parse(transport.sent[1]);
+		const second = client.beginObservation(
+			{ projectId: "proj", stem: "other" },
+			{ cursor: { sessionId: "s", lastKnownId: "e2", entryCount: 3 } },
+		);
+		// The first acquisition is abandoned (a release), so the open follows it.
+		const withCursor = JSON.parse(transport.sent[transport.sent.length - 1]);
 		expect(withCursor.stem).toBe("other");
+		expect(withCursor.observation).toBe(second.id);
 		expect(withCursor.cursor).toEqual({ sessionId: "s", lastKnownId: "e2", entryCount: 3 });
+	});
+
+	it("a seed lands in the acquisition's Mirror, not in the visible document", () => {
+		const { client } = makeClient();
+		const observation = client.beginObservation(
+			{ projectId: "proj", stem: "s" },
+			{ seed: { ...STATUS_ONLY, status: { ...STATUS_ONLY.status, name: "cached" } } },
+		);
+		expect(observation.mirror.document.status.name).toBe("cached");
+		expect(client.mirror.document.status.name).toBe("");
 	});
 
 	it("abort, newSession, listSessions, listActiveSessions, getDaemonInfo send correct verbs", () => {
@@ -351,11 +404,25 @@ describe("BridgeClient", () => {
 		expect(JSON.parse(transport.sent[5]).verb).toBe("getDaemonInfo");
 	});
 
-	it("pull sends requests array", () => {
+	it("pull names the followed observation and sends the requests array", () => {
 		const { client, transport } = makeClient();
+		const id = beginCommitted(client, transport);
+
 		client.pull([{ entryId: "e1", fieldPath: "/entries/e1/content/0/text" }]);
-		const frame = JSON.parse(transport.sent[0]);
+		const frame = JSON.parse(transport.sent[transport.sent.length - 1]);
 		expect(frame.verb).toBe("pull");
+		expect(frame.observation).toBe(id);
 		expect(frame.requests).toEqual([{ entryId: "e1", fieldPath: "/entries/e1/content/0/text" }]);
+	});
+
+	it("releaseObservation sends a release for the followed observation", () => {
+		const { client, transport } = makeClient();
+		const id = beginCommitted(client, transport);
+
+		client.releaseObservation();
+		const frame = JSON.parse(transport.sent[transport.sent.length - 1]);
+		expect(frame.verb).toBe("release");
+		expect(frame.observation).toBe(id);
+		expect(client.currentObservation()).toBeNull();
 	});
 });

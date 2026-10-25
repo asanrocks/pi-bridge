@@ -51,7 +51,7 @@ describe("gitDiff / readFile verbs", () => {
 		const { serverWs, clientWs } = await createWsPair();
 		const frames = collectFrames(clientWs);
 		const conn = new Connection(serverWs, reviewVerbs, null, false);
-		attachManager(conn, bh.manager, mockSessionRef);
+		await attachManager(conn, bh.manager, mockSessionRef);
 		await waitForFrame(frames, (f) => (f as Record<string, unknown>).kind === "replace");
 		try {
 			await fn(clientWs, frames);

@@ -1089,7 +1089,7 @@ export class Worker {
 					endedRef = observation.ref;
 					activation.observations.delete(observation.end);
 					try {
-						sink({ kind: "ended", reason });
+						sink({ kind: "observation_ended", reason });
 					} finally {
 						const handle = observation.handle;
 						if (handle !== null) {

@@ -30,7 +30,6 @@ import type {
 	SessionStatusHint,
 } from "../../../../src/core/index.ts";
 import { computeCursor, InMemoryEntryCacheStore, seedDocument } from "../../../../src/core/index.ts";
-import { beginSessionCandidate } from "../net/sessionCandidate.ts";
 
 const DB_NAME = "pi-bridge-cache";
 const ENTRIES_STORE = "entries";
@@ -158,15 +157,10 @@ export function getEntryCache(): Promise<EntryCacheStore> {
 
 /**
  * Load a target Session's cache for a switch: the prefix cursor and the seed
- * document. The seed travels through that endpoint's candidate slot, because
- * an interactive switch keeps the old session attached until the new initial
- * sync lands (ADR 09), and one page may hold several daemons (ADR 18).
+ * document. The seed is applied to the new observation's Mirror, so the old
+ * observation keeps painting until the successor's initial sync commits.
  */
-export async function prepareSwitch(
-	endpointId: string,
-	scope: string,
-	sessionId: string,
-): Promise<{ cursor?: PrefixCursor; seed: Document | null }> {
+export async function prepareSwitch(scope: string): Promise<{ cursor?: PrefixCursor; seed: Document | null }> {
 	let records: CacheEntryRecord[] = [];
 	let hint: SessionStatusHint | null = null;
 	try {
@@ -177,11 +171,7 @@ export async function prepareSwitch(
 	}
 	const cursor = computeCursor(records);
 	if (!cursor) return { seed: null };
-	const seed = seedDocument(records, hint ?? undefined);
-	// The switch's Mirror seed still travels through the candidate slot; it is
-	// keyed by the durable id, which is what a delta's session ref carries.
-	beginSessionCandidate(endpointId, sessionId, seed);
-	return { cursor, seed };
+	return { cursor, seed: seedDocument(records, hint ?? undefined) };
 }
 
 function open(): Promise<EntryCacheStore> {

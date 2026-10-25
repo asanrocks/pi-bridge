@@ -336,10 +336,18 @@ export interface Patch {
 
 // ── Push (server → client, no `id`) ──────────────────────────────────────
 
+/** One live Document observation: the identity of a synchronized Session
+ * replica on one Connection. A socket may hold several, and every Document
+ * frame names the observation it belongs to, so a late frame from a released
+ * observation cannot reach a successor's Mirror. */
+export type ObservationId = string;
+
 export interface ReplaceMessage {
 	kind: "replace";
 	/** Session reference (ADR 11). Always present: a replace is an initial sync. */
 	session: SessionRef;
+	/** The observation this snapshot initializes. */
+	observation: ObservationId;
 	document: Document;
 }
 
@@ -350,8 +358,28 @@ export interface PatchMessage {
 	 * A patch without it is a live Document patch and carries no address.
 	 */
 	session?: SessionRef;
+	/** The observation this patch advances. */
+	observation: ObservationId;
 	ops: PatchOp[];
 }
+
+/** The initial-sync payload a Manager builds. The owning Connection stamps
+ * `observation` before sending: a Manager serves one Session and knows nothing
+ * about which observation it is initializing. */
+export type InitialSyncFrame = Omit<ReplaceMessage, "observation"> | Omit<PatchMessage, "observation">;
+
+/** The Worker ended an observation without transferring it to another runtime.
+ * The receiver stamps the observation id; a released or closed runtime must not
+ * leave a client believing its Mirror is still synchronized. */
+export interface ObservationEndedFrame {
+	kind: "observation_ended";
+	reason: string;
+}
+
+/** One frame a Worker emits for an observation. Document frames initialize or
+ * advance a Mirror; the terminal frame says that Mirror will receive no more
+ * state from that Manager. */
+export type ObservationFrame = InitialSyncFrame | ObservationEndedFrame;
 
 export interface SessionsChangedMessage {
 	kind: "sessions_changed";
@@ -377,9 +405,16 @@ export interface PinnedModelsChangedMessage {
 	pinnedModels: PinnedModelInfo[];
 }
 
+/** One observation's Document stream ended. The client must not mutate through
+ * the view until it acquires a fresh observation. */
+export interface ObservationEndedMessage extends ObservationEndedFrame {
+	observation: ObservationId;
+}
+
 export type ServerPushMessage =
 	| ReplaceMessage
 	| PatchMessage
+	| ObservationEndedMessage
 	| SessionsChangedMessage
 	| ActiveSessionsChangedMessage
 	| PinnedModelsChangedMessage;
@@ -490,6 +525,10 @@ export interface OpenSessionRequest {
 	verb: "openSession";
 	projectId: string;
 	stem: string;
+	/** Observation identity, chosen by the client so its initial sync can be
+	 * delivered before the reply. The Connection generates one when the request
+	 * omits it. */
+	observation?: ObservationId;
 	/** Optional client cache prefix cursor (ADR 09). */
 	cursor?: PrefixCursor;
 }
@@ -528,6 +567,9 @@ export interface GetDaemonInfoRequest {
 
 export interface PullRequest {
 	verb: "pull";
+	/** Lazy demand belongs to one observation: a released observation's pull must
+	 * not answer into a successor's Mirror. */
+	observation: ObservationId;
 	requests: { entryId: string; fieldPath: string }[];
 }
 
@@ -741,10 +783,12 @@ export interface ListActiveSessionsRequest {
 	verb: "listActiveSessions";
 }
 
-/** Detach the Connection from its activation (ADR 11). Connection-local:
- * unbinds without touching the activation registry. */
-export interface DetachRequest {
-	verb: "detach";
+/** Release one Document observation. Connection-local: it stops initial sync,
+ * live delivery, and lazy demand for that observation without touching the
+ * Activation registry. Idempotent. */
+export interface ReleaseRequest {
+	verb: "release";
+	observation: ObservationId;
 }
 
 /** Terminate the live instance for a session address. Disposes the
@@ -795,7 +839,7 @@ export type RpcRequestBody =
 	| GitBaseRequest
 	| GitDiffRequest
 	| ConsoleRequest
-	| DetachRequest
+	| ReleaseRequest
 	| CloseSessionRequest
 	| ArchiveSessionRequest;
 

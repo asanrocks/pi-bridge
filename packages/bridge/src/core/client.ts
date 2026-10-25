@@ -3,21 +3,28 @@
 // Syncs to the server's canonical Document via Replace snapshots + Patches,
 // plus lazy-field pull orchestration.
 //
-// Does NOT include: WebSocket transport, rendering.
+// The client owns one Document observation at a time: a socket follows one
+// Session's stream, identified on the wire so a late frame from a released
+// observation is dropped instead of advancing a successor's Mirror. Which
+// observation the UI follows is the shell's decision, not this module's.
+//
+// Does NOT include: WebSocket transport, rendering, navigation.
 // ============================================================================
 
-import { applyPatch, CompactCodec, getAtPath, setAtPath } from "./document.ts";
+import { applyPatch, getAtPath, setAtPath } from "./document.ts";
 import type {
 	Document,
 	GitDiffState,
 	ImageContent,
 	JsonValue,
 	ModelRef,
+	ObservationId,
 	PatchOp,
 	PrefixCursor,
 	RpcReply,
 	RpcRequestBody,
 	ServerPushMessage,
+	SessionAddress,
 	SessionListCursor,
 	SnapshotState,
 } from "./types.ts";
@@ -124,6 +131,37 @@ export interface BridgeTransport {
 }
 
 // ---------------------------------------------------------------------------
+// ClientObservation — the one Document stream this client follows
+// ---------------------------------------------------------------------------
+
+/**
+ * One Document observation on this socket: its Mirror and the server's open
+ * reply. It exists before the request is sent, so a cached seed can land in the
+ * Mirror the initial sync will advance, and a release during acquisition is
+ * still meaningful.
+ */
+export interface ClientObservation {
+	readonly id: ObservationId;
+	readonly mirror: DocumentMirror;
+	/** The server's open reply. A failed reply is still a resolved promise: the
+	 * caller branches on `ok` rather than on rejection. */
+	readonly reply: Promise<RpcReply>;
+	released: boolean;
+	/** Settle `reply`. Internal to `BridgeClient`, which owns correlation. */
+	resolve(reply: RpcReply): void;
+	reject(error: Error): void;
+}
+
+/** What `beginObservation` may prepare before the request leaves. */
+export interface BeginObservationOptions {
+	/** Prefix cursor derived from the cached records (ADR 09). */
+	cursor?: PrefixCursor;
+	/** Cached content the initial sync advances. Applied to the new observation's
+	 * Mirror, never to a Mirror a previous observation owned. */
+	seed?: Document;
+}
+
+// ---------------------------------------------------------------------------
 // BridgeClient — typed RPC + push demux
 // ---------------------------------------------------------------------------
 
@@ -133,21 +171,27 @@ type PendingRpc = {
 };
 
 export class BridgeClient {
-	readonly mirror: DocumentMirror;
 	private transport: BridgeTransport;
 	private pending = new Map<string, PendingRpc>();
 	private nextId = 0;
-	private codec = new CompactCodec();
+	private nextObservation = 0;
 	private _onPush: ((msg: ServerPushMessage) => void) | null = null;
+	/** The committed observation: what the UI shows. */
+	private current: ClientObservation | null = null;
+	/** The observation being acquired. It becomes `current` when its initial sync
+	 * arrives, so a failed or superseded open publishes nothing. */
+	private acquiring: ClientObservation | null = null;
+	/** Stands in for "no observation" so `mirror` needs no null check. Never
+	 * mutated by the server: frames reach only a live observation's Mirror. */
+	private idle = new DocumentMirror();
 
 	constructor(transport: BridgeTransport) {
-		this.mirror = new DocumentMirror();
 		this.transport = transport;
 
 		this.transport.onMessage = (data: string) => {
 			try {
-				const msg = this.codec.decodeIncoming(data);
-				this.handleMessage(msg as unknown as Record<string, unknown>);
+				const msg = JSON.parse(data) as Record<string, unknown>;
+				this.handleMessage(msg);
 			} catch {
 				// Ignore malformed messages
 			}
@@ -159,9 +203,82 @@ export class BridgeClient {
 		this._onPush = listener;
 	}
 
-	/** The underlying DocumentMirror (read-only convenience). */
-	get document(): DocumentMirror {
-		return this.mirror;
+	/** The visible observation's Mirror, or an idle one when nothing is
+	 * committed. An acquisition's seeded Mirror is deliberately excluded: it is
+	 * not the view until its initial sync arrives. */
+	get mirror(): DocumentMirror {
+		return this.current?.mirror ?? this.idle;
+	}
+
+	/** The committed observation: what the UI shows. Null before the first open
+	 * commits (and after the runtime ends it). */
+	currentObservation(): ClientObservation | null {
+		return this.current;
+	}
+
+	/** The observation being acquired, if any. Its Mirror holds the seed and the
+	 * initial-sync delta; it is not the view until the commit above. */
+	acquiringObservation(): ClientObservation | null {
+		return this.acquiring;
+	}
+
+	// ── Observations ─────────────────────────────────────────────────────
+
+	/**
+	 * Start following an address. The record and its Mirror exist before the
+	 * request is sent, so the caller can seed cached content and the initial-sync
+	 * delta lands in the Mirror it will be committed from.
+	 *
+	 * The observation being acquired replaces the visible one only when its
+	 * initial sync arrives (commit-then-release): a failed or superseded open
+	 * leaves the current view and its stream untouched.
+	 */
+	beginObservation(address: SessionAddress, options: BeginObservationOptions = {}): ClientObservation {
+		// A newer open supersedes the acquisition in flight; the visible observation
+		// keeps delivering until the successor commits.
+		if (this.acquiring !== null) this.abandonObservation(this.acquiring);
+		const observation = this.createObservation(options);
+		this.acquiring = observation;
+		const body: RpcRequestBody = {
+			verb: "openSession",
+			projectId: address.projectId,
+			stem: address.stem,
+			observation: observation.id,
+			...(options.cursor === undefined ? {} : { cursor: options.cursor }),
+		};
+		this.call(body).then(observation.resolve, observation.reject);
+		return observation;
+	}
+
+	/** End the followed observation. Idempotent; the Worker decides whether the
+	 * Activation then idles out. A running turn is not cancelled. */
+	releaseObservation(): void {
+		const acquiring = this.acquiring;
+		const current = this.current;
+		this.acquiring = null;
+		this.current = null;
+		if (acquiring !== null) this.abandonObservation(acquiring);
+		if (current !== null) this.abandonObservation(current);
+	}
+
+	/** Give up an acquisition the caller will not commit (a failed open). The
+	 * visible observation keeps its stream. */
+	abandonObservation(observation: ClientObservation): void {
+		if (observation.released) return;
+		observation.released = true;
+		if (this.acquiring === observation) this.acquiring = null;
+		if (this.current === observation) this.current = null;
+		void this.call({ verb: "release", observation: observation.id }).catch(() => {
+			// A dropped link already released everything; a failed release must not
+			// fail the navigation that caused it.
+		});
+	}
+
+	/** Fetch withheld lazy values for the visible observation. */
+	pull(requests: { entryId: string; fieldPath: string }[]): Promise<RpcReply> {
+		const observation = this.current ?? this.acquiring;
+		if (observation === null) return Promise.reject(new Error("No observation to pull for"));
+		return this.call({ verb: "pull", observation: observation.id, requests });
 	}
 
 	// ── Verb methods ─────────────────────────────────────────────────────
@@ -213,13 +330,6 @@ export class BridgeClient {
 		return this.call({ verb: "recoverTurn" });
 	}
 
-	/** Resolve-or-activate a session by address (ADR 11). */
-	openSession(projectId: string, stem: string, cursor?: PrefixCursor): Promise<RpcReply> {
-		return this.call(
-			cursor ? { verb: "openSession", projectId, stem, cursor } : { verb: "openSession", projectId, stem },
-		);
-	}
-
 	/** Create a new unflushed session in a Project (ADR 11). The first
 	 * prompt's text is admitted before attach (ADR 12 slice); optional
 	 * `images` attach to it and `model`/`thinkingLevel` are applied before
@@ -245,15 +355,6 @@ export class BridgeClient {
 
 	getDaemonInfo(): Promise<RpcReply> {
 		return this.call({ verb: "getDaemonInfo" });
-	}
-
-	pull(requests: { entryId: string; fieldPath: string }[]): Promise<RpcReply> {
-		return this.call({ verb: "pull", requests });
-	}
-
-	/** Detach from the attached session (back to the Project home). */
-	detach(): Promise<RpcReply> {
-		return this.call({ verb: "detach" });
 	}
 
 	/** Terminate the live instance for a session address (closeSession verb). */
@@ -310,15 +411,43 @@ export class BridgeClient {
 
 	// ── Disconnect ───────────────────────────────────────────────────────
 
-	/** Reject all pending RPCs. Called on transport close. */
+	/** Reject all pending RPCs and drop the followed observation. Called on
+	 * transport close: the server released everything the socket owned. */
 	disconnect(): void {
 		for (const [, pending] of this.pending) {
 			pending.reject(new Error("Disconnected"));
 		}
 		this.pending.clear();
+		if (this.current !== null) this.current.released = true;
+		if (this.acquiring !== null) this.acquiring.released = true;
+		this.current = null;
+		this.acquiring = null;
 	}
 
 	// ── Internal ─────────────────────────────────────────────────────────
+
+	/** One observation record with its reply deferred to `call`. */
+	private createObservation(options: BeginObservationOptions): ClientObservation {
+		let resolve!: (reply: RpcReply) => void;
+		let reject!: (error: Error) => void;
+		const reply = new Promise<RpcReply>((res, rej) => {
+			resolve = res;
+			reject = rej;
+		});
+		// A release during acquisition leaves nobody awaiting the reply; a dropped
+		// link must not surface as an unhandled rejection.
+		void reply.catch(() => {});
+		const observation: ClientObservation = {
+			id: `obs-${++this.nextObservation}`,
+			mirror: new DocumentMirror(),
+			reply,
+			released: false,
+			resolve,
+			reject,
+		};
+		if (options.seed !== undefined) observation.mirror.applyReplace(options.seed);
+		return observation;
+	}
 
 	private call(body: RpcRequestBody): Promise<RpcReply> {
 		const id = String(++this.nextId);
@@ -339,14 +468,40 @@ export class BridgeClient {
 		});
 	}
 
+	/** Promote the acquired observation: the successor's snapshot is authoritative,
+	 * so the previous view's lease ends now. */
+	private commit(observation: ClientObservation): void {
+		const previous = this.current;
+		this.acquiring = null;
+		this.current = observation;
+		if (previous !== null && previous !== observation) this.abandonObservation(previous);
+	}
+
 	private handleMessage(msg: Record<string, unknown>): void {
 		// Push frames have no `id`
 		if (!("id" in msg) || msg.id === undefined) {
 			const push = msg as unknown as ServerPushMessage;
-			if (push.kind === "replace") {
-				this.mirror.applyReplace(push.document);
-			} else if (push.kind === "patch") {
-				this.mirror.applyPatch(push.ops);
+			if (push.kind === "replace" || push.kind === "patch") {
+				// Route by observation: a frame from a released observation must
+				// neither advance a Mirror nor be painted.
+				const acquiring = this.acquiring;
+				const observation = acquiring !== null && acquiring.id === push.observation ? acquiring : this.current;
+				if (observation === null || observation.id !== push.observation) return;
+				if (push.kind === "replace") observation.mirror.applyReplace(push.document);
+				else observation.mirror.applyPatch(push.ops);
+				// The initial sync establishes the successor's authority: commit, then
+				// release the view it replaced.
+				const initialSync = push.kind === "replace" || push.session !== undefined;
+				if (initialSync && observation === acquiring) this.commit(observation);
+			} else if (push.kind === "observation_ended") {
+				// The server ended this lease. Forget it locally without sending a
+				// release, so a later open cannot inherit a dead observation id.
+				for (const observation of [this.acquiring, this.current]) {
+					if (observation?.id !== push.observation) continue;
+					observation.released = true;
+					if (this.acquiring === observation) this.acquiring = null;
+					if (this.current === observation) this.current = null;
+				}
 			}
 			if (this._onPush) this._onPush(push);
 			return;

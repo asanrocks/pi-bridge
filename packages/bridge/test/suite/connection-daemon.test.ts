@@ -39,7 +39,7 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		attachManager(conn, bh.manager, mockSessionRef);
+		await attachManager(conn, bh.manager, mockSessionRef);
 
 		const replace = await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 		expect(replace).toBeDefined();
@@ -66,7 +66,7 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, managerVerbs(bh.manager), null, false);
-		attachManager(conn, bh.manager, mockSessionRef);
+		await attachManager(conn, bh.manager, mockSessionRef);
 
 		// Wait for initial replace
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
@@ -99,7 +99,7 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		attachManager(conn, bh.manager, mockSessionRef);
+		await attachManager(conn, bh.manager, mockSessionRef);
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 
 		const images = Array.from({ length: MAX_IMAGES_PER_MESSAGE + 1 }, () => ({
@@ -127,7 +127,7 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		attachManager(conn, bh.manager, mockSessionRef);
+		await attachManager(conn, bh.manager, mockSessionRef);
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 
 		const images = [{ type: "image", data: "a".repeat(MAX_IMAGE_BASE64_LENGTH + 1), mimeType: "image/png" }];
@@ -153,7 +153,7 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		attachManager(conn, bh.manager, mockSessionRef);
+		await attachManager(conn, bh.manager, mockSessionRef);
 
 		// Wait for replace
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
@@ -230,7 +230,7 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		attachManager(conn, bh.manager, mockSessionRef);
+		await attachManager(conn, bh.manager, mockSessionRef);
 
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 
@@ -261,7 +261,7 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		attachManager(conn, bh.manager, mockSessionRef);
+		const observation = await attachManager(conn, bh.manager, mockSessionRef);
 
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 
@@ -273,6 +273,7 @@ describe("Connection + Daemon", () => {
 			JSON.stringify({
 				id: "4",
 				verb: "pull",
+				observation,
 				requests: [{ entryId: testId, fieldPath: `/entries/${testId}/content/0/text` }],
 			}),
 		);
@@ -298,7 +299,7 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		attachManager(conn, bh.manager, mockSessionRef);
+		await attachManager(conn, bh.manager, mockSessionRef);
 
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 
@@ -329,7 +330,7 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, managerVerbs(bh.manager), null, false);
-		attachManager(conn, bh.manager, mockSessionRef);
+		await attachManager(conn, bh.manager, mockSessionRef);
 
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 
@@ -356,7 +357,7 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, managerVerbs(bh.manager), null, false);
-		attachManager(conn, bh.manager, mockSessionRef);
+		await attachManager(conn, bh.manager, mockSessionRef);
 
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 
@@ -395,7 +396,7 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		attachManager(conn, bh.manager, mockSessionRef);
+		await attachManager(conn, bh.manager, mockSessionRef);
 
 		// Wait for replace push (proves Connection listener is attached)
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
@@ -431,7 +432,7 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		attachManager(conn, bh.manager, mockSessionRef);
+		await attachManager(conn, bh.manager, mockSessionRef);
 
 		const replace = await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 		const session = (replace as { session: Record<string, unknown> }).session;

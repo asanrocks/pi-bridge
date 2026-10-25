@@ -71,7 +71,7 @@ function fakeSocket(): FakeSocket {
 type FakeClient = BridgeClient & {
 	push: (msg: unknown) => void;
 	disconnected: boolean;
-	detachCalls: number;
+	releaseCalls: number;
 	openCalls: string[];
 };
 
@@ -79,15 +79,27 @@ function fakeClient(projects: string[]): FakeClient {
 	const client = {
 		onPush: null as ((msg: never) => void) | null,
 		disconnected: false,
-		detachCalls: 0,
+		releaseCalls: 0,
 		openCalls: [] as string[],
-		async detach() {
-			this.detachCalls += 1;
-			return { ok: true };
+		releaseObservation() {
+			this.releaseCalls += 1;
 		},
-		async openSession(_projectId: string, stem: string) {
-			this.openCalls.push(stem);
-			return { ok: true, session: { projectId: _projectId, stem, sessionId: `sid-${stem}` } };
+		beginObservation(address: { projectId: string; stem: string }) {
+			const id = `obs-${this.openCalls.length + 1}`;
+			this.openCalls.push(address.stem);
+			return {
+				id,
+				address,
+				mirror: { document: { status: {}, entries: {} } },
+				reply: Promise.resolve({
+					id: "open",
+					ok: true,
+					session: { projectId: address.projectId, stem: address.stem, sessionId: `sid-${address.stem}` },
+				}),
+				released: false,
+				resolve: () => {},
+				reject: () => {},
+			};
 		},
 		async getDaemonInfo() {
 			return {
@@ -272,7 +284,7 @@ describe("endpoint switching (ADR 18)", () => {
 		await flush();
 
 		// The leaving daemon's attachment ended; this tab shows the new endpoint.
-		expect(clients[0]?.detachCalls).toBe(1);
+		expect(clients[0]?.releaseCalls).toBe(1);
 		expect(getStore().getState().currentEndpointId).toBe("remote");
 		expect(getStore().getState().currentProjectId).toBeNull();
 		expect(getStore().getState().currentStem).toBeNull();

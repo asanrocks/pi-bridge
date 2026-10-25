@@ -30,7 +30,6 @@ import { hookConsole } from "./devConsole.ts";
 import { refreshDirectory, resetDirectory } from "./directory.ts";
 import { DEFAULT_ENDPOINT_ID, type Endpoint, endpointSocketUrl, findEndpoint } from "./endpoints.ts";
 import { openAliasAddress, openSessionAddress, showLauncherAddress, showProjectAddress } from "./sessionBoot.ts";
-import { discardSessionCandidate } from "./sessionCandidate.ts";
 import { resetProjectPages } from "./sessionPages.ts";
 
 // After this many failed attempts, state shifts to "unreachable".
@@ -361,10 +360,9 @@ export function createConnectionManager(overrides: Partial<ConnectionDeps> = {})
 		if (endpointId === active) return;
 		const leaving = active;
 		if (leaving !== null) {
-			// The server releases what the attachment held; a failure is not worth
-			// blocking the switch on (the socket close releases it too).
-			await (connections.get(leaving)?.client?.detach() ?? Promise.resolve()).catch(() => undefined);
-			discardSessionCandidate(leaving);
+			// The endpoint keeps its socket; only the routed observation ends, so the
+			// Worker's idle policy applies to its Activation.
+			connections.get(leaving)?.client?.releaseObservation();
 		}
 		showLauncherAddress();
 		await activate(endpointId);

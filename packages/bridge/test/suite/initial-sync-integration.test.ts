@@ -87,6 +87,31 @@ describe("initial sync: attach", () => {
 		while (harnesses.length) harnesses.pop()?.cleanup();
 	});
 
+	it("does not retain a handle whose initial sync throws", async () => {
+		const bh = await createBridgeHarness({
+			fixturePath: FIXTURE_URL.pathname,
+			responses: [fauxAssistantMessage("Reply.")],
+		});
+		harnesses.push(bh);
+
+		const ref = { projectId: "proj", sessionId: bh.manager.liveSessionId, stem: mockSessionRef.stem };
+		let patches = 0;
+		const abandoned: ConnectionHandle = {
+			onPatch: () => {
+				patches += 1;
+			},
+			onInitialSync: () => {
+				throw new Error("sink refused the snapshot");
+			},
+		};
+		// The attach never completed, so its owner has no handle it could release:
+		// the Manager must drop it itself instead of broadcasting to a dead sink.
+		expect(() => bh.manager.addConnection(abandoned, ref)).toThrow(/sink refused/);
+
+		await bh.manager.prompt("go");
+		expect(patches).toBe(0);
+	});
+
 	it("first attach sends a full replace with the session ref and ord; a cursor attach receives a delta", async () => {
 		const bh = await createBridgeHarness({ fixturePath: FIXTURE_URL.pathname });
 		harnesses.push(bh);
@@ -99,7 +124,7 @@ describe("initial sync: attach", () => {
 		const pairA = await createWsPair();
 		const framesA = collectFrames(pairA.clientWs);
 		const connA = new Connection(pairA.serverWs, mockDaemonVerbs, null, false);
-		attachManager(connA, bh.manager, ref);
+		await attachManager(connA, bh.manager, ref);
 
 		const replace = (await waitForFrame(framesA, (f) => (f as { kind?: string }).kind === "replace")) as {
 			session: SessionRef;
@@ -122,7 +147,7 @@ describe("initial sync: attach", () => {
 		const pairB = await createWsPair();
 		const framesB = collectFrames(pairB.clientWs);
 		const connB = new Connection(pairB.serverWs, mockDaemonVerbs, null, false);
-		attachManager(connB, bh.manager, ref, cursor);
+		await attachManager(connB, bh.manager, ref, cursor);
 
 		const delta = (await waitForFrame(framesB, (f) => (f as { kind?: string }).kind === "patch")) as PatchMessage;
 		expect(delta.session).toEqual(ref);
@@ -147,7 +172,7 @@ describe("initial sync: attach", () => {
 		const pair = await createWsPair();
 		const frames = collectFrames(pair.clientWs);
 		const conn = new Connection(pair.serverWs, managerVerbs(bh.manager), null, false);
-		attachManager(conn, bh.manager, mockSessionRef, {
+		await attachManager(conn, bh.manager, mockSessionRef, {
 			sessionId: bh.manager.liveSessionId,
 			lastKnownId: "no-such-entry",
 			entryCount: 1,
@@ -172,7 +197,7 @@ describe("initial sync: attach", () => {
 		const pair = await createWsPair();
 		const frames = collectFrames(pair.clientWs);
 		const conn = new Connection(pair.serverWs, managerVerbs(bh.manager), null, false);
-		attachManager(conn, bh.manager, mockSessionRef);
+		await attachManager(conn, bh.manager, mockSessionRef);
 		const firstReplace = (await waitForFrame(frames, (f) => (f as { kind?: string }).kind === "replace")) as {
 			document: Document;
 		};
@@ -188,7 +213,7 @@ describe("initial sync: attach", () => {
 		const pair2 = await createWsPair();
 		const frames2 = collectFrames(pair2.clientWs);
 		const conn2 = new Connection(pair2.serverWs, mockDaemonVerbs, null, false);
-		attachManager(conn2, bh.manager, mockSessionRef);
+		await attachManager(conn2, bh.manager, mockSessionRef);
 
 		const frame = await waitForFrame(frames2, (f) => (f as { kind?: string }).kind === "replace");
 		const doc = (frame as { document: Document }).document;

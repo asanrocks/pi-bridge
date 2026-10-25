@@ -319,6 +319,75 @@ function waitForPush(frames: unknown[], kind: string): Promise<Record<string, un
 	return waitFor(frames, (f) => f.kind === kind) as Promise<Record<string, unknown>>;
 }
 
+/** The observation each socket follows, in order: the browser holds one at a
+ * time, and a test detaches by releasing it. */
+const observed = new WeakMap<WebSocket, string>();
+let observationCounter = 0;
+
+/** Open a Session's observation the way the browser does, and wait for the
+ * initial-sync push that commits it. */
+async function observe(
+	ws: WebSocket,
+	frames: unknown[],
+	projectId: string,
+	stem: string,
+): Promise<{ observation: string; session: SessionRef }> {
+	const observation = `obs-${++observationCounter}`;
+	const reply = (await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem, observation }))) as {
+		ok: boolean;
+		session?: SessionRef;
+		error?: string;
+	};
+	expect(reply.ok, reply.error).toBe(true);
+	if (!reply.session) throw new Error("openSession returned no Session");
+	await waitForPush(frames, "replace");
+	observed.set(ws, observation);
+	return { observation, session: reply.session };
+}
+
+/** Create a Session and follow it, as a browser does: the creation is a command
+ * and the observation is the caller's. */
+async function createAndObserve(
+	ws: WebSocket,
+	frames: unknown[],
+	projectId: string,
+	text: string,
+	options: Record<string, unknown> = {},
+): Promise<{ observation: string; session: SessionRef }> {
+	const reply = (await waitForReply(
+		frames,
+		send(ws, { verb: "newSession", projectId, text, ...options }),
+	)) as unknown as { ok: boolean; session: SessionRef; error?: string };
+	expect(reply.ok, reply.error).toBe(true);
+	return observe(ws, frames, reply.session.projectId, reply.session.stem);
+}
+
+/** Document pushes a socket received for one observation. Daemon-wide pushes
+ * (a directory or active-snapshot change) are not that observation's stream. */
+function documentFramesFor(frames: unknown[], observation: string): unknown[] {
+	return frames.filter((f) => {
+		const frame = f as Record<string, unknown>;
+		return (frame.kind === "patch" || frame.kind === "replace") && frame.observation === observation;
+	});
+}
+
+/** Release the socket's observation: the Session is no longer followed, and its
+ * Activation becomes idle-collectable. */
+async function detachObservation(ws: WebSocket, frames: unknown[]): Promise<void> {
+	// The socket follows the observation of its most recent initial sync; tests
+	// that open by raw verb let the server assign the id, so read it back.
+	const tracked = observed.get(ws);
+	const fromFrames = [...frames]
+		.reverse()
+		.map((f) => f as { kind?: string; observation?: unknown })
+		.find((f) => f.kind === "replace" && typeof f.observation === "string")?.observation;
+	const observation = tracked ?? (typeof fromFrames === "string" ? fromFrames : undefined);
+	if (observation === undefined) return;
+	observed.delete(ws);
+	const reply = await waitForReply(frames, send(ws, { verb: "release", observation }));
+	expect(reply.ok).toBe(true);
+}
+
 async function settle(ms = 60): Promise<void> {
 	await new Promise((r) => setTimeout(r, ms));
 }
@@ -700,26 +769,23 @@ describe("daemon: session scan containment", () => {
 });
 
 describe("daemon: session activation", () => {
-	it("newSession attaches, lists as active/unflushed, and is addressable", async () => {
+	it("newSession allocates an address, and observing it lists the Session as active/unflushed", async () => {
 		const { agentDir, a } = makeProjectRoots();
 		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
 		const projectId = basename(a).toLowerCase();
 
-		const id = send(ws, { verb: "newSession", projectId, text: "hello" });
-		const reply = (await waitForReply(frames, id)) as unknown as { ok: boolean; session: SessionRef };
-		expect(reply.ok).toBe(true);
-		expect(reply.session.projectId).toBe(projectId);
-		expect(reply.session.stem).toContain(reply.session.sessionId);
-		await waitForPush(frames, "replace");
+		const { session } = await createAndObserve(ws, frames, projectId, "hello");
+		expect(session.projectId).toBe(projectId);
+		expect(session.stem).toContain(session.sessionId);
 
 		const listId = send(ws, { verb: "listActiveSessions" });
 		const list = (await waitForReply(frames, listId)) as unknown as {
 			sessions: Array<{ sessionId: string; stem: string; active: boolean }>;
 		};
 		expect(list.sessions).toHaveLength(1);
-		expect(list.sessions[0].sessionId).toBe(reply.session.sessionId);
+		expect(list.sessions[0].sessionId).toBe(session.sessionId);
 		expect(list.sessions[0].active).toBe(true);
 
 		ws.close();
@@ -820,17 +886,15 @@ describe("daemon: session activation", () => {
 		const frames = collectFrames(ws);
 		const projectId = basename(a).toLowerCase();
 
-		const id = send(ws, { verb: "newSession", projectId, text: "hello world" });
-		const reply = (await waitForReply(frames, id)) as unknown as { ok: boolean; session: SessionRef };
-		expect(reply.ok).toBe(true);
-		// The initial sync the client navigates into follows the attach.
-		await waitForPush(frames, "replace");
+		// Creation admits the prompt; the caller then observes the address, and that
+		// initial sync carries the in-flight turn.
+		await createAndObserve(ws, frames, projectId, "hello world");
 
 		const stub = stubRef.current;
 		expect(stub).not.toBeNull();
 		expect(stub!.handles.admittedTexts()).toEqual(["hello world"]);
-		// Admission precedes the attach (ADR 12 slice): the daemon admits the
-		// prompt, then attaches the connection.
+		// Admission precedes the observation's attach (ADR 12 slice): the daemon
+		// admits the prompt, then the observation subscribes.
 		expect(stub!.handles.events()).toEqual(["admit", "attach"]);
 
 		ws.close();
@@ -853,16 +917,11 @@ describe("daemon: session activation", () => {
 		const projectId = basename(a).toLowerCase();
 		const image = { type: "image", mimeType: "image/png", data: "aGk=" };
 
-		const id = send(ws, {
-			verb: "newSession",
-			projectId,
-			text: "look at this",
+		await createAndObserve(ws, frames, projectId, "look at this", {
 			images: [image],
 			model: { provider: "p", modelId: "m" },
 			thinkingLevel: "high",
 		});
-		const reply = (await waitForReply(frames, id)) as unknown as { ok: boolean; session: SessionRef };
-		expect(reply.ok).toBe(true);
 
 		const stub = stubRef.current!;
 		// The model is applied first (the first turn runs on it), then the
@@ -985,39 +1044,31 @@ describe("daemon: session activation", () => {
 
 		const ws1 = await openClient(port);
 		const frames1 = collectFrames(ws1);
-		const open1 = send(ws1, { verb: "openSession", projectId, stem });
-		expect((await waitForReply(frames1, open1)).ok).toBe(true);
-		await waitForPush(frames1, "replace");
+		const first = await observe(ws1, frames1, projectId, stem);
 
 		// A second connection to the same address converges on the same runtime.
 		const ws2 = await openClient(port);
 		const frames2 = collectFrames(ws2);
-		const open2 = send(ws2, { verb: "openSession", projectId, stem });
-		expect((await waitForReply(frames2, open2)).ok).toBe(true);
-		await waitForPush(frames2, "replace");
+		const second = await observe(ws2, frames2, projectId, stem);
 		expect(factoryCalls).toBe(1);
 
-		// A patch from the shared activation reaches both attached tabs.
+		// A patch from the shared activation reaches both observations.
 		const stub = stubRef.current;
 		if (!stub) throw new Error("stub not created");
-		const before1 = frames1.length;
-		const before2 = frames2.length;
 		stub.handles.emitPatch({ ops: [{ op: "replace", path: "/status/isStreaming", value: true }] });
 		await settle();
-		expect(frames1.length).toBeGreaterThan(before1);
-		expect(frames2.length).toBeGreaterThan(before2);
+		expect(documentFramesFor(frames1, first.observation).length).toBeGreaterThan(1);
+		expect(documentFramesFor(frames2, second.observation).length).toBeGreaterThan(1);
 
-		// Detach ws1: its own lazy patch stream stops, ws2 keeps receiving.
-		expect((await waitForReply(frames1, send(ws1, { verb: "detach" }))).ok).toBe(true);
-		const afterDetach = frames1.length;
+		// Releasing ws1's observation stops its own stream; ws2 keeps receiving.
+		await detachObservation(ws1, frames1);
+		const afterDetach = documentFramesFor(frames1, first.observation).length;
 		stub.handles.emitPatch({ ops: [{ op: "replace", path: "/status/isStreaming", value: false }] });
 		await settle();
-		expect(frames1.length).toBe(afterDetach);
+		expect(documentFramesFor(frames1, first.observation).length).toBe(afterDetach);
 
 		// Re-opening the address reuses the live activation (no new Manager).
-		const reopen = send(ws1, { verb: "openSession", projectId, stem });
-		expect((await waitForReply(frames1, reopen)).ok).toBe(true);
-		await waitForPush(frames1, "replace");
+		await observe(ws1, frames1, projectId, stem);
 		expect(factoryCalls).toBe(1);
 
 		ws1.close();
@@ -1139,7 +1190,7 @@ describe("daemon: idle GC", () => {
 		const frames = collectFrames(ws);
 		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
 		await waitForPush(frames, "replace");
-		expect((await waitForReply(frames, send(ws, { verb: "detach" }))).ok).toBe(true);
+		await detachObservation(ws, frames);
 
 		// Let the GC fire, then observe the empty active snapshot.
 		await settle(150);
@@ -1226,7 +1277,7 @@ describe("daemon: idle GC", () => {
 		const frames = collectFrames(ws);
 		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
 		await waitForPush(frames, "replace");
-		expect((await waitForReply(frames, send(ws, { verb: "detach" }))).ok).toBe(true);
+		await detachObservation(ws, frames);
 
 		// GC fires and blocks inside disposal.
 		await disposeStarted;
@@ -1274,7 +1325,7 @@ describe("daemon: idle GC", () => {
 		const projectId = basename(a).toLowerCase();
 
 		expect((await waitForReply(frames, send(ws, { verb: "newSession", projectId, text: "hello" }))).ok).toBe(true);
-		expect((await waitForReply(frames, send(ws, { verb: "detach" }))).ok).toBe(true);
+		await detachObservation(ws, frames);
 
 		// Past the short idle delay: the longer unflushed cap still holds.
 		await settle(150);
@@ -1318,7 +1369,7 @@ describe("daemon: idle GC", () => {
 		const stub = stubRef.current;
 		if (!stub) throw new Error("stub not created");
 		stub.handles.setStreaming(true);
-		expect((await waitForReply(frames, send(ws, { verb: "detach" }))).ok).toBe(true);
+		await detachObservation(ws, frames);
 
 		// The idle timer fires but re-arms while the session is streaming.
 		await settle(150);
@@ -1488,7 +1539,7 @@ describe("daemon: closeSession", () => {
 			true,
 		);
 		await waitForPush(victimFrames, "replace");
-		expect((await waitForReply(victimFrames, send(victim, { verb: "detach" }))).ok).toBe(true);
+		await detachObservation(victim, victimFrames);
 
 		killer.close();
 		victim.close();

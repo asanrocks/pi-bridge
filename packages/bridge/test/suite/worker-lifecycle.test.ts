@@ -425,7 +425,7 @@ describe("Worker lifecycle", () => {
 
 		await worker.closeSession(projectId, "target");
 
-		const ended = { kind: "ended", reason: "Session closed" } as const;
+		const ended = { kind: "observation_ended", reason: "Session closed" } as const;
 		expect(frames.slice(beforeClose)).toEqual([ended]);
 		expect(secondFrames.slice(beforeSecondClose)).toEqual([ended]);
 		await expect(lease.pull([])).rejects.toThrow(/released/);
@@ -450,7 +450,7 @@ describe("Worker lifecycle", () => {
 
 		const frames: ObservationFrame[] = [];
 		const throwing = worker.observeSession(projectId, "target", null, (frame) => {
-			if (frame.kind === "ended") throw new Error("sink failed");
+			if (frame.kind === "observation_ended") throw new Error("sink failed");
 		});
 		const healthy = worker.observeSession(projectId, "target", null, (frame) => frames.push(frame));
 		await Promise.all([throwing.ready, healthy.ready]);
@@ -458,7 +458,7 @@ describe("Worker lifecycle", () => {
 
 		await expect(worker.closeSession(projectId, "target")).resolves.toBeUndefined();
 
-		expect(frames.slice(before)).toEqual([{ kind: "ended", reason: "Session closed" }]);
+		expect(frames.slice(before)).toEqual([{ kind: "observation_ended", reason: "Session closed" }]);
 		// The failed delivery did not strand the address: a later command resolves
 		// a fresh runtime instead of joining a half-collected record.
 		await worker.withSession(projectId, "target", async (access) => {

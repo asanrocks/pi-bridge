@@ -192,60 +192,21 @@ export class Daemon {
 
 		listActiveSessions: () => this.active,
 
-		openSession: async (projectId, stem, conn, cursor) => {
-			try {
-				// The sink exists before acquisition: initial sync is delivered from
-				// inside it, and this build has one observation per Connection.
-				const sink = conn.beginAttach();
-				const lease = this.workerLink.observeSession({ projectId, stem }, cursor ?? null, sink);
-				let session: { projectId: string; sessionId: string; stem: string };
-				try {
-					session = await lease.ready;
-				} catch (err) {
-					lease.release();
-					return { ok: false, error: (err as Error).message };
-				}
-				// A socket that closed while this open was in flight owns no demand:
-				// release the lease instead of attaching it to a dead Connection.
-				if (conn.isDisposed) {
-					lease.release();
-					return { ok: false, error: "Connection closed before the observation started" };
-				}
-				conn.finishAttach(lease, session);
-				return { ok: true, session };
-			} catch (err) {
-				return { ok: false, error: (err as Error).message };
-			}
+		openSession: async (projectId, stem, conn, cursor, observation) => {
+			// A socket that closed while the open was in flight owns no demand, so no
+			// observation is started for it.
+			if (conn.isDisposed) return null;
+			return conn.observe({
+				observation,
+				open: (_id, sink) => this.workerLink.observeSession({ projectId, stem }, cursor ?? null, sink),
+			});
 		},
 
-		newSession: async (projectId, conn, text, options) => {
-			try {
-				const { images, model, thinkingLevel } = options ?? {};
-				// Creation is a command: it admits the first prompt and returns the
-				// allocated address, which the caller then observes.
-				const session = await this.workerLink.createSession(projectId, text, { images, model, thinkingLevel });
-				const sink = conn.beginAttach();
-				const lease = this.workerLink.observeSession(
-					{ projectId: session.projectId, stem: session.stem },
-					null,
-					sink,
-				);
-				let ready: { projectId: string; sessionId: string; stem: string };
-				try {
-					ready = await lease.ready;
-				} catch (err) {
-					lease.release();
-					return { ok: false, error: (err as Error).message };
-				}
-				if (conn.isDisposed) {
-					lease.release();
-					return { ok: false, error: "Connection closed before the observation started" };
-				}
-				conn.finishAttach(lease, ready);
-				return { ok: true, session: ready };
-			} catch (err) {
-				return { ok: false, error: (err as Error).message };
-			}
+		newSession: async (projectId, text, options) => {
+			const { images, model, thinkingLevel } = options ?? {};
+			// Creation is a command: it admits the first prompt and returns the
+			// allocated address, which the caller then observes.
+			return this.workerLink.createSession(projectId, text, { images, model, thinkingLevel });
 		},
 
 		prompt: (address, text, images) => this.workerLink.prompt(address, text, images),
@@ -257,10 +218,6 @@ export class Daemon {
 		setLabel: (address, entryId, label) => this.workerLink.setLabel(address, entryId, label),
 		navigate: (address, entryId) => this.workerLink.navigate(address, entryId),
 		recoverTurn: (address) => this.workerLink.recoverTurn(address),
-
-		detach: (conn) => {
-			conn.detach();
-		},
 
 		closeSession: async (projectId, stem) => {
 			try {
@@ -378,9 +335,11 @@ export class Daemon {
 			this.connections.add(conn);
 
 			ws.on("close", () => {
-				// Releasing the observation (and so the Worker access) is the
+				// Releasing the observations (and so the Worker accesses) is the
 				// Connection's job; execution is not cancelled by a socket close.
-				conn.dispose();
+				// The drain is not awaited here, but it runs to completion and refuses
+				// late work.
+				void conn.dispose();
 				this.connections.delete(conn);
 			});
 		});

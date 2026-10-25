@@ -19,16 +19,7 @@
 
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { findProvisional, stripLazyFields, toEntry } from "./document.ts";
-import type {
-	Document,
-	Entry,
-	JsonValue,
-	PatchMessage,
-	PatchOp,
-	PrefixCursor,
-	ReplaceMessage,
-	SessionRef,
-} from "./types.ts";
+import type { Document, Entry, InitialSyncFrame, JsonValue, PatchOp, PrefixCursor, SessionRef } from "./types.ts";
 
 /**
  * Server-side cursor check (ADR 09 §Prefix Cursor). Catches a wrong session,
@@ -83,15 +74,15 @@ function collectProvisional(doc: Document): Array<[string, Entry]> {
  * Build the initial-sync frame. A valid cursor yields one ordinary multi-op
  * patch: adds for the missing committed suffix, adds for current provisional
  * skeletons, and complete status and scoped models. Anything else yields a
- * full replace. The delta always carries at least the two unconditional
- * replaces, so it is never a compact single-append frame (CompactCodec).
+ * full replace. The frame names no observation: the Connection that sends it
+ * stamps its own.
  */
 export function buildInitialSync(
 	doc: Document,
 	piEntries: SessionEntry[],
 	session: SessionRef,
 	cursor: PrefixCursor | null,
-): PatchMessage | ReplaceMessage {
+): InitialSyncFrame {
 	const valid = cursor !== null && validateCursor(piEntries, cursor, session.sessionId);
 
 	if (!valid) {

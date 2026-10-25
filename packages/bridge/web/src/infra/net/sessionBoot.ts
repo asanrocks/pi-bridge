@@ -8,9 +8,10 @@
 //     never rendering — so a cold boot is the same shape as a reconnect that
 //     still holds its document in memory.
 //   - openSessionAddress — the wire half, run at boot and reconnect once the
-//     init RPC resolves: seed the mirror (from the already-restored store
-//     document when present, else from the cache), derive a prefix cursor,
-//     and call openSession. A failed open falls back to the Project page.
+//     init RPC resolves: seed the new observation's Mirror (from the
+//     already-restored store document when present, else from the cache),
+//     derive a prefix cursor, and begin the observation. A failed open falls
+//     back to the Project page.
 //
 // Every entry point takes the endpoint it acts for. The caller captured it (the
 // route's, the connection's, or the one a user action addressed), so an open
@@ -21,13 +22,14 @@
 import {
 	type BridgeClient,
 	type CacheEntryRecord,
-	computeCursor,
+	type Document,
+	type PrefixCursor,
 	type SessionStatusHint,
 	seedDocument,
 } from "../../../../src/core/index.ts";
 import { writeRoute } from "../lib/routes.ts";
 import { lookupSessionId, rememberAddress } from "../persist/addressIndex.ts";
-import { getEntryCache } from "../persist/entryCache.ts";
+import { getEntryCache, prepareSwitch } from "../persist/entryCache.ts";
 import { cacheScope } from "../persist/scope.ts";
 import { backendOf, getStore, selectedEndpointId } from "../state/store.tsx";
 import { cacheBase } from "./connectionPipeline.ts";
@@ -160,34 +162,35 @@ export async function openSessionAddress(
 	if (options.viaAlias) store.getState().setAddressViaAlias(true);
 	store.getState().setCurrentSession(projectId, stem);
 	const sessionId = lookupSessionId(endpointId, projectId, stem);
-	if (!sessionId) {
-		const reply = await client.openSession(projectId, stem);
-		if (isSuperseded()) return;
-		if (!reply.ok) fallbackToProjectPage(endpointId, projectId);
+	let cursor: PrefixCursor | undefined;
+	let seed: Document | null = null;
+	if (sessionId) {
+		// The cache read is data, not a decision: a failure costs the cursor and the
+		// seed, never the open.
+		({ cursor, seed } = await prepareSwitch(cacheScope(endpointId, projectId, sessionId)));
+		if (isSuperseded()) return; // superseded mid-load
+		const state = store.getState();
+		const sameSession = state.activeSessionId === sessionId && Object.keys(state.document.entries).length > 0;
+		if (sameSession) seed = state.document;
+		if (seed !== null) {
+			// The seed mirrors the cache content — it becomes the session's cache base
+			// so the initial-sync delta's flush persists only new entries.
+			cacheBase.value = { scope: cacheScope(endpointId, projectId, sessionId), doc: seed };
+			if (!sameSession) store.getState().applyReplace(seed);
+		}
+	}
+	// The seed lands in the new observation's Mirror; the previous observation keeps
+	// painting until this one's initial sync commits.
+	const observation = client.beginObservation({ projectId, stem }, { cursor, seed: seed ?? undefined });
+	const reply = await observation.reply;
+	if (isSuperseded()) {
+		client.abandonObservation(observation);
 		return;
 	}
-	let records: CacheEntryRecord[] = [];
-	let hint: SessionStatusHint | null = null;
-	try {
-		({ records, hint } = await (await getEntryCache()).loadSession(cacheScope(endpointId, projectId, sessionId)));
-	} catch {
-		// Cache read failure: plain open, full replace.
+	if (!reply.ok) {
+		client.abandonObservation(observation);
+		fallbackToProjectPage(endpointId, projectId);
 	}
-	if (isSuperseded()) return; // superseded mid-load
-	const state = store.getState();
-	const sameSession = state.activeSessionId === sessionId && Object.keys(state.document.entries).length > 0;
-	const seed = sameSession ? state.document : seedDocument(records, hint ?? undefined);
-	client.mirror.applyReplace(seed);
-	// The seed mirrors the cache content — it becomes the session's cache base
-	// so the initial-sync delta's flush persists only new entries.
-	cacheBase.value = { scope: cacheScope(endpointId, projectId, sessionId), doc: seed };
-	if (!sameSession && records.length > 0) {
-		store.getState().applyReplace(seed);
-	}
-	const cursor = computeCursor(records);
-	const reply = await client.openSession(projectId, stem, cursor ?? undefined);
-	if (isSuperseded()) return;
-	if (!reply.ok) fallbackToProjectPage(endpointId, projectId);
 }
 
 /**

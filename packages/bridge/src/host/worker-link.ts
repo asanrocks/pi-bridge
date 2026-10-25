@@ -18,19 +18,24 @@
 // whatever identity it needs.
 // ============================================================================
 
+/**
+ * One frame a Worker emits for a single observation: the wire's ordinary
+ * initial-sync and patch frames, plus the terminal frame a runtime disposal
+ * reports. The receiver stamps the observation id, so the Worker never encodes
+ * an identity it does not own.
+ */
 import type {
 	DirectoryListing,
 	GitDiffFileStat,
 	ImageContent,
 	ModelInfo,
 	ModelRef,
-	PatchMessage,
+	ObservationFrame,
 	PinnedModelInfo,
 	PrefixCursor,
 	ProjectInfo,
 	PullRequestItem,
 	PullResponseItem,
-	ReplaceMessage,
 	SessionAddress,
 	SessionInfo,
 	SessionListCursor,
@@ -38,13 +43,7 @@ import type {
 	SnapshotFile,
 } from "../core/index.ts";
 
-/**
- * One frame a Worker emits for a single observation. Document frames are the
- * wire's ordinary initial-sync and patch frames; `ended` is host-local — this
- * build has one observation per Connection, so a runtime disposal is reported to
- * its owner directly instead of on the wire.
- */
-export type ObservationFrame = PatchMessage | ReplaceMessage | { kind: "ended"; reason: string };
+export type { ObservationFrame };
 
 /**
  * One observation's lifetime, owned by the Worker. The lease exists before

@@ -17,6 +17,7 @@ import type {
 	ModelRef,
 	NavigateRequest,
 	NewSessionRequest,
+	ObservationFrame,
 	OpenSessionRequest,
 	PinnedModelInfo,
 	PrefixCursor,
@@ -24,6 +25,7 @@ import type {
 	PromptRequest,
 	PullRequest,
 	ReadFileRequest,
+	ReleaseRequest,
 	RenameSessionRequest,
 	SessionAddress,
 	SessionInfo,
@@ -35,9 +37,10 @@ import type {
 	SetThinkingLevelRequest,
 	SnapshotFile,
 } from "../core/index.ts";
-import { CompactCodec, MAX_IMAGE_BASE64_LENGTH, MAX_IMAGES_PER_MESSAGE } from "../core/index.ts";
+import { MAX_IMAGE_BASE64_LENGTH, MAX_IMAGES_PER_MESSAGE } from "../core/index.ts";
+import { LifecycleScope, type Slot } from "./lifecycle.ts";
 import type { TrafficLogger } from "./logger.ts";
-import type { ObservationFrame, ObservationLease } from "./worker-link.ts";
+import type { ObservationLease } from "./worker-link.ts";
 
 // ============================================================================
 // DaemonVerbs — the Connection → Daemon seam (ADR 11)
@@ -73,28 +76,29 @@ export interface DaemonVerbs {
 	) => Promise<{ sessions: SessionInfo[]; hasMore: boolean; nextCursor?: SessionListCursor }>;
 	/** Global active/streaming snapshot. */
 	listActiveSessions: () => SessionInfo[];
-	/** Resolve-or-activate `(projectId, stem)` and attach this Connection. */
+	/** Resolve-or-activate `(projectId, stem)` and start one observation on this
+	 * Connection. The Worker owns acquisition; the result carries the observation
+	 * id and Session reference after initial sync has been sent. Null means
+	 * nothing was started because the Connection was already disposed. */
 	openSession: (
 		projectId: string,
 		stem: string,
 		conn: Connection,
 		cursor?: PrefixCursor | null,
-	) => Promise<{ ok: boolean; error?: string; session?: SessionRef }>;
-	/** Create a new unflushed session in a Project and attach this Connection. */
-	/** Create a new unflushed session in a Project and attach this Connection.
-	 * The first prompt's `text` is required and admitted server-side before
-	 * the attach (ADR 12 slice); a refused admission disposes the fresh
-	 * activation, so no empty session is ever created. Optional `images`
-	 * attach to the first prompt; optional `model` is applied before
-	 * admission (the Project home's pre-session model choice). */
+		observation?: string,
+	) => Promise<{ observation: string; session: SessionRef } | null>;
+	/** Create a new unflushed session in a Project. The first prompt's `text` is
+	 * required and admitted server-side before the reply (ADR 12 slice); a
+	 * refused admission disposes the fresh activation, so no empty session is
+	 * ever created. Optional `images` attach to the first prompt; optional
+	 * `model` is applied before admission (the Project home's pre-session model
+	 * choice). The caller observes the returned address. */
 	newSession: (
 		projectId: string,
-		conn: Connection,
 		text: string,
 		options?: { images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string },
-	) => Promise<{ ok: boolean; error?: string; session?: SessionRef }>;
-	/** Release this Connection's attachment (activation stays alive for GC). */
-	/** One Session command, addressed by the Connection's attached Session. The
+	) => Promise<SessionRef>;
+	/** One Session command, addressed by the Connection's selected Session. The
 	 * Connection never holds a Manager, so every execution verb is the Daemon's
 	 * to route (ADR 18). */
 	prompt: (address: SessionAddress, text: string, images?: ImageContent[]) => Promise<void>;
@@ -107,7 +111,6 @@ export interface DaemonVerbs {
 	navigate: (address: SessionAddress, entryId: string | null) => Promise<void>;
 	recoverTurn: (address: SessionAddress) => Promise<"retry" | "continue">;
 
-	detach: (conn: Connection) => void;
 	/** Terminate the live instance for `(projectId, stem)` — a kill, not a
 	 * GC: disposes the activation now, ignoring idle policy, streaming state,
 	 * and attached Connections. */
@@ -146,19 +149,29 @@ export interface DaemonVerbs {
 }
 
 // ============================================================================
-// Connection — owns one WebSocket and at most one observation lease
+// Connection — owns one WebSocket and any number of observations
 // ============================================================================
+
+/** One Document observation on this Connection. The lifecycle slot is installed
+ * before the Worker is asked to open it, so a release — a socket close, a
+ * superseding open, or a synchronous initial-sync failure — always finds an
+ * owner. The map indexes slots by wire id; the slot owns release and cleanup. */
+interface ObservationEntry {
+	slot: Slot<ObservationLease>;
+	/** Set once the Worker has confirmed the observation; commands address the
+	 * most recently confirmed one. */
+	session: SessionRef | null;
+}
 
 export class Connection {
 	private ws: WebSocket;
 	private daemonVerbs: DaemonVerbs;
 	private logger: TrafficLogger | null;
 	private devMode: boolean;
-	private codec = new CompactCodec();
-	/** The observation lease this Connection follows, if any. The Worker owns
-	 * acquisition, filtering, and lazy demand; the Connection owns the wire. */
-	private lease: ObservationLease | null = null;
-	private _attachedSession: SessionRef | null = null;
+	private observations = new Map<string, ObservationEntry>();
+	/** Owns observation slots. Disposal drains it; the map is the routing index. */
+	private observationScope = new LifecycleScope("Connection");
+	private nextObservation = 0;
 	private _disposed = false;
 
 	constructor(ws: WebSocket, daemonVerbs: DaemonVerbs, logger: TrafficLogger | null, devMode: boolean) {
@@ -167,7 +180,8 @@ export class Connection {
 		this.logger = logger;
 		this.devMode = devMode;
 
-		// A Connection starts unattached. The Daemon attaches it via openSession.
+		// A Connection starts unobserved. The Daemon attaches observations via
+		// openSession.
 		ws.on("message", (data) => {
 			try {
 				const msg = JSON.parse(data.toString()) as ClientMessage;
@@ -179,67 +193,136 @@ export class Connection {
 		});
 	}
 
-	// ── Attachment state ──────────────────────────────────────────────────
-
-	/** The address + identity of the attached session (ADR 11). */
-	get attachedSession(): SessionRef | null {
-		return this._attachedSession;
-	}
+	// ── Observation state ─────────────────────────────────────────────────
 
 	/** True once the socket closed and the Connection was disposed. A disposed
 	 * Connection must never be attached: nothing would ever release it, so the
-	 * Daemon releases the lease instead of installing it. */
+	 * Daemon skips the attach and lets the activation idle-collect instead. */
 	get isDisposed(): boolean {
 		return this._disposed;
 	}
 
 	/**
-	 * Prepare to follow an observation: reset the stream state and return the
-	 * sink the Worker delivers initial sync and patches to. It runs before the
-	 * Worker is asked to acquire, because initial sync is delivered from inside
-	 * that acquisition.
+	 * Start observing a Session. The Worker's `open` factory returns a lease that
+	 * exists before acquisition begins, so this call owns a releasable resource
+	 * from the first moment — including while initial sync is being delivered
+	 * synchronously and may dispose this Connection.
+	 *
+	 * The record is installed before `open`, so that disposal (or a socket drop,
+	 * or a superseding open) finds it and releases what the completion
+	 * produces. The initial-sync frame still precedes the caller's reply,
+	 * because `ready` is awaited here.
 	 */
-	beginAttach(): (frame: ObservationFrame) => void {
-		// A stale remembered append path must not survive an attach (ADR 11):
-		// initial-sync frames carry `session` and are never compacted.
-		this.codec.reset();
-		return (frame) => {
-			// The Worker disposed the runtime behind this observation: it is gone, so
-			// the Connection stops claiming it rather than mutating a dead Mirror.
-			if (frame.kind === "ended") {
-				this.detach();
-				return;
-			}
-			this.send(frame as unknown as Record<string, unknown>);
-		};
+	async observe(request: {
+		observation?: string;
+		open: (observation: string, sink: (frame: ObservationFrame) => void) => ObservationLease;
+	}): Promise<{ observation: string; session: SessionRef } | null> {
+		// A browser names its own observations (`obs-N`, see `BridgeClient`); a raw
+		// client may omit the id. The server-assigned namespace is distinct on
+		// purpose: sharing one prefix would let the first assigned id release a
+		// browser's observation and take over its routing.
+		const id = request.observation ?? `srv-${++this.nextObservation}`;
+		// A client may re-open an id it already observes: retire the previous
+		// lease first, or overwriting the index would leave it unreleasable.
+		if (this.observations.has(id)) this.release(id);
+		let terminalBeforeReply = false;
+		let replySent = false;
+		// Reserve before the factory: the Worker may deliver initial sync
+		// synchronously from inside `open`, and that delivery can dispose this
+		// Connection. The slot already exists, so cleanup reaches the lease the
+		// factory later returns.
+		const entry: ObservationEntry = { slot: null as unknown as Slot<ObservationLease>, session: null };
+		const slot = this.observationScope.reserve<ObservationLease>(`observation:${id}`, {
+			dispose: (lease) => lease.release(),
+			onSettled: () => {
+				if (this.observations.get(id) === entry) this.observations.delete(id);
+			},
+		});
+		entry.slot = slot;
+		this.observations.set(id, entry);
+		slot.start(() =>
+			request.open(id, (frame) => {
+				if (this.observations.get(id) !== entry) return;
+				this.send({ ...frame, observation: id } as unknown as Record<string, unknown>);
+				// A runtime-terminal frame ends the lease on the Worker side. If the
+				// open reply has already gone out, forget the record now; otherwise the
+				// reply still has to report the address the snapshot established.
+				if (frame.kind === "observation_ended") {
+					if (replySent) this.release(id);
+					else terminalBeforeReply = true;
+				}
+			}),
+		);
+		let session: SessionRef;
+		const lease = await slot.ready;
+		try {
+			session = await lease.ready;
+		} catch (err) {
+			// A superseded acquisition owns no replacement's demand.
+			if (this.observations.get(id) === entry) this.release(id);
+			throw err;
+		}
+		if (this.observations.get(id) !== entry) {
+			// The caller's own release won: the terminal frame only says the Worker
+			// stopped, not that the acquisition is still wanted.
+			throw new Error("Observation was released during acquisition");
+		}
+		entry.session = session;
+		if (terminalBeforeReply) {
+			// The snapshot and terminal frame both went out; the reply closes the
+			// acquisition. Release rather than forget: the lease is what sends the
+			// Worker's release, and dropping the record here would leave it behind.
+			this.release(id);
+		}
+		replySent = true;
+		return { observation: id, session };
 	}
 
-	/** Commit the lease once its initial sync has been handed to the sink. */
-	finishAttach(lease: ObservationLease, session: SessionRef): void {
-		this.detach();
-		this.lease = lease;
-		this._attachedSession = session;
+	/** Release one observation. The Worker decides whether the Activation then
+	 * idles out; a running turn is not cancelled. Idempotent: removing the record
+	 * from the map is the release, so a second call finds nothing, and a release
+	 * during acquisition makes the lease it later produces end instead of
+	 * publish. */
+	release(observationId: string): void {
+		const entry = this.observations.get(observationId);
+		if (!entry) return;
+		// Remove the routing index first so a reentrant frame delivery is dropped;
+		// the slot still owns the lease and its cleanup.
+		this.observations.delete(observationId);
+		entry.slot.release();
 	}
 
-	/** Release the observation. The Worker decides whether the Activation then
-	 * idles out; a running turn is not cancelled. Idempotent. */
+	/** Release every observation on this Connection (socket close, dispose). */
 	detach(): void {
-		const lease = this.lease;
-		this.lease = null;
-		this._attachedSession = null;
-		lease?.release();
+		for (const id of [...this.observations.keys()]) this.release(id);
 	}
 
-	dispose(): void {
+	/**
+	 * Dispose this Connection: stop admission, release every observation, and wait
+	 * for the leases those releases produce. Disposal is itself an owner, so it
+	 * reports closure instead of dropping the drain. A socket close handler cannot
+	 * await, so it discards the returned promise; the drain still runs to
+	 * completion.
+	 */
+	async dispose(): Promise<void> {
 		this._disposed = true;
 		this.detach();
+		// Every slot is already releasing; the drain joins those releases and waits
+		// for the leases they produce. A poisoned report stays inspectable through
+		// the scope.
+		await this.observationScope.drain("Connection disposed");
 	}
 
-	/** The attached address, for the verbs that name their Session. */
+	/** The Session commands address: the most recently confirmed observation.
+	 * One Connection follows one Session today, so this is the attachment; the
+	 * explicit target that removes the ambiguity lands with registration. */
 	private requiredAddress(): SessionAddress {
-		const session = this._attachedSession;
-		if (!session) throw new Error("no session attached");
-		return { projectId: session.projectId, stem: session.stem };
+		const entries = [...this.observations.values()];
+		for (let i = entries.length - 1; i >= 0; i--) {
+			const session = entries[i]?.session ?? null;
+			if (session !== null) return { projectId: session.projectId, stem: session.stem };
+		}
+		throw new Error("no session attached");
 	}
 
 	/** Push a daemon-originated frame (sessions_changed / active_sessions_changed). */
@@ -348,9 +431,26 @@ export class Connection {
 					const m = msg as unknown as OpenSessionRequest;
 					if (typeof m.projectId !== "string" || m.projectId === "") throw new Error("Missing `projectId`");
 					if (typeof m.stem !== "string" || m.stem === "") throw new Error("Missing `stem`");
-					const result = await this.daemonVerbs.openSession(m.projectId, m.stem, this, m.cursor ?? null);
-					if (result.ok) this.send({ id, ok: true, session: (result.session ?? null) as unknown as JsonValue });
-					else this.sendReply(id, false, result.error);
+					if (m.observation !== undefined && typeof m.observation !== "string") {
+						throw new Error("Invalid `observation`");
+					}
+					const result = await this.daemonVerbs.openSession(
+						m.projectId,
+						m.stem,
+						this,
+						m.cursor ?? null,
+						m.observation,
+					);
+					// A disposed Connection started nothing. Answering ok with a null
+					// Session would make the client commit an observation the server
+					// never installed, so the acquisition failure is reported as one.
+					if (!result) throw new Error("Connection closed before the observation started");
+					this.send({
+						id,
+						ok: true,
+						session: result.session as unknown as JsonValue,
+						observation: result.observation as unknown as JsonValue,
+					});
 					break;
 				}
 				case "newSession": {
@@ -370,17 +470,18 @@ export class Connection {
 					if (m.thinkingLevel !== undefined && typeof m.thinkingLevel !== "string") {
 						throw new Error("Invalid `thinkingLevel`");
 					}
-					const result = await this.daemonVerbs.newSession(m.projectId, this, m.text, {
+					const session = await this.daemonVerbs.newSession(m.projectId, m.text, {
 						images: m.images,
 						model: m.model,
 						thinkingLevel: m.thinkingLevel,
 					});
-					if (result.ok) this.send({ id, ok: true, session: (result.session ?? null) as unknown as JsonValue });
-					else this.sendReply(id, false, result.error);
+					this.send({ id, ok: true, session: session as unknown as JsonValue });
 					break;
 				}
-				case "detach": {
-					this.daemonVerbs.detach(this);
+				case "release": {
+					const m = msg as unknown as ReleaseRequest;
+					if (typeof m.observation !== "string") throw new Error("Missing `observation`");
+					this.release(m.observation);
 					this.sendReply(id, true);
 					break;
 				}
@@ -509,13 +610,14 @@ export class Connection {
 
 				// ── Connection-local verb ──────────────────────────────────
 				case "pull": {
-					const lease = this.lease;
-					if (!lease) throw new Error("no session attached");
 					const m = msg as unknown as PullRequest;
+					if (typeof m.observation !== "string") throw new Error("Missing `observation`");
+					const entry = this.observations.get(m.observation);
+					if (!entry || entry.slot.state !== "live") throw new Error("Unknown observation");
 					if (!m.requests || !Array.isArray(m.requests)) throw new Error("Missing `requests` array");
 					// The Worker resolves the fields and acquires live demand for provisional
 					// paths; the Connection forwards the values it never inspects.
-					const values = await lease.pull(m.requests);
+					const values = await entry.slot.value!.pull(m.requests);
 					this.send({ id, ok: true, values });
 					break;
 				}
@@ -530,9 +632,13 @@ export class Connection {
 
 	// ── Helpers ───────────────────────────────────────────────────────────
 
+	/** Send one frame. Document frames are observation-scoped, so no wire
+	 * compaction form is used: a bare append value carries no observation and
+	 * could not be routed within a multiplexed socket. */
 	private send(data: Record<string, unknown>): void {
+		if (this._disposed) return;
 		try {
-			this.ws.send(this.codec.encodeOutgoing(data));
+			this.ws.send(JSON.stringify(data));
 			this.logger?.log("out", data);
 		} catch {
 			// Socket closed

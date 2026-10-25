@@ -27,16 +27,17 @@ function stubDom(): void {
 	g.cancelAnimationFrame = vi.fn();
 }
 
-// The pipeline reads client.mirror.document at flush time (the real
-// BridgeClient has already applied the patch to the mirror before onPush
-// fires), so the fake just swaps the mirror document between pushes.
+// The pipeline reads the committed observation's Mirror at flush time (the
+// real BridgeClient has already applied the patch to it before onPush fires),
+// so the fake just swaps that document between pushes.
 function fakeClient(): { client: BridgeClient; mirror: { document: ReturnType<typeof initFromEntries> } } {
 	const mirror = { document: initFromEntries([]) };
-	return { client: { mirror } as unknown as BridgeClient, mirror };
+	const client = { currentObservation: () => ({ id: "obs-1", mirror }) } as unknown as BridgeClient;
+	return { client, mirror };
 }
 
 function patch(ops: PatchOp[]): ServerPushMessage {
-	return { kind: "patch", ops };
+	return { kind: "patch", observation: "obs-1", ops };
 }
 
 describe("connectionPipeline live-patch flush policy", () => {
