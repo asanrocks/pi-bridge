@@ -98,6 +98,42 @@ startup scanning and when opening a Session. The storage path and the header
 id are intentionally separate: a file can be addressed by its stem while its
 header supplies the durable cache identity.
 
+### Storage ownership scope
+
+Execution ownership follows the filesystem, not the wire. The execution owner
+takes one exclusive lock per Session directory before it constructs any Manager
+(`src/host/storage-lock.ts`), and holds it as a claim of its lifecycle scope, so
+it is released only after every admitted Manager factory, Session runtime,
+first-prompt admission, and archive move has drained.
+
+The lock is an exclusive SQLite transaction on a small database under a fixed
+`/tmp` runtime directory, named by a hash of the canonical Session directory
+plus its filesystem identity (device and inode); `TMPDIR` has no role. SQLite
+uses the operating system's file lock, so acquisition is atomic and the kernel
+releases the lock when the process dies. There is no stale owner to probe or
+reclaim.
+
+The database file is coordination state, not ownership: a leftover file is
+ordinary and is reused by the next owner. `release` ends the transaction and
+closes the database; it never unlinks the file. A non-regular, unreadable, or
+corrupt entry fails startup instead of being treated as a stale lock. The runtime
+directory is created private to the user; an existing directory with another
+owner is refused, and a permissive mode is tightened when possible and refused
+otherwise.
+
+The lock names the canonical Session directory and its filesystem identity, so
+symlinked Project or agent spellings converge on one entry while equal path
+strings on isolated filesystems normally do not. Limits are explicit: the lock is
+host-local and scoped to one user, so storage shared across machines or through
+network filesystems is not excluded; processes that do not share the same `/tmp`
+mount namespace are outside the guarantee; bind-mount aliases and filesystems
+that report the same device/inode for different directories can still be
+confused; a temporary-directory cleaner that removes the lock database while the
+owner executes breaks exclusion; and a pi TUI, editor, or other program that does
+not take the lock can still write these files. A runtime that cannot open or lock
+the database reports the failure instead of serving the directory
+unsynchronized.
+
 ## Manager
 
 `createManager` builds one pi runtime and one canonical Document. It accepts
