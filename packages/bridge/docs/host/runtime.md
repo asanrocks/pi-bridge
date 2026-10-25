@@ -30,6 +30,17 @@ flight. The scope obeys the same rule it enforces, so `drain` publishes its sing
 report before requesting any stop — a child that calls `drain` shares that
 promise.
 
+| Resource | Scope and owner | End of lifetime and outstanding work |
+| --- | --- | --- |
+| Session record | `(projectId, stem)` in one Worker; the record's lifecycle slot is reserved before the Manager factory and owns creation, Activation, and disposal | Disposal keeps the address reserved until the slot settles. A successful disposal frees it; a poisoned slot keeps it reserved, retains the Session-id claim, and refuses later opens rather than creating a second Manager |
+| Worker execution | One Worker scope; it owns pending Manager factories, command invocations, first-prompt admission, archive operations, Session runtimes, storage locks, and durable Session-id claims | Shutdown stops admission, requests every stop, waits for admitted work and cleanup, then releases claims. A cleanup failure poisons the scope and retains the claims until process exit |
+| Command | One invocation against an addressed Session; the Worker scope admits it before acquisition and the Worker owns its access hold | The hold spans asynchronous preflight and execution and is released on completion or failure. Shutdown requests the runtime stop, waits for the invocation to unwind, and only then releases exclusion; a drained invocation reports cancellation. Lost replies are uncertain and are not replayed |
+| Observation | One lease tied to a Manager and a Connection; the Worker owns its access and lazy demand, and each receiving layer owns a slot for its wrapper | Release or disconnect ends demand even during acquisition. A failed readiness releases its own wrapper and access. Runtime disposal emits a terminal frame and frees the access instead of rebinding |
+
+The scopes compose along lifetime boundaries: a registration ends while a Worker
+and its admitted turns remain alive, and an observation can end while both
+survive. Those events do not substitute for one another.
+
 **Poison** is the failure state: cleanup could not establish that dependent
 effects stopped, or a claim release outcome is uncertain. A poisoned owner
 retains the claims whose effects are unaccounted for and refuses new work.
@@ -51,6 +62,24 @@ from pi's on-disk store and refreshes it only when a client or extension asks.
 Model requests, MCP servers, and extension code that ignores `PI_OFFLINE` still
 use the network. The environment write is process-wide, so every Manager in the
 daemon process inherits the mode.
+
+## Startup Roles
+
+The host splits into two roles. A **Worker** owns static Projects, Session
+storage, live Activations, the model runtime and extensions, the repository read
+surface, and Git. A **Daemon** serves web assets, owns Connections, and delivers
+Worker events as wire pushes. An Activation contains one Manager and serves
+exactly one Session for its entire lifetime; Activations are Worker-internal, so
+the wire carries Session addresses and references, never an Activation.
+
+Composition is not ownership. The Daemon never constructs a Manager, scans
+Session storage, or reads Project files. Execution reaches it through
+`WorkerLink` — one interface with one implementation, `LocalWorkerLink`, which
+forwards to the in-process `Worker`. That adapter is the only place locality is
+visible, so routing code has one shape and no second state machine. This build
+does not yet route the Daemon through the link: the Worker owns execution and its
+storage exclusion, while the Daemon still holds Managers directly. The next
+change turns every Daemon operation into a link call.
 
 ## Projects and Session Addresses
 
@@ -100,11 +129,18 @@ header supplies the durable cache identity.
 
 ### Storage ownership scope
 
-Execution ownership follows the filesystem, not the wire. The execution owner
-takes one exclusive lock per Session directory before it constructs any Manager
-(`src/host/storage-lock.ts`), and holds it as a claim of its lifecycle scope, so
-it is released only after every admitted Manager factory, Session runtime,
+Execution ownership follows the filesystem, not the wire. Before constructing any
+Manager the Worker takes one exclusive lock per Session directory
+(`src/host/storage-lock.ts`) and holds it as a claim of its lifecycle scope, so it
+is released only after every admitted Manager factory, Session runtime,
 first-prompt admission, and archive move has drained.
+
+| Event | Storage ownership |
+| --- | --- |
+| Worker starts | Locks every configured Session directory in sorted order before Manager construction; a failure releases what it acquired |
+| Second Worker, same directory | Refused at startup |
+| Worker shuts down | Released after every admitted effect has drained; a poisoned teardown retains the lock until process exit |
+| Worker process dies | The kernel releases the SQLite file lock; the next Worker reuses the database and acquires it |
 
 The lock is an exclusive SQLite transaction on a small database under a fixed
 `/tmp` runtime directory, named by a hash of the canonical Session directory
