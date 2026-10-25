@@ -299,6 +299,34 @@ outside the Project namespace. The move refuses to overwrite an existing
 archived file. The Session file survives; it merely leaves discovery, and
 moving it back is a manual filesystem operation.
 
+### `recoverTurn`
+
+`recoverTurn` derives a broken tail from the Document and repairs it; it refuses
+when the tail is not recoverable (a normal stop, a bare user tail, or work
+appended after the dead message) and while a turn is in flight. The derivation
+reads the leaf path's tail run — the entries after the last run-starting entry
+(user message, context custom message, branch summary, compaction) — and picks
+one of two actions:
+
+- **Retry**, silently, from a clean boundary: no interrupted work is re-run or
+  re-sent and nothing is added to the transcript. `failedTurn` (the run's last
+  assistant ended in `error` or `aborted` with every tool result answered)
+  branches past it; `unfinishedTurn` (all tool calls answered, no final
+  assistant) is a bare continue, because the tail already is a valid boundary.
+- **`Continue.`**, a visible user turn: tool calls were left without results or
+  the run ended at a terminated tool, so side effects are uncertain. Recovery
+  branches past the dead turn and re-prompts with a terse instruction, letting
+  the agent work out the impact itself.
+
+The kind is stamped into `status.recoverableTurn` (wire-eager) and the client
+renders the corresponding affordance; the verb re-derives the boundary and
+refuses on mismatch with that status field. The silent continuation runs outside
+pi's prompt wrapper, so the Manager tracks it: `abort` and `dispose` await it,
+and its exit path re-derives the boundary and clears `isStreaming` because no
+agent-settle event follows. It therefore gets no automatic retry or overflow
+handling, which is an accepted limitation. Recovery never re-runs interrupted
+work or manufactures missing tool results.
+
 ### `detach`
 
 `detach` releases the Connection's registry attachment but leaves its

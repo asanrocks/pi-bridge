@@ -63,8 +63,7 @@ be used in code names outside the history tree.
 ## A. Addressing & lifetime
 
 What exists, how it is named, how long it lives. Owned by
-[host runtime](host/runtime.md); proposed lifetime changes are recorded in
-[ADR 12](adr/0012-activation-lifetime.md).
+[host runtime](host/runtime.md).
 
 1. A **Project** *(bound)* is a served directory; it is the address space
    for Sessions. Its id is the validated last path segment; its session

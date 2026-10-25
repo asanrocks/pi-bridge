@@ -540,8 +540,9 @@ The rationale for the client projection, selector-driven state, and layered
 browser architecture was argued in ADR 07; the shipped Project/session URL
 and SessionRef model in ADR 11; the cache and cursor design in ADR 09; the
 git-stamp contract in ADR 10. Those ADRs are merged and deleted — git
-history is the record. The three shipped client-facing slices are recorded
-in [ADR 12](../adr/0012-activation-lifetime.md), which remains active.
+history is the record. The three shipped client-facing slices this document
+describes are its own sections; the lifetime rules behind them are owned by
+[host runtime](../host/runtime.md).
 
 This document is current truth; ADR citations are historical pointers, not
 owners of behavior.

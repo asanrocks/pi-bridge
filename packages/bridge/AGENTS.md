@@ -17,7 +17,7 @@ Then read the docs for the area being changed:
 | `src/viewmodel/` | [Web architecture](docs/web/architecture.md); [sync](docs/core/sync.md) for pull/cache changes |
 | `src/host/` | [Runtime](docs/host/runtime.md); [git stamps](docs/host/git-stamps.md) for stamp changes |
 | `web/src/` | [Web architecture](docs/web/architecture.md) and [design](docs/web/design.md) |
-| A proposed change | Relevant records in `docs/adr/`; proposals do not define current behavior |
+| A proposed change | The design record under `docs/adr/`, when one exists, for why the current boundaries exist; permanent docs for what they are |
 
 ## Package constraints
 
@@ -54,14 +54,15 @@ Update owning docs in the same change:
 | `web/src/features/**` | `docs/web/design.md` |
 
 Permanent docs state current mechanisms and invariants; refresh them in place.
-Keep file inventories in code headers, and status or planned work in ADRs or
-issues. Do not add feature summaries to this guide.
+Keep file inventories in code headers, and status or planned work in issues. Do
+not add feature summaries to this guide.
 
-ADRs progress through Proposed → Accepted → Implemented → Merged. Merge only
-after implementation and verification: fold current behavior into permanent
-docs, then delete the ADR. Git history retains rationale and alternatives;
-deleted ADRs must not be cited as specifications of current behavior.
-Choose a new ADR number after inspecting existing records.
+`docs/adr/` holds at most one design record per package: the rationale the
+shipped behavior does not show — why this boundary, what was rejected. Merged
+change records are absorbed into it and deleted; git history keeps their detail.
+Permanent docs are the only specification of behavior, so an ADR citation is a
+historical pointer, never the owner of a rule. A change that needs a lasting
+decision records it in the design record, not in a new file.
 
 ## Verification
 

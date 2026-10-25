@@ -348,12 +348,12 @@ The transcript supports variant paging on user messages only.
 
 Read the documentation in this order: [glossary](glossary.md), this overview,
 [core data model](core/data-model.md), [host runtime](host/runtime.md), and
-[web architecture](web/architecture.md), then the [active ADRs](adr/0008-object-kernel.md)
-and [activation lifetime](adr/0012-activation-lifetime.md).
+[web architecture](web/architecture.md).
 
 The tree has two tiers. Permanent docs outside `docs/adr/` state current
-mechanisms and invariants and are refreshed in place. ADRs in `docs/adr/` are
-change records moving through Proposed, Accepted, and Implemented states;
-once merged, their current-truth content is folded into the permanent docs
-and the file is deleted — git history is the decision record.
-An ADR is a historical citation, never the owner of current behavior.
+mechanisms and invariants and are refreshed in place. `docs/adr/` holds at most
+one design record per package: the rationale the shipped behavior does not show
+— why this boundary exists, what was rejected. Merged change records are
+absorbed into it and deleted, so git history keeps their detail. Permanent docs
+are the only specification of behavior, so an ADR citation is a historical
+pointer, never the owner of a rule.
