@@ -8,52 +8,24 @@
 //     never rendering — so a cold boot is the same shape as a reconnect that
 //     still holds its document in memory.
 //   - openSessionAddress — the wire half, run at boot and reconnect once the
-//     init RPC resolves: seed the new observation's Mirror (from the
-//     already-restored store document when present, else from the cache),
-//     derive a prefix cursor, and begin the observation. A failed open falls
-//     back to the Project page.
-//
-// Every entry point takes the endpoint it acts for. The caller captured it (the
-// route's, the connection's, or the one a user action addressed), so an open
-// can never be filed under whichever endpoint happens to be routed when a later
-// await resolves (ADR 18).
+//     init RPC resolves: seed the mirror (from the already-restored store
+//     document when present, else from the cache), derive a prefix cursor,
+//     and call openSession. A failed open falls back to the Project page.
 // ============================================================================
 
 import {
 	type BridgeClient,
 	type CacheEntryRecord,
-	type Document,
-	type PrefixCursor,
 	type SessionStatusHint,
 	seedDocument,
 } from "../../../../src/core/index.ts";
-import { writeRoute } from "../lib/routes.ts";
 import { lookupSessionId, rememberAddress } from "../persist/addressIndex.ts";
 import { getEntryCache, prepareSwitch } from "../persist/entryCache.ts";
 import { cacheScope } from "../persist/scope.ts";
 import { backendOf, getStore, selectedEndpointId } from "../state/store.tsx";
 import { cacheBase } from "./connectionPipeline.ts";
 import { resolveLatestSession } from "./latestSession.ts";
-
-/** A failed open falls back to the Project page (ADR 11): the stem no longer
- *  resolves (deleted file, or an unflushed session after a daemon restart),
- *  so the seeded cache/paint and any session identity must be dropped. */
-function fallbackToProjectPage(endpointId: string, projectId: string): void {
-	getStore().getState().clearCurrentSession(projectId);
-	writeRoute({ kind: "project", endpointId, projectId });
-}
-
-/** Show the launcher: no Project, no Session, no observation (ADR 11). */
-export function showLauncherAddress(): void {
-	getStore().getState().clearCurrentSession();
-	writeRoute({ kind: "launcher" });
-}
-
-/** Show a Project's home: the address is the Project, the stem is null. */
-export function showProjectAddress(endpointId: string, projectId: string): void {
-	getStore().getState().setCurrentSession(projectId, null);
-	writeRoute({ kind: "project", endpointId, projectId });
-}
+import * as navigation from "./navigation.ts";
 
 // ---------------------------------------------------------------------------
 // Local restore — the cache-first half of boot
@@ -74,8 +46,8 @@ const defaultLocalRestoreDeps: LocalRestoreDeps = {
  * Restore the route's session from the local cache, before and independent of
  * the wire. No-op unless the address's session id is remembered and the cache
  * holds records: with no local truth there is nothing to render, and the
- * address stays unclaimed so the Launcher's down states show while connecting.
- * Nothing here touches the mirror or `cacheBase` — the wire half
+ * address stays unclaimed so the Launcher's down states show while
+ * connecting. Nothing here touches the mirror or `cacheBase` — the wire half
  * (`openSessionAddress`) owns those once a connection exists.
  *
  * The seeded status is quiesced: the cached hint may describe a mid-flight
@@ -107,10 +79,12 @@ export async function restoreLocalSession(
 
 	// Race guard: the wire may have advanced while the cache read was in
 	// flight — never let stale cache overwrite wire data. Apply only when the
-	// address is still unclaimed, or the claimed address is this one and nothing
-	// has rendered for it yet. An authoritative Session id prevents a cache
-	// restore even when the wire document has no entries.
+	// address is still unclaimed, or the claimed address is this one and
+	// nothing has rendered for it yet. An authoritative Session id prevents a
+	// cache restore even when the wire document has no entries.
 	const s = store.getState();
+	// The endpoint is part of the guard: a read started under another daemon must
+	// not claim this view's address or document.
 	if (s.selectionRevision !== revision || selectedEndpointId(s) !== endpointId) return;
 	const unclaimed = s.currentProjectId === null && s.currentStem === null;
 	const matchesEmpty =
@@ -134,78 +108,119 @@ export async function restoreLocalSession(
  * Open a session address — the wire half of boot (ADR 09 §Client Restore
  * Flow). At boot the store is typically already seeded by
  * `restoreLocalSession`, so the sameSession branch reuses the store document
- * for the mirror and cache base; at reconnect the store holds the in-memory
- * document from before the drop, which is richer than the cache. The
- * cache-load branch remains for opens without a prior restore (the alias
- * path). Cold load without a remembered id: plain open, full replace. A
- * failure (unknown stem, deleted file, unflushed session after restart) falls
- * back to the Project page — the server left any previous attachment
- * untouched, so the client must not claim the new address either.
+ * for the seed; at reconnect the store holds the in-memory document from
+ * before the drop, which is richer than the cache. The cache-load branch
+ * remains for opens without a prior restore (the alias path). Cold load without
+ * a remembered id: plain open, full replace. A failure (unknown stem, deleted
+ * file, unflushed session after restart) falls back to the Project page; the
+ * navigation controller never committed the address, so no rollback is needed.
  *
  * `isSuperseded` is the stale-connection guard: every awaited step re-checks
- * it, because a newer connection may have taken over mid-open.
+ * it, because a newer connection may have taken over mid-open. The cache read
+ * is part of the navigation transition rather than a step before it, so a view
+ * change while it is in flight supersedes the open instead of being overridden
+ * when the read finishes (ADR 18). Only a transition whose outcome is `failed`
+ * falls back to the Project page: a superseded open has no authority over the
+ * route it would rewrite.
  *
- * `viaAlias` (ADR 13): the address was reached through `/@<alias>`, so the
- * alias flag is already set and the pipeline suppresses route writes; a failed
- * open still lands on the resolved Project's home (an explicit URL, leaving the
- * alias form).
+ * `endpointId` is required: the caller captured the endpoint it is opening on
+ * (the route's, the connection's, or the one a user action addressed), so an
+ * open can never be filed under whichever endpoint happens to be routed when a
+ * later await resolves (ADR 18).
+ *
+ * The controller publishes the address only after initial sync, so a pending
+ * or failed acquisition leaves the committed selection intact.
  */
 export async function openSessionAddress(
 	client: BridgeClient,
 	projectId: string,
 	stem: string,
 	isSuperseded: () => boolean,
-	options: { endpointId: string; viaAlias?: boolean },
+	options: { endpointId: string; force?: boolean },
 ): Promise<void> {
 	const endpointId = options.endpointId;
-	const store = getStore();
-	if (options.viaAlias) store.getState().setAddressViaAlias(true);
-	store.getState().setCurrentSession(projectId, stem);
 	const sessionId = lookupSessionId(endpointId, projectId, stem);
-	let cursor: PrefixCursor | undefined;
-	let seed: Document | null = null;
-	if (sessionId) {
-		// The cache read is data, not a decision: a failure costs the cursor and the
-		// seed, never the open.
-		({ cursor, seed } = await prepareSwitch(cacheScope(endpointId, projectId, sessionId)));
-		if (isSuperseded()) return; // superseded mid-load
-		const state = store.getState();
-		const sameSession = state.activeSessionId === sessionId && Object.keys(state.document.entries).length > 0;
-		if (sameSession) seed = state.document;
-		if (seed !== null) {
-			// The seed mirrors the cache content — it becomes the session's cache base
-			// so the initial-sync delta's flush persists only new entries.
-			cacheBase.value = { scope: cacheScope(endpointId, projectId, sessionId), doc: seed };
-			if (!sameSession) store.getState().applyReplace(seed);
-		}
-	}
-	// The seed lands in the new observation's Mirror; the previous observation keeps
-	// painting until this one's initial sync commits.
-	const observation = client.beginObservation({ projectId, stem }, { cursor, seed: seed ?? undefined });
-	const reply = await observation.reply;
-	if (isSuperseded()) {
-		client.abandonObservation(observation);
-		return;
-	}
-	if (!reply.ok) {
-		client.abandonObservation(observation);
-		fallbackToProjectPage(endpointId, projectId);
-	}
+	// The cache read runs inside the navigation transition, not before it: a
+	// view change while it is in flight must supersede this open instead of
+	// being overridden by it when the read finishes (ADR 18).
+	const result = await navigation.openSession(endpointId, client, projectId, stem, {
+		...(options.force ? { force: true } : {}),
+		...(sessionId ? { prepare: () => prepareSeed(endpointId, projectId, sessionId) } : {}),
+	});
+	// Only a transition that still owns navigation may fall back. A superseded
+	// open reports its own failure for work the user has already left, so
+	// rewriting the route here would replace the newer view (ADR 18).
+	if (isSuperseded() || result.outcome !== "failed") return;
+	// The stem no longer resolves (deleted file, or an unflushed Session after a
+	// daemon restart): drop the seeded paint and Session identity by showing the
+	// Project home. The controller publishes the address and route (ADR 18).
+	navigation.showProject(endpointId, client, projectId);
 }
 
 /**
- * Resolve and open an alias address (`/@latest`, ADR 13): the most recently
- * active live Session of this endpoint, else the most recent durable Session
- * across its Projects (opening it activates it). Returns false when nothing
- * resolves, so the caller can land on the launcher.
+ * Resolve and open an alias address (`/@latest`, ADR 13). Discovery runs inside
+ * the navigation transition, so a newer view choice supersedes it before any
+ * observation is acquired or any route is published (ADR 18); the caller only
+ * decides what a `failed` outcome means.
+ *
+ * The alias target is the most recently active live Session, else the most
+ * recent durable Session across the endpoint's Projects (opening it activates
+ * it). A resolution that finds nothing reports `failed`.
  */
-export async function openAliasAddress(endpointId: string, client: BridgeClient, _alias: "latest"): Promise<boolean> {
-	const backend = backendOf(getStore().getState(), endpointId);
-	const target = await resolveLatestSession(client, backend.projects, backend.activeSessions);
-	if (!target) return false;
-	// The row carries the durable id the cache is scoped by; recording it lets
-	// the open seed that Session's prefix (ADR 09).
-	rememberAddress(endpointId, target.projectId, target.stem, target.sessionId);
-	await openSessionAddress(client, target.projectId, target.stem, () => false, { endpointId, viaAlias: true });
-	return true;
+export async function openAliasAddress(
+	endpointId: string,
+	client: BridgeClient,
+	alias: "latest",
+): Promise<navigation.TransitionResult> {
+	return navigation.openResolvedSession(
+		endpointId,
+		client,
+		async () => {
+			const backend = backendOf(getStore().getState(), endpointId);
+			const target = await resolveLatestSession(client, backend.projects, backend.activeSessions);
+			if (!target) return null;
+			// The row carries the durable id the cache is scoped by; recording it
+			// lets the preparation below seed that Session's prefix (ADR 09).
+			rememberAddress(endpointId, target.projectId, target.stem, target.sessionId);
+			return { projectId: target.projectId, stem: target.stem };
+		},
+		{
+			alias,
+			prepare: async (address) => {
+				const sessionId = lookupSessionId(endpointId, address.projectId, address.stem);
+				return sessionId ? prepareSeed(endpointId, address.projectId, sessionId) : null;
+			},
+		},
+	);
+}
+
+/**
+ * Load the address's cache records and turn them into the open's cursor and
+ * Mirror seed. Boot and user navigation share this preparation; it never paints
+ * the candidate into the visible store. Missing cache yields a full replace.
+ */
+export async function prepareSeed(
+	endpointId: string,
+	projectId: string,
+	sessionId: string,
+): Promise<navigation.PreparedOpen> {
+	const scope = cacheScope(endpointId, projectId, sessionId);
+	const prepared = await prepareSwitch(scope);
+	const store = getStore();
+	return {
+		cursor: prepared.cursor,
+		seed: (mirror) => {
+			const state = store.getState();
+			const sameSession =
+				selectedEndpointId(state) === endpointId &&
+				state.currentProjectId === projectId &&
+				state.activeSessionId === sessionId;
+			const seed = sameSession ? state.document : prepared.seed;
+			if (!seed) return;
+			mirror.applyReplace(seed);
+			// The seed mirrors the cache content — it becomes the session's cache
+			// base so the initial-sync delta's flush persists only new entries.
+			cacheBase.value = { scope, doc: seed };
+		},
+	};
 }

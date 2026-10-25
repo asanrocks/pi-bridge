@@ -12,6 +12,7 @@ import type { BridgeClient } from "../../../../src/core/index.ts";
 import { getStore } from "../state/store.tsx";
 import { type ConnectionDeps, createConnectionManager } from "./connectionRegistry.ts";
 import { DEFAULT_ENDPOINT_ID } from "./endpoints.ts";
+import * as navigation from "./navigation.ts";
 
 const project = (id: string) => ({ id, cwd: `/${id}`, defaultModel: null, defaultThinkingLevel: null });
 
@@ -66,39 +67,64 @@ function fakeSocket(): FakeSocket {
 	};
 }
 
-/** A client stub: the registry only needs the init RPCs, the push setter, and
- * disconnect. */
-type FakeClient = BridgeClient & {
-	push: (msg: unknown) => void;
+/** A client stub: the registry needs the init RPCs, observation leases, the
+ * push setter, and disconnect. Written structurally — `BridgeClient` has private
+ * members, so the stub is cast at the boundary. */
+interface FakeClient {
+	onPush: ((msg: never) => void) | null;
 	disconnected: boolean;
 	releaseCalls: number;
 	openCalls: string[];
-};
+	releaseObservation(observation: unknown): void;
+	beginObservation(
+		projectId: string,
+		stem: string,
+		cursor?: unknown,
+	): {
+		id: string;
+		address: { projectId: string; stem: string };
+		mirror: { document: unknown };
+		session: unknown;
+		reply: Promise<{ id: string; ok: boolean; session: { projectId: string; stem: string; sessionId: string } }>;
+		released: boolean;
+	};
+	getDaemonInfo(): Promise<{
+		ok: boolean;
+		projects: unknown[];
+		models: unknown[];
+		pinnedModels: unknown[];
+		visibleModels: unknown[];
+		thinkingLevels: unknown[];
+		devMode: boolean;
+	}>;
+	listActiveSessions(): Promise<{ ok: boolean; sessions: unknown[] }>;
+	push(msg: unknown): void;
+	disconnect(): void;
+}
 
 function fakeClient(projects: string[]): FakeClient {
-	const client = {
-		onPush: null as ((msg: never) => void) | null,
+	const client: FakeClient = {
+		onPush: null,
 		disconnected: false,
 		releaseCalls: 0,
-		openCalls: [] as string[],
+		openCalls: [],
 		releaseObservation() {
-			this.releaseCalls += 1;
+			client.releaseCalls += 1;
 		},
-		beginObservation(address: { projectId: string; stem: string }) {
-			const id = `obs-${this.openCalls.length + 1}`;
-			this.openCalls.push(address.stem);
+		beginObservation(projectId, stem) {
+			const id = `obs-${client.openCalls.length + 1}`;
+			client.openCalls.push(stem);
 			return {
 				id,
-				address,
+				address: { projectId, stem },
 				mirror: { document: { status: {}, entries: {} } },
+				session: null,
 				reply: Promise.resolve({
 					id: "open",
 					ok: true,
-					session: { projectId: address.projectId, stem: address.stem, sessionId: `sid-${address.stem}` },
+					session: { projectId, stem, sessionId: `sid-${stem}` },
 				}),
 				released: false,
-				resolve: () => {},
-				reject: () => {},
 			};
 		},
 		async getDaemonInfo() {
@@ -116,13 +142,13 @@ function fakeClient(projects: string[]): FakeClient {
 			return { ok: true, sessions: [] };
 		},
 		push(msg: unknown) {
-			this.onPush?.(msg as never);
+			client.onPush?.(msg as never);
 		},
 		disconnect() {
-			this.disconnected = true;
+			client.disconnected = true;
 		},
 	};
-	return client as unknown as FakeClient;
+	return client;
 }
 
 function deps(overrides: Partial<ConnectionDeps> & { sockets?: FakeSocket[]; clients?: FakeClient[] }) {
@@ -141,7 +167,7 @@ function deps(overrides: Partial<ConnectionDeps> & { sockets?: FakeSocket[]; cli
 			createClient: () => {
 				const client = fakeClient(clients.length === 0 ? ["alpha"] : [`remote-${clients.length}`]);
 				clients.push(client);
-				return client;
+				return client as unknown as BridgeClient;
 			},
 			currentRoute: () => ({ kind: "launcher" }) as const,
 			backoff: () => 1000,
@@ -150,6 +176,7 @@ function deps(overrides: Partial<ConnectionDeps> & { sockets?: FakeSocket[]; cli
 				label: endpointId,
 				url: `ws://${endpointId}.test`,
 			}),
+			listEndpointIds: () => [DEFAULT_ENDPOINT_ID, "remote"],
 			...overrides,
 		} satisfies ConnectionDeps,
 	};
@@ -276,7 +303,12 @@ describe("endpoint switching (ADR 18)", () => {
 		sockets[0]?.onopen?.();
 		await activating;
 		await flush();
-		getStore().getState().setCurrentSession("alpha", "s");
+		// Stand in for a routed observation: the controller commits it when the
+		// client reports the open succeeded.
+		const active = clients[0];
+		if (!active) throw new Error("no client");
+		await navigation.openSession(DEFAULT_ENDPOINT_ID, active as never, "alpha", "s");
+		expect(getStore().getState().currentStem).toBe("s");
 
 		const switching = manager.switchEndpoint("remote");
 		sockets[1]?.onopen?.();

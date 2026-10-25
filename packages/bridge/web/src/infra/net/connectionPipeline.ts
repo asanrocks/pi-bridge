@@ -4,10 +4,14 @@
 //   - patch coalescing (store writes coalesced to one per animation frame
 //     while visible, ~1s while hidden),
 //   - the ADR 09 cache write-through (delta writes planned against the
-//     session's cache base) and the full-replace repair path,
-//   - the store/route/identity updates on initial-sync frames.
+//     session's cache base) and the full-replace repair path.
 // After cleanup() the pipeline is frozen: a dead or superseded connection
 // never writes into the store or the cache.
+//
+// Selection itself belongs to the navigation controller (ADR 18). This module
+// is a *writer*, not a second navigator: it paints the Mirror the controller
+// names and keeps its cache records, and it publishes no address, route, or
+// catalogue. Every write is gated on the endpoint still being routed.
 // ============================================================================
 
 import {
@@ -17,46 +21,79 @@ import {
 	type PatchOp,
 	planCacheWrites,
 	type ServerPushMessage,
+	type SessionAddress,
+	type SessionRef,
 	statusHintOfDocument,
 } from "../../../../src/core/index.ts";
-import { writeRoute } from "../lib/routes.ts";
 import { rememberAddress } from "../persist/addressIndex.ts";
 import { getEntryCache } from "../persist/entryCache.ts";
 import { cacheScope } from "../persist/scope.ts";
-import { backendOf, getStore } from "../state/store.tsx";
+import { getStore } from "../state/store.tsx";
+import { refreshDirectory } from "./directory.ts";
+import * as navigation from "./navigation.ts";
+import { beginRequest, finishRequest, requestKey } from "./requests.ts";
 
 // Last cache-written base per session (ADR 09): planCacheWrites only sees
 // "unchanged" when before/after share entry references, which holds only for
 // same-session documents evolved via applyPatch. Using the store's previous
 // document as `before` made every session switch rewrite the entire new
 // session — documents of different sessions share no references. Seeded at
-// attach/promotion, set by the replace repair path, advanced on every delta
-// write; a stale or failed write self-heals via the repair path. Module
-// scope: both the boot path (sessionBoot) and this pipeline write it, and
-// the tab has at most one live connection (staleness guards protect every
-// writer).
+// open (the cached seed), set by the replace repair path, advanced on every
+// delta write; a stale or failed write self-heals via the repair path. Module
+// scope: both the boot path (sessionBoot) and this pipeline write it, and the
+// tab has at most one live connection (staleness guards protect every writer).
 export const cacheBase: { value: { scope: string; doc: Document } | null } = { value: null };
+
+/**
+ * The selection facts the pipeline writes from. The navigation controller
+ * implements this; tests supply a fake so the flush policy can be exercised
+ * without a socket or global selection state.
+ */
+export interface NavigationView {
+	ownsObservation(endpointId: string, observationId: string): boolean;
+	/** The committed Mirror — never a candidate's. Publishing reads this so a
+	 * queued write cannot paint an observation that has not established
+	 * authority. */
+	committedMirror(): { document: Document } | null;
+	/** The committed observation's identity and facts. */
+	committedObservationRef(): {
+		endpointId: string;
+		observationId: string;
+		address: SessionAddress;
+		session: SessionRef | null;
+	} | null;
+	commitFromFrame(endpointId: string, observationId: string, session: SessionRef): boolean;
+	releaseEndpoint(endpointId: string): void;
+}
 
 export interface ConnectionPipeline {
 	/** Push handler for BridgeClient.onPush. No-op after cleanup. */
 	onPush(push: ServerPushMessage): void;
+	/** Drop coalesced state without detaching: called when this endpoint stops
+	 * being the routed one, so a stale flush cannot repaint a successor. */
+	reset(): void;
 	/** Tear down coalescing state + the visibility listener; freeze writes. */
 	cleanup(): void;
 }
 
-/**
- * One pipeline per socket. `endpointId` names the daemon it answers for, and
- * `isActive` gates every store and cache write: several endpoint connections
- * are live at once, but only the routed one may paint. A background
- * connection's BridgeClient still applies frames to its own Mirror — that is
- * what makes switching back cheap — while this pipeline stays silent.
- */
+/** Optional wiring the pipeline cannot own itself. */
+export interface ConnectionPipelineDeps {
+	/** Selection facts. Default: the navigation controller. */
+	nav?: NavigationView;
+}
+
+/** `isActive` gates every store and cache write: several endpoint connections
+ * are live at once (ADR 18), but only the routed one may paint. A background
+ * connection's BridgeClient still applies frames to its own Mirrors — that is
+ * what makes switching back cheap — while this pipeline stays silent. */
 export function createConnectionPipeline(
 	client: BridgeClient,
 	endpointId: string,
 	isActive: () => boolean = () => true,
+	deps: ConnectionPipelineDeps = {},
 ): ConnectionPipeline {
 	let disposed = false;
+	const nav: NavigationView = deps.nav ?? navigation;
 
 	// ── Patch coalescing ────────────────────────────────────────────────
 	// The mirror is always current (BridgeClient applies patches before
@@ -67,6 +104,10 @@ export function createConnectionPipeline(
 	// state wholesale), as does any patch touching `/status` (see the
 	// live-patch handler).
 	let pendingOps: PatchOp[] | null = null;
+	/** The observation that produced `pendingOps`. Coalescing spans time, and
+	 * navigation can change the committed view in between, so a flush must write
+	 * only while its own owner is still the committed one. */
+	let pendingOwner: { endpointId: string; observationId: string } | null = null;
 	let rafId: number | null = null;
 	let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -81,16 +122,72 @@ export function createConnectionPipeline(
 		}
 	};
 
-	const flush = (cacheMode: "delta" | "skip" = "delta") => {
+	const dropPending = () => {
 		cancelPending();
-		const ops = pendingOps;
 		pendingOps = null;
+		pendingOwner = null;
+	};
+
+	/** Drop coalesced writes only when they belong to the observation that just
+	 * ended. A terminal for another observation says nothing about this view's
+	 * queued batch, and clearing it would leave the store stale until the next
+	 * incoming patch. */
+	const dropPendingFor = (endpointId: string, observationId: string) => {
+		const owner = pendingOwner;
+		if (owner === null || owner.endpointId !== endpointId || owner.observationId !== observationId) return;
+		dropPending();
+	};
+
+	/**
+	 * Publish the committed Mirror: store root, then optional cache write-through.
+	 * The scope and the binding come from the committed observation, not from the
+	 * store's current address: a write that outlives a navigation must describe
+	 * the Session it was produced for.
+	 */
+	const paintCommitted = (cacheMode: "delta" | "skip"): void => {
 		// Frozen pipeline: a dead or superseded connection must not write its
 		// (frozen) mirror into the store. The same applies to a live but background
 		// endpoint, whose state belongs to its own connection.
 		if (disposed || !isActive()) return;
+		const active = nav.committedObservationRef();
+		const mirror = nav.committedMirror();
+		if (!active || !mirror || active.endpointId !== endpointId) return;
 		const store = getStore();
-		if (ops) {
+		const after = mirror.document;
+		store.getState().applyReplace(after);
+		// Write-through (ADR 09): persist committed-entry deltas under the addressed
+		// session, planned against that session's cache base.
+		if (cacheMode !== "delta") return;
+		const sessionId = active.session?.sessionId;
+		if (!sessionId) return;
+		const scope = cacheScope(endpointId, active.address.projectId, sessionId);
+		const baseDoc: Document =
+			cacheBase.value !== null && cacheBase.value.scope === scope
+				? cacheBase.value.doc
+				: { status: after.status, entries: {} };
+		const writes = planCacheWrites(sessionId, baseDoc, after);
+		cacheBase.value = { scope, doc: after };
+		if (writes.length === 0) return;
+		void getEntryCache()
+			.then((cache) => cache.writeEntries(scope, writes, statusHintOfDocument(after)))
+			.catch(() => {});
+	};
+
+	/** Flush coalesced live ops. They belong to the observation that produced
+	 * them, so a flush that outlived a navigation drops them instead of painting
+	 * the successor's candidate — a queued frame from Session A must never show
+	 * B before B's initial sync, or write B's seed under A's cache identity. */
+	const flush = (cacheMode: "delta" | "skip" = "delta") => {
+		const ops = pendingOps;
+		const owner = pendingOwner;
+		dropPending();
+		if (disposed || !isActive()) return;
+		const active = nav.committedObservationRef();
+		if (!active || active.endpointId !== endpointId) return;
+		if (owner !== null && (owner.endpointId !== active.endpointId || owner.observationId !== active.observationId))
+			return;
+		if (ops && ops.length > 0) {
+			const store = getStore();
 			for (const op of ops) {
 				if (op.op === "move" && "from" in op && "path" in op) {
 					const from = (op as { from: string }).from;
@@ -104,32 +201,7 @@ export function createConnectionPipeline(
 				}
 			}
 		}
-		// The committed observation owns the visible document. A pipeline that
-		// outlived its observation (a runtime ended, a socket died) must not paint.
-		const observation = client.currentObservation();
-		if (observation === null) return;
-		const after = observation.mirror.document;
-		store.getState().applyReplace(after);
-		// Write-through (ADR 09): persist committed-entry deltas under the
-		// active session, planned against the session's cache base.
-		if (cacheMode === "delta") {
-			const sessionId = store.getState().activeSessionId;
-			const projectId = store.getState().currentProjectId;
-			if (sessionId && projectId) {
-				const scope = cacheScope(endpointId, projectId, sessionId);
-				const baseDoc: Document =
-					cacheBase.value !== null && cacheBase.value.scope === scope
-						? cacheBase.value.doc
-						: { status: after.status, entries: {} };
-				const writes = planCacheWrites(sessionId, baseDoc, after);
-				cacheBase.value = { scope, doc: after };
-				if (writes.length > 0) {
-					void getEntryCache()
-						.then((cache) => cache.writeEntries(scope, writes))
-						.catch(() => {});
-				}
-			}
-		}
+		paintCommitted(cacheMode);
 	};
 
 	const scheduleFlush = () => {
@@ -158,22 +230,41 @@ export function createConnectionPipeline(
 		}
 	};
 
+	/**
+	 * Cache repair and the pull tick for a committed address-bearing frame. The
+	 * address itself — store address, durable id, route, index, catalogue — is
+	 * published by the navigation controller's `commitFromFrame`; this pipeline
+	 * writes only Document content and cache records (ADR 18).
+	 */
+	const repairCache = (ref: SessionRef, doc: Document): void => {
+		const repairRecords = cacheRecordsOfDocument(ref.sessionId, doc);
+		const scope = cacheScope(endpointId, ref.projectId, ref.sessionId);
+		cacheBase.value = { scope, doc };
+		void getEntryCache()
+			.then((cache) => cache.replaceSession(scope, repairRecords, statusHintOfDocument(doc)))
+			.catch(() => {});
+	};
+
 	// ── Push handler ───────────────────────────────────────────────────
 	const onPush = (push: ServerPushMessage) => {
 		if (disposed) return;
 		const store = getStore();
-		// ADR 13: while viewing through an alias (`/@latest`) the URL keeps the
-		// alias form — address-bearing frames commit the store address only.
+		const backend = store.getState().backends[endpointId];
 
-		// Project-scoped session-list refresh (ADR 11). The sidebar folder
-		// cache is the only consumer: refresh a page that is already cached;
-		// never load one just because the push arrived (folders fetch on
-		// expand). Loading pages heal via their in-flight fetch.
 		// Registry data describes the daemon that sent it, so it lands in that
-		// endpoint's record whether or not the endpoint is on screen (ADR 18).
+		// endpoint's record whether or not the endpoint is on screen (ADR 18). A
+		// delayed reply can then only refresh its own backend, never the view.
 		if (push.kind === "sessions_changed") {
+			// Project-scoped session-list refresh (ADR 11). The sidebar folder
+			// cache is the only consumer: refresh a page that is already cached;
+			// never load one just because the push arrived (folders fetch on
+			// expand). Loading pages heal via their in-flight fetch.
 			for (const row of push.sessions) rememberAddress(endpointId, row.projectId, row.stem, row.sessionId);
-			if (backendOf(store.getState(), endpointId).sessionPages[push.projectId]?.kind === "ready") {
+			if (backend?.sessionPages[push.projectId]?.kind === "ready") {
+				// The push is newer than any read still in flight: taking the page's
+				// request ownership makes that read's reply drop instead of appending
+				// stale rows over this one (ADR 18).
+				const token = beginRequest(requestKey(endpointId, "folder", push.projectId));
 				store
 					.getState()
 					.setSessionPage(
@@ -183,70 +274,86 @@ export function createConnectionPipeline(
 						push.hasMore === true,
 						push.nextCursor ?? null,
 					);
+				finishRequest(token);
 			}
 			return;
 		}
 
-		// Active/streaming snapshot of one daemon.
+		// Global active/streaming snapshot.
 		if (push.kind === "active_sessions_changed") {
 			for (const row of push.sessions) rememberAddress(endpointId, row.projectId, row.stem, row.sessionId);
+			// Same rule as the page push: an in-flight snapshot read must not land
+			// after this newer statement of the snapshot.
+			const token = beginRequest(requestKey(endpointId, "active"));
 			store.getState().setActiveSessions(endpointId, push.sessions);
+			finishRequest(token);
 			return;
 		}
 
-		// This daemon's pinned list (ADR 15): one list, replaced wholesale.
-		if (push.kind === "pinned_models_changed") {
-			store.getState().setPinnedModels(endpointId, push.pinnedModels);
-			return;
-		}
-
-		// Everything below paints the routed view. A background endpoint keeps its
-		// socket and Mirror, but writes nothing the user can see.
+		// Everything below concerns the routed view. A background endpoint keeps
+		// its socket and Mirrors, but paints nothing.
 		if (!isActive()) return;
 
-		// replace: flush barrier + cache repair (ADR 09). The mirror already
-		// holds the snapshot. A replace always carries the session ref
-		// (ADR 11) — it is an initial sync.
-		if (push.kind === "replace") {
-			flush("skip");
-			const observation = client.currentObservation();
-			if (observation === null) return;
-			const ref = push.session;
-			// Address first, then the id: setCurrentSession unbinds a stale id
-			// on an address change, so the pair must land in this order.
-			store.getState().setCurrentSession(ref.projectId, ref.stem);
-			store.getState().setActiveSessionId(ref.sessionId);
-			rememberAddress(endpointId, ref.projectId, ref.stem, ref.sessionId);
-			if (!store.getState().addressViaAlias) {
-				writeRoute({ kind: "session", endpointId, projectId: ref.projectId, stem: ref.stem });
+		// The Worker ended a runtime and therefore this observation. Invalidate the
+		// view before any later state can be painted through the dead Mirror.
+		if (push.kind === "observation_ended") {
+			dropPendingFor(endpointId, push.observation);
+			navigation.observationEnded(endpointId, push.observation);
+			return;
+		}
+
+		// A Document frame belongs to exactly one observation. A superseded
+		// observation's late frame must neither repaint nor re-route the current
+		// one, so it is dropped here (the Mirror routing already ignored it).
+		if ((push.kind === "replace" || push.kind === "patch") && !nav.ownsObservation(endpointId, push.observation))
+			return;
+		// ADR 13: while viewing through an alias (`/@latest`) the URL keeps the
+		// alias form — address-bearing frames commit the store address only.
+
+		// Pinned-model list (ADR 15). The push names no Project, so a view with a
+		// Project re-reads that Worker's catalogue; the launcher renders none.
+		if (push.kind === "pinned_models_changed") {
+			const projectId = store.getState().currentProjectId;
+			if (projectId !== null) {
+				void refreshDirectory(endpointId, client).catch(() => {});
 			}
-			const doc = observation.mirror.document;
-			const repairRecords = cacheRecordsOfDocument(ref.sessionId, doc);
-			// The repair rewrites the whole session by design — the snapshot
-			// becomes the new cache base.
-			const scope = cacheScope(endpointId, ref.projectId, ref.sessionId);
-			cacheBase.value = { scope, doc };
-			void getEntryCache()
-				.then((cache) => cache.replaceSession(scope, repairRecords, statusHintOfDocument(doc)))
-				.catch(() => {});
+			return;
+		}
+
+		// replace: flush barrier + cache repair (ADR 09). The mirror already
+		// holds the snapshot. A replace always carries the session ref (ADR 11)
+		// — it is an initial sync, so the controller is the one that decides
+		// whether this observation may become the view.
+		if (push.kind === "replace") {
+			const ref = push.session;
+			if (!nav.commitFromFrame(endpointId, push.observation, ref)) return;
+			// A barrier: the new observation's snapshot replaces whatever was queued
+			// for the previous view, so the queued ops are dropped, not painted.
+			dropPending();
+			paintCommitted("skip");
+			const active = nav.committedObservationRef();
+			const mirror = nav.committedMirror();
+			if (!active || !mirror) return;
+			repairCache(ref, mirror.document);
 			store.getState().bumpPullTick();
 			return;
 		}
 
-		// Initial-sync delta (ADR 09): a patch frame carrying `session`. The
-		// observation's Mirror was seeded from the cached records, so the delta has
-		// already advanced it and that seed IS the cache base — the flush below
-		// persists only the delta's new entries.
+		// Initial-sync delta (ADR 09): a patch frame carrying `session`. The seed
+		// lives in this observation's Mirror, so the delta has already been applied
+		// there — no candidate promotion is needed.
 		if (push.kind === "patch" && push.session) {
 			const ref = push.session;
-			// Address first, then the id (see the replace handler).
-			store.getState().setCurrentSession(ref.projectId, ref.stem);
-			store.getState().setActiveSessionId(ref.sessionId);
-			rememberAddress(endpointId, ref.projectId, ref.stem, ref.sessionId);
-			if (!store.getState().addressViaAlias) {
-				writeRoute({ kind: "session", endpointId, projectId: ref.projectId, stem: ref.stem });
+			if (!nav.commitFromFrame(endpointId, push.observation, ref)) return;
+			// Same barrier rule as a replace: the delta supersedes anything queued
+			// for the view it replaces. The base stays the pre-delta seed so
+			// planCacheWrites persists only the new suffix, then it advances.
+			dropPending();
+			paintCommitted("delta");
+			const mirror = nav.committedMirror();
+			if (mirror) {
+				cacheBase.value = { scope: cacheScope(endpointId, ref.projectId, ref.sessionId), doc: mirror.document };
 			}
-			flush(); // barrier + delta write-through under the new session id
 			store.getState().bumpPullTick();
 			return;
 		}
@@ -261,7 +368,17 @@ export function createConnectionPipeline(
 		// patches are rare (turn boundaries, status renames), so this costs
 		// nothing against the token-append coalescing.
 		if (push.kind === "patch") {
+			const owner = { endpointId, observationId: push.observation };
+			// A different observation's ops must flush under their own owner before
+			// this one's are buffered, or one frame would carry another view's ops.
+			if (
+				pendingOwner !== null &&
+				(pendingOwner.endpointId !== owner.endpointId || pendingOwner.observationId !== owner.observationId)
+			) {
+				flush();
+			}
 			if (pendingOps === null) pendingOps = [];
+			pendingOwner = owner;
 			for (const op of push.ops) pendingOps.push(op);
 			if (push.ops.some((op) => op.path.startsWith("/status"))) flush();
 			else scheduleFlush();
@@ -272,11 +389,13 @@ export function createConnectionPipeline(
 
 	return {
 		onPush,
+		reset() {
+			dropPending();
+		},
 		cleanup() {
 			disposed = true;
 			document.removeEventListener("visibilitychange", onVisibilityChange);
-			cancelPending();
-			pendingOps = null;
+			dropPending();
 		},
 	};
 }

@@ -205,7 +205,14 @@ describe("initial sync: attach", () => {
 		const bootstrapIds = new Set(committedNonSystemIds(firstReplace.document));
 
 		// Start a turn, wait until the assistant provisional exists.
-		pair.clientWs.send(JSON.stringify({ id: "1", verb: "prompt", text: "go" }));
+		pair.clientWs.send(
+			JSON.stringify({
+				id: "1",
+				verb: "prompt",
+				target: { projectId: mockSessionRef.projectId, stem: mockSessionRef.stem },
+				text: "go",
+			}),
+		);
 		await waitFor(() => bh.manager.document.entries["pending:message"] !== undefined, 5000, "pending:message");
 
 		// A second connection attaching mid-term gets the provisional

@@ -66,7 +66,9 @@ describe("gitShow verb", () => {
 		id: string,
 		commit: string,
 	): Promise<Record<string, unknown>> {
-		clientWs.send(JSON.stringify({ id, verb: "gitShow", commit }));
+		clientWs.send(
+			JSON.stringify({ id, verb: "gitShow", target: { projectId: "proj", stem: "2024-01-01_s1" }, commit }),
+		);
 		return (await waitForFrame(frames, (f) => (f as Record<string, unknown>).id === id)) as Record<string, unknown>;
 	}
 
@@ -101,19 +103,21 @@ describe("gitShow verb", () => {
 		});
 	});
 
-	it("requires an attached instance", async () => {
+	it("requires a target", async () => {
 		const { serverWs, clientWs } = await createWsPair();
 		const frames = collectFrames(clientWs);
 		// The Connection must exist to receive and reply to the frame.
 		new Connection(serverWs, mockDaemonVerbs, null, false);
 		await new Promise((r) => clientWs.once("open", r));
+		// gitShow runs for the Session the request names, so a frame without one is
+		// unaddressable rather than defaulted to whatever the socket last opened.
 		clientWs.send(JSON.stringify({ id: "r4", verb: "gitShow", commit: "a".repeat(40) }));
 		const reply = (await waitForFrame(frames, (f) => (f as Record<string, unknown>).id === "r4")) as Record<
 			string,
 			unknown
 		>;
 		expect(reply.ok).toBe(false);
-		expect(reply.error as string).toContain("no session attached");
+		expect(reply.error as string).toContain("Missing `target`");
 		serverWs.close();
 		clientWs.close();
 	});

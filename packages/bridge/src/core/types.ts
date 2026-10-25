@@ -455,6 +455,10 @@ export const MAX_IMAGE_BASE64_LENGTH = 4.5 * 1024 * 1024;
 
 export interface PromptRequest {
 	verb: "prompt";
+	/** The Session this command addresses. Commands never infer their Session
+	 * from an observation: the target is captured when the user action starts, so
+	 * a navigation during the call cannot retarget it. */
+	target: SessionAddress;
 	text: string;
 	/** Optional image attachments (base64 + mimeType), sent as part of the user message. */
 	images?: ImageContent[];
@@ -462,15 +466,18 @@ export interface PromptRequest {
 
 export interface AbortRequest {
 	verb: "abort";
+	target: SessionAddress;
 }
 
 /** Clear all pending steer/follow-up messages from the session queue. */
 export interface DiscardSteerRequest {
 	verb: "discardSteer";
+	target: SessionAddress;
 }
 
 export interface SetModelRequest {
 	verb: "setModel";
+	target: SessionAddress;
 	provider: string;
 	model: string;
 }
@@ -487,11 +494,13 @@ export interface SetModelPinnedRequest {
 
 export interface SetThinkingLevelRequest {
 	verb: "setThinkingLevel";
+	target: SessionAddress;
 	level: string;
 }
 
 export interface RenameSessionRequest {
 	verb: "renameSession";
+	target: SessionAddress;
 	name: string;
 }
 
@@ -500,12 +509,14 @@ export interface RenameSessionRequest {
  * and reaches every attached connection through the reconcile patch. */
 export interface SetLabelRequest {
 	verb: "setLabel";
+	target: SessionAddress;
 	entryId: string;
 	label: string;
 }
 
 export interface NavigateRequest {
 	verb: "navigate";
+	target: SessionAddress;
 	entryId: string | null;
 }
 
@@ -516,6 +527,7 @@ export interface NavigateRequest {
  * boundary and refuses when the tail is not recoverable. */
 export interface RecoverTurnRequest {
 	verb: "recoverTurn";
+	target: SessionAddress;
 }
 
 /** Resolve-or-activate a session by its address (ADR 11). If a live activation
@@ -619,6 +631,8 @@ export interface ConsoleRequest {
  * the authoritative display source. */
 export interface GitShowRequest {
 	verb: "gitShow";
+	/** The recorded commit belongs to this Session's Project repository. */
+	target: SessionAddress;
 	/** Full object id of the recorded commit (validated before spawn). */
 	commit: string;
 }

@@ -8,8 +8,8 @@ export {
 	seedDocument,
 	statusHintOfDocument,
 } from "./cache.ts";
-export type { BridgeTransport, PullRequestItem, PullResponseItem } from "./client.ts";
-export { BridgeClient, DocumentMirror, planPull } from "./client.ts";
+export type { BridgeTransport, ClientObservation, PullRequestItem, PullResponseItem } from "./client.ts";
+export { BridgeClient, DocumentMirror, planPull, sessionOf } from "./client.ts";
 export type { ReconcileOptions } from "./document.ts";
 export {
 	__enableInvariantChecks,

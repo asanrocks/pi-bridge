@@ -379,6 +379,31 @@ resolves or an unflushed Session disappeared with the daemon.
 relays JSON-safe arguments through the `console` RPC while preserving the
 original console call.
 
+### Selection
+
+`infra/net/navigation.ts` is the single owner of which Session the tab follows.
+A view change is a *transition*, not a free-standing request: it captures its
+client, target, and observation when it starts, and its continuations use the
+captures instead of asking which view is current. That is what stops an older
+open from publishing into a newer one.
+
+A transition commits only when its observation's initial sync arrives
+(commit-then-release): the previous selection keeps its lease until the
+successor establishes authority, so a failed open leaves the view exactly as it
+was and nothing is orphaned on the server. A superseded or abandoned transition
+releases only its own observation and publishes nothing — no address, no route,
+no cache key. `BridgeClient` keeps correlation, leases, and Mirrors; the push
+pipeline paints the Mirror the controller names and writes cache records, but
+it publishes no navigation state.
+
+Document frames route by observation, so a socket can carry several Documents
+and a late frame from a superseded observation reaches only its own Mirror. Pull
+demand belongs to the committed observation, and a terminal `observation_ended`
+lands the view on its Project home (or the launcher when the Project is gone)
+instead of letting a dead Mirror keep receiving state. Commands never infer
+their Session from the current view at reply time: the target is read once, at
+the start of the user action, and then carried.
+
 ### RPC and candidates
 
 `useRpc` exposes typed wrappers for Session verbs (`prompt`, `abort`,

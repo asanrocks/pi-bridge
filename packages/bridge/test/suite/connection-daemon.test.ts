@@ -72,7 +72,14 @@ describe("Connection + Daemon", () => {
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 
 		// Send prompt RPC
-		clientWs.send(JSON.stringify({ id: "1", verb: "prompt", text: "Say hello" }));
+		clientWs.send(
+			JSON.stringify({
+				id: "1",
+				verb: "prompt",
+				target: { projectId: "proj", stem: "2024-01-01_s1" },
+				text: "Say hello",
+			}),
+		);
 
 		// Should receive patch frames during streaming
 		const patch = await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "patch");
@@ -107,7 +114,15 @@ describe("Connection + Daemon", () => {
 			data: "aGk=",
 			mimeType: "image/png",
 		}));
-		clientWs.send(JSON.stringify({ id: "1", verb: "prompt", text: "go", images }));
+		clientWs.send(
+			JSON.stringify({
+				id: "1",
+				verb: "prompt",
+				target: { projectId: "proj", stem: "2024-01-01_s1" },
+				text: "go",
+				images,
+			}),
+		);
 
 		const reply = await waitForFrame(clientFrames, (f) => {
 			const r = f as Record<string, unknown>;
@@ -131,7 +146,15 @@ describe("Connection + Daemon", () => {
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 
 		const images = [{ type: "image", data: "a".repeat(MAX_IMAGE_BASE64_LENGTH + 1), mimeType: "image/png" }];
-		clientWs.send(JSON.stringify({ id: "1", verb: "prompt", text: "go", images }));
+		clientWs.send(
+			JSON.stringify({
+				id: "1",
+				verb: "prompt",
+				target: { projectId: "proj", stem: "2024-01-01_s1" },
+				text: "go",
+				images,
+			}),
+		);
 
 		const reply = await waitForFrame(clientFrames, (f) => {
 			const r = f as Record<string, unknown>;
@@ -335,7 +358,9 @@ describe("Connection + Daemon", () => {
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 
 		// Start a turn — should receive patches (non-lazy ops pass filter)
-		clientWs.send(JSON.stringify({ id: "1", verb: "prompt", text: "go" }));
+		clientWs.send(
+			JSON.stringify({ id: "1", verb: "prompt", target: { projectId: "proj", stem: "2024-01-01_s1" }, text: "go" }),
+		);
 
 		const patch = await waitForFrame(clientFrames, (f) => {
 			const r = f as Record<string, unknown>;
@@ -364,7 +389,15 @@ describe("Connection + Daemon", () => {
 		const patchCountBefore = bh.patches.length;
 
 		// setModel RPC — uses the faux model from harness
-		clientWs.send(JSON.stringify({ id: "5", verb: "setModel", provider: "faux", model: "faux-1" }));
+		clientWs.send(
+			JSON.stringify({
+				id: "5",
+				verb: "setModel",
+				target: { projectId: "proj", stem: "2024-01-01_s1" },
+				provider: "faux",
+				model: "faux-1",
+			}),
+		);
 
 		const reply = await waitForFrame(clientFrames, (f) => {
 			const r = f as Record<string, unknown>;

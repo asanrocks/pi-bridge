@@ -5,15 +5,32 @@
 // via setDrainer) and ingests the reply into the DocumentMirror.
 // ============================================================================
 
-import { type JsonValue, planPull } from "../../../../src/core/index.ts";
+import type { ClientObservation, JsonValue } from "../../../../src/core/index.ts";
 import { getStore } from "../state/store.tsx";
-import { activeClient } from "./connectionRegistry.ts";
+import * as navigation from "./navigation.ts";
 import { drainPullQueue } from "./pullQueue.ts";
 
 /** Consecutive-failure backoff for pull retries: 1s doubling, capped at 30s. */
 let pullRetryDelay = 1000;
 const PULL_RETRY_CAP = 30_000;
 let pullRetryTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * The observation each in-flight pull belongs to, by field path. A path names a
+ * field of one Mirror, so two observations asking for the same path are two
+ * demands: a successor's pull must not be suppressed by a predecessor's marker,
+ * and a completion may clear only the markers it set (ADR 18).
+ */
+const pullOwners = new Map<string, ClientObservation>();
+
+/** The paths this observation currently has in flight. */
+function inFlightFor(observation: ClientObservation): Set<string> {
+	const paths = new Set<string>();
+	for (const [path, owner] of pullOwners) {
+		if (owner === observation) paths.add(path);
+	}
+	return paths;
+}
 
 function scheduleRetryBump(): void {
 	if (pullRetryTimer) return;
@@ -26,33 +43,44 @@ function scheduleRetryBump(): void {
 }
 
 export async function flushPullQueue(): Promise<void> {
-	const client = activeClient();
 	const pending = drainPullQueue();
 	// Disconnected: drop the pending pulls. On reconnect the replace push bumps
 	// pullTick, components re-render and re-register.
-	if (!client || pending.length === 0) return;
+	if (pending.length === 0) return;
 
 	const store = getStore();
-	const loading = store.getState().loadingPaths;
-	const needed = planPull(pending, client.mirror, loading);
+	// Pull demand belongs to the committed observation (which also carries the
+	// client): a pull racing a navigation must not fetch into a Mirror nobody
+	// shows.
+	const active = navigation.pullRequestsReady();
+	if (!active) return;
+	// Dedupe against *this* observation's in-flight pulls. The store's
+	// `loadingPaths` is a view hint that spans a navigation (and is rewritten by
+	// provisional-key migration), so it cannot decide whether this Mirror already
+	// asked for a path.
+	const needed = navigation.planCurrentPull(pending, inFlightFor(active.observation));
 	if (needed.length === 0) return;
 
 	// Mark in-flight
 	const pathStrings = new Set(needed.map((n) => n.fieldPath));
-	store.getState().setLoadingPaths(new Set([...loading, ...pathStrings]));
+	for (const path of pathStrings) pullOwners.set(path, active.observation);
+	store.getState().setLoadingPaths(new Set([...store.getState().loadingPaths, ...pathStrings]));
 
 	try {
-		const reply = await client.pull(needed);
+		const reply = await active.client.pull(active.observation, needed);
 		if (!reply.ok) throw new Error(String(reply.error ?? "pull failed"));
 
 		const values = (reply as Record<string, unknown>).values as
 			| Array<{ entryId: string; fieldPath: string; value: unknown }>
 			| undefined;
 		if (values && values.length > 0) {
-			client.mirror.ingestPullResponse(
+			active.observation.mirror.ingestPullResponse(
 				values.map((v) => ({ entryId: v.entryId, fieldPath: v.fieldPath, value: v.value as JsonValue })),
 			);
-			store.getState().applyReplace(client.mirror.document);
+			// Only repaint while this observation is still the one on screen.
+			if (navigation.pullRequestsReady()?.observation === active.observation) {
+				store.getState().applyReplace(active.observation.mirror.document);
+			}
 		}
 
 		// Progress-gated bump (ADR 09 convergence): bump immediately only
@@ -78,8 +106,17 @@ export async function flushPullQueue(): Promise<void> {
 		// the render cadence.
 		scheduleRetryBump();
 	} finally {
-		const remaining = new Set(getStore().getState().loadingPaths);
-		for (const p of pathStrings) remaining.delete(p);
-		getStore().getState().setLoadingPaths(remaining);
+		// Release only what this request still owns. A successor observation may
+		// have claimed the same path while it was in flight, and its marker is the
+		// only thing keeping its dedupe and retry bookkeeping coherent.
+		for (const path of pathStrings) {
+			if (pullOwners.get(path) === active.observation) pullOwners.delete(path);
+		}
+		const remaining = new Set(store.getState().loadingPaths);
+		for (const path of pathStrings) {
+			// Still owned by another observation: keep its marker.
+			if (!pullOwners.has(path)) remaining.delete(path);
+		}
+		store.getState().setLoadingPaths(remaining);
 	}
 }

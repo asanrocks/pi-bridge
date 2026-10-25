@@ -1,34 +1,64 @@
-// draftSlot unit tests — a draft slot is one daemon's view of one address.
+// Draft restoration ownership: a completion may restore text only into the
+// endpoint/Project/Session slot that started it, and only while that slot is
+// still empty.
 
 import { describe, expect, it } from "vitest";
-import { draftSlot } from "./draftSlot.ts";
+import type { ComposerDraft } from "../state/store.ts";
+import { canRestoreDraft, draftSlot } from "./draftSlot.ts";
+
+function state(overrides: {
+	endpoint?: string | null;
+	project?: string | null;
+	stem?: string | null;
+	sessionId?: string | null;
+	draft?: ComposerDraft;
+}) {
+	return {
+		currentEndpointId: overrides.endpoint ?? "default",
+		currentProjectId: overrides.project ?? "proj",
+		currentStem: overrides.stem ?? null,
+		activeSessionId: overrides.sessionId ?? null,
+		draft: overrides.draft ?? { kind: "idle" as const },
+	};
+}
 
 describe("draftSlot", () => {
-	it("includes the endpoint, the Project, and the durable id", () => {
-		expect(
-			draftSlot({ currentEndpointId: null, currentProjectId: "proj", currentStem: "s", activeSessionId: "sid" }),
-		).toBe("default:proj:s:sid");
-		expect(
-			draftSlot({ currentEndpointId: "remote", currentProjectId: "proj", currentStem: "s", activeSessionId: "sid" }),
-		).toBe("remote:proj:s:sid");
+	it("scopes a Project home slot by endpoint", () => {
+		expect(draftSlot(state({ endpoint: "a", project: "proj" }))).toBe("a:proj:p");
+		expect(draftSlot(state({ endpoint: "b", project: "proj" }))).toBe("b:proj:p");
 	});
 
-	it("gives two daemons serving one Project name distinct slots", () => {
-		const base = { currentProjectId: "proj", currentStem: null, activeSessionId: null };
-		const a = draftSlot({ ...base, currentEndpointId: null });
-		const b = draftSlot({ ...base, currentEndpointId: "remote" });
-		expect(a).not.toBe(b);
+	it("scopes a Session slot by endpoint, Project, and durable id", () => {
+		expect(draftSlot(state({ endpoint: "a", stem: "s", sessionId: "sid" }))).toBe("a:proj:s:sid");
+		expect(canRestoreDraft(state({ endpoint: "a", stem: "s", sessionId: "sid" }), "a:proj:s:sid")).toBe(true);
+	});
+});
+
+describe("canRestoreDraft", () => {
+	const slot = "a:proj:p";
+
+	it("restores into the originating empty slot", () => {
+		expect(canRestoreDraft(state({ endpoint: "a" }), slot)).toBe(true);
 	});
 
-	it("gates a session slot until its durable id is known", () => {
-		expect(
-			draftSlot({ currentEndpointId: null, currentProjectId: "proj", currentStem: "s", activeSessionId: null }),
-		).toBeNull();
+	it("does not restore over newer text in the same slot", () => {
+		expect(canRestoreDraft(state({ endpoint: "a", draft: { kind: "compose", text: "newer" } }), slot)).toBe(false);
 	});
 
-	it("has no slot on the launcher", () => {
-		expect(
-			draftSlot({ currentEndpointId: null, currentProjectId: null, currentStem: null, activeSessionId: null }),
-		).toBeNull();
+	it("does not restore images the user attached after the send", () => {
+		const draft: ComposerDraft = {
+			kind: "compose",
+			text: "",
+			images: [{ type: "image", data: "abc", mimeType: "image/png" }],
+		};
+		expect(canRestoreDraft(state({ endpoint: "a", draft }), slot)).toBe(false);
+	});
+
+	it("does not restore into another endpoint's slot", () => {
+		expect(canRestoreDraft(state({ endpoint: "b" }), slot)).toBe(false);
+	});
+
+	it("never restores into the launcher", () => {
+		expect(canRestoreDraft(state({ project: null }), slot)).toBe(false);
 	});
 });

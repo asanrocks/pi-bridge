@@ -1,17 +1,17 @@
 // ============================================================================
 // connectionRegistry — one live Daemon connection per endpoint (ADR 18).
 //
-// A socket belongs to an endpoint, not to the routed address. This module owns
-// the lifecycle of every endpoint connection: its WebSocket, its BridgeClient,
-// its push pipeline, and its reconnect schedule. Only the routed connection
-// writes the store; a background connection keeps its socket, its Mirror, and
-// its retry loop until it is activated again, which re-reads its Projects,
-// models, and active snapshot.
+// A socket belongs to an endpoint, not to the routed address. Switching
+// endpoints activates another connection and releases the routed observation;
+// every other socket stays open with its own reconnect loop and its own
+// BridgeClient. A daemon that dies therefore cannot disturb the one being
+// viewed, and switching back costs one init round trip rather than a new
+// connection.
 //
-// One endpoint is routable at this stage: the daemon that served the page. The
-// registry exists so the connection layer is already keyed by endpoint, which
-// is what the next change (a second endpoint) builds on. It does not yet expose
-// switching.
+// Only the active connection writes the store. A background connection keeps
+// its socket, its Mirrors, and its retry schedule; its pushes are ignored until
+// it is activated again, which re-reads Projects, models, the active snapshot,
+// and then re-opens the routed address with its cache cursor.
 // ============================================================================
 
 import {
@@ -20,16 +20,18 @@ import {
 	type BridgeTransport,
 	type ListActiveSessionsReply,
 } from "../../../../src/core/index.ts";
-import { parseRoute } from "../lib/routes.ts";
+import { DEFAULT_ENDPOINT_ID, parseRoute, type Route } from "../lib/routes.ts";
 import { rememberAddress } from "../persist/addressIndex.ts";
 import type { ConnectionState } from "../state/store.ts";
 import { getStore } from "../state/store.tsx";
 import { type ConnectionPipeline, createConnectionPipeline } from "./connectionPipeline.ts";
 import { backoff, WsTransport } from "./connectionTransport.ts";
 import { hookConsole } from "./devConsole.ts";
-import { refreshDirectory, resetDirectory } from "./directory.ts";
-import { DEFAULT_ENDPOINT_ID, type Endpoint, endpointSocketUrl, findEndpoint } from "./endpoints.ts";
-import { openAliasAddress, openSessionAddress, showLauncherAddress, showProjectAddress } from "./sessionBoot.ts";
+import { projectsOf, refreshDirectory, resetDirectory } from "./directory.ts";
+import { type Endpoint, endpointSocketUrl, findEndpoint, loadEndpoints } from "./endpoints.ts";
+import * as navigation from "./navigation.ts";
+import { beginRequest, finishRequest, isRequestCurrent, requestKey } from "./requests.ts";
+import { openAliasAddress, openSessionAddress } from "./sessionBoot.ts";
 import { resetProjectPages } from "./sessionPages.ts";
 
 // After this many failed attempts, state shifts to "unreachable".
@@ -49,11 +51,14 @@ export interface ConnectionDeps {
 	/** Build the typed RPC client over a transport. */
 	createClient: (transport: BridgeTransport) => BridgeClient;
 	/** The route this tab is showing. */
-	currentRoute: () => ReturnType<typeof parseRoute>;
+	currentRoute: () => Route;
 	/** Reconnect delay for an attempt (0-based). */
 	backoff: (attempt: number) => number;
 	/** Endpoint lookup for its URL; tests may omit saved endpoints. */
 	findEndpoint: (endpointId: string) => Endpoint | null;
+	/** Ids currently configured. A connection whose endpoint was removed from
+	 * the saved list is closed on the next activation. */
+	listEndpointIds: () => string[];
 }
 
 interface ManagedConnection {
@@ -73,10 +78,10 @@ interface ManagedConnection {
 
 export interface ConnectionManager {
 	/** Show `endpointId`: commit it to the store, connect it if needed, and
-	 * initialize it. */
+	 * re-initialize it. The previous endpoint's observation is released but its
+	 * socket stays open. */
 	activate: (endpointId: string) => Promise<void>;
-	/** Show another daemon from the UI: release the routed attachment on the
-	 * endpoint being left, land on the launcher, then activate the new one. */
+	/** Show another endpoint from the UI: land on the launcher, then activate. */
 	switchEndpoint: (endpointId: string) => Promise<void>;
 	/** Retry the active connection now (manual affordance). */
 	retry: () => void;
@@ -100,6 +105,7 @@ const defaultDeps: ConnectionDeps = {
 	currentRoute: () => parseRoute(window.location.pathname),
 	backoff,
 	findEndpoint,
+	listEndpointIds: () => loadEndpoints().map((endpoint) => endpoint.id),
 };
 
 export function createConnectionManager(overrides: Partial<ConnectionDeps> = {}): ConnectionManager {
@@ -139,8 +145,8 @@ export function createConnectionManager(overrides: Partial<ConnectionDeps> = {})
 	};
 
 	/**
-	 * Initialize the connection that is on screen: read that daemon's Projects,
-	 * models, and active snapshot, then resolve the routed address. A background
+	 * Initialize the connection that is on screen: read the daemon's directory
+	 * and active snapshot, then resolve the routed address. A background
 	 * connection is not initialized; activating it does that, so the store never
 	 * holds one daemon's Projects under another's endpoint.
 	 */
@@ -159,64 +165,85 @@ export function createConnectionManager(overrides: Partial<ConnectionDeps> = {})
 				const timeout = new Promise<never>((_, reject) => {
 					timer = setTimeout(() => reject(new Error("daemon did not respond")), INIT_TIMEOUT_MS);
 				});
-				// The directory read is the shared one (directory.ts): a change that
-				// lands while initialization is still running is reconciled by that read
-				// instead of being dropped here, and the Projects used below are read
-				// back from the store so a newer read's answer wins.
+				// The directory read is the shared one (directory.ts): a registration
+				// that lands while initialization is still running is reconciled by
+				// that read instead of being dropped here, and the Projects used below
+				// are read back from the store so a newer read's answer wins.
+				const activeToken = beginRequest(requestKey(endpointId, "active"));
 				const [directoryReply, activeReply] = await Promise.race([
 					Promise.all([refreshDirectory(endpointId, client), client.listActiveSessions()]),
 					timeout,
 				]);
 				// Stale-connection guard: a superseded connection must not write the
-				// store.
+				// store, and an endpoint switch mid-init wins.
 				if (superseded()) return false;
 
 				const store = getStore();
+				if (isRequestCurrent(activeToken)) {
+					// Global active/streaming snapshot. Its ownership is shared with push
+					// updates and manual refreshes, so a newer statement of the snapshot
+					// is never replaced by this older reply (ADR 18).
+					const activeSessions = (activeReply as unknown as ListActiveSessionsReply).sessions ?? [];
+					for (const row of activeSessions) rememberAddress(endpointId, row.projectId, row.stem, row.sessionId);
+					store.getState().setActiveSessions(endpointId, activeSessions);
+				}
+				finishRequest(activeToken);
 				// Development mode is a serving concern of the daemon that answered.
 				if (directoryReply?.devMode) {
 					store.getState().setDevMode(true);
 					hookConsole(client);
 				}
 
-				// Active/streaming snapshot of this daemon.
-				const activeSessions = (activeReply as unknown as ListActiveSessionsReply).sessions ?? [];
-				for (const row of activeSessions) rememberAddress(endpointId, row.projectId, row.stem, row.sessionId);
-				store.getState().setActiveSessions(endpointId, activeSessions);
-
 				// Sidebar folder pages are connection-scoped: a reconnect may be
 				// talking to a restarted daemon, so drop them — and the reads still in
 				// flight, which would otherwise repopulate them with the old daemon's
-				// rows.
+				// rows. Expanded folders see the reset (new record object) and refetch
+				// through their effects.
 				resetProjectPages(endpointId);
 
-				// Route-driven open (ADR 11). The URL is read at boot and on every
-				// reconnect; it is not a second live navigation machine. A route for
-				// another endpoint belongs to a switch that has not happened yet.
+				// Route-driven open (ADR 11). The URL is read at boot, on every
+				// reconnect, and on activation; it is not a second live navigation
+				// machine.
 				const route = deps.currentRoute();
-				if (route.kind !== "launcher" && route.endpointId !== endpointId) {
+				// A route for another endpoint is not this connection's to satisfy: it
+				// belongs to a switch that has not happened yet. The daemon answered and
+				// the store now holds its directory, so the connection itself is
+				// established; every state but a terminal one would leave it
+				// "connecting" with no retry scheduled and no close coming.
+				if (
+					(route.kind === "project" || route.kind === "session" || route.kind === "alias") &&
+					route.endpointId !== endpointId
+				) {
 					markConnected(connection);
 					return true;
 				}
-				const projects = store.getState().backends[endpointId]?.projects ?? [];
+				const projects = projectsOf(endpointId);
 				if (route.kind === "session") {
 					const known = projects.some((project) => project.id === route.projectId);
 					if (!known) {
-						showLauncherAddress();
+						navigation.showLauncher();
 					} else {
 						await openSessionAddress(client, route.projectId, route.stem, superseded, { endpointId });
 					}
 				} else if (route.kind === "alias") {
-					// ADR 13: resolve the alias once per boot/reconnect. The URL keeps the
-					// alias form while the store holds the resolved address.
-					const outcome = await openAliasAddress(endpointId, client, "latest");
+					// ADR 13: resolve the alias once per boot/reconnect. Discovery runs
+					// inside the navigation transition, so the URL keeps the alias form
+					// while the store holds the resolved address, and a resolution that
+					// finishes after this connection was superseded cannot publish.
+					const result = await openAliasAddress(endpointId, client, "latest");
 					if (superseded()) return false;
-					if (!outcome) showLauncherAddress();
+					if (result.outcome === "failed") navigation.showLauncher();
 				} else if (route.kind === "project") {
 					const known = projects.some((project) => project.id === route.projectId);
-					if (!known) showLauncherAddress();
-					else showProjectAddress(endpointId, route.projectId);
+					if (!known) {
+						navigation.showLauncher();
+					} else {
+						// The home is compose-only; its sessions are browsed from the sidebar,
+						// so there is no page fetch.
+						navigation.showProject(endpointId, client, route.projectId);
+					}
 				} else {
-					showLauncherAddress();
+					navigation.showLauncher();
 				}
 
 				if (superseded()) return false;
@@ -279,8 +306,9 @@ export function createConnectionManager(overrides: Partial<ConnectionDeps> = {})
 				() => active === connection.endpointId,
 			);
 			client.onPush = connection.pipeline.onPush;
-			// Don't mark connected until the init RPC resolves — the WS being
-			// open is necessary, not sufficient.
+			// Only the routed endpoint paints. A background connection stays
+			// uninitialized until it is activated, so no stale directory can leak
+			// into the store.
 			if (active === connection.endpointId) void initialize(connection);
 		};
 
@@ -322,6 +350,17 @@ export function createConnectionManager(overrides: Partial<ConnectionDeps> = {})
 		);
 	};
 
+	/** Stop observing the routed Session on a connection that leaves the screen.
+	 * The socket stays open; only the observation and its lazy demand end, so the
+	 * Worker's idle policy applies. Switching back re-opens with the cache
+	 * cursor. */
+	const releaseObservation = (connection: ManagedConnection): void => {
+		connection.pipeline?.reset();
+		// The controller owns the selection: releasing the routed endpoint ends
+		// its observation lease while the socket stays open (ADR 18).
+		navigation.releaseEndpoint(connection.endpointId);
+	};
+
 	/** Close one connection and forget it: its socket, timers, and pipeline. */
 	const closeConnection = (connection: ManagedConnection): void => {
 		connection.disposed = true;
@@ -333,14 +372,29 @@ export function createConnectionManager(overrides: Partial<ConnectionDeps> = {})
 		connection.client = null;
 		connection.ws?.close();
 		connection.ws = null;
+		resetDirectory(connection.endpointId);
 		// The record belongs to the connection that produced it: forgetting the
 		// endpoint drops its Projects, pages, and catalogue with it.
 		getStore().getState().dropBackend(connection.endpointId);
 		connections.delete(connection.endpointId);
 	};
 
+	/** Drop connections whose endpoint is no longer in the saved list, so a
+	 * forgotten daemon does not keep a socket and a retry loop alive. */
+	const pruneRemoved = (routed: string): void => {
+		const known = new Set(deps.listEndpointIds());
+		for (const connection of [...connections.values()]) {
+			if (connection.endpointId === routed || known.has(connection.endpointId)) continue;
+			closeConnection(connection);
+		}
+	};
+
 	const activate = async (endpointId: string): Promise<void> => {
 		if (active === endpointId) return;
+		if (active !== null) {
+			const previous = connections.get(active);
+			if (previous) releaseObservation(previous);
+		}
 		active = endpointId;
 		// The endpoint scopes every Project-scoped key; commit it before anything
 		// reads or writes one. Its own reply repaints the rest.
@@ -348,23 +402,17 @@ export function createConnectionManager(overrides: Partial<ConnectionDeps> = {})
 			.getState()
 			.setCurrentEndpoint(endpointId === DEFAULT_ENDPOINT_ID ? null : endpointId);
 		const connection = ensure(endpointId);
+		pruneRemoved(endpointId);
 		publish(connection);
 		ensureConnected(connection);
 		if (connection.client) await initialize(connection);
 	};
 
-	/** Show another daemon: the leaving endpoint's attachment ends, the tab lands
-	 * on the endpoint-agnostic launcher, and the new endpoint initializes (which
-	 * re-resolves the route it now owns). */
 	const switchEndpoint = async (endpointId: string): Promise<void> => {
 		if (endpointId === active) return;
-		const leaving = active;
-		if (leaving !== null) {
-			// The endpoint keeps its socket; only the routed observation ends, so the
-			// Worker's idle policy applies to its Activation.
-			connections.get(leaving)?.client?.releaseObservation();
-		}
-		showLauncherAddress();
+		// The launcher is the endpoint-agnostic entry point; land there before the
+		// new endpoint's directory arrives. The controller publishes it (ADR 18).
+		navigation.showLauncher();
 		await activate(endpointId);
 	};
 

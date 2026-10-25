@@ -21,6 +21,7 @@
 import { useCallback } from "react";
 import type { ImageContent } from "../../../../src/core/index.ts";
 import { requestNotificationPermission } from "../../infra/lib/notificationPermission.ts";
+import { canRestoreDraft, draftSlot } from "../../infra/persist/draftSlot.ts";
 import { getStore } from "../../infra/state/store.tsx";
 import { selectRenderDiverged } from "../../infra/state/ui.ts";
 
@@ -38,6 +39,7 @@ export function useComposerCommit(rpc: RpcForCommit) {
 	/** Send the current draft (compose or edit). Invoked by the dock's Send. */
 	const commit = useCallback(async () => {
 		const s = getStore().getState();
+		const slot = draftSlot(s);
 		const draft = s.draft;
 		if (draft.kind === "idle") return;
 		const text = draft.text;
@@ -70,7 +72,7 @@ export function useComposerCommit(rpc: RpcForCommit) {
 			getStore().getState().clearDraft();
 			const navReply = await rpc.navigate(entry.parentId);
 			if (!isOk(navReply)) {
-				getStore().getState().setDraft(savedDraft); // navigate failed; edit intact
+				if (canRestoreDraft(getStore().getState(), slot)) getStore().getState().setDraft(savedDraft);
 				return;
 			}
 			// Arm after the fork-point navigate has landed (patches precede the
@@ -83,8 +85,11 @@ export function useComposerCommit(rpc: RpcForCommit) {
 			if (!isOk(promptReply)) {
 				getStore().getState().clearSendAnchor();
 				// Leaf moved to the parent (the intended fork point); restore as
-				// a compose draft so retrying forks at the same place.
-				getStore().getState().setDraft({ kind: "compose", text });
+				// a compose draft so retrying forks at the same place. Only the
+				// originating slot may receive it.
+				if (canRestoreDraft(getStore().getState(), slot)) {
+					getStore().getState().setDraft({ kind: "compose", text });
+				}
 				return;
 			}
 		} else {
@@ -99,7 +104,7 @@ export function useComposerCommit(rpc: RpcForCommit) {
 			const reply = await rpc.prompt(text, draftImages);
 			if (!isOk(reply)) {
 				getStore().getState().clearSendAnchor();
-				getStore().getState().setDraft(savedDraft);
+				if (canRestoreDraft(getStore().getState(), slot)) getStore().getState().setDraft(savedDraft);
 			}
 		}
 	}, [rpc]);

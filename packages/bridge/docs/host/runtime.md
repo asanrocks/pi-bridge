@@ -268,10 +268,10 @@ before the Connection sends them. A `pull` request names its observation and
 reads from the lease's canonical Document; pulling a provisional path also
 registers that path for that observation's subsequent live patches.
 
-Session commands are addressed to the Connection's confirmed Session. One socket
-follows one Session in this build, so the address is the most recent
-observation's; the explicit target that removes the ambiguity arrives with
-registration. The host validates prompt image envelopes and enforces the shared
+Session commands carry an explicit `target`: the Session address the user action
+was composed for. A socket may hold several observations, so a command never
+infers its Session from whichever one happens to be current, and a command
+composed before a navigation cannot be retargeted by it. The host validates prompt image envelopes and enforces the shared
 image-count and image-size limits.
 
 Navigation verbs are `openSession`, `newSession`, `release`, `closeSession`, and

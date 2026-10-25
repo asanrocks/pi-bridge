@@ -313,16 +313,14 @@ export class Connection {
 		await this.observationScope.drain("Connection disposed");
 	}
 
-	/** The Session commands address: the most recently confirmed observation.
-	 * One Connection follows one Session today, so this is the attachment; the
-	 * explicit target that removes the ambiguity lands with registration. */
-	private requiredAddress(): SessionAddress {
-		const entries = [...this.observations.values()];
-		for (let i = entries.length - 1; i >= 0; i--) {
-			const session = entries[i]?.session ?? null;
-			if (session !== null) return { projectId: session.projectId, stem: session.stem };
+	/** Validate an explicit command target. Commands never infer their Session
+	 * from an observation: the request names the address it was composed for, so
+	 * a navigation during the call cannot retarget it. */
+	private requireTarget(target: SessionAddress | undefined): SessionAddress {
+		if (!target || typeof target.projectId !== "string" || typeof target.stem !== "string") {
+			throw new Error("Missing `target`");
 		}
-		throw new Error("no session attached");
+		return target;
 	}
 
 	/** Push a daemon-originated frame (sessions_changed / active_sessions_changed). */
@@ -339,8 +337,8 @@ export class Connection {
 			switch (verb) {
 				// ── Attached session verbs ─────────────────────────────────
 				case "prompt": {
-					const address = this.requiredAddress();
 					const m = msg as unknown as PromptRequest;
+					const address = this.requireTarget(m.target);
 					if (typeof m.text !== "string") throw new Error("Missing `text`");
 					// Light shape validation: images are opaque base64 blobs relayed
 					// to the provider; only the envelope fields and wire limits are
@@ -366,34 +364,34 @@ export class Connection {
 					break;
 				}
 				case "abort": {
-					const address = this.requiredAddress();
+					const address = this.requireTarget((msg as { target?: SessionAddress }).target);
 					await this.daemonVerbs.abort(address);
 					this.sendReply(id, true);
 					break;
 				}
 				case "discardSteer": {
-					const address = this.requiredAddress();
+					const address = this.requireTarget((msg as { target?: SessionAddress }).target);
 					await this.daemonVerbs.discardSteer(address);
 					this.sendReply(id, true);
 					break;
 				}
 				case "setModel": {
-					const address = this.requiredAddress();
 					const m = msg as unknown as SetModelRequest;
+					const address = this.requireTarget(m.target);
 					await this.daemonVerbs.setModel(address, m.provider, m.model);
 					this.sendReply(id, true);
 					break;
 				}
 				case "setThinkingLevel": {
-					const address = this.requiredAddress();
 					const m = msg as unknown as SetThinkingLevelRequest;
+					const address = this.requireTarget(m.target);
 					await this.daemonVerbs.setThinkingLevel(address, m.level);
 					this.sendReply(id, true);
 					break;
 				}
 				case "renameSession": {
-					const address = this.requiredAddress();
 					const m = msg as unknown as RenameSessionRequest;
+					const address = this.requireTarget(m.target);
 					if (typeof m.name !== "string") throw new Error("Missing `name`");
 					// The Worker owns the Project page's metadata and publishes the refresh.
 					await this.daemonVerbs.renameSession(address, m.name);
@@ -401,8 +399,8 @@ export class Connection {
 					break;
 				}
 				case "setLabel": {
-					const address = this.requiredAddress();
 					const m = msg as unknown as SetLabelRequest;
+					const address = this.requireTarget(m.target);
 					if (typeof m.entryId !== "string") throw new Error("Missing `entryId`");
 					if (typeof m.label !== "string") throw new Error("Missing `label`");
 					await this.daemonVerbs.setLabel(address, m.entryId, m.label);
@@ -410,15 +408,15 @@ export class Connection {
 					break;
 				}
 				case "navigate": {
-					const address = this.requiredAddress();
 					const m = msg as unknown as NavigateRequest;
+					const address = this.requireTarget(m.target);
 					if (m.entryId !== null && typeof m.entryId !== "string") throw new Error("Missing `entryId`");
 					await this.daemonVerbs.navigate(address, m.entryId);
 					this.sendReply(id, true);
 					break;
 				}
 				case "recoverTurn": {
-					const address = this.requiredAddress();
+					const address = this.requireTarget((msg as { target?: SessionAddress }).target);
 					// The Worker re-derives the boundary and refuses when the tail
 					// is not recoverable; `action` reports which repair ran.
 					const action = await this.daemonVerbs.recoverTurn(address);
@@ -575,9 +573,9 @@ export class Connection {
 				case "gitShow": {
 					const m = msg as unknown as GitShowRequest;
 					if (typeof m.commit !== "string" || m.commit === "") throw new Error("Missing `commit`");
-					// Requires an attachment: the recorded commit belongs to the
-					// attached session's repository, so its cwd is the query base.
-					const address = this.requiredAddress();
+					// The target names the Session whose Project runs git: the recorded
+					// commit belongs to that repository, never to another one.
+					const address = this.requireTarget(m.target);
 					const result = await this.daemonVerbs.gitShow(address, m.commit);
 					this.send({ id, ok: true, ...result });
 					break;

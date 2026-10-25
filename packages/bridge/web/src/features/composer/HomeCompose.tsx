@@ -17,6 +17,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ImageContent, ModelInfo, ModelRef, PinnedModelInfo } from "../../../../src/core/index.ts";
 import { findNextModel } from "../../../../src/viewmodel/index.ts";
+import type { CreateSessionOutcome } from "../../infra/net/useRpc.ts";
+import { canRestoreDraft, draftSlot } from "../../infra/persist/draftSlot.ts";
 import { getStore, projectCwdOf, selectThinkingLevels, useStore } from "../../infra/state/store.tsx";
 import { ComposeCard } from "./ComposeCard.tsx";
 import styles from "./HomeCompose.module.css";
@@ -50,15 +52,16 @@ export const HomeCompose = memo(function HomeCompose({
 	 * `defaultModel`; the bar seeds from it until the user picks. */
 	defaultThinkingLevel: string | null;
 	connected: boolean;
-	/** Send the first prompt of a new session. Resolves true on success —
-	 * the draft is kept for retry on failure. */
+	/** Send the first prompt of a new session. The result preserves the
+	 * transition outcome: a superseded creation belongs to a view the user has
+	 * already left and must not restore its draft over a newer one. */
 	onNewSession: (
 		projectId: string,
 		text: string,
 		images?: ImageContent[],
 		model?: ModelRef,
 		thinkingLevel?: string,
-	) => Promise<boolean>;
+	) => Promise<CreateSessionOutcome>;
 	/** Pin or unpin one model in the daemon-global list (ADR 15). */
 	onTogglePin: (provider: string, modelId: string, pinned: boolean) => void;
 }) {
@@ -67,11 +70,8 @@ export const HomeCompose = memo(function HomeCompose({
 	const clearDraft = useStore((s) => s.clearDraft);
 	const setDraft = useStore((s) => s.setDraft);
 	const text = draft.kind === "idle" ? "" : draft.text;
-
-	// The choice is per endpoint and Project: two daemons may serve the same
-	// Project name with different catalogues, so one daemon's pick must not be
-	// shown — let alone submitted — on another.
 	const endpointId = useStore((s) => s.currentEndpointId) ?? "default";
+
 	const [choice, setChoice] = useState<HomeModelChoice | null>(() => loadHomeModelChoice(endpointId, projectId));
 	const [sending, setSending] = useState(false);
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -83,7 +83,7 @@ export const HomeCompose = memo(function HomeCompose({
 		textareaRef.current?.focus();
 	}, []);
 
-	// The slot is per endpoint and Project; switching either re-reads it.
+	// The slot is per-endpoint and per-project; switching either re-reads it.
 	useEffect(() => {
 		setChoice(loadHomeModelChoice(endpointId, projectId));
 	}, [endpointId, projectId]);
@@ -183,15 +183,16 @@ export const HomeCompose = memo(function HomeCompose({
 		// failure restore is safe: a failed create never navigates, so the
 		// draft re-persists into the same slot.
 		const savedDraft = draft;
+		const slot = draftSlot(getStore().getState());
 		clearDraft();
 		// Arm before the create RPC leaves — same reasoning as useComposerCommit:
 		// the flag is synchronous, so the new session's first user turn (admitted
 		// server-side before attach) can never render before the viewport sees it.
 		// It must survive the session switch that the initial sync triggers.
 		getStore().getState().armSendAnchor();
-		let ok = false;
+		let outcome: CreateSessionOutcome = "unavailable";
 		try {
-			ok = await onNewSession(
+			outcome = await onNewSession(
 				projectId,
 				text,
 				images.length > 0 ? images : undefined,
@@ -201,10 +202,12 @@ export const HomeCompose = memo(function HomeCompose({
 		} finally {
 			setSending(false);
 		}
-		if (!ok) {
-			getStore().getState().clearSendAnchor();
-			// Failed create: restore the draft for retry and put the caret back —
-			// the textarea stays enabled through the send.
+		if (outcome === "committed") return;
+		getStore().getState().clearSendAnchor();
+		// Restore only into the slot that started this send, and only if the user
+		// has not started newer text there. A superseded creation must not write
+		// into the view that replaced it.
+		if (canRestoreDraft(getStore().getState(), slot)) {
 			setDraft(savedDraft);
 			textareaRef.current?.focus();
 		}

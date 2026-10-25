@@ -1860,7 +1860,7 @@ describe("daemon: session listing", () => {
 		await waitForPush(frames, "replace");
 
 		// Rename triggers a project-scoped first-page refresh.
-		const renameId = send(ws, { verb: "renameSession", name: "renamed" });
+		const renameId = send(ws, { verb: "renameSession", target: { projectId, stem }, name: "renamed" });
 		expect((await waitForReply(frames, renameId)).ok).toBe(true);
 		const changed = await waitForPush(frames, "sessions_changed");
 		expect(changed.projectId).toBe(projectId);

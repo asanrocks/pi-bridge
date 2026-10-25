@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BridgeClient, type BridgeTransport } from "../../src/core/index.ts";
+import { BridgeClient, type BridgeTransport, initFromEntries } from "../../src/core/index.ts";
 
 // ---------------------------------------------------------------------------
 // Mock transport
@@ -24,6 +24,10 @@ class MockTransport implements BridgeTransport {
 	inject(msg: unknown): void {
 		if (this.onMessage) this.onMessage(JSON.stringify(msg));
 	}
+
+	last(): Record<string, unknown> {
+		return JSON.parse(this.sent[this.sent.length - 1] as string) as Record<string, unknown>;
+	}
 }
 
 function makeClient(): { client: BridgeClient; transport: MockTransport } {
@@ -32,63 +36,29 @@ function makeClient(): { client: BridgeClient; transport: MockTransport } {
 	return { client, transport };
 }
 
-const STATUS_ONLY = {
-	status: {
-		leafId: null,
-		name: "",
-		model: { provider: "", modelId: "" },
-		thinkingLevel: "off",
-		isStreaming: false,
-		isCompacting: false,
-		contextUsage: null,
-		pendingSteer: [],
-		inFlightTools: {},
-		stats: {
-			tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			cost: { total: 0 },
-			messages: 0,
-		},
-	},
-	entries: {},
-};
+const REF = { projectId: "proj", sessionId: "s1", stem: "s1" };
+const TARGET = { projectId: "proj", stem: "s1" };
 
-/** Answer the openSession a `beginObservation` sent, the way the server does. */
-function answerOpen(transport: MockTransport, observation: string, ok = true): void {
-	const last = JSON.parse(transport.sent[transport.sent.length - 1]) as { id: string };
-	transport.inject({ id: last.id, ok, observation });
-}
-
-/** Begin an observation and commit it with an initial sync. */
-function beginCommitted(client: BridgeClient, transport: MockTransport): string {
-	const observation = client.beginObservation({ projectId: "proj", stem: "s" });
-	answerOpen(transport, observation.id);
-	transport.inject({ kind: "replace", observation: observation.id, session: ref, document: STATUS_ONLY });
+/** Begin an observation and answer its open request, as the server would. */
+function open(client: BridgeClient, transport: MockTransport): string {
+	const observation = client.beginObservation("proj", "s1");
+	const request = transport.last();
+	transport.inject({ id: request.id, ok: true, session: REF });
 	return observation.id;
 }
-
-const ref = { projectId: "proj", sessionId: "s1", stem: "s" };
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 describe("BridgeClient", () => {
 	// ── RPC demux ────────────────────────────────────────────────────────
 
-	it("resolves RPC reply with matching id", async () => {
+	it("resolves an RPC reply with the matching id", async () => {
 		const { client, transport } = makeClient();
-
-		const promise = client.prompt("hello");
-		expect(transport.sent.length).toBe(1);
-
-		const sent = JSON.parse(transport.sent[0]);
+		const promise = client.prompt(TARGET, "hello");
+		const sent = transport.last();
 		expect(sent.verb).toBe("prompt");
 		expect(sent.text).toBe("hello");
-		expect(sent.id).toBe("1");
 
 		transport.inject({ id: sent.id, ok: true });
-		const reply = await promise;
-		expect(reply.ok).toBe(true);
+		expect((await promise).ok).toBe(true);
 	});
 
 	it("keeps the reply of a transport that answers inside send", async () => {
@@ -97,7 +67,7 @@ describe("BridgeClient", () => {
 		// synchronously would otherwise find nothing and drop the reply.
 		transport.answerInsideSend = true;
 
-		const reply = await client.prompt("hello");
+		const reply = await client.prompt(TARGET, "hello");
 		expect(reply.ok).toBe(true);
 		expect(transport.sent.length).toBe(1);
 	});
@@ -106,323 +76,210 @@ describe("BridgeClient", () => {
 		const { client, transport } = makeClient();
 		transport.throwInsideSend = new Error("socket closed");
 
-		// A caller uses the documented Promise shape, so a failing transport must
-		// reject. Before the record was installed first, `call` threw out of the
-		// function and this expression never produced a promise.
-		await expect(client.prompt("hello")).rejects.toThrow("socket closed");
+		await expect(client.prompt(TARGET, "hello")).rejects.toThrow("socket closed");
 
 		// The failed call leaves the client usable: the next request correlates.
 		transport.throwInsideSend = null;
-		const next = client.prompt("hello");
+		const next = client.prompt(TARGET, "hello");
 		transport.inject({ id: "2", ok: true });
 		expect((await next).ok).toBe(true);
 	});
 
-	it("ignores RPC reply with mismatched id", async () => {
+	it("ignores a reply with a mismatched id", async () => {
 		const { client, transport } = makeClient();
-
-		const promise = client.prompt("hello");
-		// Inject a reply with wrong id — should not resolve
+		const promise = client.prompt(TARGET, "hello");
 		transport.inject({ id: "999", ok: true });
-
-		// Now inject the correct one
 		transport.inject({ id: "1", ok: true });
-		const reply = await promise;
-		expect(reply.ok).toBe(true);
+		expect((await promise).ok).toBe(true);
 	});
 
 	it("rejects all pending RPCs on disconnect", async () => {
 		const { client } = makeClient();
-
-		const p1 = client.prompt("a");
-		const p2 = client.prompt("b");
-
+		const p1 = client.prompt(TARGET, "a");
+		const p2 = client.prompt(TARGET, "b");
 		client.disconnect();
-
 		await expect(p1).rejects.toThrow("Disconnected");
 		await expect(p2).rejects.toThrow("Disconnected");
 	});
 
-	it("sequences RPC ids correctly", () => {
+	// ── Observations ─────────────────────────────────────────────────────
+
+	it("creates the record before the request leaves and names it on the wire", () => {
 		const { client, transport } = makeClient();
+		const observation = client.beginObservation("proj", "s1", {
+			sessionId: "s1",
+			lastKnownId: "e2",
+			entryCount: 3,
+		});
 
-		client.prompt("a");
-		client.prompt("b");
-		client.abort();
-
-		const ids = transport.sent.map((s) => JSON.parse(s).id);
-		expect(ids).toEqual(["1", "2", "3"]);
+		expect(observation.address).toEqual({ projectId: "proj", stem: "s1" });
+		expect(client.observationOf(observation.id)).toBe(observation);
+		const frame = transport.last();
+		expect(frame.verb).toBe("openSession");
+		expect(frame.projectId).toBe("proj");
+		expect(frame.stem).toBe("s1");
+		expect(frame.observation).toBe(observation.id);
+		expect(frame.cursor).toEqual({ sessionId: "s1", lastKnownId: "e2", entryCount: 3 });
 	});
 
-	// ── Push frames ──────────────────────────────────────────────────────
-
-	it("applies a replace push to the followed observation's Mirror", () => {
+	it("applies a Document frame only to the observation it names", () => {
 		const { client, transport } = makeClient();
-		const observation = client.beginObservation({ projectId: "proj", stem: "s" });
-		answerOpen(transport, observation.id);
+		const id = open(client, transport);
 
 		transport.inject({
 			kind: "replace",
-			observation: observation.id,
-			session: ref,
-			document: {
-				...STATUS_ONLY,
-				status: { ...STATUS_ONLY.status, leafId: "e1", name: "test" },
-				entries: {
-					e1: {
-						kind: "message",
-						role: "user",
-						id: "e1",
-						parentId: null,
-						timestamp: "2024-01-01T00:00:00Z",
-						content: [{ type: "text", text: "hello" }],
-					},
-				},
-			},
-		});
-
-		expect(client.mirror.document.status.leafId).toBe("e1");
-		expect(client.mirror.document.status.name).toBe("test");
-		expect(client.mirror.document.entries.e1).toBeDefined();
-	});
-
-	it("applies a live patch to the committed observation", () => {
-		const { client, transport } = makeClient();
-		const id = beginCommitted(client, transport);
-
-		transport.inject({
-			kind: "patch",
 			observation: id,
-			ops: [{ op: "replace", path: "/status/model", value: { provider: "anthropic", modelId: "claude" } }],
+			session: REF,
+			document: { ...initFromEntries([]), status: { ...initFromEntries([]).status, name: "mine" } },
 		});
+		expect(client.observationOf(id)?.mirror.document.status.name).toBe("mine");
+		expect(client.observationOf(id)?.session).toEqual(REF);
 
-		expect(client.mirror.document.status.model).toEqual({ provider: "anthropic", modelId: "claude" });
-	});
-
-	it("commits an acquisition only when its initial sync arrives, then releases the view it replaced", () => {
-		const { client, transport } = makeClient();
-		const first = beginCommitted(client, transport);
-		expect(client.currentObservation()?.id).toBe(first);
-
-		const second = client.beginObservation({ projectId: "proj", stem: "other" });
-		// The acquisition exists, but the visible observation and its Mirror are the
-		// previous ones until the successor's authority is established.
-		expect(client.acquiringObservation()?.id).toBe(second.id);
-		expect(client.currentObservation()?.id).toBe(first);
-		// A live patch for the successor cannot paint over the visible document.
-		transport.inject({
-			kind: "patch",
-			observation: second.id,
-			ops: [{ op: "replace", path: "/status/name", value: "early" }],
-		});
-		expect(client.mirror.document.status.name).toBe("");
-
+		// A frame for an observation this socket does not follow must not advance any
+		// Mirror. It still reaches the push listener, which is where the view decides
+		// whether the observation it names is one it owns.
 		transport.inject({
 			kind: "replace",
-			observation: second.id,
-			session: { ...ref, stem: "other" },
-			document: { ...STATUS_ONLY, status: { ...STATUS_ONLY.status, name: "second" } },
+			observation: "obs-999",
+			session: REF,
+			document: { ...initFromEntries([]), status: { ...initFromEntries([]).status, name: "stale" } },
 		});
-		expect(client.currentObservation()?.id).toBe(second.id);
-		expect(client.mirror.document.status.name).toBe("second");
-		// The replaced observation is released on the wire.
-		const released = transport.sent.map((raw) => JSON.parse(raw) as Record<string, unknown>);
-		expect(released.some((frame) => frame.verb === "release" && frame.observation === first)).toBe(true);
+		expect(client.observationOf(id)?.mirror.document.status.name).toBe("mine");
+		expect(client.observationOf("obs-999")).toBeNull();
 	});
 
-	it("keeps the visible observation when a superseded acquisition is abandoned", () => {
+	it("ends an observation on its terminal frame without sending a release", () => {
 		const { client, transport } = makeClient();
-		const first = beginCommitted(client, transport);
-		const second = client.beginObservation({ projectId: "proj", stem: "other" });
-		answerOpen(transport, second.id, false);
-
-		client.abandonObservation(second);
-
-		expect(client.currentObservation()?.id).toBe(first);
-		expect(client.acquiringObservation()).toBeNull();
-	});
-
-	it("a terminal frame ends the observation without sending a release", () => {
-		const { client, transport } = makeClient();
-		const id = beginCommitted(client, transport);
+		const id = open(client, transport);
 		const sentBefore = transport.sent.length;
 
 		transport.inject({ kind: "observation_ended", observation: id, reason: "Session closed" });
 
-		expect(client.currentObservation()).toBeNull();
+		expect(client.observationOf(id)).toBeNull();
 		expect(transport.sent.length).toBe(sentBefore);
 	});
 
-	it("drops a Document frame that names an observation this client does not follow", () => {
+	it("releases one observation by name", () => {
 		const { client, transport } = makeClient();
-		beginCommitted(client, transport);
+		const id = open(client, transport);
+
+		client.releaseObservation(client.observationOf(id) as never);
+
+		expect(client.observationOf(id)).toBeNull();
+		const frame = transport.last();
+		expect(frame.verb).toBe("release");
+		expect(frame.observation).toBe(id);
+	});
+
+	it("keeps two observations apart on one socket", () => {
+		const { client, transport } = makeClient();
+		const first = open(client, transport);
+		const second = open(client, transport);
 
 		transport.inject({
-			kind: "replace",
-			observation: "obs-999",
-			session: ref,
-			document: { ...STATUS_ONLY, status: { ...STATUS_ONLY.status, name: "stale" } },
+			kind: "patch",
+			observation: second,
+			ops: [{ op: "replace", path: "/status/name", value: "second" }],
 		});
 
-		expect(client.mirror.document.status.name).toBe("");
+		expect(client.observationOf(second)?.mirror.document.status.name).toBe("second");
+		expect(client.observationOf(first)?.mirror.document.status.name).toBe("");
 	});
 
-	it("fires onPush callback for push frames", () => {
+	it("names the observation on a pull", () => {
 		const { client, transport } = makeClient();
+		const id = open(client, transport);
+		const observation = client.observationOf(id) as never;
 
-		const pushes: string[] = [];
-		client.onPush = (msg) => pushes.push(msg.kind);
+		client.pull(observation, [{ entryId: "e1", fieldPath: "/entries/e1/content/0/text" }]);
 
-		const id = beginCommitted(client, transport);
-		transport.inject({ kind: "patch", observation: id, ops: [{ op: "replace", path: "/status/name", value: "x" }] });
-
-		expect(pushes).toEqual(["replace", "patch"]);
-	});
-
-	it("does not fire onPush for RPC replies", () => {
-		const { client, transport } = makeClient();
-
-		const pushes: string[] = [];
-		client.onPush = () => pushes.push("push");
-
-		// Send an RPC and reply
-		client.prompt("hello");
-		transport.inject({ id: "1", ok: true });
-
-		expect(pushes).toEqual([]);
-	});
-
-	// ── Typed verb wire frames ───────────────────────────────────────────
-
-	it("prompt sends correct wire frame", () => {
-		const { client, transport } = makeClient();
-		client.prompt("fix the bug");
-		const frame = JSON.parse(transport.sent[0]);
-		expect(frame.verb).toBe("prompt");
-		expect(frame.text).toBe("fix the bug");
-		expect(frame.id).toBe("1");
-	});
-
-	it("setModel sends provider and model", () => {
-		const { client, transport } = makeClient();
-		client.setModel("openai", "gpt-5");
-		const frame = JSON.parse(transport.sent[0]);
-		expect(frame.verb).toBe("setModel");
-		expect(frame.provider).toBe("openai");
-		expect(frame.model).toBe("gpt-5");
-	});
-
-	it("setThinkingLevel sends level", () => {
-		const { client, transport } = makeClient();
-		client.setThinkingLevel("high");
-		const frame = JSON.parse(transport.sent[0]);
-		expect(frame.verb).toBe("setThinkingLevel");
-		expect(frame.level).toBe("high");
-	});
-
-	it("renameSession sends name", () => {
-		const { client, transport } = makeClient();
-		client.renameSession("my-session");
-		const frame = JSON.parse(transport.sent[0]);
-		expect(frame.verb).toBe("renameSession");
-		expect(frame.name).toBe("my-session");
-	});
-
-	it("navigate sends entryId", () => {
-		const { client, transport } = makeClient();
-		client.navigate("entry-42");
-		const frame = JSON.parse(transport.sent[0]);
-		expect(frame.verb).toBe("navigate");
-		expect(frame.entryId).toBe("entry-42");
-	});
-
-	it("beginObservation sends the address, its observation id, and an optional cursor", () => {
-		const { client, transport } = makeClient();
-		const first = client.beginObservation({ projectId: "proj", stem: "2024-01-01_abc" });
-		const frame = JSON.parse(transport.sent[0]);
-		expect(frame.verb).toBe("openSession");
-		expect(frame.projectId).toBe("proj");
-		expect(frame.stem).toBe("2024-01-01_abc");
-		expect(frame.observation).toBe(first.id);
-		expect(frame.cursor).toBeUndefined();
-
-		const second = client.beginObservation(
-			{ projectId: "proj", stem: "other" },
-			{ cursor: { sessionId: "s", lastKnownId: "e2", entryCount: 3 } },
-		);
-		// The first acquisition is abandoned (a release), so the open follows it.
-		const withCursor = JSON.parse(transport.sent[transport.sent.length - 1]);
-		expect(withCursor.stem).toBe("other");
-		expect(withCursor.observation).toBe(second.id);
-		expect(withCursor.cursor).toEqual({ sessionId: "s", lastKnownId: "e2", entryCount: 3 });
-	});
-
-	it("a seed lands in the acquisition's Mirror, not in the visible document", () => {
-		const { client } = makeClient();
-		const observation = client.beginObservation(
-			{ projectId: "proj", stem: "s" },
-			{ seed: { ...STATUS_ONLY, status: { ...STATUS_ONLY.status, name: "cached" } } },
-		);
-		expect(observation.mirror.document.status.name).toBe("cached");
-		expect(client.mirror.document.status.name).toBe("");
-	});
-
-	it("abort, newSession, listSessions, listActiveSessions, getDaemonInfo send correct verbs", () => {
-		const { client, transport } = makeClient();
-
-		client.abort();
-		expect(JSON.parse(transport.sent[0]).verb).toBe("abort");
-
-		client.newSession("proj", "hello");
-		const newSessionFrame = JSON.parse(transport.sent[1]);
-		expect(newSessionFrame.verb).toBe("newSession");
-		expect(newSessionFrame.projectId).toBe("proj");
-		expect(newSessionFrame.text).toBe("hello");
-		expect("images" in newSessionFrame).toBe(false);
-		expect("model" in newSessionFrame).toBe(false);
-
-		client.newSession("proj", "hello", {
-			images: [{ type: "image", mimeType: "image/png", data: "aGk=" }],
-			model: { provider: "p", modelId: "m" },
-			thinkingLevel: "high",
-		});
-		const fullFrame = JSON.parse(transport.sent[2]);
-		expect(fullFrame.images).toEqual([{ type: "image", mimeType: "image/png", data: "aGk=" }]);
-		expect(fullFrame.model).toEqual({ provider: "p", modelId: "m" });
-		expect(fullFrame.thinkingLevel).toBe("high");
-
-		client.listSessions("proj", 10, { sortTimeMs: 42, stem: "a" });
-		const listFrame = JSON.parse(transport.sent[3]);
-		expect(listFrame.verb).toBe("listSessions");
-		expect(listFrame.projectId).toBe("proj");
-		expect(listFrame.cursor).toEqual({ sortTimeMs: 42, stem: "a" });
-
-		client.listActiveSessions();
-		expect(JSON.parse(transport.sent[4]).verb).toBe("listActiveSessions");
-
-		client.getDaemonInfo();
-		expect(JSON.parse(transport.sent[5]).verb).toBe("getDaemonInfo");
-	});
-
-	it("pull names the followed observation and sends the requests array", () => {
-		const { client, transport } = makeClient();
-		const id = beginCommitted(client, transport);
-
-		client.pull([{ entryId: "e1", fieldPath: "/entries/e1/content/0/text" }]);
-		const frame = JSON.parse(transport.sent[transport.sent.length - 1]);
+		const frame = transport.last();
 		expect(frame.verb).toBe("pull");
 		expect(frame.observation).toBe(id);
 		expect(frame.requests).toEqual([{ entryId: "e1", fieldPath: "/entries/e1/content/0/text" }]);
 	});
 
-	it("releaseObservation sends a release for the followed observation", () => {
+	it("forgets every observation on disconnect", () => {
 		const { client, transport } = makeClient();
-		const id = beginCommitted(client, transport);
+		const id = open(client, transport);
+		client.disconnect();
+		expect(client.observationOf(id)).toBeNull();
+	});
 
-		client.releaseObservation();
-		const frame = JSON.parse(transport.sent[transport.sent.length - 1]);
-		expect(frame.verb).toBe("release");
-		expect(frame.observation).toBe(id);
-		expect(client.currentObservation()).toBeNull();
+	// ── Typed verbs ──────────────────────────────────────────────────────
+
+	it("every Session command names its target", () => {
+		const { client, transport } = makeClient();
+
+		client.prompt(TARGET, "fix the bug");
+		expect(transport.last()).toMatchObject({ verb: "prompt", target: TARGET, text: "fix the bug" });
+
+		client.abort(TARGET);
+		expect(transport.last()).toMatchObject({ verb: "abort", target: TARGET });
+
+		client.discardSteer(TARGET);
+		expect(transport.last()).toMatchObject({ verb: "discardSteer", target: TARGET });
+
+		client.setModel(TARGET, "openai", "gpt-5");
+		expect(transport.last()).toMatchObject({ verb: "setModel", target: TARGET, provider: "openai", model: "gpt-5" });
+
+		client.setThinkingLevel(TARGET, "high");
+		expect(transport.last()).toMatchObject({ verb: "setThinkingLevel", target: TARGET, level: "high" });
+
+		client.renameSession(TARGET, "my-session");
+		expect(transport.last()).toMatchObject({ verb: "renameSession", target: TARGET, name: "my-session" });
+
+		client.navigate(TARGET, "entry-42");
+		expect(transport.last()).toMatchObject({ verb: "navigate", target: TARGET, entryId: "entry-42" });
+
+		client.recoverTurn(TARGET);
+		expect(transport.last()).toMatchObject({ verb: "recoverTurn", target: TARGET });
+
+		client.gitShow(TARGET, "abc123");
+		expect(transport.last()).toMatchObject({ verb: "gitShow", target: TARGET, commit: "abc123" });
+	});
+
+	it("address-valued verbs send their address", () => {
+		const { client, transport } = makeClient();
+
+		client.newSession("proj", "hello");
+		expect(transport.last()).toMatchObject({ verb: "newSession", projectId: "proj", text: "hello" });
+
+		client.closeSession("proj", "s1");
+		expect(transport.last()).toMatchObject({ verb: "closeSession", projectId: "proj", stem: "s1" });
+
+		client.archiveSession("proj", "s1");
+		expect(transport.last()).toMatchObject({ verb: "archiveSession", projectId: "proj", stem: "s1" });
+
+		client.listFiles("proj", "src/");
+		expect(transport.last()).toMatchObject({ verb: "listFiles", projectId: "proj", prefix: "src/" });
+
+		client.listSessions("proj", 10, { sortTimeMs: 42, stem: "a" });
+		expect(transport.last()).toMatchObject({
+			verb: "listSessions",
+			projectId: "proj",
+			cursor: { sortTimeMs: 42, stem: "a" },
+		});
+
+		client.readFile("/p/a", "head");
+		expect(transport.last()).toMatchObject({ verb: "readFile", path: "/p/a", state: "head" });
+
+		client.listDirectory("/p", "worktree");
+		expect(transport.last()).toMatchObject({ verb: "listDirectory", path: "/p", state: "worktree" });
+
+		client.gitBase("/p", "abc123");
+		expect(transport.last()).toMatchObject({ verb: "gitBase", directory: "/p", commit: "abc123" });
+
+		client.gitDiff("/p", "head", "worktree");
+		expect(transport.last()).toMatchObject({ verb: "gitDiff", directory: "/p", old: "head", new: "worktree" });
+
+		client.setModelPinned("openai", "gpt-5", true);
+		expect(transport.last()).toMatchObject({ verb: "setModelPinned", provider: "openai", modelId: "gpt-5" });
+
+		client.getDaemonInfo();
+		expect(transport.last()).toMatchObject({ verb: "getDaemonInfo" });
+
+		client.listActiveSessions();
+		expect(transport.last()).toMatchObject({ verb: "listActiveSessions" });
 	});
 });
