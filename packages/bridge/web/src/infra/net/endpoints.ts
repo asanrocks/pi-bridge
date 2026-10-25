@@ -13,8 +13,12 @@
 // ============================================================================
 
 /** The endpoint served from this page's origin. Always present, never
- * removable: it is where the app itself came from. */
-export const DEFAULT_ENDPOINT_ID = "default";
+ * removable: it is where the app itself came from. The value is owned by the
+ * URL grammar (`lib/routes.ts`), which is what keeps a bare route meaning this
+ * endpoint; the registry re-exports it for its own consumers. */
+import { DEFAULT_ENDPOINT_ID } from "../lib/routes.ts";
+
+export { DEFAULT_ENDPOINT_ID };
 
 const LS_KEY = "pi-bridge:endpoints";
 const MAX_ENDPOINTS = 20;

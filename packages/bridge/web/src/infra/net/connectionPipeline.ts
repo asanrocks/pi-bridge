@@ -170,7 +170,7 @@ export function createConnectionPipeline(
 		// Registry data describes the daemon that sent it, so it lands in that
 		// endpoint's record whether or not the endpoint is on screen (ADR 18).
 		if (push.kind === "sessions_changed") {
-			for (const row of push.sessions) rememberAddress(row.projectId, row.stem, row.sessionId);
+			for (const row of push.sessions) rememberAddress(endpointId, row.projectId, row.stem, row.sessionId);
 			if (backendOf(store.getState(), endpointId).sessionPages[push.projectId]?.kind === "ready") {
 				store
 					.getState()
@@ -187,7 +187,7 @@ export function createConnectionPipeline(
 
 		// Active/streaming snapshot of one daemon.
 		if (push.kind === "active_sessions_changed") {
-			for (const row of push.sessions) rememberAddress(row.projectId, row.stem, row.sessionId);
+			for (const row of push.sessions) rememberAddress(endpointId, row.projectId, row.stem, row.sessionId);
 			store.getState().setActiveSessions(endpointId, push.sessions);
 			return;
 		}
@@ -212,9 +212,9 @@ export function createConnectionPipeline(
 			// on an address change, so the pair must land in this order.
 			store.getState().setCurrentSession(ref.projectId, ref.stem);
 			store.getState().setActiveSessionId(ref.sessionId);
-			rememberAddress(ref.projectId, ref.stem, ref.sessionId);
+			rememberAddress(endpointId, ref.projectId, ref.stem, ref.sessionId);
 			if (!store.getState().addressViaAlias) {
-				writeRoute({ kind: "session", projectId: ref.projectId, stem: ref.stem });
+				writeRoute({ kind: "session", endpointId, projectId: ref.projectId, stem: ref.stem });
 			}
 			const doc = client.mirror.document;
 			const repairRecords = cacheRecordsOfDocument(ref.sessionId, doc);
@@ -246,9 +246,9 @@ export function createConnectionPipeline(
 			// Address first, then the id (see the replace handler).
 			store.getState().setCurrentSession(ref.projectId, ref.stem);
 			store.getState().setActiveSessionId(ref.sessionId);
-			rememberAddress(ref.projectId, ref.stem, ref.sessionId);
+			rememberAddress(endpointId, ref.projectId, ref.stem, ref.sessionId);
 			if (!store.getState().addressViaAlias) {
-				writeRoute({ kind: "session", projectId: ref.projectId, stem: ref.stem });
+				writeRoute({ kind: "session", endpointId, projectId: ref.projectId, stem: ref.stem });
 			}
 			flush(); // barrier + delta write-through under the new session id
 			store.getState().bumpPullTick();

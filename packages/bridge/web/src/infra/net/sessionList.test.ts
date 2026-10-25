@@ -29,12 +29,12 @@ function pageReply(sessions: SessionInfo[], hasMore = false): RpcReply {
 
 describe("projectPageFromReply", () => {
 	it("returns null for a failed reply", () => {
-		expect(projectPageFromReply({ id: "1", ok: false, error: "nope" })).toBeNull();
-		expect(projectPageFromReply(undefined)).toBeNull();
+		expect(projectPageFromReply({ id: "1", ok: false, error: "nope" }, "default")).toBeNull();
+		expect(projectPageFromReply(undefined, "default")).toBeNull();
 	});
 
 	it("decodes an ok reply, including an empty page", () => {
-		expect(projectPageFromReply(pageReply([], false))).toEqual({
+		expect(projectPageFromReply(pageReply([], false), "default")).toEqual({
 			sessions: [],
 			hasMore: false,
 			nextCursor: null,
@@ -42,7 +42,7 @@ describe("projectPageFromReply", () => {
 	});
 
 	it("decodes rows, hasMore, and the cursor", () => {
-		expect(projectPageFromReply(pageReply([row("a"), row("b")], true))).toEqual({
+		expect(projectPageFromReply(pageReply([row("a"), row("b")], true), "default")).toEqual({
 			sessions: [row("a"), row("b")],
 			hasMore: true,
 			nextCursor: { sortTimeMs: 5, stem: "a" },

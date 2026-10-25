@@ -26,6 +26,18 @@ g.document = { hidden: false, addEventListener: () => {}, removeEventListener: (
 g.requestAnimationFrame = () => 1;
 g.cancelAnimationFrame = () => {};
 
+// `writeRoute` publishes through history.replaceState; the tab's location is the
+// test's own business.
+const location = { pathname: "/" };
+(globalThis as unknown as { window: unknown }).window = {
+	location,
+	history: {
+		replaceState: (_state: unknown, _title: string, path: string) => {
+			location.pathname = path;
+		},
+	},
+};
+
 interface FakeSocket {
 	onopen: (() => void) | null;
 	onclose: (() => void) | null;
@@ -56,12 +68,27 @@ function fakeSocket(): FakeSocket {
 
 /** A client stub: the registry only needs the init RPCs, the push setter, and
  * disconnect. */
-type FakeClient = BridgeClient & { push: (msg: unknown) => void; disconnected: boolean };
+type FakeClient = BridgeClient & {
+	push: (msg: unknown) => void;
+	disconnected: boolean;
+	detachCalls: number;
+	openCalls: string[];
+};
 
 function fakeClient(projects: string[]): FakeClient {
 	const client = {
 		onPush: null as ((msg: never) => void) | null,
 		disconnected: false,
+		detachCalls: 0,
+		openCalls: [] as string[],
+		async detach() {
+			this.detachCalls += 1;
+			return { ok: true };
+		},
+		async openSession(_projectId: string, stem: string) {
+			this.openCalls.push(stem);
+			return { ok: true, session: { projectId: _projectId, stem, sessionId: `sid-${stem}` } };
+		},
 		async getDaemonInfo() {
 			return {
 				ok: true,
@@ -215,13 +242,62 @@ describe("connection registry", () => {
 		await flush();
 
 		sockets[1]?.close();
-		// The dropped endpoint reports its own state; its peer stays connected.
-		expect(getStore().getState().connection.kind).toBe("connecting");
+		// The dropped endpoint reports its own state (it had connected once); its
+		// peer stays connected.
+		expect(getStore().getState().connection.kind).toBe("reconnecting");
 		expect(manager.openEndpointIds().sort()).toEqual(["default", "remote"]);
 
 		await vi.advanceTimersByTimeAsync(2000);
 		// The retry opened a third socket (only for the dropped endpoint).
 		expect(sockets).toHaveLength(3);
+
+		manager.stop();
+	});
+});
+
+describe("endpoint switching (ADR 18)", () => {
+	it("releases the leaving attachment, lands on the launcher, and activates the new daemon", async () => {
+		const { deps: d, sockets, clients } = deps({});
+		const manager = createConnectionManager(d);
+
+		const activating = manager.activate(DEFAULT_ENDPOINT_ID);
+		sockets[0]?.onopen?.();
+		await activating;
+		await flush();
+		getStore().getState().setCurrentSession("alpha", "s");
+
+		const switching = manager.switchEndpoint("remote");
+		sockets[1]?.onopen?.();
+		await switching;
+		await flush();
+
+		// The leaving daemon's attachment ended; this tab shows the new endpoint.
+		expect(clients[0]?.detachCalls).toBe(1);
+		expect(getStore().getState().currentEndpointId).toBe("remote");
+		expect(getStore().getState().currentProjectId).toBeNull();
+		expect(getStore().getState().currentStem).toBeNull();
+
+		manager.stop();
+	});
+
+	it("does not serve a route that names another endpoint", async () => {
+		const {
+			deps: d,
+			sockets,
+			clients,
+		} = deps({
+			currentRoute: () => ({ kind: "session", endpointId: "remote", projectId: "alpha", stem: "s" }) as const,
+		});
+		const manager = createConnectionManager(d);
+
+		const activating = manager.activate(DEFAULT_ENDPOINT_ID);
+		sockets[0]?.onopen?.();
+		await activating;
+		await flush();
+
+		// The route belongs to the endpoint that has not been activated yet.
+		expect(clients[0]?.openCalls).toEqual([]);
+		expect(getStore().getState().connection.kind).toBe("connected");
 
 		manager.stop();
 	});

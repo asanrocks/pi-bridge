@@ -266,6 +266,15 @@ sections for the web card, and feeds the action summary/header (`patch: <file>
 
 ### Connection lifecycle
 
+The URL names the endpoint for any daemon other than the page's own:
+`/<projectId>[/<stem>]` is the default endpoint, `/@<endpointId>/<projectId>[/<stem>]`
+another one, and `/@<endpointId>/@latest` the alias scoped to one daemon. The
+endpoint id is a route segment, so it may not collide with the `@latest` alias.
+Switching endpoints (the launcher's **Daemons** picker) releases the routed
+attachment on the daemon being left, lands on the endpoint-agnostic launcher, and
+activates the new endpoint, whose initialization re-resolves the route it now
+owns. A route that names a different endpoint is not a connection's to satisfy.
+
 `infra/net/connectionRegistry.ts` owns one `WebSocket`, one `BridgeClient`, one
 push pipeline, and one retry schedule per daemon endpoint. `useConnection` is a
 thin mount-time hook over it: it commits the routed endpoint, runs the local
@@ -304,6 +313,17 @@ from the IndexedDB cache in parallel with the first connect, so a cold boot
 is the same shape as a reconnect that still holds its document in memory.
 
 ### Per-connection modules
+
+Reads that can outlive their authority are owned, not fired and forgotten:
+`infra/net/requests.ts` gives each `(endpoint, kind[, scope])` resource a single
+owner, so a newer read supersedes an older one and a reconnect invalidates what
+the old socket answered. `infra/net/directory.ts` is the one directory and
+catalogue read per endpoint — a caller arriving mid-read joins it and marks it
+dirty, so the read repeats before it settles. `infra/net/sessionPages.ts` is the
+one owner per `(endpoint, Project)` history page: only the newest read publishes,
+and a failure never replaces a page a newer read produced. The address index and
+the draft slot are keyed by endpoint as well, because two daemons may serve one
+Project name.
 
 `connectionTransport.ts` adapts WebSocket send/receive to the browser-safe
 `BridgeTransport` and owns the backoff calculation. `connectionPipeline.ts`

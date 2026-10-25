@@ -18,7 +18,6 @@ import {
 	type BridgeClient,
 	BridgeClient as BridgeClientClass,
 	type BridgeTransport,
-	type GetDaemonInfoReply,
 	type ListActiveSessionsReply,
 } from "../../../../src/core/index.ts";
 import { parseRoute } from "../lib/routes.ts";
@@ -28,8 +27,11 @@ import { getStore } from "../state/store.tsx";
 import { type ConnectionPipeline, createConnectionPipeline } from "./connectionPipeline.ts";
 import { backoff, WsTransport } from "./connectionTransport.ts";
 import { hookConsole } from "./devConsole.ts";
+import { refreshDirectory, resetDirectory } from "./directory.ts";
 import { DEFAULT_ENDPOINT_ID, type Endpoint, endpointSocketUrl, findEndpoint } from "./endpoints.ts";
 import { openAliasAddress, openSessionAddress, showLauncherAddress, showProjectAddress } from "./sessionBoot.ts";
+import { discardSessionCandidate } from "./sessionCandidate.ts";
+import { resetProjectPages } from "./sessionPages.ts";
 
 // After this many failed attempts, state shifts to "unreachable".
 const UNREACHABLE_THRESHOLD = 5;
@@ -74,6 +76,9 @@ export interface ConnectionManager {
 	/** Show `endpointId`: commit it to the store, connect it if needed, and
 	 * initialize it. */
 	activate: (endpointId: string) => Promise<void>;
+	/** Show another daemon from the UI: release the routed attachment on the
+	 * endpoint being left, land on the launcher, then activate the new one. */
+	switchEndpoint: (endpointId: string) => Promise<void>;
 	/** Retry the active connection now (manual affordance). */
 	retry: () => void;
 	/** The active endpoint's client, or null while it has no socket. */
@@ -155,8 +160,12 @@ export function createConnectionManager(overrides: Partial<ConnectionDeps> = {})
 				const timeout = new Promise<never>((_, reject) => {
 					timer = setTimeout(() => reject(new Error("daemon did not respond")), INIT_TIMEOUT_MS);
 				});
-				const [daemonReply, activeReply] = await Promise.race([
-					Promise.all([client.getDaemonInfo(), client.listActiveSessions()]),
+				// The directory read is the shared one (directory.ts): a change that
+				// lands while initialization is still running is reconciled by that read
+				// instead of being dropped here, and the Projects used below are read
+				// back from the store so a newer read's answer wins.
+				const [directoryReply, activeReply] = await Promise.race([
+					Promise.all([refreshDirectory(endpointId, client), client.listActiveSessions()]),
 					timeout,
 				]);
 				// Stale-connection guard: a superseded connection must not write the
@@ -164,38 +173,31 @@ export function createConnectionManager(overrides: Partial<ConnectionDeps> = {})
 				if (superseded()) return false;
 
 				const store = getStore();
-				const info = daemonReply as unknown as GetDaemonInfoReply;
-				if (info.models) {
-					store
-						.getState()
-						.setModels(
-							endpointId,
-							info.models,
-							info.thinkingLevels ?? [],
-							info.pinnedModels ?? [],
-							info.visibleModels ?? [],
-						);
-				}
-				store.getState().setProjects(endpointId, info.projects ?? []);
 				// Development mode is a serving concern of the daemon that answered.
-				if (info.devMode) {
+				if (directoryReply?.devMode) {
 					store.getState().setDevMode(true);
 					hookConsole(client);
 				}
 
 				// Active/streaming snapshot of this daemon.
 				const activeSessions = (activeReply as unknown as ListActiveSessionsReply).sessions ?? [];
-				for (const row of activeSessions) rememberAddress(row.projectId, row.stem, row.sessionId);
+				for (const row of activeSessions) rememberAddress(endpointId, row.projectId, row.stem, row.sessionId);
 				store.getState().setActiveSessions(endpointId, activeSessions);
 
 				// Sidebar folder pages are connection-scoped: a reconnect may be
-				// talking to a restarted daemon, so drop them. Expanded folders see
-				// the reset (new record object) and refetch through their effects.
-				store.getState().resetSessionPages(endpointId);
+				// talking to a restarted daemon, so drop them — and the reads still in
+				// flight, which would otherwise repopulate them with the old daemon's
+				// rows.
+				resetProjectPages(endpointId);
 
 				// Route-driven open (ADR 11). The URL is read at boot and on every
-				// reconnect; it is not a second live navigation machine.
+				// reconnect; it is not a second live navigation machine. A route for
+				// another endpoint belongs to a switch that has not happened yet.
 				const route = deps.currentRoute();
+				if (route.kind !== "launcher" && route.endpointId !== endpointId) {
+					markConnected(connection);
+					return true;
+				}
 				const projects = store.getState().backends[endpointId]?.projects ?? [];
 				if (route.kind === "session") {
 					const known = projects.some((project) => project.id === route.projectId);
@@ -213,7 +215,7 @@ export function createConnectionManager(overrides: Partial<ConnectionDeps> = {})
 				} else if (route.kind === "project") {
 					const known = projects.some((project) => project.id === route.projectId);
 					if (!known) showLauncherAddress();
-					else showProjectAddress(route.projectId);
+					else showProjectAddress(endpointId, route.projectId);
 				} else {
 					showLauncherAddress();
 				}
@@ -291,6 +293,7 @@ export function createConnectionManager(overrides: Partial<ConnectionDeps> = {})
 			connection.client?.disconnect();
 			connection.client = null;
 			connection.ws = null;
+			resetDirectory(connection.endpointId);
 			if (connection.disposed) return;
 			connection.attempt += 1;
 			connection.state =
@@ -351,6 +354,22 @@ export function createConnectionManager(overrides: Partial<ConnectionDeps> = {})
 		if (connection.client) await initialize(connection);
 	};
 
+	/** Show another daemon: the leaving endpoint's attachment ends, the tab lands
+	 * on the endpoint-agnostic launcher, and the new endpoint initializes (which
+	 * re-resolves the route it now owns). */
+	const switchEndpoint = async (endpointId: string): Promise<void> => {
+		if (endpointId === active) return;
+		const leaving = active;
+		if (leaving !== null) {
+			// The server releases what the attachment held; a failure is not worth
+			// blocking the switch on (the socket close releases it too).
+			await (connections.get(leaving)?.client?.detach() ?? Promise.resolve()).catch(() => undefined);
+			discardSessionCandidate(leaving);
+		}
+		showLauncherAddress();
+		await activate(endpointId);
+	};
+
 	const retry = (): void => {
 		if (active === null) return;
 		const connection = connections.get(active);
@@ -376,6 +395,7 @@ export function createConnectionManager(overrides: Partial<ConnectionDeps> = {})
 
 	return {
 		activate,
+		switchEndpoint,
 		retry,
 		activeClient: () => (active === null ? null : (connections.get(active)?.client ?? null)),
 		activeEndpointId: () => active ?? DEFAULT_ENDPOINT_ID,

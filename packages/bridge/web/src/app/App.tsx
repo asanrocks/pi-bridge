@@ -57,7 +57,7 @@ export function App() {
 // ---------------------------------------------------------------------------
 
 function AppInner() {
-	const { retry } = useConnection();
+	const { retry, switchEndpoint } = useConnection();
 	useDraftGuard();
 
 	const vm = useViewModel();
@@ -149,7 +149,7 @@ function AppInner() {
 							<ComposeDock onCommit={commit} />
 						</>
 					) : (
-						<Launcher retry={retry} />
+						<Launcher retry={retry} switchEndpoint={switchEndpoint} />
 					)}
 				</div>
 			</div>

@@ -27,9 +27,16 @@ import {
 } from "../../infra/state/store.tsx";
 import { HomeCompose } from "../composer/HomeCompose.tsx";
 import { relativeTime } from "../sidebar/timeUtils.ts";
+import { Endpoints } from "./Endpoints.tsx";
 import styles from "./Launcher.module.css";
 
-export const Launcher = memo(function Launcher({ retry }: { retry: () => void }) {
+export const Launcher = memo(function Launcher({
+	retry,
+	switchEndpoint,
+}: {
+	retry: () => void;
+	switchEndpoint: (endpointId: string) => void;
+}) {
 	const connection = useStore((s) => s.connection);
 	const projects = useStore(selectProjects);
 	const activeSessions = useStore(selectActiveSessions);
@@ -55,18 +62,24 @@ export const Launcher = memo(function Launcher({ retry }: { retry: () => void })
 	const status = connectionStatus(connection);
 	if (status) {
 		return (
-			<div className={styles.state}>
-				{status.phase === "failed" && <div className={styles.stateWarn}>⚠</div>}
-				<div className={styles.stateTitle}>{status.label}</div>
-				<div className={styles.stateSub}>{status.detail}</div>
-				{connection.kind !== "connecting" && (
-					<button type="button" className={styles.stateBtn} onClick={retry}>
-						Retry now
-					</button>
-				)}
-				{(connection.kind === "reconnecting" || connection.kind === "unreachable") && (
-					<div className={styles.stateHint}>Auto-retrying…</div>
-				)}
+			<div className={styles.launcher}>
+				<div className={styles.state}>
+					{status.phase === "failed" && <div className={styles.stateWarn}>⚠</div>}
+					<div className={styles.stateTitle}>{status.label}</div>
+					<div className={styles.stateSub}>{status.detail}</div>
+					{connection.kind !== "connecting" && (
+						<button type="button" className={styles.stateBtn} onClick={retry}>
+							Retry now
+						</button>
+					)}
+					{(connection.kind === "reconnecting" || connection.kind === "unreachable") && (
+						<div className={styles.stateHint}>Auto-retrying…</div>
+					)}
+				</div>
+				{/* Backend failure must not remove the only control for selecting a
+				 * healthy backend. The picker is application configuration, not a
+				 * capability of the failed daemon. */}
+				<Endpoints onSwitch={switchEndpoint} />
 			</div>
 		);
 	}
@@ -145,6 +158,8 @@ export const Launcher = memo(function Launcher({ retry }: { retry: () => void })
 					))}
 				</div>
 			)}
+
+			<Endpoints onSwitch={switchEndpoint} />
 
 			<div className={styles.header}>
 				<span className={styles.headerTitle}>Active sessions</span>

@@ -24,11 +24,11 @@ export interface ProjectPage {
  * Returns null for a failed reply so the caller leaves the existing list
  * untouched; an ok reply with zero rows is a real (empty) page and clears it.
  */
-export function projectPageFromReply(reply: RpcReply | undefined): ProjectPage | null {
+export function projectPageFromReply(reply: RpcReply | undefined, endpointId: string): ProjectPage | null {
 	if (!reply?.ok) return null;
 	const data = reply as unknown as ListSessionsReply;
 	const sessions = (data.sessions as SessionInfo[] | undefined) ?? [];
-	for (const row of sessions) rememberAddress(row.projectId, row.stem, row.sessionId);
+	for (const row of sessions) rememberAddress(endpointId, row.projectId, row.stem, row.sessionId);
 	return {
 		sessions,
 		hasMore: data.hasMore === true,

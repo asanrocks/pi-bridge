@@ -20,7 +20,7 @@ import { flushPullQueue } from "./pullLoop.ts";
 import { setDrainer } from "./pullQueue.ts";
 import { restoreLocalSession } from "./sessionBoot.ts";
 
-export function useConnection(): { retry: () => void } {
+export function useConnection(): { retry: () => void; switchEndpoint: (endpointId: string) => void } {
 	useEffect(() => {
 		const manager = getConnectionManager();
 		setDrainer(() => {
@@ -31,9 +31,14 @@ export function useConnection(): { retry: () => void } {
 		// local cache in parallel with the first connect, so the conversation
 		// paints before the wire answers.
 		const route = parseRoute(window.location.pathname);
-		const endpointId = DEFAULT_ENDPOINT_ID;
+		const endpointId = route.kind === "launcher" ? DEFAULT_ENDPOINT_ID : route.endpointId;
 		if (route.kind === "session") {
-			getStore().getState().setCurrentEndpoint(null);
+			// Commit the endpoint before the cache read: the address index and the
+			// cache are endpoint-scoped, so restoring under the previous scope would
+			// look up the wrong daemon's Session.
+			getStore()
+				.getState()
+				.setCurrentEndpoint(endpointId === DEFAULT_ENDPOINT_ID ? null : endpointId);
 			void restoreLocalSession(endpointId, route.projectId, route.stem);
 		}
 		void manager.activate(endpointId);
@@ -49,5 +54,9 @@ export function useConnection(): { retry: () => void } {
 		getConnectionManager().retry();
 	}, []);
 
-	return { retry };
+	const switchEndpoint = useCallback((endpointId: string) => {
+		void getConnectionManager().switchEndpoint(endpointId);
+	}, []);
+
+	return { retry, switchEndpoint };
 }

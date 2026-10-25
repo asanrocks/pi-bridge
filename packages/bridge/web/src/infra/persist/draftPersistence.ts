@@ -21,27 +21,16 @@
 import { useEffect, useRef } from "react";
 import { getStore, useStore } from "../state/store.tsx";
 
+import { draftSlot } from "./draftSlot.ts";
+
 const DRAFT_PREFIX = "pi-bridge:draft:";
 
-/** The localStorage slot for the current address, or null when none. */
-function draftKey(state: {
-	currentProjectId: string | null;
-	currentStem: string | null;
-	activeSessionId: string | null;
-}): string | null {
-	// Session first: an open session may transiently coexist with a stale
-	// project binding (openProject leaves the old attachment in place).
-	if (state.currentStem !== null) {
-		return state.activeSessionId !== null ? `s:${state.activeSessionId}` : null;
-	}
-	return state.currentProjectId !== null ? `p:${state.currentProjectId}` : null;
-}
-
 export function useDraftGuard(): void {
+	const currentEndpointId = useStore((s) => s.currentEndpointId);
 	const currentProjectId = useStore((s) => s.currentProjectId);
 	const currentStem = useStore((s) => s.currentStem);
 	const activeSessionId = useStore((s) => s.activeSessionId);
-	const key = draftKey({ currentProjectId, currentStem, activeSessionId });
+	const key = draftSlot({ currentEndpointId, currentProjectId, currentStem, activeSessionId });
 
 	// Set by the restore effect before any draft write so the persist
 	// subscriber always targets the correct slot.

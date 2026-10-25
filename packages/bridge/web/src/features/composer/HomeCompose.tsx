@@ -20,39 +20,9 @@ import { findNextModel } from "../../../../src/viewmodel/index.ts";
 import { getStore, projectCwdOf, selectThinkingLevels, useStore } from "../../infra/state/store.tsx";
 import { ComposeCard } from "./ComposeCard.tsx";
 import styles from "./HomeCompose.module.css";
+import { type HomeModelChoice, loadHomeModelChoice, saveHomeModelChoice } from "./homeModelChoice.ts";
 import { clampToSupportedLevels } from "./thinkingLevels.ts";
 import { useComposeCapabilities } from "./useComposeCapabilities.ts";
-
-const MODEL_KEY_PREFIX = "pi-bridge:home-model:";
-
-/** The persisted pre-session choice for one Project: a model plus an optional
- * thinking level. */
-interface HomeModelChoice {
-	provider: string;
-	modelId: string;
-	thinkingLevel?: string;
-}
-
-function loadHomeModelChoice(projectId: string): HomeModelChoice | null {
-	try {
-		const raw = localStorage.getItem(MODEL_KEY_PREFIX + projectId);
-		if (!raw) return null;
-		const parsed = JSON.parse(raw) as HomeModelChoice;
-		if (typeof parsed.provider !== "string" || typeof parsed.modelId !== "string") return null;
-		return parsed;
-	} catch {
-		return null; // private mode / corrupt slot — degrade to the default
-	}
-}
-
-function saveHomeModelChoice(projectId: string, choice: HomeModelChoice | null): void {
-	try {
-		if (choice) localStorage.setItem(MODEL_KEY_PREFIX + projectId, JSON.stringify(choice));
-		else localStorage.removeItem(MODEL_KEY_PREFIX + projectId);
-	} catch {
-		// Quota / private mode — the in-memory slot stands for this visit.
-	}
-}
 
 export const HomeCompose = memo(function HomeCompose({
 	projectId,
@@ -98,7 +68,11 @@ export const HomeCompose = memo(function HomeCompose({
 	const setDraft = useStore((s) => s.setDraft);
 	const text = draft.kind === "idle" ? "" : draft.text;
 
-	const [choice, setChoice] = useState<HomeModelChoice | null>(() => loadHomeModelChoice(projectId));
+	// The choice is per endpoint and Project: two daemons may serve the same
+	// Project name with different catalogues, so one daemon's pick must not be
+	// shown — let alone submitted — on another.
+	const endpointId = useStore((s) => s.currentEndpointId) ?? "default";
+	const [choice, setChoice] = useState<HomeModelChoice | null>(() => loadHomeModelChoice(endpointId, projectId));
 	const [sending, setSending] = useState(false);
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -109,10 +83,10 @@ export const HomeCompose = memo(function HomeCompose({
 		textareaRef.current?.focus();
 	}, []);
 
-	// The slot is per-project; switching projects re-reads it.
+	// The slot is per endpoint and Project; switching either re-reads it.
 	useEffect(() => {
-		setChoice(loadHomeModelChoice(projectId));
-	}, [projectId]);
+		setChoice(loadHomeModelChoice(endpointId, projectId));
+	}, [endpointId, projectId]);
 
 	// Effective = the explicit picks, else the daemon-reported defaults (shown
 	// in the button, the level row, and the picker's selected row; "none" when
@@ -151,9 +125,9 @@ export const HomeCompose = memo(function HomeCompose({
 			const level = choice?.thinkingLevel;
 			if (level && (!supported || supported.includes(level))) next.thinkingLevel = level;
 			setChoice(next);
-			saveHomeModelChoice(projectId, next);
+			saveHomeModelChoice(endpointId, projectId, next);
 		},
-		[projectId, models, choice],
+		[endpointId, projectId, models, choice],
 	);
 
 	const handleSetThinkingLevel = useCallback(
@@ -164,9 +138,9 @@ export const HomeCompose = memo(function HomeCompose({
 				? { ...choice, thinkingLevel: level }
 				: ({ thinkingLevel: level } as HomeModelChoice);
 			setChoice(next);
-			saveHomeModelChoice(projectId, next);
+			saveHomeModelChoice(endpointId, projectId, next);
 		},
-		[projectId, choice],
+		[endpointId, projectId, choice],
 	);
 
 	// Ctrl+P cycles the scoped list when configured, else the same

@@ -1,0 +1,127 @@
+/* Endpoints — the daemon picker on the global launcher (ADR 18). Reuses the
+   launcher's row language (no hairlines, token typography) and adds only the
+   controls the list needs: a selectable row, a forget action, and the add
+   form. All colors and metrics come from the shared tokens in app/index.css. */
+
+.rows {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding-bottom: 8px;
+}
+
+.row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 2px 6px;
+	border-radius: var(--radius-sm);
+}
+
+.row:hover {
+	background: var(--color-muted);
+}
+
+.dot {
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	flex: 0 0 auto;
+	background: var(--color-muted-foreground);
+	opacity: 0.4;
+}
+
+.dot[data-selected="true"] {
+	background: var(--color-success);
+	opacity: 1;
+}
+
+.rowMain {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	background: none;
+	border: none;
+	padding: 4px 0;
+	font: inherit;
+	color: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.rowMain:disabled {
+	cursor: default;
+}
+
+.name {
+	font-size: var(--fs-md);
+	color: var(--color-foreground);
+	white-space: nowrap;
+}
+
+.address {
+	flex: 1;
+	min-width: 0;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.addBtn,
+.removeBtn {
+	background: none;
+	border: none;
+	padding: 2px 4px;
+	font: inherit;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+	border-radius: var(--radius-sm);
+}
+
+.addBtn:hover,
+.removeBtn:hover {
+	color: var(--color-foreground);
+	background: var(--color-muted);
+}
+
+.addBtn:disabled {
+	cursor: default;
+	opacity: 0.5;
+}
+
+.form {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	padding: 0 6px 8px;
+}
+
+.input {
+	flex: 1 1 40%;
+	min-width: 0;
+	padding: 4px 6px;
+	font: inherit;
+	font-size: var(--fs-sm);
+	color: var(--color-foreground);
+	background: var(--color-muted);
+	border: 1px solid var(--color-border);
+	border-radius: var(--radius-sm);
+}
+
+.error {
+	flex: 1 1 100%;
+	font-size: var(--fs-xs);
+	color: var(--color-error);
+}
+
+.hint {
+	padding: 0 6px 8px;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+}

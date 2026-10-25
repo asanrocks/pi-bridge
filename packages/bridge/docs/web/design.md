@@ -145,6 +145,18 @@ tracked to the Session's last activity, and a latest-message preview;
 streaming rows use the streaming color and pulse. Selecting a Project opens
 its Project home at `/<projectId>`.
 
+Between the Latest button and the Project list, the **Daemons** section lists
+every reachable daemon (ADR 18): the page's own daemon first, then saved
+endpoints. A row is a name-or-host with its address in muted small text and a
+selection dot; the selected daemon's row is inert, and a saved row carries a
+Forget action that removes it and, if it was the shown daemon, returns to the
+page's own. Add reveals an inline name and `ws://` URL form — the form is the
+only place an address is typed, so the Project list never mixes projects from
+two daemons. The one-line hint under the list states which daemon is shown and
+that Projects, models, drafts, and cached history stay scoped to it. The picker
+stays reachable while the shown daemon is down: backend failure must not remove
+the only control for selecting a healthy one.
+
 Project home is an unattached, compose-first surface. It shows the expanded
 `HomeCompose` card, focuses the textarea, and starts a new Session when the
 first prompt is sent. The first prompt, images, and explicitly chosen

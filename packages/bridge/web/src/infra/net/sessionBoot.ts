@@ -36,9 +36,9 @@ import { resolveLatestSession } from "./latestSession.ts";
 /** A failed open falls back to the Project page (ADR 11): the stem no longer
  *  resolves (deleted file, or an unflushed session after a daemon restart),
  *  so the seeded cache/paint and any session identity must be dropped. */
-function fallbackToProjectPage(projectId: string): void {
+function fallbackToProjectPage(endpointId: string, projectId: string): void {
 	getStore().getState().clearCurrentSession(projectId);
-	writeRoute({ kind: "project", projectId });
+	writeRoute({ kind: "project", endpointId, projectId });
 }
 
 /** Show the launcher: no Project, no Session, no observation (ADR 11). */
@@ -48,9 +48,9 @@ export function showLauncherAddress(): void {
 }
 
 /** Show a Project's home: the address is the Project, the stem is null. */
-export function showProjectAddress(projectId: string): void {
+export function showProjectAddress(endpointId: string, projectId: string): void {
 	getStore().getState().setCurrentSession(projectId, null);
-	writeRoute({ kind: "project", projectId });
+	writeRoute({ kind: "project", endpointId, projectId });
 }
 
 // ---------------------------------------------------------------------------
@@ -59,7 +59,7 @@ export function showProjectAddress(projectId: string): void {
 
 /** Injectable seams (tests): the address→id map and the cache read. */
 export interface LocalRestoreDeps {
-	lookupSessionId: (projectId: string, stem: string) => string | undefined;
+	lookupSessionId: (endpointId: string, projectId: string, stem: string) => string | undefined;
 	loadSession: (scope: string) => Promise<{ records: CacheEntryRecord[]; hint: SessionStatusHint | null }>;
 }
 
@@ -87,7 +87,7 @@ export async function restoreLocalSession(
 	stem: string,
 	deps: LocalRestoreDeps = defaultLocalRestoreDeps,
 ): Promise<void> {
-	const sessionId = deps.lookupSessionId(projectId, stem);
+	const sessionId = deps.lookupSessionId(endpointId, projectId, stem);
 	if (!sessionId) return;
 	const store = getStore();
 	// A cache read is asynchronous local work, not a navigation. It may publish
@@ -159,11 +159,11 @@ export async function openSessionAddress(
 	const store = getStore();
 	if (options.viaAlias) store.getState().setAddressViaAlias(true);
 	store.getState().setCurrentSession(projectId, stem);
-	const sessionId = lookupSessionId(projectId, stem);
+	const sessionId = lookupSessionId(endpointId, projectId, stem);
 	if (!sessionId) {
 		const reply = await client.openSession(projectId, stem);
 		if (isSuperseded()) return;
-		if (!reply.ok) fallbackToProjectPage(projectId);
+		if (!reply.ok) fallbackToProjectPage(endpointId, projectId);
 		return;
 	}
 	let records: CacheEntryRecord[] = [];
@@ -187,7 +187,7 @@ export async function openSessionAddress(
 	const cursor = computeCursor(records);
 	const reply = await client.openSession(projectId, stem, cursor ?? undefined);
 	if (isSuperseded()) return;
-	if (!reply.ok) fallbackToProjectPage(projectId);
+	if (!reply.ok) fallbackToProjectPage(endpointId, projectId);
 }
 
 /**
@@ -202,7 +202,7 @@ export async function openAliasAddress(endpointId: string, client: BridgeClient,
 	if (!target) return false;
 	// The row carries the durable id the cache is scoped by; recording it lets
 	// the open seed that Session's prefix (ADR 09).
-	rememberAddress(target.projectId, target.stem, target.sessionId);
+	rememberAddress(endpointId, target.projectId, target.stem, target.sessionId);
 	await openSessionAddress(client, target.projectId, target.stem, () => false, { endpointId, viaAlias: true });
 	return true;
 }

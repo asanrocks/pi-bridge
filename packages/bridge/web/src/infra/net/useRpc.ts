@@ -19,7 +19,6 @@ import type {
 	ListActiveSessionsReply,
 	ListDirectoryReply,
 	ListFilesReply,
-	ListSessionsReply,
 	ModelRef,
 	PrefixCursor,
 	ReadFileReply,
@@ -40,7 +39,7 @@ import { activeClient } from "./connectionRegistry.ts";
 import { resolveLatestSession } from "./latestSession.ts";
 import { openSessionAddress } from "./sessionBoot.ts";
 import { discardSessionCandidate, sessionCandidatePending } from "./sessionCandidate.ts";
-import { projectPageFromReply, SESSION_PAGE_SIZE } from "./sessionList.ts";
+import { loadFolderPage, loadMoreFolderPage } from "./sessionPages.ts";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -69,9 +68,9 @@ async function rpc(fn: () => Promise<RpcReply> | undefined, fallback: string): P
 
 /** Record the address of every returned row so a later cold load can find the
  * cache cursor (ADR 09 keyed by sessionId, ADR 11 addressed by stem). */
-function rememberRows(rows: SessionInfo[] | undefined): void {
+function rememberRows(endpointId: string, rows: SessionInfo[] | undefined): void {
 	if (!rows) return;
-	for (const row of rows) rememberAddress(row.projectId, row.stem, row.sessionId);
+	for (const row of rows) rememberAddress(endpointId, row.projectId, row.stem, row.sessionId);
 }
 
 // ---------------------------------------------------------------------------
@@ -143,7 +142,7 @@ export function useRpc() {
 		// Optimistic address commit: the URL and header update before the
 		// initial-sync push lands.
 		store.getState().setCurrentSession(projectId, stem);
-		writeRoute({ kind: "session", projectId, stem });
+		writeRoute({ kind: "session", endpointId, projectId, stem });
 
 		let cursor: PrefixCursor | undefined;
 		if (sessionId) {
@@ -165,8 +164,8 @@ export function useRpc() {
 			// would stay gated (null key) until its next initial sync.
 			store.getState().setActiveSessionId(prevSessionId);
 			if (prevProjectId === null) writeRoute({ kind: "launcher" });
-			else if (prevStem === null) writeRoute({ kind: "project", projectId: prevProjectId });
-			else writeRoute({ kind: "session", projectId: prevProjectId, stem: prevStem });
+			else if (prevStem === null) writeRoute({ kind: "project", endpointId, projectId: prevProjectId });
+			else writeRoute({ kind: "session", endpointId, projectId: prevProjectId, stem: prevStem });
 		}
 	}, []);
 
@@ -179,7 +178,7 @@ export function useRpc() {
 		}
 		store.getState().setAddressViaAlias(false);
 		store.getState().setCurrentSession(projectId, null);
-		writeRoute({ kind: "project", projectId });
+		writeRoute({ kind: "project", endpointId: activeEndpointId(), projectId });
 	}, []);
 
 	/** Create a session in a Project by sending its first prompt. The prompt
@@ -193,14 +192,15 @@ export function useRpc() {
 			text: string,
 			options?: { images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string },
 		) => {
+			const endpointId = activeEndpointId();
 			const reply = await rpc(() => activeClient()?.newSession(projectId, text, options), "new session failed");
 			if (reply?.ok) {
 				const ref = (reply as unknown as { session?: SessionRef }).session;
 				if (ref) {
-					rememberAddress(ref.projectId, ref.stem, ref.sessionId);
+					rememberAddress(endpointId, ref.projectId, ref.stem, ref.sessionId);
 					getStore().getState().setAddressViaAlias(false);
 					getStore().getState().setCurrentSession(ref.projectId, ref.stem);
-					writeRoute({ kind: "session", projectId: ref.projectId, stem: ref.stem });
+					writeRoute({ kind: "session", endpointId, projectId: ref.projectId, stem: ref.stem });
 				}
 			}
 			return reply?.ok === true;
@@ -221,7 +221,7 @@ export function useRpc() {
 		const backend = backendOf(getStore().getState(), endpointId);
 		const target = await resolveLatestSession(client, backend.projects, backend.activeSessions);
 		if (!target) return;
-		writeRoute({ kind: "alias", alias: "latest" });
+		writeRoute({ kind: "alias", alias: "latest", endpointId });
 		try {
 			await openSessionAddress(client, target.projectId, target.stem, () => false, { endpointId, viaAlias: true });
 		} catch (err) {
@@ -282,7 +282,7 @@ export function useRpc() {
 		const reply = await activeClient()?.listActiveSessions();
 		if (reply?.ok) {
 			const data = reply as unknown as ListActiveSessionsReply;
-			rememberRows(data.sessions);
+			rememberRows(endpointId, data.sessions);
 			getStore()
 				.getState()
 				.setActiveSessions(endpointId, data.sessions ?? []);
@@ -295,39 +295,19 @@ export function useRpc() {
 	 * without a toast — the folder shows Retry and heals on reconnect. */
 	const loadFolderSessions = useCallback(async (projectId: string) => {
 		const endpointId = activeEndpointId();
-		const store = getStore();
-		const existing = backendOf(store.getState(), endpointId).sessionPages[projectId];
-		if (existing && existing.kind !== "error") return;
-		store.getState().beginSessionPage(endpointId, projectId);
-		const reply = await rpc(() => activeClient()?.listSessions(projectId, SESSION_PAGE_SIZE), "load sessions failed");
-		// Superseded (reconnect reset or a concurrent retry re-began the load):
-		// leave the newer state alone.
-		if (backendOf(store.getState(), endpointId).sessionPages[projectId]?.kind !== "loading") return;
-		const page = projectPageFromReply(reply);
-		if (page) {
-			store.getState().setSessionPage(endpointId, projectId, page.sessions, page.hasMore, page.nextCursor);
-		} else {
-			store.getState().setSessionPageError(endpointId, projectId);
-		}
+		const client = activeClient();
+		if (!client) return;
+		const result = await loadFolderPage(endpointId, client, projectId);
+		if (result.outcome === "failed") rpcErrorToast(result.error, "load sessions failed");
 	}, []);
 
 	/** Load the next page of a sidebar folder's history. */
 	const loadMoreFolderSessions = useCallback(async (projectId: string) => {
 		const endpointId = activeEndpointId();
-		const page = backendOf(getStore().getState(), endpointId).sessionPages[projectId];
-		if (!page || page.kind !== "ready") return;
-		const reply = await rpc(
-			() => activeClient()?.listSessions(projectId, SESSION_PAGE_SIZE, page.nextCursor),
-			"load more sessions failed",
-		);
-		if (reply?.ok) {
-			const r = reply as unknown as ListSessionsReply;
-			const sessions = (r.sessions as SessionInfo[] | undefined) ?? [];
-			rememberRows(sessions);
-			getStore()
-				.getState()
-				.appendSessionPage(endpointId, projectId, sessions, r.hasMore === true, r.nextCursor ?? null);
-		}
+		const client = activeClient();
+		if (!client) return;
+		const result = await loadMoreFolderPage(endpointId, client, projectId);
+		if (result.outcome === "failed") rpcErrorToast(result.error, "load more sessions failed");
 	}, []);
 
 	return useMemo(

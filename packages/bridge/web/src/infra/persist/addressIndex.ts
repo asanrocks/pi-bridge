@@ -1,13 +1,14 @@
 // ============================================================================
-// addressIndex — client-local `(projectId, stem) → sessionId` map.
+// addressIndex — client-local `(endpointId, projectId, stem) → sessionId` map.
 //
 // The ADR 09 cache is keyed by the globally unique `sessionId`, while the URL
 // (and the ADR 11 address) only carries `(projectId, stem)`. To derive a cache
 // cursor on a cold load we need the session id behind the address, which is
 // only known after a first reply. This small localStorage map bridges the two:
 // every initial-sync `SessionRef` and every session row (which carries both)
-// records its address. A miss simply means "open without a cursor" — a full
-// replace, never a correctness problem.
+// records its address. The endpoint is part of the key because two daemons can
+// serve the same Project name (ADR 18). A miss simply means "open without a
+// cursor" — a full replace, never a correctness problem.
 // ============================================================================
 
 const LS_KEY = "pi-bridge:session-addresses";
@@ -16,8 +17,8 @@ const MAX_ENTRIES = 500;
 
 type AddressMap = Record<string, string>;
 
-function key(projectId: string, stem: string): string {
-	return `${projectId}\u0000${stem}`;
+function key(endpointId: string, projectId: string, stem: string): string {
+	return `${endpointId}\u0000${projectId}\u0000${stem}`;
 }
 
 function read(): AddressMap {
@@ -32,13 +33,19 @@ function read(): AddressMap {
 }
 
 /** Record an address → session id mapping. Best-effort; never throws. A row
- * without a durable id (an unreadable session file) records nothing: a cold load
- * then opens without a cursor, which is a full replace, never a wrong hit. */
-export function rememberAddress(projectId: string, stem: string, sessionId: string | undefined): void {
-	if (!projectId || !stem || !sessionId) return;
+ * without a durable id (an unreadable session file) records nothing: a cold
+ * load then opens without a cursor, which is a full replace, never a wrong
+ * hit. */
+export function rememberAddress(
+	endpointId: string,
+	projectId: string,
+	stem: string,
+	sessionId: string | undefined,
+): void {
+	if (!endpointId || !projectId || !stem || !sessionId) return;
 	try {
 		const map = read();
-		map[key(projectId, stem)] = sessionId;
+		map[key(endpointId, projectId, stem)] = sessionId;
 		const keys = Object.keys(map);
 		if (keys.length > MAX_ENTRIES) {
 			for (const k of keys.slice(0, keys.length - MAX_ENTRIES)) delete map[k];
@@ -50,6 +57,6 @@ export function rememberAddress(projectId: string, stem: string, sessionId: stri
 	}
 }
 
-export function lookupSessionId(projectId: string, stem: string): string | undefined {
-	return read()[key(projectId, stem)];
+export function lookupSessionId(endpointId: string, projectId: string, stem: string): string | undefined {
+	return read()[key(endpointId, projectId, stem)];
 }
