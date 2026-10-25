@@ -12,6 +12,28 @@ The host's initial-sync and lazy-field behavior uses the wire contract in
 [core protocol](../core/protocol.md); this document covers the host ownership
 and routing around that contract.
 
+## Ownership and lifetime contracts
+
+Every host owner follows one rule: **reserve before acquire; drain before
+release.** `src/host/lifecycle.ts` makes it executable: a *scope* admits work and
+owns teardown, a *slot* is one reserved resource with its stop and its cleanup,
+and a *claim* is an exclusion or identity resource released only after every
+admitted effect drains.
+
+A slot that settles successfully stops being tracked, so a long-lived owner does
+not retain released resources; a poisoned slot stays tracked for diagnostics. A
+failed acquisition still runs the slot's stop, because a request that failed may
+have produced effects on the other side. A claim release already in flight is
+joined by drain and reported with its outcome, and the claim set is drained to a
+fixpoint: a report says released only when no claim is held and no release is in
+flight. The scope obeys the same rule it enforces, so `drain` publishes its single
+report before requesting any stop — a child that calls `drain` shares that
+promise.
+
+**Poison** is the failure state: cleanup could not establish that dependent
+effects stopped, or a claim release outcome is uncertain. A poisoned owner
+retains the claims whose effects are unaccounted for and refuses new work.
+
 ## Offline Mode
 
 The daemon always starts pi-core in offline mode. `Daemon.start` writes
