@@ -10,16 +10,27 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { WebSocket } from "ws";
 import { Connection, type DaemonVerbs } from "../../src/host/connection.ts";
 import { runGitShow } from "../../src/host/repository.ts";
-import { collectFrames, createWsPair, mockDaemonVerbs, mockSessionRef, waitForFrame } from "./conn-helpers.ts";
+import {
+	attachManager,
+	collectFrames,
+	createWsPair,
+	mockDaemonVerbs,
+	mockSessionRef,
+	waitForFrame,
+} from "./conn-helpers.ts";
 import type { BridgeHarness } from "./harness.ts";
 import { createBridgeHarness } from "./harness.ts";
 
 const FIXTURE_URL = new URL("../../../coding-agent/test/fixtures/before-compaction.jsonl", import.meta.url);
 
-const gitShowVerbs: DaemonVerbs = {
-	...mockDaemonVerbs,
-	gitShow: (commit, cwd) => runGitShow(commit, cwd ?? process.cwd()),
-};
+/** `gitShow` runs in the Project the verb names; at Connection level the harness
+ * manager's cwd is that Project. */
+function gitShowVerbs(cwd: string): DaemonVerbs {
+	return {
+		...mockDaemonVerbs,
+		gitShow: (_address, commit) => runGitShow(commit, cwd),
+	};
+}
 
 describe("gitShow verb", () => {
 	const harnesses: BridgeHarness[] = [];
@@ -37,8 +48,8 @@ describe("gitShow verb", () => {
 
 		const { serverWs, clientWs } = await createWsPair();
 		const frames = collectFrames(clientWs);
-		const conn = new Connection(serverWs, gitShowVerbs, null, false);
-		conn.attach(bh.manager, mockSessionRef);
+		const conn = new Connection(serverWs, gitShowVerbs(bh.manager.cwd), null, false);
+		attachManager(conn, bh.manager, mockSessionRef);
 		await waitForFrame(frames, (f) => (f as Record<string, unknown>).kind === "replace");
 
 		try {
@@ -94,7 +105,7 @@ describe("gitShow verb", () => {
 		const { serverWs, clientWs } = await createWsPair();
 		const frames = collectFrames(clientWs);
 		// The Connection must exist to receive and reply to the frame.
-		new Connection(serverWs, gitShowVerbs, null, false);
+		new Connection(serverWs, mockDaemonVerbs, null, false);
 		await new Promise((r) => clientWs.once("open", r));
 		clientWs.send(JSON.stringify({ id: "r4", verb: "gitShow", commit: "a".repeat(40) }));
 		const reply = (await waitForFrame(frames, (f) => (f as Record<string, unknown>).id === "r4")) as Record<

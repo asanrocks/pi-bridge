@@ -2,8 +2,10 @@
 // (connection-daemon.test.ts, initial-sync-integration.test.ts).
 
 import WebSocket, { WebSocketServer } from "ws";
-import type { SessionInfo, SessionRef } from "../../src/core/index.ts";
-import type { DaemonVerbs } from "../../src/host/connection.ts";
+import type { JsonValue, PrefixCursor, PullResponseItem, SessionInfo, SessionRef } from "../../src/core/index.ts";
+import { resolveFieldPath } from "../../src/core/index.ts";
+import type { Connection, DaemonVerbs } from "../../src/host/connection.ts";
+import type { ConnectionHandle, Manager } from "../../src/host/manager.ts";
 
 /** Create an in-process WebSocket pair (server + client). */
 export function createWsPair(): Promise<{ serverWs: WebSocket; clientWs: WebSocket }> {
@@ -106,8 +108,16 @@ export const mockDaemonVerbs: DaemonVerbs = {
 	detach: () => {},
 	closeSession: async () => ({ ok: true }),
 	archiveSession: async () => ({ ok: true }),
-	sessionsChanged: () => {},
-	listFiles: () => [],
+	prompt: async () => {},
+	abort: async () => {},
+	discardSteer: async () => {},
+	setModel: async () => {},
+	setThinkingLevel: async () => {},
+	renameSession: async () => {},
+	setLabel: async () => {},
+	navigate: async () => {},
+	recoverTurn: async () => "retry",
+	listFiles: async () => [],
 	readFile: () => {
 		throw new Error("readFile not wired in mock");
 	},
@@ -124,3 +134,61 @@ export const mockDaemonVerbs: DaemonVerbs = {
 		throw new Error("gitDiff not wired in mock");
 	},
 };
+
+/**
+ * Attach a Manager to a Connection the way the in-process Worker does: the
+ * Connection's sink becomes the Manager's ConnectionHandle, initial sync is
+ * delivered synchronously, and a lease releases the subscription.
+ */
+export function attachManager(
+	conn: Connection,
+	manager: Manager,
+	session: SessionRef,
+	cursor: PrefixCursor | null = null,
+): void {
+	const sink = conn.beginAttach();
+	const handle: ConnectionHandle = {
+		onPatch: (patch) => sink({ kind: "patch", ops: patch.ops }),
+		onInitialSync: (frame) => sink(frame),
+	};
+	manager.addConnection(handle, session, cursor);
+	conn.finishAttach(
+		{
+			ready: Promise.resolve(session),
+			pull: async (requests) => {
+				const values: PullResponseItem[] = [];
+				for (const req of requests) {
+					const entry = manager.document.entries[req.entryId];
+					if (!entry) continue;
+					const value = resolveFieldPath(entry as unknown as Record<string, unknown>, req.fieldPath);
+					if (value !== undefined) {
+						values.push({ entryId: req.entryId, fieldPath: req.fieldPath, value: value as JsonValue });
+					}
+				}
+				return values;
+			},
+			release: () => manager.removeConnection(handle),
+		},
+		session,
+	);
+}
+
+/**
+ * Daemon verbs that forward Session commands to one harness Manager: the
+ * in-process execution seam at Connection level. A Connection addresses its
+ * attached Session, and these verbs route to the runtime behind it.
+ */
+export function managerVerbs(manager: Manager): DaemonVerbs {
+	return {
+		...mockDaemonVerbs,
+		prompt: (_address, text, images) => manager.prompt(text, images),
+		abort: () => manager.abort(),
+		discardSteer: () => manager.discardSteer(),
+		setModel: (_address, provider, modelId) => manager.setModel(provider, modelId),
+		setThinkingLevel: (_address, level) => manager.setThinkingLevel(level),
+		renameSession: (_address, name) => manager.renameSession(name),
+		setLabel: (_address, entryId, label) => manager.setLabel(entryId, label),
+		navigate: (_address, entryId) => manager.navigate(entryId),
+		recoverTurn: () => manager.recoverTurn(),
+	};
+}

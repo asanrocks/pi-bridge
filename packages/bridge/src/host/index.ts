@@ -2,7 +2,7 @@ export type { DaemonOptions } from "./daemon.ts";
 export { Daemon } from "./daemon.ts";
 export type { ConnectionHandle, CreateManagerOptions, Manager } from "./manager.ts";
 export { createManager } from "./manager.ts";
-export { Worker, type WorkerOptions } from "./worker.ts";
+export { observeManager, Worker, type WorkerOptions } from "./worker.ts";
 export type {
 	ObservationFrame,
 	ObservationHandle,

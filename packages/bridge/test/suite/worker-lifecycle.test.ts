@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { getDefaultSessionDir } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Document, SessionRef } from "../../src/core/index.ts";
-import { type Manager, Worker } from "../../src/host/index.ts";
+import { type Manager, observeManager, Worker } from "../../src/host/index.ts";
 import type { ConnectionHandle } from "../../src/host/manager.ts";
 import { acquireStorageLock } from "../../src/host/storage-lock.ts";
 import type { ObservationFrame } from "../../src/host/worker-link.ts";
@@ -328,6 +328,84 @@ describe("Worker lifecycle", () => {
 		expect(frames).toHaveLength(0);
 		expect(attachments).toBe(0);
 		await expect(lease.pull([])).rejects.toThrow(/released/);
+	});
+
+	it("filters lazy patches per observation and acquires demand on pull", async () => {
+		// The observation owns filtering and demand: a provisional lazy field is
+		// withheld until this observation asks for it, and a sibling observation's
+		// demand is not this one's.
+		const ref: SessionRef = { projectId: "proj", sessionId: "s-obs", stem: "obs" };
+		const document: Document = {
+			status: {
+				leafId: "pending:message",
+				name: "",
+				model: { provider: "", modelId: "" },
+				thinkingLevel: "off",
+				isStreaming: true,
+				isCompacting: false,
+				stats: { tokens: { input: 0, output: 0, total: 0 }, cost: { total: 0 }, messages: 0 },
+				contextUsage: null,
+				pendingSteer: [],
+			},
+			entries: {
+				"pending:message": {
+					kind: "message",
+					id: "pending:message",
+					parentId: null,
+					timestamp: "",
+					role: "assistant",
+					content: [{ type: "thinking", thinking: "partial" }],
+				},
+			},
+		};
+		const handles = new Set<ConnectionHandle>();
+		const manager: Manager = {
+			get document() {
+				return document;
+			},
+			liveSessionId: "s-obs",
+			cwd: "/tmp",
+			sessionFile: "/tmp/s-obs.jsonl",
+			createdAt: new Date(0).toISOString(),
+			onPatch: () => () => {},
+			onSettled: () => () => {},
+			addConnection(handle) {
+				handles.add(handle);
+				handle.onInitialSync({ kind: "replace", session: ref, document });
+			},
+			removeConnection(handle) {
+				handles.delete(handle);
+			},
+			prompt: async () => {},
+			promptAdmitted: async () => {},
+			executeBash: async () => {},
+			abort: async () => {},
+			discardSteer: async () => {},
+			setModel: async () => {},
+			setThinkingLevel: async () => {},
+			renameSession: async () => {},
+			setLabel: async () => {},
+			navigate: async () => {},
+			async recoverTurn(): Promise<"retry" | "continue"> {
+				return "retry";
+			},
+			dispose: async () => {},
+		};
+
+		const frames: ObservationFrame[] = [];
+		const handle = observeManager(manager, ref, null, (frame) => frames.push(frame));
+		const lazy = {
+			ops: [{ op: "replace" as const, path: "/entries/pending:message/content/0/thinking", value: "more" }],
+		};
+		for (const h of handles) h.onPatch(lazy);
+		expect(frames.filter((f) => f.kind === "patch")).toHaveLength(0);
+
+		await handle.pull([{ entryId: "pending:message", fieldPath: "/entries/pending:message/content/0/thinking" }]);
+		for (const h of handles) h.onPatch(lazy);
+		expect(frames.filter((f) => f.kind === "patch")).toHaveLength(1);
+
+		handle.release();
+		expect(handles.size).toBe(0);
 	});
 
 	it("ends observations when the runtime they follow is closed", async () => {

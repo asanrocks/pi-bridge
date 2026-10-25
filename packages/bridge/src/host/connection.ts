@@ -25,6 +25,7 @@ import type {
 	PullRequest,
 	ReadFileRequest,
 	RenameSessionRequest,
+	SessionAddress,
 	SessionInfo,
 	SessionListCursor,
 	SessionRef,
@@ -34,16 +35,9 @@ import type {
 	SetThinkingLevelRequest,
 	SnapshotFile,
 } from "../core/index.ts";
-import {
-	CompactCodec,
-	filterPatchForSocket,
-	MAX_IMAGE_BASE64_LENGTH,
-	MAX_IMAGES_PER_MESSAGE,
-	type Patch,
-	resolveFieldPath,
-} from "../core/index.ts";
+import { CompactCodec, MAX_IMAGE_BASE64_LENGTH, MAX_IMAGES_PER_MESSAGE } from "../core/index.ts";
 import type { TrafficLogger } from "./logger.ts";
-import type { ConnectionHandle, Manager } from "./manager.ts";
+import type { ObservationFrame, ObservationLease } from "./worker-link.ts";
 
 // ============================================================================
 // DaemonVerbs — the Connection → Daemon seam (ADR 11)
@@ -100,6 +94,19 @@ export interface DaemonVerbs {
 		options?: { images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string },
 	) => Promise<{ ok: boolean; error?: string; session?: SessionRef }>;
 	/** Release this Connection's attachment (activation stays alive for GC). */
+	/** One Session command, addressed by the Connection's attached Session. The
+	 * Connection never holds a Manager, so every execution verb is the Daemon's
+	 * to route (ADR 18). */
+	prompt: (address: SessionAddress, text: string, images?: ImageContent[]) => Promise<void>;
+	abort: (address: SessionAddress) => Promise<void>;
+	discardSteer: (address: SessionAddress) => Promise<void>;
+	setModel: (address: SessionAddress, provider: string, modelId: string) => Promise<void>;
+	setThinkingLevel: (address: SessionAddress, level: string) => Promise<void>;
+	renameSession: (address: SessionAddress, name: string) => Promise<void>;
+	setLabel: (address: SessionAddress, entryId: string, label: string) => Promise<void>;
+	navigate: (address: SessionAddress, entryId: string | null) => Promise<void>;
+	recoverTurn: (address: SessionAddress) => Promise<"retry" | "continue">;
+
 	detach: (conn: Connection) => void;
 	/** Terminate the live instance for `(projectId, stem)` — a kill, not a
 	 * GC: disposes the activation now, ignoring idle policy, streaming state,
@@ -108,12 +115,10 @@ export interface DaemonVerbs {
 	/** Close a session, then move its file into the reserved archive prefix.
 	 * The close is unconditional; the move requires a durable file. */
 	archiveSession: (projectId: string, stem: string) => Promise<{ ok: boolean; error?: string }>;
-	/** Broadcast a Project's refreshed first page (rename, settle). */
-	sessionsChanged: (projectId: string) => void;
 	/** Path completion (ADR 12): resolved against `projectId`'s cwd, so it does
 	 * not require an attachment (the Project home completes pre-send). Throws
 	 * on an unknown Project. */
-	listFiles: (prefix: string, projectId: string) => Array<{ path: string; isDirectory: boolean }>;
+	listFiles: (prefix: string, projectId: string) => Promise<Array<{ path: string; isDirectory: boolean }>>;
 	/** Read one absolute path at one repository state (ADR 14). A missing path
 	 * is an `absent` value, not a throw; an invalid state/path or a spawn
 	 * failure throws (converted to an ok:false reply). An omitted state reads
@@ -125,7 +130,7 @@ export interface DaemonVerbs {
 	listDirectory: (path: string, state?: string) => Promise<DirectoryListing>;
 	/** Show a commit (`git show --stat`) for an ADR 10 change card. Throws on
 	 * invalid commits and spawn failures (converted to an ok:false reply). */
-	gitShow: (commit: string, cwd?: string) => Promise<{ output: string; truncated: boolean }>;
+	gitShow: (address: SessionAddress, commit: string) => Promise<{ output: string; truncated: boolean }>;
 	/** Resolve the comparison base for reviewing one commit (ADR 14): its first
 	 * parent, or the repository's empty-tree oid for a root commit.
 	 * Attachment-free, like the browser's read queries. */
@@ -141,7 +146,7 @@ export interface DaemonVerbs {
 }
 
 // ============================================================================
-// Connection — owns one WebSocket, attached to at most one Manager
+// Connection — owns one WebSocket and at most one observation lease
 // ============================================================================
 
 export class Connection {
@@ -149,10 +154,10 @@ export class Connection {
 	private daemonVerbs: DaemonVerbs;
 	private logger: TrafficLogger | null;
 	private devMode: boolean;
-	private subscriptions = new Set<string>();
 	private codec = new CompactCodec();
-	private handle: ConnectionHandle;
-	private _attachedManager: Manager | null = null;
+	/** The observation lease this Connection follows, if any. The Worker owns
+	 * acquisition, filtering, and lazy demand; the Connection owns the wire. */
+	private lease: ObservationLease | null = null;
 	private _attachedSession: SessionRef | null = null;
 	private _disposed = false;
 
@@ -161,23 +166,6 @@ export class Connection {
 		this.daemonVerbs = daemonVerbs;
 		this.logger = logger;
 		this.devMode = devMode;
-
-		// The Manager-facing handle (ADR 09). Initial-sync frames are sent
-		// unfiltered — construction already stripped lazy fields — and reset
-		// connection-local lazy subscriptions.
-		this.handle = {
-			onPatch: (patch: Patch) => {
-				const filtered = filterPatchForSocket(patch.ops, this.subscriptions);
-				if (filtered.length > 0) {
-					const frame = { kind: "patch", ops: filtered };
-					this.send(frame);
-				}
-			},
-			onInitialSync: (frame) => {
-				this.subscriptions.clear();
-				this.send(frame as unknown as Record<string, unknown>);
-			},
-		};
 
 		// A Connection starts unattached. The Daemon attaches it via openSession.
 		ws.on("message", (data) => {
@@ -193,10 +181,6 @@ export class Connection {
 
 	// ── Attachment state ──────────────────────────────────────────────────
 
-	get attachedManager(): Manager | null {
-		return this._attachedManager;
-	}
-
 	/** The address + identity of the attached session (ADR 11). */
 	get attachedSession(): SessionRef | null {
 		return this._attachedSession;
@@ -204,31 +188,58 @@ export class Connection {
 
 	/** True once the socket closed and the Connection was disposed. A disposed
 	 * Connection must never be attached: nothing would ever release it, so the
-	 * daemon skips the attach and lets the activation idle-collect instead. */
+	 * Daemon releases the lease instead of installing it. */
 	get isDisposed(): boolean {
 		return this._disposed;
 	}
 
-	attach(manager: Manager, session: SessionRef, cursor?: PrefixCursor | null): void {
-		this.detach();
-		this._attachedManager = manager;
-		this._attachedSession = session;
+	/**
+	 * Prepare to follow an observation: reset the stream state and return the
+	 * sink the Worker delivers initial sync and patches to. It runs before the
+	 * Worker is asked to acquire, because initial sync is delivered from inside
+	 * that acquisition.
+	 */
+	beginAttach(): (frame: ObservationFrame) => void {
 		// A stale remembered append path must not survive an attach (ADR 11):
 		// initial-sync frames carry `session` and are never compacted.
 		this.codec.reset();
-		manager.addConnection(this.handle, session, cursor ?? null);
+		return (frame) => {
+			// The Worker disposed the runtime behind this observation: it is gone, so
+			// the Connection stops claiming it rather than mutating a dead Mirror.
+			if (frame.kind === "ended") {
+				this.detach();
+				return;
+			}
+			this.send(frame as unknown as Record<string, unknown>);
+		};
 	}
 
+	/** Commit the lease once its initial sync has been handed to the sink. */
+	finishAttach(lease: ObservationLease, session: SessionRef): void {
+		this.detach();
+		this.lease = lease;
+		this._attachedSession = session;
+	}
+
+	/** Release the observation. The Worker decides whether the Activation then
+	 * idles out; a running turn is not cancelled. Idempotent. */
 	detach(): void {
-		if (!this._attachedManager) return;
-		this._attachedManager.removeConnection(this.handle);
-		this._attachedManager = null;
+		const lease = this.lease;
+		this.lease = null;
 		this._attachedSession = null;
+		lease?.release();
 	}
 
 	dispose(): void {
 		this._disposed = true;
 		this.detach();
+	}
+
+	/** The attached address, for the verbs that name their Session. */
+	private requiredAddress(): SessionAddress {
+		const session = this._attachedSession;
+		if (!session) throw new Error("no session attached");
+		return { projectId: session.projectId, stem: session.stem };
 	}
 
 	/** Push a daemon-originated frame (sessions_changed / active_sessions_changed). */
@@ -245,7 +256,7 @@ export class Connection {
 			switch (verb) {
 				// ── Attached session verbs ─────────────────────────────────
 				case "prompt": {
-					if (!this._attachedManager) throw new Error("no session attached");
+					const address = this.requiredAddress();
 					const m = msg as unknown as PromptRequest;
 					if (typeof m.text !== "string") throw new Error("Missing `text`");
 					// Light shape validation: images are opaque base64 blobs relayed
@@ -267,67 +278,67 @@ export class Connection {
 					) {
 						throw new Error("Invalid `images`");
 					}
-					await this._attachedManager.prompt(m.text, images);
+					await this.daemonVerbs.prompt(address, m.text, images);
 					this.sendReply(id, true);
 					break;
 				}
 				case "abort": {
-					if (!this._attachedManager) throw new Error("no session attached");
-					await this._attachedManager.abort();
+					const address = this.requiredAddress();
+					await this.daemonVerbs.abort(address);
 					this.sendReply(id, true);
 					break;
 				}
 				case "discardSteer": {
-					if (!this._attachedManager) throw new Error("no session attached");
-					await this._attachedManager.discardSteer();
+					const address = this.requiredAddress();
+					await this.daemonVerbs.discardSteer(address);
 					this.sendReply(id, true);
 					break;
 				}
 				case "setModel": {
-					if (!this._attachedManager) throw new Error("no session attached");
+					const address = this.requiredAddress();
 					const m = msg as unknown as SetModelRequest;
-					await this._attachedManager.setModel(m.provider, m.model);
+					await this.daemonVerbs.setModel(address, m.provider, m.model);
 					this.sendReply(id, true);
 					break;
 				}
 				case "setThinkingLevel": {
-					if (!this._attachedManager) throw new Error("no session attached");
+					const address = this.requiredAddress();
 					const m = msg as unknown as SetThinkingLevelRequest;
-					await this._attachedManager.setThinkingLevel(m.level);
+					await this.daemonVerbs.setThinkingLevel(address, m.level);
 					this.sendReply(id, true);
 					break;
 				}
 				case "renameSession": {
-					if (!this._attachedManager || !this._attachedSession) throw new Error("no session attached");
+					const address = this.requiredAddress();
 					const m = msg as unknown as RenameSessionRequest;
 					if (typeof m.name !== "string") throw new Error("Missing `name`");
-					await this._attachedManager.renameSession(m.name);
+					// The Worker owns the Project page's metadata and publishes the refresh.
+					await this.daemonVerbs.renameSession(address, m.name);
 					this.sendReply(id, true);
-					this.daemonVerbs.sessionsChanged(this._attachedSession.projectId);
 					break;
 				}
 				case "setLabel": {
-					if (!this._attachedManager) throw new Error("no session attached");
+					const address = this.requiredAddress();
 					const m = msg as unknown as SetLabelRequest;
 					if (typeof m.entryId !== "string") throw new Error("Missing `entryId`");
 					if (typeof m.label !== "string") throw new Error("Missing `label`");
-					await this._attachedManager.setLabel(m.entryId, m.label);
+					await this.daemonVerbs.setLabel(address, m.entryId, m.label);
 					this.sendReply(id, true);
 					break;
 				}
 				case "navigate": {
-					if (!this._attachedManager) throw new Error("no session attached");
+					const address = this.requiredAddress();
 					const m = msg as unknown as NavigateRequest;
 					if (m.entryId !== null && typeof m.entryId !== "string") throw new Error("Missing `entryId`");
-					await this._attachedManager.navigate(m.entryId);
+					await this.daemonVerbs.navigate(address, m.entryId);
 					this.sendReply(id, true);
 					break;
 				}
 				case "recoverTurn": {
-					if (!this._attachedManager) throw new Error("no session attached");
-					// The Manager re-derives the boundary and refuses when the tail
+					const address = this.requiredAddress();
+					// The Worker re-derives the boundary and refuses when the tail
 					// is not recoverable; `action` reports which repair ran.
-					const action = await this._attachedManager.recoverTurn();
+					const action = await this.daemonVerbs.recoverTurn(address);
 					this.send({ id, ok: true, action: action as unknown as JsonValue });
 					break;
 				}
@@ -433,7 +444,7 @@ export class Connection {
 					// Project-addressed, not attachment-scoped (ADR 12): relative
 					// paths resolve against the Project cwd, so the Project home's
 					// pre-send completion needs no attachment.
-					const entries = this.daemonVerbs.listFiles(m.prefix, m.projectId);
+					const entries = await this.daemonVerbs.listFiles(m.prefix, m.projectId);
 					this.send({ id, ok: true, entries });
 					break;
 				}
@@ -465,8 +476,8 @@ export class Connection {
 					if (typeof m.commit !== "string" || m.commit === "") throw new Error("Missing `commit`");
 					// Requires an attachment: the recorded commit belongs to the
 					// attached session's repository, so its cwd is the query base.
-					if (!this._attachedManager) throw new Error("no session attached");
-					const result = await this.daemonVerbs.gitShow(m.commit, this._attachedManager.cwd);
+					const address = this.requiredAddress();
+					const result = await this.daemonVerbs.gitShow(address, m.commit);
 					this.send({ id, ok: true, ...result });
 					break;
 				}
@@ -498,21 +509,13 @@ export class Connection {
 
 				// ── Connection-local verb ──────────────────────────────────
 				case "pull": {
-					if (!this._attachedManager) throw new Error("no session attached");
+					const lease = this.lease;
+					if (!lease) throw new Error("no session attached");
 					const m = msg as unknown as PullRequest;
 					if (!m.requests || !Array.isArray(m.requests)) throw new Error("Missing `requests` array");
-					const values: { entryId: string; fieldPath: string; value: JsonValue }[] = [];
-					for (const req of m.requests) {
-						const entry = this._attachedManager.document.entries[req.entryId];
-						if (!entry) continue;
-						const value = resolveFieldPath(entry as unknown as Record<string, unknown>, req.fieldPath);
-						if (value !== undefined) {
-							values.push({ entryId: req.entryId, fieldPath: req.fieldPath, value: value as JsonValue });
-							if (req.entryId.startsWith("pending:")) {
-								this.subscriptions.add(req.fieldPath);
-							}
-						}
-					}
+					// The Worker resolves the fields and acquires live demand for provisional
+					// paths; the Connection forwards the values it never inspects.
+					const values = await lease.pull(m.requests);
 					this.send({ id, ok: true, values });
 					break;
 				}

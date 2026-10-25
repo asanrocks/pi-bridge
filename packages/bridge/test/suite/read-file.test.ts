@@ -15,7 +15,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { WebSocket } from "ws";
 import { Connection, type DaemonVerbs } from "../../src/host/connection.ts";
 import { MAX_READ_FILE_BYTES, readFileAtSnapshot } from "../../src/host/repository.ts";
-import { collectFrames, createWsPair, mockDaemonVerbs, mockSessionRef, waitForFrame } from "./conn-helpers.ts";
+import {
+	attachManager,
+	collectFrames,
+	createWsPair,
+	mockDaemonVerbs,
+	mockSessionRef,
+	waitForFrame,
+} from "./conn-helpers.ts";
 import type { BridgeHarness } from "./harness.ts";
 import { createBridgeHarness } from "./harness.ts";
 
@@ -49,7 +56,7 @@ describe("readFile verb", () => {
 		const frames = collectFrames(clientWs);
 		const conn = new Connection(serverWs, readFileVerbs, null, false);
 		if (attach) {
-			conn.attach(bh.manager, mockSessionRef);
+			attachManager(conn, bh.manager, mockSessionRef);
 			await waitForFrame(frames, (f) => (f as Record<string, unknown>).kind === "replace");
 		} else {
 			await new Promise<void>((resolve) => clientWs.once("open", resolve));

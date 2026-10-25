@@ -76,10 +76,14 @@ Composition is not ownership. The Daemon never constructs a Manager, scans
 Session storage, or reads Project files. Execution reaches it through
 `WorkerLink` — one interface with one implementation, `LocalWorkerLink`, which
 forwards to the in-process `Worker`. That adapter is the only place locality is
-visible, so routing code has one shape and no second state machine. This build
-does not yet route the Daemon through the link: the Worker owns execution and its
-storage exclusion, while the Daemon still holds Managers directly. The next
-change turns every Daemon operation into a link call.
+visible, so routing code has one shape and no second state machine.
+
+The Daemon reaches execution only through the link. A Connection holds no
+Manager: opening a Session asks the link for an observation lease, which retains
+the Worker-side access and delivers initial sync before the lease reports
+readiness. Every targeted command is one link call, executed under a Worker-owned
+hold for the command's whole lifetime, so the Daemon never acquires, addresses,
+or separately releases a Session access.
 
 ## Projects and Session Addresses
 
