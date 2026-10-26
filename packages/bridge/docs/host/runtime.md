@@ -32,6 +32,7 @@ promise.
 
 | Resource | Scope and owner | End of lifetime and outstanding work |
 | --- | --- | --- |
+| Registration | One accepted Project-name set; the Daemon owns its incarnation/generation binding, and the names are the routing authority | Withdrawal removes the set and releases its observations. Old delivery and commands cannot follow a replacement registration |
 | Session record | `(projectId, stem)` in one Worker; the record's lifecycle slot is reserved before the Manager factory and owns creation, Activation, and disposal | Disposal keeps the address reserved until the slot settles. A successful disposal frees it; a poisoned slot keeps it reserved, retains the Session-id claim, and refuses later opens rather than creating a second Manager |
 | Worker execution | One Worker scope; it owns pending Manager factories, command invocations, first-prompt admission, archive operations, Session runtimes, storage locks, and durable Session-id claims | Shutdown stops admission, requests every stop, waits for admitted work and cleanup, then releases claims. A cleanup failure poisons the scope and retains the claims until process exit |
 | Command | One invocation against an addressed Session; the Worker scope admits it before acquisition and the Worker owns its access hold | The hold spans asynchronous preflight and execution and is released on completion or failure. Shutdown requests the runtime stop, waits for the invocation to unwind, and only then releases exclusion; a drained invocation reports cancellation. Lost replies are uncertain and are not replayed |
@@ -130,6 +131,53 @@ not the address and not a replacement for the stem. A `SessionRef` combines
 startup scanning and when opening a Session. The storage path and the header
 id are intentionally separate: a file can be addressed by its stem while its
 header supplies the durable cache identity.
+
+### Registration publication
+
+A Worker advertises its Projects; the Daemon claims their public names
+atomically. A derived name takes the first free suffix, an explicit name fails
+instead of being renamed, and a name reserved for the Daemon's own surface (a web
+asset root, `assets` among them) is refused before any name of that set is
+claimed. The reserved check lives in the registry, so it fails exactly where the
+Worker's own startup check would; because claiming is all-or-nothing, one
+reserved name takes the Worker's other Projects down with it and the error names
+the offending Project.
+
+Names are claimed before the Worker can answer anything, so claiming and being
+addressable are separate steps. The accepted set reaches clients only once the
+registration is ready — its Project operations answer — because the directory is
+navigation authority: publishing earlier would send an open app to a Project that
+refuses every request. Clients receive an authoritative `workers_changed`
+snapshot when they connect, followed by one ordered change per registration or
+withdrawal.
+
+Each accepted registration carries a fresh **generation** and an
+**authorization** — the Daemon's incarnation id plus that generation. Cached
+history is bound to the authorization: `openSession` drops a prefix cursor whose
+`authorization` does not name the registration that currently owns the Project,
+so a replacement receives a full replace even when the Project name and
+`sessionId` match. The incarnation is what makes this hold across a Daemon
+restart, where generation numbers start over. Authorization is routing state: it
+never appears in an address and is not durable across Daemon restarts.
+
+Delivery aggregation is the Daemon's: each serving Worker reports its own
+active-session snapshot, and the Daemon publishes the union, so an
+`active_sessions_changed` from one Worker never erases another's rows. A
+capability report is bounded and failure-tolerant, so one unhealthy execution
+environment cannot take the directory down with it: a Project-scoped
+`getDaemonInfo` queries only the Worker serving that Project, and a Worker that
+misses the report deadline contributes the report it last answered instead of
+delaying a healthy Project's reply. The Project list itself comes from the
+directory, so a report only enriches its rows with cwd and defaults, and an
+unqueried Worker still contributes its Projects.
+
+A registration can also end while the Worker is healthy. A Worker whose teardown
+failed has retained claims it can never release, so it cannot serve again; it
+reports `unavailable` once, and the Daemon withdraws the registration. The names
+leave the directory instead of answering every open with a refusal, and a
+replacement process can claim them. Startup rollback is the same rule applied
+earlier: a Worker that never became addressable releases what it acquired and
+never registers.
 
 ### Storage ownership scope
 
@@ -268,8 +316,8 @@ before the Connection sends them. A `pull` request names its observation and
 reads from the lease's canonical Document; pulling a provisional path also
 registers that path for that observation's subsequent live patches.
 
-Session commands carry an explicit `target`: the Session address the user action
-was composed for. A socket may hold several observations, so a command never
+Session commands carry an explicit `target`: the Session address plus the
+registration the user action was composed against. A socket may hold several observations, so a command never
 infers its Session from whichever one happens to be current, and a command
 composed before a navigation cannot be retargeted by it. The host validates prompt image envelopes and enforces the shared
 image-count and image-size limits.
@@ -278,10 +326,11 @@ Navigation verbs are `openSession`, `newSession`, `release`, `closeSession`, and
 `archiveSession`; they change observation or Activation state and route to the
 Daemon. Query verbs are `listSessions`, `listActiveSessions`, `getDaemonInfo`,
 `listFiles`, `readFile`, `listDirectory`, `gitShow`, `gitBase`, and `gitDiff`.
-`listFiles` is Project-addressed; `readFile`, `listDirectory`, `gitBase`, and
-`gitDiff` are absolutely addressed (ADR 14), so their base travels in the
-request and they need no observation. `gitShow` reads the addressed Session's
-Project cwd. `pull` is Connection-local. `console` is accepted only in dev mode
+`readFile`, `listDirectory`, `gitBase`, `gitDiff`, and `listFiles` name the
+Project whose Worker interprets the path: an absolute path only means something
+inside one execution environment, so the Project selects the Worker rather than
+serving as an allowlist. `gitShow` carries the target's binding for the same
+reason. `pull` is Connection-local. `console` is accepted only in dev mode
 and is a no-op acknowledgement.
 
 ## Activation Registry

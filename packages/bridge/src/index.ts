@@ -58,6 +58,7 @@ export type {
 	ObservationEndedMessage,
 	ObservationFrame,
 	OpenSessionRequest,
+	OperationTarget,
 	Patch,
 	PatchMessage,
 	PatchOp,
@@ -104,6 +105,8 @@ export type {
 	ToolResultEntry,
 	Usage,
 	VerbReply,
+	WorkerRegistrationInfo,
+	WorkersChangedMessage,
 } from "./core/index.ts";
 /* eslint-disable import/export */
 export {

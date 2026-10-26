@@ -17,9 +17,9 @@ import type {
 	ListDirectoryReply,
 	ListFilesReply,
 	ModelRef,
+	OperationTarget,
 	ReadFileReply,
 	RpcReply,
-	SessionAddress,
 	SessionInfo,
 	SnapshotFile,
 	SnapshotState,
@@ -92,7 +92,7 @@ function rememberRows(endpointId: string, rows: SessionInfo[] | undefined): void
 /** Run one Session command against the committed selection's explicit target.
  * The target is captured here, at the start of the user action, so the command
  * cannot be retargeted by a later navigation (ADR 18). */
-function withTarget<T>(run: (client: BridgeClient, target: SessionAddress) => Promise<T>): Promise<T> {
+function withTarget<T>(run: (client: BridgeClient, target: OperationTarget) => Promise<T>): Promise<T> {
 	const { client, target } = navigation.currentTarget();
 	return run(client, target);
 }
@@ -131,11 +131,14 @@ export function useRpc() {
 		[],
 	);
 
-	const setModelPinned = useCallback(
-		(provider: string, modelId: string, pinned: boolean) =>
-			rpc(() => activeClient()?.setModelPinned(provider, modelId, pinned), "pin model failed"),
-		[],
-	);
+	const setModelPinned = useCallback((provider: string, modelId: string, pinned: boolean) => {
+		// A pin mutates the `enabledModels` scope of the Worker serving the
+		// Project on screen (ADR 18). The Project home is the only surface that
+		// offers it, so no Project means nothing to pin.
+		const projectId = getStore().getState().currentProjectId;
+		if (!projectId) return Promise.resolve(undefined);
+		return rpc(() => activeClient()?.setModelPinned(provider, modelId, pinned, projectId), "pin model failed");
+	}, []);
 
 	const renameSession = useCallback(async (name: string) => {
 		// The server broadcasts sessions_changed for the Project (ADR 11), so
@@ -251,7 +254,8 @@ export function useRpc() {
 		const client = activeClient();
 		if (!client) return;
 		const observation = navigation.shownObservation(endpointId, client);
-		const reply = await rpc(() => client.closeSession(projectId, stem), "close session failed");
+		const authorization = navigation.authorizationFor(client, projectId, stem) ?? undefined;
+		const reply = await rpc(() => client.closeSession(projectId, stem, authorization), "close session failed");
 		if (!reply?.ok) return;
 		// The viewed Session died: land on its Project home. A tab that has since
 		// navigated elsewhere — including a fresh observation of the same address —
@@ -270,7 +274,8 @@ export function useRpc() {
 		const client = activeClient();
 		if (!client) return;
 		const observation = navigation.shownObservation(endpointId, client);
-		const reply = await rpc(() => client.archiveSession(projectId, stem), "archive session failed");
+		const authorization = navigation.authorizationFor(client, projectId, stem) ?? undefined;
+		const reply = await rpc(() => client.archiveSession(projectId, stem, authorization), "archive session failed");
 		if (!reply?.ok) return;
 		navigation.leaveClosedSession(endpointId, client, projectId, stem, observation);
 	}, []);
@@ -422,17 +427,18 @@ export async function gitShowRpc(commit: string): Promise<{ output: string; trun
 	}
 }
 
-/** Run one daemon-wide query and decode its reply. A missing client, a failed
- * reply, or a transport error is the same graceful null: the browser is
- * optional chrome over a live Session, never a blocker. */
+/** Run one Project-addressed query and decode its reply. A missing client,
+ * missing Project, failed reply, or transport error is the same graceful null:
+ * the browser is optional chrome over a live Session, never a blocker. */
 async function projectRpc<T>(
-	run: (client: BridgeClient) => Promise<RpcReply>,
+	run: (client: BridgeClient, projectId: string) => Promise<RpcReply>,
 	decode: (reply: RpcReply) => T | null,
 ): Promise<T | null> {
 	const client = activeClient();
-	if (!client) return null;
+	const projectId = repoProjectId();
+	if (!client || projectId === null) return null;
 	try {
-		const reply = await run(client);
+		const reply = await run(client, projectId);
 		return reply.ok ? decode(reply) : null;
 	} catch {
 		return null;
@@ -445,7 +451,7 @@ async function projectRpc<T>(
  * unreachable commit is expected after a rebase and has nothing to show. */
 export function gitBaseRpc(directory: string, commit: string): Promise<string | null> {
 	return projectRpc(
-		(client) => client.gitBase(directory, commit),
+		(client, projectId) => client.gitBase(projectId, directory, commit),
 		(reply) => {
 			const r = reply as unknown as GitBaseReply;
 			return r.baseline === "" ? null : r.baseline;
@@ -463,7 +469,7 @@ export function gitDiffRpc(
 	newState: GitDiffState,
 ): Promise<GitDiffReply | null> {
 	return projectRpc(
-		(client) => client.gitDiff(directory, oldState, newState),
+		(client, projectId) => client.gitDiff(projectId, directory, oldState, newState),
 		(reply) => reply as unknown as GitDiffReply,
 	);
 }
@@ -475,7 +481,7 @@ export function gitDiffRpc(
  * failure; `absent` and `binary` come back as values, not failures. */
 export function readFileRpc(path: string, state?: SnapshotState): Promise<SnapshotFile | null> {
 	return projectRpc(
-		(client) => client.readFile(path, state),
+		(client, projectId) => client.readFile(projectId, path, state),
 		(reply) => {
 			const { id: _id, ok: _ok, ...file } = reply as unknown as ReadFileReply;
 			return file as SnapshotFile;
@@ -488,12 +494,19 @@ export function readFileRpc(path: string, state?: SnapshotState): Promise<Snapsh
  * directory comes back as an `absent` listing, not a failure. */
 export function listDirectoryRpc(path: string, state?: SnapshotState): Promise<DirectoryListing | null> {
 	return projectRpc(
-		(client) => client.listDirectory(path, state),
+		(client, projectId) => client.listDirectory(projectId, path, state),
 		(reply) => {
 			const { id: _id, ok: _ok, ...listing } = reply as unknown as ListDirectoryReply;
 			return listing as DirectoryListing;
 		},
 	);
+}
+
+/** Readings and Git directives are interpreted by the Worker serving one
+ * Project (ADR 18): an absolute path is meaningless across execution
+ * environments. The browser always acts for the Project the tab shows. */
+function repoProjectId(): string | null {
+	return getStore().getState().currentProjectId;
 }
 
 /** ADR 11: the Project home URL, for callers that need it without the hook. */

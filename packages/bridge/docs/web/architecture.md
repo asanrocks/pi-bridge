@@ -379,6 +379,23 @@ resolves or an unflushed Session disappeared with the daemon.
 relays JSON-safe arguments through the `console` RPC while preserving the
 original console call.
 
+### Directory and binding
+
+The directory is endpoint-scoped: `workers_changed` replaces the registration
+rows for that daemon, and `directory.ts` is the one reader of
+`getDaemonInfo` — the Project list plus the catalogue of the Project on screen.
+A read is shared per endpoint (a caller arriving during a read joins it and
+marks the endpoint dirty, so the reply includes changes that landed meanwhile),
+and a catalogue publishes only while its Project is the one on screen and the
+registration that answered still owns it.
+
+`infra/net/binding.ts` is the one predicate a completion consults before it
+publishes for a Project: the registration it was composed against must still be
+the one the directory names. A replaced registration therefore drops its late
+reads, its folder pages and their in-flight state, and its cached baseline —
+`openSession` is re-issued against the replacement so the view rebinds to a full
+replace instead of commanding a Session it no longer owns.
+
 ### Selection
 
 `infra/net/navigation.ts` is the single owner of which Session the tab follows.

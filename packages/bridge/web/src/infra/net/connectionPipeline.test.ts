@@ -10,7 +10,7 @@ import type { BridgeClient, PatchOp, ServerPushMessage } from "../../../../src/c
 import { initFromEntries } from "../../../../src/core/index.ts";
 import { getEntryCache } from "../persist/entryCache.ts";
 import { cacheScope } from "../persist/scope.ts";
-import { getStore } from "../state/store.tsx";
+import { backendOf, getStore, selectModels, selectPinnedModels, selectProjects } from "../state/store.tsx";
 import { type ConnectionPipeline, createConnectionPipeline } from "./connectionPipeline.ts";
 
 // Node test env: the pipeline touches DOM scheduling APIs at creation
@@ -39,6 +39,7 @@ function fakeView(
 	mirror: { document: ReturnType<typeof initFromEntries> },
 	endpointId = "default",
 	observation = OBSERVATION,
+	authorization: string | null = null,
 ) {
 	return {
 		ownsObservation: (_endpointId: string, id: string) => id === observation,
@@ -48,8 +49,11 @@ function fakeView(
 			observationId: observation,
 			address: { projectId: "proj", stem: "s" },
 			session: { projectId: "proj", sessionId: "s", stem: "s" },
+			authorization,
 		}),
 		commitFromFrame: () => true,
+		bindingCurrent: () => true,
+		currentAddress: () => null,
 		releaseEndpoint: () => {},
 	};
 }
@@ -59,7 +63,7 @@ function fakeClient(): {
 	mirror: { document: ReturnType<typeof initFromEntries> };
 } {
 	return {
-		client: {} as unknown as BridgeClient,
+		client: { authorizationOf: () => null } as unknown as BridgeClient,
 		mirror: { document: initFromEntries([]) },
 	};
 }
@@ -94,12 +98,13 @@ describe("connectionPipeline live-patch flush policy", () => {
 		const mirror = { document: doc };
 		const sessionId = "sid-cache-hint";
 		const nav = {
-			...fakeView(mirror),
+			...fakeView(mirror, "default", OBSERVATION, "inc:2"),
 			committedObservationRef: () => ({
 				endpointId: "default",
 				observationId: OBSERVATION,
 				address: { projectId: "proj", stem: "cache-hint" },
 				session: { projectId: "proj", sessionId, stem: "cache-hint" },
+				authorization: "inc:2",
 			}),
 		};
 		pipeline = createConnectionPipeline(client, "default", () => true, { nav });
@@ -107,15 +112,16 @@ describe("connectionPipeline live-patch flush policy", () => {
 		// A status op flushes synchronously, so the delta write is scheduled here.
 		pipeline.onPush(patch([{ op: "replace", path: "/status/name", value: "renamed" }]));
 
-		// The write stores the whole paint hint: an empty hint would erase name, model,
-		// thinking level, and context usage from the cache every turn, and cache-first
-		// boot would paint without them.
+		// The write stores the whole paint hint, not just the binding it added: a lone
+		// authorization would erase name, model, thinking level, and context usage
+		// from the cache every turn, and cache-first boot would paint without them.
 		await vi.waitFor(async () => {
 			const { hint } = await (await getEntryCache()).loadSession(cacheScope("default", "proj", sessionId));
 			expect(hint).toMatchObject({
 				name: "renamed",
 				model: { provider: "openai", modelId: "gpt-5" },
 				thinkingLevel: "high",
+				authorization: "inc:2",
 			});
 		});
 		// The records themselves still land: the hint change did not skip the delta.
@@ -320,6 +326,45 @@ describe("connectionPipeline observation and directory routing", () => {
 		expect(g.cancelAnimationFrame).toHaveBeenCalled();
 	});
 
+	it("refreshes the Project list when another Worker registers", async () => {
+		stubDom();
+		const mirror = { document: initFromEntries([]) };
+		const client = {
+			get document() {
+				return mirror;
+			},
+			get observation() {
+				return OBSERVATION;
+			},
+			get address() {
+				return null;
+			},
+			authorizationOf: () => null,
+			getDaemonInfo: vi.fn(async () => ({
+				ok: true,
+				projects: [{ id: "barx", cwd: "/w/barx", defaultModel: null, defaultThinkingLevel: null }],
+				models: [],
+				pinnedModels: [],
+				visibleModels: [],
+				thinkingLevels: ["off"],
+				devMode: false,
+			})),
+		} as unknown as BridgeClient;
+		pipeline = createConnectionPipeline(client, "default", () => true, { nav: fakeView(mirror) });
+		getStore().getState().setConnectionState({ kind: "connected" });
+		getStore().getState().setProjects("default", []);
+
+		pipeline.onPush({
+			kind: "workers_changed",
+			workers: [{ workerId: "w2", generation: 2, authorization: "inc:2", projects: ["barx"] }],
+		});
+
+		// A Project launched after the app opened appears without a reload.
+		await vi.waitFor(() => {
+			expect(selectProjects(getStore().getState()).map((p) => p.id)).toEqual(["barx"]);
+		});
+	});
+
 	it("paints nothing while its endpoint is not the routed one", () => {
 		stubDom();
 		const { client, mirror } = fakeClient();
@@ -336,5 +381,362 @@ describe("connectionPipeline observation and directory routing", () => {
 		routed = true;
 		pipeline.onPush(patch([{ op: "replace", path: "/status/isStreaming", value: true }]));
 		expect(getStore().getState().document).toBe(mirror.document);
+	});
+
+	it("reconciles a directory change that arrives while the connection initializes", async () => {
+		// Initialization is not an exemption: a Worker that registers between the
+		// connect snapshot and the init reply must not stay invisible until an
+		// unrelated change. The read is shared with `directory.ts`, so this push
+		// joins or restarts it instead of being dropped (ADR 18).
+		stubDom();
+		const mirror = { document: initFromEntries([]) };
+		const getDaemonInfo = vi.fn(async () => ({
+			ok: true,
+			projects: [{ id: "late", cwd: "/w/late", defaultModel: null, defaultThinkingLevel: null }],
+		}));
+		const client = {
+			get document() {
+				return mirror;
+			},
+			get observation() {
+				return OBSERVATION;
+			},
+			get address() {
+				return null;
+			},
+			authorizationOf: () => null,
+			getDaemonInfo,
+		} as unknown as BridgeClient;
+		pipeline = createConnectionPipeline(client, "default", () => true, { nav: fakeView(mirror) });
+		getStore().getState().setConnectionState({ kind: "connecting" });
+
+		pipeline.onPush({ kind: "workers_changed", workers: [] });
+
+		await vi.waitFor(() => expect(getDaemonInfo).toHaveBeenCalled());
+		await vi.waitFor(() => expect(selectProjects(getStore().getState()).map((p) => p.id)).toEqual(["late"]));
+	});
+
+	it("re-reads the Project's catalogue when a pinned list arrives", async () => {
+		stubDom();
+		const mirror = { document: initFromEntries([]) };
+		const getDaemonInfo = vi.fn(async () => ({
+			ok: true,
+			projects: [],
+			models: [{ provider: "faux", id: "faux-1", name: "Faux 1", reasoning: false }],
+			pinnedModels: [{ provider: "faux", id: "faux-1", name: "Faux 1" }],
+			visibleModels: [],
+			thinkingLevels: ["off"],
+		}));
+		const client = {
+			get document() {
+				return mirror;
+			},
+			get observation() {
+				return OBSERVATION;
+			},
+			get address() {
+				return null;
+			},
+			authorizationOf: () => null,
+			getDaemonInfo,
+		} as unknown as BridgeClient;
+		pipeline = createConnectionPipeline(client, "default", () => true, { nav: fakeView(mirror) });
+		getStore().getState().setConnectionState({ kind: "connected" });
+		getStore().getState().setCurrentSession("proj", null);
+
+		// The push names no Project: the view re-reads the serving Worker's list.
+		pipeline.onPush({ kind: "pinned_models_changed" });
+
+		await vi.waitFor(() => expect(getDaemonInfo).toHaveBeenCalledWith("proj"));
+		expect(selectPinnedModels(getStore().getState()).map((m) => m.id)).toEqual(["faux-1"]);
+	});
+
+	it("files a directory reply under the endpoint that answered, even after a switch", async () => {
+		stubDom();
+		const mirror = { document: initFromEntries([]) };
+		let resolveReply!: (reply: unknown) => void;
+		const client = {
+			get document() {
+				return mirror;
+			},
+			get observation() {
+				return OBSERVATION;
+			},
+			get address() {
+				return null;
+			},
+			authorizationOf: () => null,
+			getDaemonInfo: () =>
+				new Promise((resolve) => {
+					resolveReply = resolve;
+				}),
+		} as unknown as BridgeClient;
+		let routed = true;
+		pipeline = createConnectionPipeline(client, "old", () => routed, { nav: fakeView(mirror, "old") });
+		getStore().getState().setConnectionState({ kind: "connected" });
+
+		pipeline.onPush({ kind: "workers_changed", workers: [] });
+		// The tab switches endpoints while the old daemon's reply is in flight.
+		routed = false;
+		getStore()
+			.getState()
+			.setProjects("default", [{ id: "new", cwd: "/w/new", defaultModel: null, defaultThinkingLevel: null }]);
+		resolveReply({
+			ok: true,
+			projects: [{ id: "old", cwd: "/w/old", defaultModel: null, defaultThinkingLevel: null }],
+		});
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		// The reply belongs to the endpoint that answered it: it lands in that
+		// endpoint's own record and cannot repaint the routed one (ADR 18).
+		expect(selectProjects(getStore().getState()).map((p) => p.id)).toEqual(["new"]);
+		expect(backendOf(getStore().getState(), "old").projects.map((p) => p.id)).toEqual(["old"]);
+	});
+
+	it("re-reads the directory when a change arrives mid-refresh", async () => {
+		stubDom();
+		const mirror = { document: initFromEntries([]) };
+		const replies: Array<(reply: unknown) => void> = [];
+		const getDaemonInfo = vi.fn(
+			() =>
+				new Promise((resolve) => {
+					replies.push(resolve);
+				}),
+		);
+		const client = {
+			get document() {
+				return mirror;
+			},
+			get observation() {
+				return OBSERVATION;
+			},
+			get address() {
+				return null;
+			},
+			authorizationOf: () => null,
+			getDaemonInfo,
+		} as unknown as BridgeClient;
+		pipeline = createConnectionPipeline(client, "default", () => true, { nav: fakeView(mirror) });
+		getStore().getState().setConnectionState({ kind: "connected" });
+
+		// `barx` registers while the first refresh is still in flight: the change
+		// must not be dropped, or it would stay missing until an unrelated event.
+		pipeline.onPush({ kind: "workers_changed", workers: [] });
+		pipeline.onPush({ kind: "workers_changed", workers: [] });
+		expect(getDaemonInfo).toHaveBeenCalledTimes(1);
+
+		replies[0]?.({ ok: true, projects: [] });
+		await vi.waitFor(() => expect(getDaemonInfo).toHaveBeenCalledTimes(2));
+		replies[1]?.({
+			ok: true,
+			projects: [{ id: "barx", cwd: "/w/barx", defaultModel: null, defaultThinkingLevel: null }],
+		});
+		await vi.waitFor(() => expect(selectProjects(getStore().getState()).map((p) => p.id)).toEqual(["barx"]));
+	});
+
+	it("keeps the Project on screen's catalogue when another Worker registers", async () => {
+		stubDom();
+		const mirror = { document: initFromEntries([]) };
+		// The daemon answers a Project-scoped read with that Project's Worker
+		// catalogue and an unscoped read with the union across Workers.
+		const getDaemonInfo = vi.fn(async (projectId?: string) => ({
+			ok: true,
+			projects: [
+				{ id: "foo", cwd: "/w/foo", defaultModel: null, defaultThinkingLevel: null },
+				{ id: "barx", cwd: "/w/barx", defaultModel: null, defaultThinkingLevel: null },
+			],
+			models:
+				projectId === "foo"
+					? [{ provider: "p", id: "foo-model", name: "foo", reasoning: false }]
+					: [
+							{ provider: "p", id: "foo-model", name: "foo", reasoning: false },
+							{ provider: "p", id: "barx-model", name: "barx", reasoning: false },
+						],
+			thinkingLevels: ["off"],
+			pinnedModels: [],
+			visibleModels: [],
+		}));
+		const client = {
+			get document() {
+				return mirror;
+			},
+			get observation() {
+				return OBSERVATION;
+			},
+			get address() {
+				return null;
+			},
+			authorizationOf: () => null,
+			getDaemonInfo,
+		} as unknown as BridgeClient;
+		pipeline = createConnectionPipeline(client, "default", () => true, { nav: fakeView(mirror) });
+		getStore().getState().setConnectionState({ kind: "connected" });
+		getStore().getState().setCurrentSession("foo", "s");
+		getStore()
+			.getState()
+			.setCatalogue("default", "foo", {
+				models: [{ provider: "p", id: "foo-model", name: "foo", reasoning: false }],
+				thinkingLevels: [],
+				pinnedModels: [],
+				visibleModels: [],
+			});
+
+		// `barx` registers while `foo` is on screen. Project metadata refreshes,
+		// but the picker must keep showing what `foo`'s Worker can run: a model the
+		// serving environment cannot execute must not appear.
+		pipeline.onPush({
+			kind: "workers_changed",
+			workers: [{ workerId: "w2", generation: 2, authorization: "inc:2", projects: ["barx"] }],
+		});
+
+		await vi.waitFor(() => expect(getDaemonInfo).toHaveBeenCalledWith("foo"));
+		await vi.waitFor(() => expect(selectProjects(getStore().getState()).map((p) => p.id)).toEqual(["foo", "barx"]));
+		expect(selectModels(getStore().getState()).map((model) => model.id)).toEqual(["foo-model"]);
+	});
+
+	it("re-opens an address whose serving registration was replaced", async () => {
+		stubDom();
+		const mirror = { document: initFromEntries([]) };
+		// The observation was opened under `inc:1`; the directory now names `inc:2`
+		// for the same Project, which is what a Worker restart looks like.
+		const client = {
+			get document() {
+				return mirror;
+			},
+			get observation() {
+				return OBSERVATION;
+			},
+			get address() {
+				return { projectId: "foo", stem: "s" };
+			},
+			get bindingCurrent() {
+				return false;
+			},
+			authorizationOf: () => "inc:2",
+			getDaemonInfo: vi.fn(async () => ({ ok: true, projects: [] })),
+		} as unknown as BridgeClient;
+		const reopenAddress = vi.fn(async () => {});
+		pipeline = createConnectionPipeline(client, "default", () => true, {
+			reopenAddress,
+			nav: {
+				...fakeView(mirror),
+				currentAddress: () => ({ projectId: "foo", stem: "s" }),
+				bindingCurrent: () => false,
+			},
+		});
+		getStore().getState().setConnectionState({ kind: "connected" });
+
+		// The tab's Mirror and command binding belong to a registration that no
+		// longer owns the address: it must rebind (and take a full replace) rather
+		// than keep commanding a Session it cannot see.
+		pipeline.onPush({
+			kind: "workers_changed",
+			workers: [{ workerId: "w", generation: 2, authorization: "inc:2", projects: ["foo"] }],
+		});
+
+		await vi.waitFor(() => expect(reopenAddress).toHaveBeenCalledTimes(1));
+	});
+
+	it("refreshes the directory when the Project on screen disappeared", async () => {
+		stubDom();
+		const mirror = { document: initFromEntries([]) };
+		// A Project's scoped read fails once no Worker serves it; the unscoped read
+		// still answers with the whole directory and the union catalogue.
+		const getDaemonInfo = vi.fn(async (projectId?: string) =>
+			projectId === "gone"
+				? { ok: false, error: "Unknown project: gone" }
+				: {
+						ok: true,
+						projects: [{ id: "barx", cwd: "/w/barx", defaultModel: null, defaultThinkingLevel: null }],
+						models: [
+							{ provider: "p", id: "gone-model", name: "gone", reasoning: false },
+							{ provider: "p", id: "barx-model", name: "barx", reasoning: false },
+						],
+						pinnedModels: [],
+						visibleModels: [],
+						thinkingLevels: ["off"],
+					},
+		);
+		const client = {
+			get document() {
+				return mirror;
+			},
+			get observation() {
+				return OBSERVATION;
+			},
+			get address() {
+				return { projectId: "gone", stem: "s" };
+			},
+			get bindingCurrent() {
+				return false;
+			},
+			authorizationOf: () => null,
+			getDaemonInfo,
+		} as unknown as BridgeClient;
+		pipeline = createConnectionPipeline(client, "default", () => true, { nav: fakeView(mirror) });
+		getStore().getState().setConnectionState({ kind: "connected" });
+		getStore().getState().setCurrentSession("gone", "s");
+		getStore()
+			.getState()
+			.setCatalogue("default", "gone", {
+				models: [{ provider: "p", id: "gone-model", name: "gone", reasoning: false }],
+				thinkingLevels: [],
+				pinnedModels: [],
+				visibleModels: [],
+			});
+
+		// `gone`'s Worker disconnected and `barx` registered. The scoped read for
+		// `gone` can never succeed again, so without the fallback the new Project
+		// would stay invisible until the tab navigated away.
+		pipeline.onPush({
+			kind: "workers_changed",
+			workers: [{ workerId: "w2", generation: 2, authorization: "inc:2", projects: ["barx"] }],
+		});
+
+		await vi.waitFor(() => expect(getDaemonInfo).toHaveBeenCalledWith("gone"));
+		await vi.waitFor(() => expect(getDaemonInfo).toHaveBeenCalledWith());
+		await vi.waitFor(() => expect(selectProjects(getStore().getState()).map((p) => p.id)).toEqual(["barx"]));
+		// The unscoped fallback carries no catalogue, so the unavailable Project
+		// keeps the one its own Worker reported: `selectModels` only reads the
+		// catalogue of the Project on screen.
+		expect(selectModels(getStore().getState()).map((model) => model.id)).toEqual(["gone-model"]);
+	});
+
+	it("keeps the last-known Mirror when the Project becomes unavailable", async () => {
+		stubDom();
+		const mirror = { document: initFromEntries([]) };
+		const client = {
+			get document() {
+				return mirror;
+			},
+			get observation() {
+				return OBSERVATION;
+			},
+			get address() {
+				return { projectId: "foo", stem: "s" };
+			},
+			get bindingCurrent() {
+				return false;
+			},
+			// The Project is no longer in the directory at all.
+			authorizationOf: () => null,
+			getDaemonInfo: vi.fn(async () => ({ ok: true, projects: [] })),
+		} as unknown as BridgeClient;
+		const reopenAddress = vi.fn(async () => {});
+		pipeline = createConnectionPipeline(client, "default", () => true, {
+			reopenAddress,
+			nav: {
+				...fakeView(mirror),
+				currentAddress: () => ({ projectId: "foo", stem: "s" }),
+				bindingCurrent: () => false,
+			},
+		});
+		getStore().getState().setConnectionState({ kind: "connected" });
+
+		// A Worker that merely disconnected must not discard the transcript: the
+		// unavailable Project keeps rendering last-known state until an open.
+		pipeline.onPush({ kind: "workers_changed", workers: [] });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(reopenAddress).not.toHaveBeenCalled();
 	});
 });

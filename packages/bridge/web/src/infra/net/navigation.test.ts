@@ -3,8 +3,8 @@
 // These tests pin the two failure modes that motivated the consolidation:
 // a superseded operation must not clear or steal a newer one, and a completion
 // from another endpoint must not navigate the endpoint the user switched to.
-// They also pin commit-then-release, because the controller is the only place
-// that may publish a selection.
+// They also pin commit-then-release and the registration binding, because the
+// controller is the only place that may publish a selection.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -46,9 +46,20 @@ class MockTransport implements BridgeTransport {
 	}
 }
 
-function connect(): { client: BridgeClient; transport: MockTransport } {
+function connect(
+	projects: string[] = ["proj"],
+	authorization = "inc:1",
+): {
+	client: BridgeClient;
+	transport: MockTransport;
+} {
 	const transport = new MockTransport();
 	const client = new BridgeClient(transport);
+	// The directory a socket receives before anything else.
+	transport.push({
+		kind: "workers_changed",
+		workers: [{ workerId: "w", generation: 1, authorization, projects }],
+	});
 	return { client, transport };
 }
 
@@ -160,7 +171,7 @@ describe("navigation", () => {
 	});
 
 	it("does not let an older creation clear or replace a newer one", async () => {
-		const { client, transport } = connect();
+		const { client, transport } = connect(["proj", "bar"]);
 		const first = navigation.createSession("default", client, "proj", "first");
 		// The newer transition starts before the first creation answers.
 		const second = navigation.createSession("default", client, "bar", "second");
@@ -196,8 +207,8 @@ describe("navigation", () => {
 	});
 
 	it("does not let a creation from another endpoint navigate the current one", async () => {
-		const endpointA = connect();
-		const endpointB = connect();
+		const endpointA = connect(["proj"], "inc:1");
+		const endpointB = connect(["proj"], "inc:2");
 
 		// The user starts on A, begins creating a Session, then switches to B.
 		const creating = navigation.createSession("a", endpointA.client, "proj", "hello");
@@ -271,6 +282,91 @@ describe("navigation", () => {
 		expect(transport.requestsOf("release").map((frame) => frame.observation)).toEqual([observation]);
 	});
 
+	it("reports a replaced registration as a stale binding", async () => {
+		const { client, transport } = connect(["proj"], "inc:1");
+		const opening = navigation.openSession("default", client, "proj", "s1");
+		const request = openRequest(transport, "s1");
+		initialSync(transport, String(request.observation));
+		transport.answer((frame) => frame.id === request.id, { ok: true, session: ref() });
+		await opening;
+		expect(navigation.bindingCurrent()).toBe(true);
+
+		// The Worker serving `proj` restarts: a new registration now owns the name.
+		transport.push({
+			kind: "workers_changed",
+			workers: [{ workerId: "w", generation: 2, authorization: "inc:2", projects: ["proj"] }],
+		});
+		expect(navigation.bindingCurrent()).toBe(false);
+		// The view's command target keeps the registration it was composed
+		// against, so the server refuses it instead of running elsewhere.
+		expect(navigation.currentTarget().target.authorization).toBe("inc:1");
+	});
+
+	it.each(["committed", "failed", "superseded"] as const)(
+		"defers automatic rebinding until pending navigation is %s",
+		async (outcome) => {
+			const { client, transport } = connect();
+			const first = navigation.openSession("default", client, "proj", "s1");
+			const firstRequest = openRequest(transport, "s1");
+			initialSync(transport, String(firstRequest.observation));
+			transport.answer((frame) => frame.id === firstRequest.id, { ok: true, session: ref() });
+			await first;
+
+			const second = navigation.openSession("default", client, "proj", "s2");
+			const secondRequest = openRequest(transport, "s2");
+			transport.push({
+				kind: "workers_changed",
+				workers: [{ workerId: "w", generation: 2, authorization: "inc:2", projects: ["proj"] }],
+			});
+			const reopen = vi.fn(async (address: { projectId: string; stem: string }) => {
+				await navigation.openSession("default", client, address.projectId, address.stem, { force: true });
+			});
+			const rebinding = navigation.rebindCurrent("default", client, reopen);
+			expect(reopen).not.toHaveBeenCalled();
+			if (outcome === "committed") {
+				initialSync(transport, String(secondRequest.observation), ref("proj", "s2"));
+				transport.answer((frame) => frame.id === secondRequest.id, { ok: true, session: ref("proj", "s2") });
+			} else {
+				if (outcome === "superseded") navigation.showLauncher();
+				transport.answer((frame) => frame.id === secondRequest.id, { ok: false, error: "open failed" });
+			}
+			await second;
+			if (outcome === "failed") {
+				expect(reopen).toHaveBeenCalledOnce();
+				const replacement = transport.requestsOf("openSession").at(-1)!;
+				expect(replacement.authorization).toBe("inc:2");
+				initialSync(transport, String(replacement.observation));
+				transport.answer((frame) => frame.id === replacement.id, { ok: true, session: ref() });
+			}
+			await rebinding;
+			expect(navigation.currentAddress()?.stem).toBe(
+				outcome === "committed" ? "s2" : outcome === "failed" ? "s1" : undefined,
+			);
+			expect(reopen).toHaveBeenCalledTimes(outcome === "failed" ? 1 : 0);
+		},
+	);
+
+	it("composes a close for a history row from the registration that listed it", () => {
+		const { client, transport } = connect(["proj"], "inc:1");
+		// The sidebar's page was listed by the registration that owned `proj` then.
+		getStore().getState().setSessionPage("default", "proj", [], false, null, "inc:1");
+
+		// The Worker serving `proj` is replaced; the page's rows are still on screen.
+		transport.push({
+			kind: "workers_changed",
+			workers: [{ workerId: "w", generation: 2, authorization: "inc:2", projects: ["proj"] }],
+		});
+		// The row is not the shown Session, so the command names the registration
+		// that produced it: the server refuses it instead of closing the new
+		// owner's Session of the same name (ADR 18).
+		expect(navigation.authorizationFor(client, "proj", "row")).toBe("inc:1");
+	});
+
+	it("falls back to the Project's current owner for a row with no listing", () => {
+		const { client } = connect(["proj"], "inc:1");
+		expect(navigation.authorizationFor(client, "proj", "row")).toBe("inc:1");
+	});
+
 	it("commits a re-open of the same address without a new observation", async () => {
 		const { client, transport } = connect();
 		const opening = navigation.openSession("default", client, "proj", "s1");
@@ -320,6 +416,7 @@ describe("navigation", () => {
 		expect(navigation.committedObservationRef()).toMatchObject({
 			endpointId: "default",
 			address: { projectId: "proj", stem: "s1" },
+			authorization: "inc:1",
 		});
 	});
 
@@ -461,6 +558,43 @@ describe("navigation", () => {
 		expect(navigation.currentSelection()?.observation).toBeNull();
 	});
 
+	it("binds an open to the registration captured when it started", async () => {
+		// The cache read is an await between "the user chose this address" and the
+		// acquisition. A Worker replaced in that window must not be inherited by the
+		// transition: the request carries the registration the user selected, and
+		// the server refuses a replacement. Following the new owner is a separate
+		// navigation (ADR 18).
+		const { client, transport } = connect(["proj"], "inc:1");
+		let finishPrepare!: () => void;
+		const preparing = new Promise<void>((resolve) => {
+			finishPrepare = resolve;
+		});
+		const opening = navigation.openSession("default", client, "proj", "s1", {
+			prepare: async () => {
+				await preparing;
+				return {};
+			},
+		});
+
+		transport.push({
+			kind: "workers_changed",
+			workers: [{ workerId: "w", generation: 2, authorization: "inc:2", projects: ["proj"] }],
+		});
+		finishPrepare();
+		// The preparation step and the acquisition settle across a few microtasks.
+		for (let i = 0; i < 10; i++) await Promise.resolve();
+
+		const request = openRequest(transport, "s1");
+		expect(request.authorization).toBe("inc:1");
+
+		transport.answer((frame) => frame.id === request.id, {
+			ok: false,
+			error: "Project proj is now served by a different registration; reopen it",
+		});
+		const result = await opening;
+		expect(result.outcome).toBe("failed");
+	});
+
 	it("does not start an alias open that a newer view choice superseded", async () => {
 		// Discovery for `/@latest` can take a round trip per Project. The user may
 		// choose another view meanwhile; that choice must win before any
@@ -547,8 +681,8 @@ describe("navigation", () => {
 	it("does not let a close completion navigate a newer view", async () => {
 		// The user closes a Session on A, switches to B, and B shows the same
 		// Project/stem. A's success reply must not move B's view (ADR 18).
-		const a = connect();
-		const b = connect();
+		const a = connect(["proj"], "inc:1");
+		const b = connect(["proj"], "inc:2");
 		const opening = navigation.openSession("a", a.client, "proj", "s1");
 		const request = openRequest(a.transport, "s1");
 		initialSync(a.transport, String(request.observation));

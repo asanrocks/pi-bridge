@@ -1,29 +1,24 @@
 // ============================================================================
-// Worker link — the Daemon-facing execution contract.
+// Worker link — the Daemon-facing execution contract (ADR 18).
 //
-// A Daemon never holds a Manager. It asks the Worker that serves a Project for
-// one Session's Document stream and receives a lease; every execution concern —
-// Document sync, lazy demand, Activation lifetime, files, Git, model catalogue —
-// is reached through this interface. The in-process adapter is the only
-// implementation today, so one shape covers both locality cases.
+// A Daemon never holds a Manager. It routes an explicitly addressed operation
+// to the Worker that serves the Project, and every execution concern —
+// Document sync, lazy demand, Activation lifetime, files, Git, model
+// catalogue — is reached through this interface. The in-process Worker and a
+// Worker reached over a socket both implement it, so routing has one shape.
 //
-// Acquisition is the Worker's: one call resolves the Session, retains its
-// Activation, installs the Manager subscription, and returns the lease that is
-// the only handle the caller needs. Commands name their address and are executed
+// Acquisition is the Worker's: one operation resolves the Session, retains its
+// Activation, installs the Manager subscription, and returns a lease that is
+// the only handle the caller needs. Commands name their target and are executed
 // under a Worker-owned hold, so the Daemon never acquires, addresses, or
 // separately releases a Session access.
 //
-// Lazy filtering belongs to the Worker: demand is owned by one observation, so
-// a Worker emits already-filtered frames through a sink and the receiver stamps
-// whatever identity it needs.
+// Lazy filtering belongs to the Worker, not the Daemon: demand is owned by one
+// observation, and on a remote Worker the Daemon never sees the canonical
+// Document. A worker therefore emits already-filtered frames through a sink,
+// and the receiver stamps the observation id it assigned.
 // ============================================================================
 
-/**
- * One frame a Worker emits for a single observation: the wire's ordinary
- * initial-sync and patch frames, plus the terminal frame a runtime disposal
- * reports. The receiver stamps the observation id, so the Worker never encodes
- * an identity it does not own.
- */
 import type {
 	DirectoryListing,
 	GitDiffFileStat,
@@ -31,43 +26,58 @@ import type {
 	ModelInfo,
 	ModelRef,
 	ObservationFrame,
+	OperationTarget,
 	PinnedModelInfo,
 	PrefixCursor,
 	ProjectInfo,
 	PullRequestItem,
 	PullResponseItem,
-	SessionAddress,
 	SessionInfo,
 	SessionListCursor,
 	SessionRef,
 	SnapshotFile,
 } from "../core/index.ts";
 
-export type { ObservationFrame };
+/**
+ * One frame a Worker emits for a single observation. Document frames carry no
+ * observation id; the terminal frame also omits it. The Worker serves one
+ * Session and knows nothing about the client's observation identity, so the
+ * receiver stamps it.
+ */
+export type { ObservationFrame } from "../core/index.ts";
+
+/** One observation the Daemon asked a Worker to start. */
+export interface ObservationRequest {
+	/** Address plus the registration the Daemon resolved for it. */
+	target: OperationTarget;
+	/** Resume point for the initial sync. */
+	cursor: PrefixCursor | null;
+}
 
 /**
  * One observation's lifetime, owned by the Worker. The lease exists before
  * acquisition starts, so `release()` is always meaningful: releasing during
- * acquisition suppresses publication and frees whatever the completion produced.
+ * acquisition suppresses publication and frees whatever the completion
+ * produced.
  */
 export interface ObservationLease {
 	/** Resolves with the Session reference once initial sync has been handed to
 	 * the sink. Rejects when the observation fails or is released before it
 	 * becomes live. */
 	readonly ready: Promise<SessionRef>;
-	/** Fetch withheld content. A provisional path also acquires live demand for
-	 * this observation; a committed path is a one-shot read. */
+	/** Fetch withheld content. A provisional path also acquires live demand
+	 * for this observation; a committed path is a one-shot read. */
 	pull(requests: PullRequestItem[]): Promise<PullResponseItem[]>;
-	/** Stop the observation and release all its lazy demand. Idempotent in every
-	 * state. */
+	/** Stop the observation and release all its lazy demand. Idempotent in
+	 * every state. */
 	release(): void;
 }
 
 /**
- * One caller's hold on a live Activation plus the command surface of the Session
- * it addresses. Worker-internal: the Daemon neither acquires nor releases these,
- * because an observation lease and a command each retain what they need for their
- * own lifetime.
+ * One caller's hold on a live Activation plus the command surface of the
+ * Session it addresses. Worker-internal: the Daemon neither acquires nor
+ * releases these, because an observation lease and a command each retain what
+ * they need for their own lifetime.
  */
 export interface SessionAccess {
 	readonly ref: SessionRef;
@@ -87,17 +97,17 @@ export interface SessionAccess {
 	navigate(entryId: string | null): Promise<void>;
 	recoverTurn(): Promise<"retry" | "continue">;
 
-	/** End this hold. The Worker decides whether the Activation now idles out; a
-	 * running turn is not cancelled. Idempotent. */
+	/** End this hold. The Worker decides whether the Activation now idles out;
+	 * a running turn is not cancelled. Idempotent. */
 	release(): void;
 }
 
 /** One observation attached to a Manager. Its initial sync is delivered before
- * `SessionAccess.observe` returns; the owning lease is what reports readiness
- * and owns cancellation. */
+ * `SessionAccess.observe` returns; the owning `ObservationLease` is what
+ * reports readiness and owns cancellation. */
 export interface ObservationHandle {
-	/** Fetch withheld content. A provisional path also acquires live demand for
-	 * this observation; a committed path is a one-shot read. */
+	/** Fetch withheld content. A provisional path also acquires live demand
+	 * for this observation; a committed path is a one-shot read. */
 	pull(requests: PullRequestItem[]): Promise<PullResponseItem[]>;
 	/** Stop the observation and release all its lazy demand. Idempotent. */
 	release(): void;
@@ -110,7 +120,7 @@ export interface SessionPage {
 	nextCursor?: SessionListCursor;
 }
 
-/** Daemon-facing capability and catalogue report. */
+/** Daemon-facing capability and catalogue report for one Worker. */
 export interface WorkerInfo {
 	projects: ProjectInfo[];
 	models: ModelInfo[];
@@ -119,28 +129,29 @@ export interface WorkerInfo {
 	thinkingLevels: string[];
 }
 
-/** What a Worker reports when its served state changes. Delivery is the Daemon's
- * job; a Worker never encodes client frames. */
+/** What a Worker reports when its served state changes. Delivery is the
+ * Daemon's job; a Worker never encodes client frames. */
 export type WorkerEvent =
 	| { kind: "sessions_changed"; projectId: string; page: SessionPage }
 	| { kind: "active_sessions_changed"; sessions: SessionInfo[] }
-	| { kind: "pinned_models_changed" };
+	| { kind: "pinned_models_changed" }
+	/** The Worker's execution scope is poisoned: its claims (storage exclusion,
+	 * Session ids) can never be released in place, so it can serve nothing more.
+	 * Emitted once. The receiving Daemon withdraws the registration instead of
+	 * leaving Projects that answer every operation with a refusal. */
+	| { kind: "unavailable"; reason: string };
 
 /**
- * Everything a Daemon needs from a serving Worker. The Daemon owns routing and
- * delivery; a link owns execution and observation lifetime.
+ * Everything a Daemon needs from a serving Worker. The Daemon owns routing,
+ * delivery, and registration; a link owns execution and observation lifetime.
  */
 export interface WorkerLink {
-	/** Resolve-or-activate the addressed Session and start one observation. The
-	 * Worker retains the Activation for the observation's lifetime; initial sync
-	 * reaches `sink` before `ready` resolves. */
-	observeSession(
-		address: SessionAddress,
-		cursor: PrefixCursor | null,
-		sink: (frame: ObservationFrame) => void,
-	): ObservationLease;
-	/** Create a fresh Session and admit its first prompt. The caller observes it;
-	 * a refused admission creates nothing. */
+	/** Resolve-or-activate the target Session and start one observation. The
+	 * Worker retains the Activation for the observation's lifetime; initial
+	 * sync reaches `sink` before `ready` resolves. */
+	observeSession(request: ObservationRequest, sink: (frame: ObservationFrame) => void): ObservationLease;
+	/** Create a fresh Session and admit its first prompt. The caller observes it
+	 * with `observeSession`; a refused admission creates nothing. */
 	createSession(
 		projectId: string,
 		text: string,
@@ -149,21 +160,25 @@ export interface WorkerLink {
 	closeSession(projectId: string, stem: string): Promise<void>;
 	archiveSession(projectId: string, stem: string): Promise<void>;
 
-	/** Session commands. Each names its address and runs under a Worker-owned hold
-	 * for the command's whole lifetime, including asynchronous preflight. */
-	prompt(address: SessionAddress, text: string, images?: ImageContent[]): Promise<void>;
-	abort(address: SessionAddress): Promise<void>;
-	discardSteer(address: SessionAddress): Promise<void>;
-	setModel(address: SessionAddress, provider: string, modelId: string): Promise<void>;
-	setThinkingLevel(address: SessionAddress, level: string): Promise<void>;
-	renameSession(address: SessionAddress, name: string): Promise<void>;
-	setLabel(address: SessionAddress, entryId: string, label: string): Promise<void>;
-	navigate(address: SessionAddress, entryId: string | null): Promise<void>;
-	recoverTurn(address: SessionAddress): Promise<"retry" | "continue">;
-	/** `git show --stat` for a commit recorded by the addressed Session's Project. */
-	gitShow(address: SessionAddress, commit: string): Promise<{ output: string; truncated: boolean }>;
+	/** Session commands. Each names its target and runs under a Worker-owned
+	 * hold for the command's whole lifetime, including asynchronous preflight. */
+	prompt(target: OperationTarget, text: string, images?: ImageContent[]): Promise<void>;
+	abort(target: OperationTarget): Promise<void>;
+	discardSteer(target: OperationTarget): Promise<void>;
+	setModel(target: OperationTarget, provider: string, modelId: string): Promise<void>;
+	setThinkingLevel(target: OperationTarget, level: string): Promise<void>;
+	renameSession(target: OperationTarget, name: string): Promise<void>;
+	setLabel(target: OperationTarget, entryId: string, label: string): Promise<void>;
+	navigate(target: OperationTarget, entryId: string | null): Promise<void>;
+	recoverTurn(target: OperationTarget): Promise<"retry" | "continue">;
+	/** `git show --stat` for a commit recorded by the target Session's Project. */
+	gitShow(target: OperationTarget, commit: string): Promise<{ output: string; truncated: boolean }>;
 
-	listSessions(projectId: string, max?: number, cursor?: SessionListCursor | null): Promise<SessionPage>;
+	listSessions(
+		projectId: string,
+		max?: number,
+		cursor?: SessionListCursor | null,
+	): Promise<{ sessions: SessionInfo[]; hasMore: boolean; nextCursor?: SessionListCursor }>;
 	listActiveSessions(): Promise<SessionInfo[]>;
 
 	info(): Promise<WorkerInfo>;

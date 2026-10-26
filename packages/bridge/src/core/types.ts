@@ -337,9 +337,8 @@ export interface Patch {
 // ── Push (server → client, no `id`) ──────────────────────────────────────
 
 /** One live Document observation: the identity of a synchronized Session
- * replica on one Connection. A socket may hold several, and every Document
- * frame names the observation it belongs to, so a late frame from a released
- * observation cannot reach a successor's Mirror. */
+ * replica on one Connection (ADR 18). A socket may hold several, and every
+ * Document frame names the observation it belongs to. */
 export type ObservationId = string;
 
 export interface ReplaceMessage {
@@ -364,8 +363,8 @@ export interface PatchMessage {
 }
 
 /** The initial-sync payload a Manager builds. The owning Connection stamps
- * `observation` before sending: a Manager serves one Session and knows nothing
- * about which observation it is initializing. */
+ * `observation` before sending (ADR 18): a Manager serves one Session and
+ * knows nothing about which observation it is initializing. */
 export type InitialSyncFrame = Omit<ReplaceMessage, "observation"> | Omit<PatchMessage, "observation">;
 
 /** The Worker ended an observation without transferring it to another runtime.
@@ -380,6 +379,25 @@ export interface ObservationEndedFrame {
  * advance a Mirror; the terminal frame says that Mirror will receive no more
  * state from that Manager. */
 export type ObservationFrame = InitialSyncFrame | ObservationEndedFrame;
+
+/** One Worker's accepted registration (ADR 18). The generation identifies this
+ * registration for delivery; a replaced registration never inherits its
+ * predecessor's commands or observations. `authorization` adds the daemon
+ * incarnation, so a generation that restarts at 1 after a daemon restart still
+ * cannot authorize a previous incarnation's cache. */
+export interface WorkerRegistrationInfo {
+	workerId: string;
+	generation: number;
+	authorization: string;
+	projects: string[];
+}
+
+/** The authoritative Worker/Project directory: the snapshot a client receives
+ * when it connects, and the ordered changes after it. */
+export interface WorkersChangedMessage {
+	kind: "workers_changed";
+	workers: WorkerRegistrationInfo[];
+}
 
 export interface SessionsChangedMessage {
 	kind: "sessions_changed";
@@ -397,12 +415,11 @@ export interface ActiveSessionsChangedMessage {
 	sessions: SessionInfo[];
 }
 
-/** The daemon-global pinned model list changed (ADR 15). `pinnedModels` is the
- * resolved list; the client replaces its store copy. One concept, one list,
- * backed by pi's global `enabledModels`. */
+/** A serving Worker's pinned model list changed (ADR 15). The client re-reads
+ * the scoped catalogue, because a pin is backed by that Worker's global
+ * `enabledModels` and a push carries no Project scope of its own. */
 export interface PinnedModelsChangedMessage {
 	kind: "pinned_models_changed";
-	pinnedModels: PinnedModelInfo[];
 }
 
 /** One observation's Document stream ended. The client must not mutate through
@@ -415,6 +432,7 @@ export type ServerPushMessage =
 	| ReplaceMessage
 	| PatchMessage
 	| ObservationEndedMessage
+	| WorkersChangedMessage
 	| SessionsChangedMessage
 	| ActiveSessionsChangedMessage
 	| PinnedModelsChangedMessage;
@@ -455,10 +473,9 @@ export const MAX_IMAGE_BASE64_LENGTH = 4.5 * 1024 * 1024;
 
 export interface PromptRequest {
 	verb: "prompt";
-	/** The Session this command addresses. Commands never infer their Session
-	 * from an observation: the target is captured when the user action starts, so
-	 * a navigation during the call cannot retarget it. */
-	target: SessionAddress;
+	/** Explicit operation target (ADR 18): commands never infer their Session
+	 * from an observation or from what a browser happens to be showing. */
+	target: OperationTarget;
 	text: string;
 	/** Optional image attachments (base64 + mimeType), sent as part of the user message. */
 	images?: ImageContent[];
@@ -466,27 +483,30 @@ export interface PromptRequest {
 
 export interface AbortRequest {
 	verb: "abort";
-	target: SessionAddress;
+	target: OperationTarget;
 }
 
 /** Clear all pending steer/follow-up messages from the session queue. */
 export interface DiscardSteerRequest {
 	verb: "discardSteer";
-	target: SessionAddress;
+	target: OperationTarget;
 }
 
 export interface SetModelRequest {
 	verb: "setModel";
-	target: SessionAddress;
+	target: OperationTarget;
 	provider: string;
 	model: string;
 }
 
-/** Pin or unpin one model in the daemon-global list (ADR 15). The host mutates
- * the global `enabledModels` scope; the new list arrives as a
- * `pinned_models_changed` push, so the reply is acknowledgement only. */
+/** Pin or unpin one model in a Worker's `enabledModels` scope (ADR 15). The
+ * host mutates that scope; the new list arrives as a `pinned_models_changed`
+ * push, so the reply is acknowledgement only. `projectId` selects the serving
+ * Worker (ADR 18): model capabilities belong to the execution environment,
+ * so a pin made for one Project must not mutate another Worker's scope. */
 export interface SetModelPinnedRequest {
 	verb: "setModelPinned";
+	projectId: string;
 	provider: string;
 	modelId: string;
 	pinned: boolean;
@@ -494,13 +514,13 @@ export interface SetModelPinnedRequest {
 
 export interface SetThinkingLevelRequest {
 	verb: "setThinkingLevel";
-	target: SessionAddress;
+	target: OperationTarget;
 	level: string;
 }
 
 export interface RenameSessionRequest {
 	verb: "renameSession";
-	target: SessionAddress;
+	target: OperationTarget;
 	name: string;
 }
 
@@ -509,14 +529,14 @@ export interface RenameSessionRequest {
  * and reaches every attached connection through the reconcile patch. */
 export interface SetLabelRequest {
 	verb: "setLabel";
-	target: SessionAddress;
+	target: OperationTarget;
 	entryId: string;
 	label: string;
 }
 
 export interface NavigateRequest {
 	verb: "navigate";
-	target: SessionAddress;
+	target: OperationTarget;
 	entryId: string | null;
 }
 
@@ -527,7 +547,7 @@ export interface NavigateRequest {
  * boundary and refuses when the tail is not recoverable. */
 export interface RecoverTurnRequest {
 	verb: "recoverTurn";
-	target: SessionAddress;
+	target: OperationTarget;
 }
 
 /** Resolve-or-activate a session by its address (ADR 11). If a live activation
@@ -538,11 +558,16 @@ export interface OpenSessionRequest {
 	projectId: string;
 	stem: string;
 	/** Observation identity, chosen by the client so its initial sync can be
-	 * delivered before the reply. The Connection generates one when the request
-	 * omits it. */
+	 * delivered before the reply (ADR 18). The server generates one when the
+	 * request omits it. */
 	observation?: ObservationId;
 	/** Optional client cache prefix cursor (ADR 09). */
 	cursor?: PrefixCursor;
+	/** The registration the client selected this address under (ADR 18). The
+	 * server refuses the open when a different registration now owns the
+	 * Project, so a replacement cannot silently serve the previous owner's
+	 * navigation. */
+	authorization?: string;
 }
 
 /** Create a new (initially unflushed) session in a Project (ADR 11). The
@@ -553,7 +578,8 @@ export interface OpenSessionRequest {
 export interface NewSessionRequest {
 	verb: "newSession";
 	projectId: string;
-	/** First prompt text. Required, non-empty. */
+	/** First prompt text. Required, non-empty. The caller observes the returned
+	 * address itself; creation is a command, not an observation. */
 	text: string;
 	/** Optional image attachments for the first prompt. */
 	images?: ImageContent[];
@@ -563,6 +589,10 @@ export interface NewSessionRequest {
 	/** Optional thinking level, applied after the model (pi clamps to the
 	 * model's supported levels). */
 	thinkingLevel?: string;
+	/** The registration the client selected the Project under (ADR 18). A
+	 * replacement registration refuses the creation instead of admitting a
+	 * prompt against an address the client did not choose. */
+	authorization?: string;
 }
 
 /** Paginated history query for one Project (ADR 11). */
@@ -575,12 +605,17 @@ export interface ListSessionsRequest {
 
 export interface GetDaemonInfoRequest {
 	verb: "getDaemonInfo";
+	/** Scope the execution-backed catalogue to one Project's serving Worker
+	 * (ADR 18). Model availability, pinned models, and visibility preferences
+	 * belong to an execution environment, not to a Daemon. Omitted carries no
+	 * execution-backed catalogue: the launcher composes nothing, and a Project's
+	 * catalogue is read when that Project is committed. */
+	projectId?: string;
 }
 
 export interface PullRequest {
 	verb: "pull";
-	/** Lazy demand belongs to one observation: a released observation's pull must
-	 * not answer into a successor's Mirror. */
+	/** Lazy demand belongs to one observation (ADR 18). */
 	observation: ObservationId;
 	requests: { entryId: string; fieldPath: string }[];
 }
@@ -606,6 +641,9 @@ export type SnapshotState = string;
  * filesystem; see SnapshotState for the other values. */
 export interface ReadFileRequest {
 	verb: "readFile";
+	/** The Project whose Worker interprets the path (ADR 18). An absolute path
+	 * only means something inside one execution environment. */
+	projectId: string;
 	path: string;
 	state?: SnapshotState;
 }
@@ -615,6 +653,8 @@ export interface ReadFileRequest {
  * one directory per expansion, never a recursive scan. */
 export interface ListDirectoryRequest {
 	verb: "listDirectory";
+	/** The Project whose Worker interprets the path (ADR 18). */
+	projectId: string;
 	path: string;
 	state?: SnapshotState;
 }
@@ -631,8 +671,8 @@ export interface ConsoleRequest {
  * the authoritative display source. */
 export interface GitShowRequest {
 	verb: "gitShow";
-	/** The recorded commit belongs to this Session's Project repository. */
-	target: SessionAddress;
+	/** The recorded commit belongs to this Session's repository. */
+	target: OperationTarget;
 	/** Full object id of the recorded commit (validated before spawn). */
 	commit: string;
 }
@@ -643,6 +683,8 @@ export interface GitShowRequest {
  * is a diff state the client can pass back, never a picker value. */
 export interface GitBaseRequest {
 	verb: "gitBase";
+	/** The Project whose Worker runs git for this query (ADR 18). */
+	projectId: string;
 	/** Absolute directory whose repository owns the commit. */
 	directory: string;
 	/** Full object id of the commit to review (validated before spawn). */
@@ -718,6 +760,8 @@ export interface DirectoryListing {
  * relative to `directory`, which also scopes the result to that subtree. */
 export interface GitDiffRequest {
 	verb: "gitDiff";
+	/** The Project whose Worker runs git for this query (ADR 18). */
+	projectId: string;
 	directory: string;
 	old: GitDiffState;
 	new: GitDiffState;
@@ -745,6 +789,11 @@ export interface PrefixCursor {
 	lastKnownId: string;
 	/** Number of contiguous cached entries (ords 0..entryCount-1). */
 	entryCount: number;
+	/** The registration generation that authorized this cache baseline
+	 * (ADR 18). A fresh registration — even under the same Project name and
+	 * `sessionId` — cannot inherit another registration's cached history, so a
+	 * missing or mismatched value means no cursor. */
+	authorization?: string;
 }
 
 /** One allowlisted cwd and its pi session namespace (ADR 11). */
@@ -778,6 +827,17 @@ export interface SessionAddress {
 	stem: string;
 }
 
+/** A command's binding: the Session address plus the registration that owned
+ * the Project when the client selected it (ADR 18). Commands carry it so a
+ * Project name reused by a later registration cannot receive an operation
+ * composed against the previous owner.
+ *
+ * The binding is the registration authorization, not a Project identity: it
+ * is routing state, never part of an address, cache key, or URL. */
+export interface OperationTarget extends SessionAddress {
+	authorization: string;
+}
+
 /** Initial-sync session reference (ADR 11). `sessionId` is the cache identity;
  * `projectId` + `stem` are the client address. */
 export interface SessionRef {
@@ -797,9 +857,9 @@ export interface ListActiveSessionsRequest {
 	verb: "listActiveSessions";
 }
 
-/** Release one Document observation. Connection-local: it stops initial sync,
- * live delivery, and lazy demand for that observation without touching the
- * Activation registry. Idempotent. */
+/** Release one Document observation (ADR 18). Connection-local: it stops
+ * initial sync, live delivery, and lazy demand for that observation without
+ * touching the Activation registry. Idempotent. */
 export interface ReleaseRequest {
 	verb: "release";
 	observation: ObservationId;
@@ -814,6 +874,10 @@ export interface CloseSessionRequest {
 	verb: "closeSession";
 	projectId: string;
 	stem: string;
+	/** The registration the client targeted. When present the Daemon rejects a
+	 * mismatch, so a stale tab cannot kill a Session that a later registration
+	 * published under the same Project name (ADR 18). */
+	authorization?: string;
 }
 
 /** Close a session, then move its file into the reserved archive prefix of the
@@ -826,6 +890,8 @@ export interface ArchiveSessionRequest {
 	verb: "archiveSession";
 	projectId: string;
 	stem: string;
+	/** See CloseSessionRequest: an optional registration binding. */
+	authorization?: string;
 }
 
 /** Union of all RPC request shapes (for type-safe verb methods). */
@@ -861,14 +927,13 @@ export type RpcRequestBody =
 
 /** Session metadata (ADR 11). `stem` is always present, including for an
  * unflushed session; `sessionId` is durable and is the cache/activation key.
+ * It is absent only when no durable id is knowable — a file whose header is
+ * missing or unreadable. The row stays addressable by its stem; a fabricated
+ * id would mis-cache that address, so no id is reported rather than a guess.
  * `timestamp` is an ISO rendering of the ordering value: filesystem mtime for
  * a durable session, the in-memory header creation time before flush. */
 export interface SessionInfo {
 	projectId: string;
-	/** Durable id from the file header. Absent only when no durable identity is
-	 * knowable — a header that is missing, unreadable, or carries no id. The row
-	 * stays addressable by `stem`; a fabricated id would bind cached history to a
-	 * Session it never described, so none is reported rather than a guess. */
 	sessionId?: string;
 	/** Relative session path minus the `.jsonl` extension. */
 	stem: string;

@@ -20,6 +20,7 @@ import type {
 	ImageContent,
 	JsonValue,
 	ModelRef,
+	OperationTarget,
 	PatchOp,
 	PrefixCursor,
 	RpcReply,
@@ -29,6 +30,7 @@ import type {
 	SessionListCursor,
 	SessionRef,
 	SnapshotState,
+	WorkerRegistrationInfo,
 } from "./types.ts";
 
 // ---------------------------------------------------------------------------
@@ -137,14 +139,18 @@ export interface BridgeTransport {
 // ---------------------------------------------------------------------------
 
 /**
- * One Document observation on this socket: the address it names, its Mirror,
- * and the server's reply. It exists before the reply arrives, so the caller can
- * seed the Mirror initial sync will advance and a release during acquisition is
- * still meaningful.
+ * One Document observation on this socket: its Mirror, the address it names,
+ * the registration it was opened under, and the server's reply. It exists
+ * before the reply arrives, so a cached seed can land in the Mirror initial
+ * sync will use, and a release during acquisition is still meaningful.
  */
 export interface ClientObservation {
 	readonly id: string;
 	readonly address: SessionAddress;
+	/** The registration that served the address when this observation opened.
+	 * Retained rather than re-read per command: a Worker replaced under the same
+	 * Project name must refuse this view's operations. */
+	readonly authorization: string | null;
 	readonly mirror: DocumentMirror;
 	/** Set by the first address-bearing frame (and by the reply). */
 	session: SessionRef | null;
@@ -172,6 +178,8 @@ export class BridgeClient {
 	/** One Mirror and lease record per observation. A socket may carry several. */
 	private observations = new Map<string, ClientObservation>();
 	private nextObservation = 0;
+	/** The Worker/Project directory from `workers_changed` (ADR 18). */
+	private workers: WorkerRegistrationInfo[] = [];
 
 	constructor(transport: BridgeTransport) {
 		this.transport = transport;
@@ -191,6 +199,20 @@ export class BridgeClient {
 		this._onPush = listener;
 	}
 
+	/** The current Worker registrations. */
+	get directory(): WorkerRegistrationInfo[] {
+		return this.workers;
+	}
+
+	/** The authorization (daemon incarnation + registration generation) that
+	 * serves `projectId`, or null when the directory does not name it. */
+	authorizationOf(projectId: string): string | null {
+		for (const worker of this.workers) {
+			if (worker.projects.includes(projectId)) return worker.authorization;
+		}
+		return null;
+	}
+
 	/** The observation record for an id, or null once released. */
 	observationOf(id: string): ClientObservation | null {
 		return this.observations.get(id) ?? null;
@@ -203,8 +225,19 @@ export class BridgeClient {
 	 * the caller can seed `mirror` with cached content and a release during
 	 * acquisition reaches the Worker's pending record. Returns the record; its
 	 * `reply` is the server's acknowledgement.
+	 *
+	 * `authorization` is the registration the caller selected the address under,
+	 * captured at navigation time. The caller passes it explicitly rather than
+	 * letting this method read the directory, so a Worker replaced while the
+	 * caller was preparing cannot silently change the binding: the request names
+	 * the captured registration and the server refuses a mismatch (ADR 18).
 	 */
-	beginObservation(projectId: string, stem: string, cursor?: PrefixCursor): ClientObservation {
+	beginObservation(
+		projectId: string,
+		stem: string,
+		authorization: string | null,
+		cursor?: PrefixCursor,
+	): ClientObservation {
 		const id = `obs-${++this.nextObservation}`;
 		let resolveReply!: (reply: RpcReply) => void;
 		let rejectReply!: (err: Error) => void;
@@ -215,6 +248,7 @@ export class BridgeClient {
 		const observation: ClientObservation = {
 			id,
 			address: { projectId, stem },
+			authorization,
 			mirror: new DocumentMirror(),
 			session: null,
 			reply,
@@ -224,9 +258,10 @@ export class BridgeClient {
 		// it; a disconnect must not surface as an unhandled rejection.
 		void reply.catch(() => {});
 		this.observations.set(id, observation);
+		const bound = authorization === null ? {} : { authorization };
 		const body: RpcRequestBody = cursor
-			? { verb: "openSession", projectId, stem, cursor, observation: id }
-			: { verb: "openSession", projectId, stem, observation: id };
+			? { verb: "openSession", projectId, stem, cursor, observation: id, ...bound }
+			: { verb: "openSession", projectId, stem, observation: id, ...bound };
 		this.call(body).then(resolveReply, rejectReply);
 		return observation;
 	}
@@ -250,42 +285,43 @@ export class BridgeClient {
 
 	// ── Typed verb methods ───────────────────────────────────────────────
 
-	prompt(target: SessionAddress, text: string, images?: ImageContent[]): Promise<RpcReply> {
+	prompt(target: OperationTarget, text: string, images?: ImageContent[]): Promise<RpcReply> {
 		return images && images.length > 0
 			? this.call({ verb: "prompt", target, text, images })
 			: this.call({ verb: "prompt", target, text });
 	}
 
-	abort(target: SessionAddress): Promise<RpcReply> {
+	abort(target: OperationTarget): Promise<RpcReply> {
 		return this.call({ verb: "abort", target });
 	}
 
-	discardSteer(target: SessionAddress): Promise<RpcReply> {
+	discardSteer(target: OperationTarget): Promise<RpcReply> {
 		return this.call({ verb: "discardSteer", target });
 	}
 
-	setModel(target: SessionAddress, provider: string, model: string): Promise<RpcReply> {
+	setModel(target: OperationTarget, provider: string, model: string): Promise<RpcReply> {
 		return this.call({ verb: "setModel", target, provider, model });
 	}
 
-	setThinkingLevel(target: SessionAddress, level: string): Promise<RpcReply> {
+	setThinkingLevel(target: OperationTarget, level: string): Promise<RpcReply> {
 		return this.call({ verb: "setThinkingLevel", target, level });
 	}
 
-	/** Pin or unpin one model in the daemon-global list (ADR 15). */
-	setModelPinned(provider: string, modelId: string, pinned: boolean): Promise<RpcReply> {
-		return this.call({ verb: "setModelPinned", provider, modelId, pinned });
+	/** Pin or unpin one model in the Worker serving `projectId` (ADR 15,
+	 * ADR 18). Omitted `projectId` targets the daemon's primary Worker. */
+	setModelPinned(provider: string, modelId: string, pinned: boolean, projectId: string): Promise<RpcReply> {
+		return this.call({ verb: "setModelPinned", projectId, provider, modelId, pinned });
 	}
 
-	renameSession(target: SessionAddress, name: string): Promise<RpcReply> {
+	renameSession(target: OperationTarget, name: string): Promise<RpcReply> {
 		return this.call({ verb: "renameSession", target, name });
 	}
 
-	setLabel(target: SessionAddress, entryId: string, label: string): Promise<RpcReply> {
+	setLabel(target: OperationTarget, entryId: string, label: string): Promise<RpcReply> {
 		return this.call({ verb: "setLabel", target, entryId, label });
 	}
 
-	navigate(target: SessionAddress, entryId: string | null): Promise<RpcReply> {
+	navigate(target: OperationTarget, entryId: string | null): Promise<RpcReply> {
 		return this.call({ verb: "navigate", target, entryId });
 	}
 
@@ -294,7 +330,7 @@ export class BridgeClient {
 	 * turn is branched past, an unfinished run is bare-continued) or
 	 * "continue" (branch past the dead turn and send a visible "Continue."
 	 * message — dangling or mid-run-terminated tools). */
-	recoverTurn(target: SessionAddress): Promise<RpcReply> {
+	recoverTurn(target: OperationTarget): Promise<RpcReply> {
 		return this.call({ verb: "recoverTurn", target });
 	}
 
@@ -302,13 +338,20 @@ export class BridgeClient {
 	 * admits the first prompt and returns the allocated address. The caller
 	 * observes it, and that initial sync carries the in-flight turn.
 	 *
-	 */
+	 * `authorization` is the registration captured for the Project, so a
+	 * replacement refuses the creation instead of admitting a prompt on an
+	 * address the client did not select (ADR 18). */
 	newSession(
 		projectId: string,
 		text: string,
 		options?: { images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string },
+		authorization?: string | null,
 	): Promise<RpcReply> {
-		return this.call({ verb: "newSession", projectId, text, ...options });
+		return this.call(
+			authorization === undefined || authorization === null
+				? { verb: "newSession", projectId, text, ...options }
+				: { verb: "newSession", projectId, text, ...options, authorization },
+		);
 	}
 
 	listSessions(projectId: string, max?: number, cursor?: SessionListCursor | null): Promise<RpcReply> {
@@ -322,19 +365,29 @@ export class BridgeClient {
 		return this.call({ verb: "listActiveSessions" });
 	}
 
-	getDaemonInfo(): Promise<RpcReply> {
-		return this.call({ verb: "getDaemonInfo" });
+	getDaemonInfo(projectId?: string): Promise<RpcReply> {
+		return this.call(projectId === undefined ? { verb: "getDaemonInfo" } : { verb: "getDaemonInfo", projectId });
 	}
 
-	/** Terminate the live instance for a session address (closeSession verb). */
-	closeSession(projectId: string, stem: string): Promise<RpcReply> {
-		return this.call({ verb: "closeSession", projectId, stem });
+	/** Terminate the live instance for a session address (closeSession verb).
+	 * `authorization` is the registration the caller composed against, so a stale
+	 * view cannot kill or archive another registration's Session. */
+	closeSession(projectId: string, stem: string, authorization?: string | null): Promise<RpcReply> {
+		return this.call(
+			authorization === undefined || authorization === null
+				? { verb: "closeSession", projectId, stem }
+				: { verb: "closeSession", projectId, stem, authorization },
+		);
 	}
 
 	/** Close a session and move its file under the archive prefix
 	 * (archiveSession verb). The file survives; it is no longer discovered. */
-	archiveSession(projectId: string, stem: string): Promise<RpcReply> {
-		return this.call({ verb: "archiveSession", projectId, stem });
+	archiveSession(projectId: string, stem: string, authorization?: string | null): Promise<RpcReply> {
+		return this.call(
+			authorization === undefined || authorization === null
+				? { verb: "archiveSession", projectId, stem }
+				: { verb: "archiveSession", projectId, stem, authorization },
+		);
 	}
 
 	/** Path completion (ADR 12): `prefix` is resolved against the Project's
@@ -347,32 +400,38 @@ export class BridgeClient {
 	 * ReadFileRequest): omitted or "worktree" from the filesystem, a pinned
 	 * object id / "head" / "index" from git. The path is interpreted by the
 	 * Worker serving `projectId`. */
-	readFile(path: string, state?: SnapshotState): Promise<RpcReply> {
-		return this.call(state === undefined ? { verb: "readFile", path } : { verb: "readFile", path, state });
+	readFile(projectId: string, path: string, state?: SnapshotState): Promise<RpcReply> {
+		return this.call(
+			state === undefined ? { verb: "readFile", projectId, path } : { verb: "readFile", projectId, path, state },
+		);
 	}
 
 	/** List one absolute directory's immediate children at a repository state
 	 * (see ListDirectoryRequest). Lazy: one directory per call. */
-	listDirectory(path: string, state?: SnapshotState): Promise<RpcReply> {
-		return this.call(state === undefined ? { verb: "listDirectory", path } : { verb: "listDirectory", path, state });
+	listDirectory(projectId: string, path: string, state?: SnapshotState): Promise<RpcReply> {
+		return this.call(
+			state === undefined
+				? { verb: "listDirectory", projectId, path }
+				: { verb: "listDirectory", projectId, path, state },
+		);
 	}
 
-	gitShow(target: SessionAddress, commit: string): Promise<RpcReply> {
+	gitShow(target: OperationTarget, commit: string): Promise<RpcReply> {
 		return this.call({ verb: "gitShow", target, commit });
 	}
 
 	/** The comparison base for reviewing one commit (see GitBaseRequest): the
 	 * commit's first parent, or the repository's empty-tree oid for a root
 	 * commit. `projectId` selects the Worker that runs git. */
-	gitBase(directory: string, commit: string): Promise<RpcReply> {
-		return this.call({ verb: "gitBase", directory, commit });
+	gitBase(projectId: string, directory: string, commit: string): Promise<RpcReply> {
+		return this.call({ verb: "gitBase", projectId, directory, commit });
 	}
 
 	/** The browser's diff *directive* — the file list, statuses, and line counts
 	 * between two repository states under an absolute directory (see
 	 * GitDiffRequest). Content is fetched per file with `readFile`. */
-	gitDiff(directory: string, oldState: GitDiffState, newState: GitDiffState): Promise<RpcReply> {
-		return this.call({ verb: "gitDiff", directory, old: oldState, new: newState });
+	gitDiff(projectId: string, directory: string, oldState: GitDiffState, newState: GitDiffState): Promise<RpcReply> {
+		return this.call({ verb: "gitDiff", projectId, directory, old: oldState, new: newState });
 	}
 
 	console(level: "log" | "warn" | "error", args: JsonValue[]): Promise<RpcReply> {
@@ -418,6 +477,9 @@ export class BridgeClient {
 		// Push frames have no `id`
 		if (!("id" in msg) || msg.id === undefined) {
 			const push = msg as unknown as ServerPushMessage;
+			if (push.kind === "workers_changed") {
+				this.workers = push.workers;
+			}
 			if (push.kind === "replace" || push.kind === "patch") {
 				// Route by observation: a socket may multiplex several Documents,
 				// and a frame must never mutate another Session's Mirror.

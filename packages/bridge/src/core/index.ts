@@ -93,6 +93,7 @@ export type {
 	ObservationEndedMessage,
 	ObservationFrame,
 	OpenSessionRequest,
+	OperationTarget,
 	Patch,
 	PatchMessage,
 	PatchOp,
@@ -136,6 +137,8 @@ export type {
 	ToolResultEntry,
 	Usage,
 	VerbReply,
+	WorkerRegistrationInfo,
+	WorkersChangedMessage,
 } from "./types.ts";
 export {
 	isLazyFieldPath,

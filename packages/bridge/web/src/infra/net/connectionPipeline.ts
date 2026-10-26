@@ -32,6 +32,7 @@ import { getStore } from "../state/store.tsx";
 import { refreshDirectory } from "./directory.ts";
 import * as navigation from "./navigation.ts";
 import { beginRequest, finishRequest, requestKey } from "./requests.ts";
+import { resetStalePageBindings } from "./sessionPages.ts";
 
 // Last cache-written base per session (ADR 09): planCacheWrites only sees
 // "unchanged" when before/after share entry references, which holds only for
@@ -61,8 +62,11 @@ export interface NavigationView {
 		observationId: string;
 		address: SessionAddress;
 		session: SessionRef | null;
+		authorization: string | null;
 	} | null;
 	commitFromFrame(endpointId: string, observationId: string, session: SessionRef): boolean;
+	bindingCurrent(): boolean;
+	currentAddress(): SessionAddress | null;
 	releaseEndpoint(endpointId: string): void;
 }
 
@@ -76,8 +80,13 @@ export interface ConnectionPipeline {
 	cleanup(): void;
 }
 
-/** Optional wiring the pipeline cannot own itself. */
+/** Optional wiring the pipeline cannot own itself: re-opening the routed address
+ * needs the boot path that seeds a Mirror from cache (ADR 09/18). */
 export interface ConnectionPipelineDeps {
+	/** Re-open the current observation's address. Called when the registration
+	 * that authorized it has been replaced, so the tab rebinds and receives a
+	 * full replace instead of commanding an address it no longer owns. */
+	reopenAddress?: () => Promise<void>;
 	/** Selection facts. Default: the navigation controller. */
 	nav?: NavigationView;
 }
@@ -169,7 +178,17 @@ export function createConnectionPipeline(
 		cacheBase.value = { scope, doc: after };
 		if (writes.length === 0) return;
 		void getEntryCache()
-			.then((cache) => cache.writeEntries(scope, writes, statusHintOfDocument(after)))
+			.then((cache) =>
+				cache.writeEntries(scope, writes, {
+					// The current paint hint travels with the delta: the store replaces the
+					// whole hint on a write, so sending only the binding would erase the
+					// cached name, model, thinking level, and context usage.
+					...statusHintOfDocument(after),
+					// The observation's binding, not the directory's current owner: these
+					// records describe the Document that registration produced.
+					authorization: active.authorization ?? undefined,
+				}),
+			)
 			.catch(() => {});
 	};
 
@@ -230,18 +249,43 @@ export function createConnectionPipeline(
 		}
 	};
 
+	// ── Project directory refresh ──────────────────────────────────────
+	/** Re-read Projects and models after a registration change. The directory
+	 * push names Workers and their Projects but carries no cwd or defaults, so
+	 * the metadata still comes from `getDaemonInfo`; the push is the trigger, not
+	 * a second source of truth. `directory.ts` owns the read: one at a time per
+	 * endpoint, repeated while changes keep arriving, so a registration that
+	 * lands during the read is reconciled instead of dropped (ADR 18).
+	 *
+	 * A change is read whatever the connection state: during initialization the
+	 * same read is running, and dropping the event there would leave the tab on
+	 * the directory it started from. */
+	const refresh = (): void => {
+		if (disposed || !isActive()) return;
+		void refreshDirectory(endpointId, client, getStore().getState().currentProjectId ?? undefined).catch(() => {
+			// A failed refresh is recoverable: the next change or reconnect re-reads.
+		});
+	};
+
 	/**
 	 * Cache repair and the pull tick for a committed address-bearing frame. The
 	 * address itself — store address, durable id, route, index, catalogue — is
 	 * published by the navigation controller's `commitFromFrame`; this pipeline
 	 * writes only Document content and cache records (ADR 18).
 	 */
-	const repairCache = (ref: SessionRef, doc: Document): void => {
+	const repairCache = (ref: SessionRef, authorization: string | null, doc: Document): void => {
 		const repairRecords = cacheRecordsOfDocument(ref.sessionId, doc);
 		const scope = cacheScope(endpointId, ref.projectId, ref.sessionId);
 		cacheBase.value = { scope, doc };
 		void getEntryCache()
-			.then((cache) => cache.replaceSession(scope, repairRecords, statusHintOfDocument(doc)))
+			.then((cache) =>
+				cache.replaceSession(scope, repairRecords, {
+					...statusHintOfDocument(doc),
+					// Stamp the registration that produced these records: a later
+					// generation must not resume this prefix (ADR 18).
+					authorization: authorization ?? undefined,
+				}),
+			)
 			.catch(() => {});
 	};
 
@@ -265,15 +309,16 @@ export function createConnectionPipeline(
 				// request ownership makes that read's reply drop instead of appending
 				// stale rows over this one (ADR 18).
 				const token = beginRequest(requestKey(endpointId, "folder", push.projectId));
-				store
-					.getState()
-					.setSessionPage(
-						endpointId,
-						push.projectId,
-						push.sessions,
-						push.hasMore === true,
-						push.nextCursor ?? null,
-					);
+				store.getState().setSessionPage(
+					endpointId,
+					push.projectId,
+					push.sessions,
+					push.hasMore === true,
+					push.nextCursor ?? null,
+					// The push came from the Worker that owns the Project now: these rows
+					// are its listing, so they record its binding.
+					client.authorizationOf(push.projectId),
+				);
 				finishRequest(token);
 			}
 			return;
@@ -302,6 +347,28 @@ export function createConnectionPipeline(
 			return;
 		}
 
+		// The Project directory changed: another Worker registered or withdrew its
+		// Projects (ADR 18). This is what makes a newly launched Project appear in
+		// an already-open app. Before the connection is marked connected, init's
+		// own `getDaemonInfo` covers it, so a refresh here would duplicate work.
+		if (push.kind === "workers_changed") {
+			refresh();
+			// Rows listed by a replaced registration are still addressable but no
+			// longer attributable: drop those pages so a close composed from one
+			// cannot command the Project's new owner (ADR 18).
+			resetStalePageBindings(endpointId, client);
+			// A Worker replaced under the same Project name leaves this tab on a Mirror
+			// and a command binding from a registration that no longer owns the
+			// address. Re-open it so the tab rebinds and receives a full replace. An
+			// unavailable Project (no owner in the new directory) keeps its last-known
+			// Mirror for offline rendering instead (ADR 18).
+			const address = nav.currentAddress();
+			if (address !== null && client.authorizationOf(address.projectId) !== null && !nav.bindingCurrent()) {
+				void deps.reopenAddress?.();
+			}
+			return;
+		}
+
 		// A Document frame belongs to exactly one observation. A superseded
 		// observation's late frame must neither repaint nor re-route the current
 		// one, so it is dropped here (the Mirror routing already ignored it).
@@ -315,7 +382,7 @@ export function createConnectionPipeline(
 		if (push.kind === "pinned_models_changed") {
 			const projectId = store.getState().currentProjectId;
 			if (projectId !== null) {
-				void refreshDirectory(endpointId, client).catch(() => {});
+				void refreshDirectory(endpointId, client, projectId).catch(() => {});
 			}
 			return;
 		}
@@ -334,7 +401,7 @@ export function createConnectionPipeline(
 			const active = nav.committedObservationRef();
 			const mirror = nav.committedMirror();
 			if (!active || !mirror) return;
-			repairCache(ref, mirror.document);
+			repairCache(ref, active.authorization, mirror.document);
 			store.getState().bumpPullTick();
 			return;
 		}

@@ -23,7 +23,7 @@ import type {
 	SessionInfo,
 	SessionListCursor,
 } from "../../../../src/core/types.ts";
-import { DEFAULT_ENDPOINT_ID } from "../net/endpoints.ts";
+import { DEFAULT_ENDPOINT_ID } from "../lib/routes.ts";
 import type { ComposerDraft } from "./composer.ts";
 import type { ClientStore } from "./store.ts";
 
@@ -51,13 +51,45 @@ export type ConnectionState =
 // ---------------------------------------------------------------------------
 
 export type SessionFolderPage =
-	| { kind: "loading" }
+	/** Fetching. The registration (if any) that owned the Project when the read
+	 * began travels with it: a replacement must invalidate the pending page, not
+	 * just the rows it would have published. */
+	| { kind: "loading"; authorization: string | null }
 	| { kind: "error" }
-	| { kind: "ready"; sessions: SessionInfo[]; hasMore: boolean; nextCursor: SessionListCursor | null };
+	| {
+			kind: "ready";
+			sessions: SessionInfo[];
+			hasMore: boolean;
+			nextCursor: SessionListCursor | null;
+			/** The registration that listed these rows. A row is addressed by stem,
+			 * not bound to a Worker, so a destructive command composed from it must
+			 * name the registration that produced the page rather than whichever one
+			 * owns the Project by then (ADR 18). */
+			authorization: string | null;
+	  };
 
 // ---------------------------------------------------------------------------
 // One daemon's backend record (ADR 18)
 // ---------------------------------------------------------------------------
+
+/**
+ * The execution-backed catalogue of one Project's serving Worker (ADR 15,
+ * ADR 18). It carries the Project it describes: a catalogue is only readable
+ * while that Project is on screen, so navigating cannot show another Worker's
+ * models, and a failed scoped read degrades to "no catalogue" instead of the
+ * previous Project's list.
+ */
+export interface ProjectCatalogue {
+	projectId: string;
+	models: ModelInfo[];
+	/** The serving Worker's pinned list (ADR 15), resolved from pi's global
+	 * `enabledModels`. */
+	pinnedModels: PinnedModelInfo[];
+	/** Resolved `provider/modelId` keys of the picker's "normal" tier (ADR 15).
+	 * Empty = no filter configured, so every non-pinned model is normal. */
+	visibleModels: string[];
+	thinkingLevels: string[];
+}
 
 /**
  * What one endpoint reported about itself. Ownership is the connection's: every
@@ -71,15 +103,9 @@ export interface BackendState {
 	activeSessions: SessionInfo[];
 	/** Sidebar folder pages, keyed by Project id. */
 	sessionPages: Record<string, SessionFolderPage>;
-	/** Model catalogue of this endpoint's Worker (ADR 15). */
-	models: ModelInfo[];
-	/** The Worker's pinned list (ADR 15), resolved from pi's global
-	 * `enabledModels`. */
-	pinnedModels: PinnedModelInfo[];
-	/** Resolved `provider/modelId` keys of the picker's "normal" tier (ADR 15).
-	 * Empty = no filter configured, so every non-pinned model is normal. */
-	visibleModels: string[];
-	thinkingLevels: string[];
+	/** The catalogue of the Project this record's view is showing, or null.
+	 * Never borrowed from another Project. */
+	catalogue: ProjectCatalogue | null;
 }
 
 /** The record for an endpoint that has not answered yet. Shared so selectors
@@ -88,14 +114,14 @@ const EMPTY_BACKEND: BackendState = {
 	projects: [],
 	activeSessions: [],
 	sessionPages: {},
-	models: [],
-	pinnedModels: [],
-	visibleModels: [],
-	thinkingLevels: [],
+	catalogue: null,
 };
 
-/** Shared empty values: a record without a field must still return a stable
- * reference, or every render would look like a store change. */
+/** Shared empty values: a Project without a catalogue must still return a
+ * stable reference, or every render would look like a store change. */
+const EMPTY_MODELS: ModelInfo[] = [];
+const EMPTY_PINNED_MODELS: PinnedModelInfo[] = [];
+const EMPTY_KEYS: string[] = [];
 
 // ---------------------------------------------------------------------------
 // Slice shape
@@ -163,7 +189,7 @@ export interface ProtocolSlice {
 	clearCurrentSession: (projectId?: string | null) => void;
 	/** Mark a folder page as fetching (expand / retry), under the registration the
 	 * read was composed against. */
-	beginSessionPage: (endpointId: string, projectId: string) => void;
+	beginSessionPage: (endpointId: string, projectId: string, authorization: string | null) => void;
 	/** Commit a folder page (fetch success or sessions_changed), recording the
 	 * registration that listed it. */
 	setSessionPage: (
@@ -172,7 +198,11 @@ export interface ProtocolSlice {
 		sessions: SessionInfo[],
 		hasMore: boolean,
 		nextCursor: SessionListCursor | null,
+		authorization: string | null,
 	) => void;
+	/** Drop one folder page: it is being loaded, or its rows were listed, by a
+	 * registration that no longer owns the Project. */
+	clearSessionPage: (endpointId: string, projectId: string) => void;
 	/** Mark a folder page as failed (fetch failure / offline expand). */
 	setSessionPageError: (endpointId: string, projectId: string) => void;
 	/** Append a folder page from load-more. Upserts by stem; a no-op unless the
@@ -187,16 +217,9 @@ export interface ProtocolSlice {
 	/** Drop one endpoint's folder pages (its reconnect — the daemon may have
 	 * restarted). */
 	resetSessionPages: (endpointId: string) => void;
-	/** Replace one endpoint's model catalogue and pinned list (ADR 15). */
-	setModels: (
-		endpointId: string,
-		models: ModelInfo[],
-		thinkingLevels: string[],
-		pinnedModels: PinnedModelInfo[],
-		visibleModels: string[],
-	) => void;
-	/** Replace one endpoint's pinned list (a `pinned_models_changed` push). */
-	setPinnedModels: (endpointId: string, pinnedModels: PinnedModelInfo[]) => void;
+	/** Replace one Project's execution-backed catalogue. The write names the
+	 * Project it describes, so the view can never read it for another one. */
+	setCatalogue: (endpointId: string, projectId: string, catalogue: Omit<ProjectCatalogue, "projectId">) => void;
 	setDevMode: (mode: boolean) => void;
 	/** Forget an endpoint's record — it was removed from the saved list, or the
 	 * whole app is unmounting. */
@@ -228,10 +251,20 @@ export const selectProjects = (state: ClientStore): ProjectInfo[] => selectBacke
 export const selectActiveSessions = (state: ClientStore): SessionInfo[] => selectBackend(state).activeSessions;
 export const selectSessionPages = (state: ClientStore): Record<string, SessionFolderPage> =>
 	selectBackend(state).sessionPages;
-export const selectModels = (state: ClientStore): ModelInfo[] => selectBackend(state).models;
-export const selectPinnedModels = (state: ClientStore): PinnedModelInfo[] => selectBackend(state).pinnedModels;
-export const selectVisibleModels = (state: ClientStore): string[] => selectBackend(state).visibleModels;
-export const selectThinkingLevels = (state: ClientStore): string[] => selectBackend(state).thinkingLevels;
+/** The catalogue of the Project on screen, or null. A Project home and a
+ * Session read one; the launcher has no Project, so it has none. */
+export function selectCatalogue(state: ClientStore): ProjectCatalogue | null {
+	const catalogue = selectBackend(state).catalogue;
+	return catalogue !== null && catalogue.projectId === state.currentProjectId ? catalogue : null;
+}
+
+export const selectModels = (state: ClientStore): ModelInfo[] => selectCatalogue(state)?.models ?? EMPTY_MODELS;
+export const selectPinnedModels = (state: ClientStore): PinnedModelInfo[] =>
+	selectCatalogue(state)?.pinnedModels ?? EMPTY_PINNED_MODELS;
+export const selectVisibleModels = (state: ClientStore): string[] =>
+	selectCatalogue(state)?.visibleModels ?? EMPTY_KEYS;
+export const selectThinkingLevels = (state: ClientStore): string[] =>
+	selectCatalogue(state)?.thinkingLevels ?? EMPTY_KEYS;
 
 /** The current Project's cwd — the browser's default root and the base for
  * relative entry-point paths. Null before that endpoint's Projects arrive. */
@@ -386,23 +419,32 @@ export const createProtocolSlice: StateCreator<ClientStore, [], [], ProtocolSlic
 			selectionRevision: s.selectionRevision + 1,
 		})),
 
-	beginSessionPage: (endpointId, projectId) =>
+	beginSessionPage: (endpointId, projectId, authorization) =>
 		set((s) =>
 			updateBackend(s, endpointId, (backend) => ({
 				...backend,
-				sessionPages: { ...backend.sessionPages, [projectId]: { kind: "loading" } },
+				sessionPages: { ...backend.sessionPages, [projectId]: { kind: "loading", authorization } },
 			})),
 		),
 
-	setSessionPage: (endpointId, projectId, sessions, hasMore, nextCursor) =>
+	setSessionPage: (endpointId, projectId, sessions, hasMore, nextCursor, authorization) =>
 		set((s) =>
 			updateBackend(s, endpointId, (backend) => ({
 				...backend,
 				sessionPages: {
 					...backend.sessionPages,
-					[projectId]: { kind: "ready", sessions, hasMore, nextCursor },
+					[projectId]: { kind: "ready", sessions, hasMore, nextCursor, authorization },
 				},
 			})),
+		),
+
+	clearSessionPage: (endpointId, projectId) =>
+		set((s) =>
+			updateBackend(s, endpointId, (backend) => {
+				if (!(projectId in backend.sessionPages)) return backend;
+				const { [projectId]: _dropped, ...sessionPages } = backend.sessionPages;
+				return { ...backend, sessionPages };
+			}),
 		),
 
 	setSessionPageError: (endpointId, projectId) =>
@@ -443,6 +485,7 @@ export const createProtocolSlice: StateCreator<ClientStore, [], [], ProtocolSlic
 							sessions: merged,
 							hasMore,
 							nextCursor: nextCursor ?? page.nextCursor,
+							authorization: page.authorization,
 						},
 					},
 				};
@@ -456,22 +499,12 @@ export const createProtocolSlice: StateCreator<ClientStore, [], [], ProtocolSlic
 			),
 		),
 
-	setModels: (endpointId, models, thinkingLevels, pinnedModels, visibleModels) =>
+	setCatalogue: (endpointId, projectId, catalogue) =>
 		set((s) =>
 			updateBackend(s, endpointId, (backend) => ({
 				...backend,
-				models,
-				thinkingLevels,
-				pinnedModels,
-				visibleModels,
+				catalogue: { projectId, ...catalogue },
 			})),
-		),
-
-	setPinnedModels: (endpointId, pinnedModels) =>
-		set((s) =>
-			updateBackend(s, endpointId, (backend) =>
-				backend.pinnedModels === pinnedModels ? backend : { ...backend, pinnedModels },
-			),
 		),
 
 	setDevMode: (devMode) => set({ devMode }),

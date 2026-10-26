@@ -2,10 +2,11 @@
 // (connection-daemon.test.ts, initial-sync-integration.test.ts).
 
 import WebSocket, { WebSocketServer } from "ws";
-import type { JsonValue, PrefixCursor, PullResponseItem, SessionInfo, SessionRef } from "../../src/core/index.ts";
-import { resolveFieldPath } from "../../src/core/index.ts";
+import type { OperationTarget, PrefixCursor, SessionInfo, SessionRef } from "../../src/core/index.ts";
 import type { Connection, DaemonVerbs } from "../../src/host/connection.ts";
-import type { ConnectionHandle, Manager } from "../../src/host/manager.ts";
+import type { Manager, SessionAccess } from "../../src/host/index.ts";
+import { observeManager } from "../../src/host/worker.ts";
+import type { ObservationLease } from "../../src/host/worker-link.ts";
 
 /** Create an in-process WebSocket pair (server + client). */
 export function createWsPair(): Promise<{ serverWs: WebSocket; clientWs: WebSocket }> {
@@ -80,6 +81,75 @@ export function waitFor(cond: () => boolean, timeout = 5000, what = "condition")
 
 export const mockSessionRef: SessionRef = { projectId: "proj", sessionId: "s1", stem: "2024-01-01_s1" };
 
+/** The target every mocked session verb uses; the same Session the mocked
+ * `mockSessionRef` names. Commands carry a registration binding (ADR 18); the
+ * mock Daemon verbs ignore its value, but the Connection validates its shape. */
+export const MOCK_OBSERVATION_TARGET = { projectId: "proj", stem: "2024-01-01_s1", authorization: "mock:1" };
+
+/** Build the lease a Worker grants for one observation over a test access: the
+ * Worker owns acquisition, so the lease ends both the Manager subscription and
+ * the hold. */
+export function leaseOf(
+	access: SessionAccess,
+	sink: (frame: never) => void,
+	cursor: PrefixCursor | null = null,
+): ObservationLease {
+	const handle = access.observe(cursor, sink as never);
+	return {
+		ready: Promise.resolve(access.ref),
+		pull: (requests) => handle.pull(requests),
+		release: () => {
+			handle.release();
+			access.release();
+		},
+	};
+}
+
+let lastAccess: SessionAccess | null = null;
+
+/** Start one observation through the Worker-shaped `open` factory, the way the
+ * Daemon does after resolving the address and registration binding. */
+export function attachObservation(
+	conn: Connection,
+	access: SessionAccess,
+	options: { cursor?: PrefixCursor | null; observation?: string; authorization?: string | null } = {},
+): Promise<{ observation: string; session: SessionRef }> {
+	return conn.observe({
+		authorization: options.authorization ?? MOCK_OBSERVATION_TARGET.authorization,
+		...(options.observation === undefined ? {} : { observation: options.observation }),
+		open: (_id, sink) => leaseOf(access, sink, options.cursor ?? null),
+	});
+}
+
+/** Release every observation the Connection holds (test cleanup). */
+export function releaseAll(conn: Connection): void {
+	conn.detach();
+}
+
+/** A Session access over a test Manager. These tests drive the Connection and
+ * its Manager directly, so the hold is not tied to a Worker activation. The
+ * access is remembered because a command's explicit target must resolve to the
+ * same Manager the Connection observes — the Worker's resolve-or-reuse rule. */
+export function mockAccess(manager: Manager, ref: SessionRef = mockSessionRef): SessionAccess {
+	const access: SessionAccess = {
+		ref,
+		cwd: manager.cwd,
+		observe: (cursor, sink) => observeManager(manager, ref, cursor, sink),
+		prompt: (text, images) => manager.prompt(text, images),
+		abort: () => manager.abort(),
+		discardSteer: () => manager.discardSteer(),
+		setModel: (provider, modelId) => manager.setModel(provider, modelId),
+		setThinkingLevel: (level) => manager.setThinkingLevel(level),
+		renameSession: (name) => manager.renameSession(name),
+		setLabel: (entryId, label) => manager.setLabel(entryId, label),
+		navigate: (entryId) => manager.navigate(entryId),
+		recoverTurn: () => manager.recoverTurn(),
+		release: () => {},
+	};
+	lastAccess = access;
+	return access;
+}
+
 const stubSession: SessionInfo = {
 	projectId: "proj",
 	sessionId: "s1",
@@ -103,19 +173,27 @@ export const mockDaemonVerbs: DaemonVerbs = {
 		devMode: false,
 	}),
 	setModelPinned: async () => {},
-	openSession: async () => ({ observation: "srv-1", session: mockSessionRef }),
+	openSession: async (_projectId, _stem, conn, _cursor, observation) => {
+		if (!lastAccess) throw new Error("openSession: nothing observed in mock");
+		const observed = await conn.observe({
+			authorization: MOCK_OBSERVATION_TARGET.authorization,
+			...(observation === undefined ? {} : { observation }),
+			open: (_id, sink) => leaseOf(lastAccess as SessionAccess, sink),
+		});
+		return { session: observed.session, observation: observed.observation };
+	},
 	newSession: async () => mockSessionRef,
-	closeSession: async () => ({ ok: true }),
-	archiveSession: async () => ({ ok: true }),
-	prompt: async () => {},
-	abort: async () => {},
-	discardSteer: async () => {},
-	setModel: async () => {},
-	setThinkingLevel: async () => {},
-	renameSession: async () => {},
-	setLabel: async () => {},
-	navigate: async () => {},
-	recoverTurn: async () => "retry",
+	prompt: (target, text, images) => requireAccess(target).prompt(text, images),
+	abort: (target) => requireAccess(target).abort(),
+	discardSteer: (target) => requireAccess(target).discardSteer(),
+	setModel: (target, provider, modelId) => requireAccess(target).setModel(provider, modelId),
+	setThinkingLevel: (target, level) => requireAccess(target).setThinkingLevel(level),
+	renameSession: (target, name) => requireAccess(target).renameSession(name),
+	setLabel: (target, entryId, label) => requireAccess(target).setLabel(entryId, label),
+	navigate: (target, entryId) => requireAccess(target).navigate(entryId),
+	recoverTurn: (target) => requireAccess(target).recoverTurn(),
+	closeSession: async () => {},
+	archiveSession: async () => {},
 	listFiles: async () => [],
 	readFile: () => {
 		throw new Error("readFile not wired in mock");
@@ -134,63 +212,15 @@ export const mockDaemonVerbs: DaemonVerbs = {
 	},
 };
 
-/**
- * Attach a Manager to a Connection the way the in-process Worker does: the
- * Connection's observation sink becomes the Manager's ConnectionHandle, initial
- * sync is delivered synchronously, and the lease releases the subscription.
- * Resolves with the observation id once the Connection has committed it.
- */
-export async function attachManager(
-	conn: Connection,
-	manager: Manager,
-	session: SessionRef,
-	cursor: PrefixCursor | null = null,
-): Promise<string> {
-	const result = await conn.observe({
-		open: (_id, sink) => {
-			const handle: ConnectionHandle = {
-				onPatch: (patch) => sink({ kind: "patch", ops: patch.ops }),
-				onInitialSync: (frame) => sink(frame),
-			};
-			manager.addConnection(handle, session, cursor);
-			return {
-				ready: Promise.resolve(session),
-				pull: async (requests) => {
-					const values: PullResponseItem[] = [];
-					for (const req of requests) {
-						const entry = manager.document.entries[req.entryId];
-						if (!entry) continue;
-						const value = resolveFieldPath(entry as unknown as Record<string, unknown>, req.fieldPath);
-						if (value !== undefined) {
-							values.push({ entryId: req.entryId, fieldPath: req.fieldPath, value: value as JsonValue });
-						}
-					}
-					return values;
-				},
-				release: () => manager.removeConnection(handle),
-			};
-		},
-	});
-	if (result === null) throw new Error("Connection was disposed before the observation started");
-	return result.observation;
+/** The cwd of the Session the test observed — what `gitShow` runs in. */
+export function lastAccessCwd(): string {
+	if (!lastAccess) throw new Error("no access observed in mock");
+	return lastAccess.cwd;
 }
 
-/**
- * Daemon verbs that forward Session commands to one harness Manager: the
- * in-process execution seam at Connection level. A Connection addresses its
- * attached Session, and these verbs route to the runtime behind it.
- */
-export function managerVerbs(manager: Manager): DaemonVerbs {
-	return {
-		...mockDaemonVerbs,
-		prompt: (_address, text, images) => manager.prompt(text, images),
-		abort: () => manager.abort(),
-		discardSteer: () => manager.discardSteer(),
-		setModel: (_address, provider, modelId) => manager.setModel(provider, modelId),
-		setThinkingLevel: (_address, level) => manager.setThinkingLevel(level),
-		renameSession: (_address, name) => manager.renameSession(name),
-		setLabel: (_address, entryId, label) => manager.setLabel(entryId, label),
-		navigate: (_address, entryId) => manager.navigate(entryId),
-		recoverTurn: () => manager.recoverTurn(),
-	};
+/** Resolve a command target to the access the test observed (the Worker's
+ * resolve-or-reuse rule, stubbed). */
+function requireAccess(target: OperationTarget): SessionAccess {
+	if (!lastAccess) throw new Error(`no access for ${target.projectId}/${target.stem}`);
+	return lastAccess;
 }

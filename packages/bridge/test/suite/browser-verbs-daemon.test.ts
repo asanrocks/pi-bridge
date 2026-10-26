@@ -60,6 +60,10 @@ describe("browser verbs through a real daemon", () => {
 		await daemon.start({ agentDir: makeTempDir("agent"), allow: [dir] });
 		const addr = daemon.address;
 		if (!addr) throw new Error("daemon not listening");
+		// Absolute paths and Git states are interpreted by the Worker serving one
+		// Project (ADR 18); these requests carry that Project explicitly.
+		const projectId = daemon.directory.snapshot().workers[0]?.projects[0];
+		if (!projectId) throw new Error("daemon registered no Project");
 
 		const ws = new WebSocket(`ws://127.0.0.1:${addr.port}`);
 		await new Promise<void>((resolve, reject) => {
@@ -70,7 +74,7 @@ describe("browser verbs through a real daemon", () => {
 		const frames = collectFrames(ws);
 
 		const call = async (id: string, body: Record<string, unknown>): Promise<Record<string, unknown>> => {
-			ws.send(JSON.stringify({ id, ...body }));
+			ws.send(JSON.stringify({ id, projectId, ...body }));
 			return (await waitForFrame(frames, (f) => (f as Record<string, unknown>).id === id)) as Record<
 				string,
 				unknown

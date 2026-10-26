@@ -3,10 +3,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { MAX_IMAGE_BASE64_LENGTH, MAX_IMAGES_PER_MESSAGE } from "../../src/core/index.ts";
 import { Connection } from "../../src/host/connection.ts";
 import {
-	attachManager,
+	attachObservation,
 	collectFrames,
 	createWsPair,
-	managerVerbs,
+	MOCK_OBSERVATION_TARGET as MOCK_TARGET,
+	mockAccess,
 	mockDaemonVerbs,
 	mockSessionRef,
 	waitForFrame,
@@ -16,6 +17,15 @@ import type { BridgeHarness } from "./harness.ts";
 import { createBridgeHarness } from "./harness.ts";
 
 const FIXTURE_URL = new URL("../../../coding-agent/test/fixtures/before-compaction.jsonl", import.meta.url);
+
+/** The observation id of the most recent initial sync on one socket. */
+function latestObservation(frames: unknown[]): string {
+	for (let i = frames.length - 1; i >= 0; i--) {
+		const frame = frames[i] as { kind?: string; observation?: string };
+		if (frame.kind === "replace" && typeof frame.observation === "string") return frame.observation;
+	}
+	throw new Error("no initial sync seen");
+}
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -39,7 +49,7 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		await attachManager(conn, bh.manager, mockSessionRef);
+		void attachObservation(conn, mockAccess(bh.manager, mockSessionRef));
 
 		const replace = await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 		expect(replace).toBeDefined();
@@ -65,21 +75,14 @@ describe("Connection + Daemon", () => {
 		const { serverWs, clientWs } = await createWsPair();
 		const clientFrames = collectFrames(clientWs);
 
-		const conn = new Connection(serverWs, managerVerbs(bh.manager), null, false);
-		await attachManager(conn, bh.manager, mockSessionRef);
+		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
+		void attachObservation(conn, mockAccess(bh.manager, mockSessionRef));
 
 		// Wait for initial replace
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 
 		// Send prompt RPC
-		clientWs.send(
-			JSON.stringify({
-				id: "1",
-				verb: "prompt",
-				target: { projectId: "proj", stem: "2024-01-01_s1" },
-				text: "Say hello",
-			}),
-		);
+		clientWs.send(JSON.stringify({ id: "1", target: MOCK_TARGET, verb: "prompt", text: "Say hello" }));
 
 		// Should receive patch frames during streaming
 		const patch = await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "patch");
@@ -106,7 +109,7 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		await attachManager(conn, bh.manager, mockSessionRef);
+		void attachObservation(conn, mockAccess(bh.manager, mockSessionRef));
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 
 		const images = Array.from({ length: MAX_IMAGES_PER_MESSAGE + 1 }, () => ({
@@ -114,15 +117,7 @@ describe("Connection + Daemon", () => {
 			data: "aGk=",
 			mimeType: "image/png",
 		}));
-		clientWs.send(
-			JSON.stringify({
-				id: "1",
-				verb: "prompt",
-				target: { projectId: "proj", stem: "2024-01-01_s1" },
-				text: "go",
-				images,
-			}),
-		);
+		clientWs.send(JSON.stringify({ id: "1", target: MOCK_TARGET, verb: "prompt", text: "go", images }));
 
 		const reply = await waitForFrame(clientFrames, (f) => {
 			const r = f as Record<string, unknown>;
@@ -142,19 +137,11 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		await attachManager(conn, bh.manager, mockSessionRef);
+		void attachObservation(conn, mockAccess(bh.manager, mockSessionRef));
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 
 		const images = [{ type: "image", data: "a".repeat(MAX_IMAGE_BASE64_LENGTH + 1), mimeType: "image/png" }];
-		clientWs.send(
-			JSON.stringify({
-				id: "1",
-				verb: "prompt",
-				target: { projectId: "proj", stem: "2024-01-01_s1" },
-				text: "go",
-				images,
-			}),
-		);
+		clientWs.send(JSON.stringify({ id: "1", target: MOCK_TARGET, verb: "prompt", text: "go", images }));
 
 		const reply = await waitForFrame(clientFrames, (f) => {
 			const r = f as Record<string, unknown>;
@@ -176,7 +163,7 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		await attachManager(conn, bh.manager, mockSessionRef);
+		void attachObservation(conn, mockAccess(bh.manager, mockSessionRef));
 
 		// Wait for replace
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
@@ -202,9 +189,9 @@ describe("Connection + Daemon", () => {
 		const calls: Array<[string, string]> = [];
 		const verbs = {
 			...mockDaemonVerbs,
-			listFiles: (prefix: string, projectId: string) => {
+			listFiles: async (prefix: string, projectId: string) => {
 				calls.push([prefix, projectId]);
-				return Promise.resolve([{ path: "src/index.ts", isDirectory: false }]);
+				return [{ path: "src/index.ts", isDirectory: false }];
 			},
 		};
 
@@ -253,7 +240,7 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		await attachManager(conn, bh.manager, mockSessionRef);
+		void attachObservation(conn, mockAccess(bh.manager, mockSessionRef));
 
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 
@@ -284,7 +271,7 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		const observation = await attachManager(conn, bh.manager, mockSessionRef);
+		void attachObservation(conn, mockAccess(bh.manager, mockSessionRef));
 
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 
@@ -295,8 +282,8 @@ describe("Connection + Daemon", () => {
 		clientWs.send(
 			JSON.stringify({
 				id: "4",
+				observation: latestObservation(clientFrames),
 				verb: "pull",
-				observation,
 				requests: [{ entryId: testId, fieldPath: `/entries/${testId}/content/0/text` }],
 			}),
 		);
@@ -322,7 +309,7 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		await attachManager(conn, bh.manager, mockSessionRef);
+		void attachObservation(conn, mockAccess(bh.manager, mockSessionRef));
 
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 
@@ -340,6 +327,39 @@ describe("Connection + Daemon", () => {
 		clientWs.close();
 	});
 
+	it("encodes a thrown daemon error as exactly one failed reply", async () => {
+		// Navigation verbs report domain failures by throwing; the Connection is
+		// the single place that turns that into the wire's `ok: false` frame, so a
+		// stale-registration refusal reaches the browser with its own message and
+		// no caller can answer a request twice.
+		const { serverWs, clientWs } = await createWsPair();
+		const clientFrames = collectFrames(clientWs);
+		const verbs = {
+			...mockDaemonVerbs,
+			closeSession: async () => {
+				throw new Error("Project proj is now served by a different registration; reopen it");
+			},
+		};
+		new Connection(serverWs, verbs, null, false);
+		await waitForOpen(clientWs);
+
+		clientWs.send(
+			JSON.stringify({ id: "c1", verb: "closeSession", projectId: "proj", stem: "s1", authorization: "mock:1" }),
+		);
+		const reply = (await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).id === "c1")) as Record<
+			string,
+			unknown
+		>;
+		await new Promise((resolve) => setTimeout(resolve, 50));
+
+		expect(reply.ok).toBe(false);
+		expect(reply.error).toBe("Project proj is now served by a different registration; reopen it");
+		expect(clientFrames.filter((f) => (f as Record<string, unknown>).id === "c1")).toHaveLength(1);
+
+		serverWs.close();
+		clientWs.close();
+	});
+
 	// ── subscription filtering ───────────────────────────────────────────
 
 	it("patch pushes are filtered against pull-based subscriptions", async () => {
@@ -352,15 +372,13 @@ describe("Connection + Daemon", () => {
 		const { serverWs, clientWs } = await createWsPair();
 		const clientFrames = collectFrames(clientWs);
 
-		const conn = new Connection(serverWs, managerVerbs(bh.manager), null, false);
-		await attachManager(conn, bh.manager, mockSessionRef);
+		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
+		void attachObservation(conn, mockAccess(bh.manager, mockSessionRef));
 
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 
 		// Start a turn — should receive patches (non-lazy ops pass filter)
-		clientWs.send(
-			JSON.stringify({ id: "1", verb: "prompt", target: { projectId: "proj", stem: "2024-01-01_s1" }, text: "go" }),
-		);
+		clientWs.send(JSON.stringify({ id: "1", target: MOCK_TARGET, verb: "prompt", text: "go" }));
 
 		const patch = await waitForFrame(clientFrames, (f) => {
 			const r = f as Record<string, unknown>;
@@ -381,8 +399,8 @@ describe("Connection + Daemon", () => {
 		const { serverWs, clientWs } = await createWsPair();
 		const clientFrames = collectFrames(clientWs);
 
-		const conn = new Connection(serverWs, managerVerbs(bh.manager), null, false);
-		await attachManager(conn, bh.manager, mockSessionRef);
+		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
+		void attachObservation(conn, mockAccess(bh.manager, mockSessionRef));
 
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 
@@ -390,13 +408,7 @@ describe("Connection + Daemon", () => {
 
 		// setModel RPC — uses the faux model from harness
 		clientWs.send(
-			JSON.stringify({
-				id: "5",
-				verb: "setModel",
-				target: { projectId: "proj", stem: "2024-01-01_s1" },
-				provider: "faux",
-				model: "faux-1",
-			}),
+			JSON.stringify({ id: "5", target: MOCK_TARGET, verb: "setModel", provider: "faux", model: "faux-1" }),
 		);
 
 		const reply = await waitForFrame(clientFrames, (f) => {
@@ -429,7 +441,7 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		await attachManager(conn, bh.manager, mockSessionRef);
+		void attachObservation(conn, mockAccess(bh.manager, mockSessionRef));
 
 		// Wait for replace push (proves Connection listener is attached)
 		await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
@@ -465,7 +477,7 @@ describe("Connection + Daemon", () => {
 		const clientFrames = collectFrames(clientWs);
 
 		const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
-		await attachManager(conn, bh.manager, mockSessionRef);
+		void attachObservation(conn, mockAccess(bh.manager, mockSessionRef));
 
 		const replace = await waitForFrame(clientFrames, (f) => (f as Record<string, unknown>).kind === "replace");
 		const session = (replace as { session: Record<string, unknown> }).session;

@@ -1,119 +1,213 @@
-// directory unit tests — one read per endpoint, published into that endpoint's
-// record (ADR 18). A caller that arrives during a read joins it; a change that
-// lands mid-read makes the read repeat before it settles.
+// directory — one reader for both halves of `getDaemonInfo` (ADR 18). The
+// Project directory is endpoint-global; the execution-backed catalogue belongs
+// to the Project on screen. A caller asking for that catalogue while a read is
+// already in flight must still get it read: joining the in-flight promise is
+// only correct if the next pass takes over the newer scope.
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BridgeClient } from "../../../../src/core/index.ts";
-import { backendOf, getStore } from "../state/store.tsx";
+import { backendOf, getStore, selectModels, selectProjects } from "../state/store.tsx";
 import { refreshDirectory, resetDirectory } from "./directory.ts";
-import { beginRequest, requestKey } from "./requests.ts";
 
-interface Reply {
-	projects: { id: string; cwd: string; defaultModel: null; defaultThinkingLevel: null }[];
-	models: { provider: string; id: string; name: string; reasoning: boolean }[];
+const project = (id: string) => ({ id, cwd: `/w/${id}`, defaultModel: null, defaultThinkingLevel: null });
+
+function deferred<T>() {
+	let resolve!: (value: T) => void;
+	const promise = new Promise<T>((res) => {
+		resolve = res;
+	});
+	return { promise, resolve };
 }
 
-function fakeClient(replies: Reply[], onRead?: () => void): BridgeClient & { calls: number } {
-	let index = 0;
-	const client = {
-		calls: 0,
-		async getDaemonInfo() {
-			client.calls += 1;
-			const reply = replies[Math.min(index, replies.length - 1)] as Reply;
-			index += 1;
-			onRead?.();
-			return { ok: true, ...reply, pinnedModels: [], visibleModels: [], thinkingLevels: [], devMode: false };
-		},
-	};
-	return client as unknown as BridgeClient & { calls: number };
-}
-
-const project = (id: string) => ({ id, cwd: `/${id}`, defaultModel: null, defaultThinkingLevel: null });
-const model = (id: string) => ({ provider: "faux", id, name: id, reasoning: false });
-
-beforeEach(() => {
-	getStore().getState().dropBackend("default");
-	getStore().getState().dropBackend("remote");
+afterEach(() => {
+	resetDirectory("default");
+	getStore().getState().setCurrentSession(null, null);
 });
 
-describe("refreshDirectory", () => {
-	it("publishes the answering daemon's Projects and catalogue into its own record", async () => {
-		const client = fakeClient([{ projects: [project("alpha")], models: [model("m1")] }]);
-
-		await refreshDirectory("remote", client);
-
-		expect(backendOf(getStore().getState(), "remote").projects.map((p) => p.id)).toEqual(["alpha"]);
-		expect(backendOf(getStore().getState(), "remote").models.map((m) => m.id)).toEqual(["m1"]);
-		// Nothing is written for another endpoint.
-		expect(backendOf(getStore().getState(), "default").projects).toEqual([]);
-	});
-
-	it("joins a concurrent read and re-reads once for the late caller", async () => {
-		const client = fakeClient([{ projects: [project("alpha")], models: [] }]);
-
-		const [a, b] = await Promise.all([refreshDirectory("default", client), refreshDirectory("default", client)]);
-
-		// One shared promise: the late caller does not start a second read. It does
-		// mark the endpoint dirty, so the read repeats once and its continuation
-		// sees directory state that postdates its own arrival.
-		expect(a).toBe(b);
-		expect(client.calls).toBe(2);
-	});
-
-	it("re-reads while a change lands during the read", async () => {
-		let pending: Promise<unknown> | null = null;
-		const client = fakeClient(
-			[
-				{ projects: [project("alpha")], models: [] },
-				{ projects: [project("beta")], models: [] },
-			],
-			() => {
-				// The push arrives while the first read is still in flight.
-				if (pending === null) pending = refreshDirectory("default", client);
-			},
+describe("directory reads", () => {
+	it("reads the catalogue a caller requested during an unscoped read", async () => {
+		const replies: Array<(reply: unknown) => void> = [];
+		const getDaemonInfo = vi.fn(
+			() =>
+				new Promise((resolve) => {
+					replies.push(resolve);
+				}),
 		);
+		const client = { authorizationOf: () => null, getDaemonInfo } as unknown as BridgeClient;
+		getStore().getState().setCurrentSession("foo", "s");
 
-		await refreshDirectory("default", client);
-		await pending;
+		// Initialization starts the union read; committing the address then asks
+		// for `foo`'s catalogue while that read is still in flight.
+		const initialization = refreshDirectory("default", client);
+		const catalogue = refreshDirectory("default", client, "foo");
+		expect(getDaemonInfo).toHaveBeenCalledTimes(1);
 
-		// The dirty flag made the read repeat; the second answer is what landed.
-		expect(backendOf(getStore().getState(), "default").projects.map((p) => p.id)).toEqual(["beta"]);
-		expect(client.calls).toBe(2);
-	});
-
-	it("drops a reply that a reset (connection close) superseded", async () => {
-		let release: () => void = () => {};
-		const gate = new Promise<void>((resolve) => {
-			release = resolve;
+		replies[0]?.({ ok: true, projects: [project("foo")], models: [{ provider: "p", id: "union" }] });
+		await vi.waitFor(() => expect(getDaemonInfo).toHaveBeenCalledTimes(2));
+		// The repeat takes over the newer scope instead of replaying the union.
+		expect(getDaemonInfo).toHaveBeenLastCalledWith("foo");
+		replies[1]?.({
+			ok: true,
+			projects: [project("foo")],
+			models: [{ provider: "p", id: "foo-model" }],
+			thinkingLevels: ["off"],
+			pinnedModels: [],
+			visibleModels: [],
 		});
-		const client = {
-			async getDaemonInfo() {
-				await gate;
-				return {
-					ok: true,
-					projects: [project("late")],
-					models: [],
-					pinnedModels: [],
-					visibleModels: [],
-					thinkingLevels: [],
-				};
-			},
-		} as unknown as BridgeClient;
 
-		const read = refreshDirectory("default", client);
-		resetDirectory("default");
-		release();
-		const reply = await read;
-
-		expect(reply).toBeNull();
-		expect(backendOf(getStore().getState(), "default").projects).toEqual([]);
+		await Promise.all([initialization, catalogue]);
+		expect(selectModels(getStore().getState()).map((model) => model.id)).toEqual(["foo-model"]);
 	});
 
-	it("does not let a newer read's claim be released by an older one", () => {
-		const older = beginRequest(requestKey("default", "directory"));
-		const newer = beginRequest(requestKey("default", "directory"));
-		// The requests module is the mechanism the read above relies on; a
-		// superseded token is simply no longer the owner.
-		expect(older.seq).toBeLessThan(newer.seq);
+	it("keeps a Project's catalogue out of the view while another Project is on screen", async () => {
+		const reply = deferred<unknown>();
+		const client = { authorizationOf: () => null, getDaemonInfo: () => reply.promise } as unknown as BridgeClient;
+		getStore().getState().setCurrentSession("bar", "s");
+		getStore()
+			.getState()
+			.setCatalogue("default", "bar", {
+				models: [{ provider: "p", id: "bar-model" } as never],
+				thinkingLevels: [],
+				pinnedModels: [],
+				visibleModels: [],
+			});
+
+		const reading = refreshDirectory("default", client, "foo");
+		// The tab opens another Project while `foo`'s read is in flight.
+		getStore().getState().setCurrentSession("bar", "s");
+		reply.resolve({ ok: true, projects: [project("foo"), project("bar")], models: [{ provider: "p", id: "foo" }] });
+		await reading;
+
+		// The directory always lands; the catalogue is the Project on screen's.
+		expect(selectProjects(getStore().getState()).map((p) => p.id)).toEqual(["foo", "bar"]);
+		expect(selectModels(getStore().getState()).map((model) => model.id)).toEqual(["bar-model"]);
+	});
+
+	it("does not leave the previous Project's catalogue on screen when the new one cannot be read", async () => {
+		const getDaemonInfo = vi
+			.fn()
+			.mockResolvedValueOnce({
+				ok: true,
+				projects: [project("foo"), project("bar")],
+				models: [{ provider: "p", id: "foo-model" }],
+			})
+			// `bar`'s scoped read is refused, and the unscoped fallback carries no
+			// catalogue at all.
+			.mockResolvedValueOnce({ ok: false, error: "Project is unavailable: bar" })
+			.mockResolvedValueOnce({ ok: true, projects: [project("foo"), project("bar")], models: [] });
+		const client = { authorizationOf: () => null, getDaemonInfo } as unknown as BridgeClient;
+		getStore().getState().setCurrentSession("foo", null);
+		await refreshDirectory("default", client, "foo");
+		expect(selectModels(getStore().getState()).map((model) => model.id)).toEqual(["foo-model"]);
+
+		getStore().getState().setCurrentSession("bar", null);
+		await refreshDirectory("default", client, "bar");
+		// `foo`'s models must not stand in for a Project whose Worker could not
+		// be read: an empty picker is honest, another environment's is not.
+		expect(selectModels(getStore().getState())).toEqual([]);
+	});
+
+	it("drops a read whose endpoint connection closed", async () => {
+		const reply = deferred<unknown>();
+		const client = { authorizationOf: () => null, getDaemonInfo: () => reply.promise } as unknown as BridgeClient;
+
+		const reading = refreshDirectory("default", client);
+		const before = backendOf(getStore().getState(), "default").projects;
+		resetDirectory("default");
+		reply.resolve({ ok: true, projects: [project("late")] });
+		await reading;
+
+		// Nothing the closed connection answered may publish.
+		expect(backendOf(getStore().getState(), "default").projects).toBe(before);
+	});
+
+	it.each([
+		{ endpoint: "default", scope: undefined, selected: "foo" },
+		{ endpoint: "other", scope: "foo", selected: "foo" },
+	])(
+		"does not publish the catalogue for $endpoint/$scope into a different selected scope",
+		async ({ endpoint, scope, selected }) => {
+			const reply = deferred<unknown>();
+			const client = { authorizationOf: () => null, getDaemonInfo: () => reply.promise } as unknown as BridgeClient;
+			getStore().setState({ currentEndpointId: null });
+			getStore().getState().setCurrentSession(selected, null);
+			const before = backendOf(getStore().getState(), endpoint).catalogue;
+			const reading = refreshDirectory(endpoint, client, scope);
+			reply.resolve({ ok: true, projects: [project("foo")], models: [{ provider: "p", id: "wrong-scope" }] });
+			await reading;
+			expect(backendOf(getStore().getState(), endpoint).catalogue).toBe(before);
+			resetDirectory(endpoint);
+		},
+	);
+
+	it("does not restart a dirty read after its connection closed", async () => {
+		const reply = deferred<unknown>();
+		const getDaemonInfo = vi.fn(() => reply.promise);
+		const client = { authorizationOf: () => null, getDaemonInfo } as unknown as BridgeClient;
+		const first = refreshDirectory("default", client);
+		const joined = refreshDirectory("default", client, "foo");
+		resetDirectory("default");
+		const before = backendOf(getStore().getState(), "default").projects;
+		reply.resolve({ ok: true, projects: [project("late")] });
+		await Promise.all([first, joined]);
+		expect(getDaemonInfo).toHaveBeenCalledTimes(1);
+		expect(backendOf(getStore().getState(), "default").projects).toBe(before);
+	});
+
+	it("publishes no catalogue for the launcher and none for a Project that is no longer on screen", async () => {
+		const getDaemonInfo = vi
+			.fn()
+			.mockResolvedValueOnce({
+				ok: true,
+				projects: [project("foo")],
+				models: [{ provider: "p", id: "foo-model" }],
+			})
+			.mockResolvedValueOnce({ ok: true, projects: [project("foo")], models: [] });
+		const client = { authorizationOf: () => null, getDaemonInfo } as unknown as BridgeClient;
+		getStore().setState({ currentEndpointId: null });
+		getStore().getState().setCurrentSession("foo", null);
+		await refreshDirectory("default", client, "foo");
+		expect(selectModels(getStore().getState()).map((model) => model.id)).toEqual(["foo-model"]);
+
+		// The launcher has no Project, so it has no catalogue: its own read carries
+		// none, and `foo`'s is not borrowed for it.
+		getStore().getState().setCurrentSession(null, null);
+		await refreshDirectory("default", client);
+		expect(getDaemonInfo).toHaveBeenLastCalledWith(undefined);
+		expect(selectModels(getStore().getState())).toEqual([]);
+	});
+
+	it("does not let an unscoped read downgrade a Project-scoped pass", async () => {
+		const replies: Array<(reply: unknown) => void> = [];
+		const getDaemonInfo = vi.fn(
+			() =>
+				new Promise((resolve) => {
+					replies.push(resolve);
+				}),
+		);
+		const client = { authorizationOf: () => null, getDaemonInfo } as unknown as BridgeClient;
+		getStore().getState().setCurrentSession("foo", null);
+
+		// The Project on screen asks for its catalogue; a reconnect's unscoped read
+		// joins that in-flight pass. Joining must not drop the scope, or the repeat
+		// re-reads the union and the picker never receives `foo`'s models.
+		const scoped = refreshDirectory("default", client, "foo");
+		const unscoped = refreshDirectory("default", client);
+		expect(getDaemonInfo).toHaveBeenCalledTimes(1);
+
+		replies[0]?.({ ok: true, projects: [project("foo")], models: [{ provider: "p", id: "union" }] });
+		await vi.waitFor(() => expect(getDaemonInfo).toHaveBeenCalledTimes(2));
+		expect(getDaemonInfo).toHaveBeenLastCalledWith("foo");
+		replies[1]?.({
+			ok: true,
+			projects: [project("foo")],
+			models: [{ provider: "p", id: "foo-model" }],
+			thinkingLevels: ["off"],
+			pinnedModels: [],
+			visibleModels: [],
+		});
+
+		await Promise.all([scoped, unscoped]);
+		expect(selectModels(getStore().getState()).map((model) => model.id)).toEqual(["foo-model"]);
 	});
 });

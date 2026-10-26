@@ -304,6 +304,22 @@ export function createConnectionManager(overrides: Partial<ConnectionDeps> = {})
 				client,
 				connection.endpointId,
 				() => active === connection.endpointId,
+				{
+					// The registration that authorized this observation was replaced: re-open
+					// the address so the tab rebinds and the server sends a full replace.
+					reopenAddress: async () => {
+						await navigation.rebindCurrent(connection.endpointId, client, async (address) => {
+							if (active !== connection.endpointId || connection.client !== client) return;
+							await openSessionAddress(
+								client,
+								address.projectId,
+								address.stem,
+								() => active !== connection.endpointId || connection.client !== client,
+								{ endpointId: connection.endpointId, force: true },
+							);
+						});
+					},
+				},
 			);
 			client.onPush = connection.pipeline.onPush;
 			// Only the routed endpoint paints. A background connection stays

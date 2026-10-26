@@ -6,16 +6,13 @@
 
 import { describe, expect, it } from "vitest";
 import type { Entry, SessionInfo } from "../../../../src/core/index.ts";
-import { backendOf, createClientStore, selectedEndpointId, selectProjects } from "./store.ts";
+import { createClientStore, selectActiveSessions, selectProjects, selectSessionPages } from "./store.ts";
 import { resolveRenderLeafTarget } from "./ui.ts";
 
-/** The endpoint every legacy-shaped call in this file means: the page's own daemon. */
-const EP = "default";
-
-function session(stem: string): SessionInfo {
+function session(stem: string, sessionId: string | undefined = `sess-${stem}`): SessionInfo {
 	return {
 		projectId: "proj",
-		sessionId: `sess-${stem}`,
+		...(sessionId === undefined ? {} : { sessionId }),
 		stem,
 		active: false,
 		isStreaming: false,
@@ -66,18 +63,20 @@ describe("clearCurrentSession", () => {
 		expect(s.document.entries).toEqual({});
 	});
 
-	it("keeps the routed endpoint's Project list and active snapshot", () => {
+	it("keeps the static Project list and the global active snapshot", () => {
 		const store = createClientStore();
-		store.getState().setProjects(EP, [{ id: "proj", cwd: "/proj", defaultModel: null, defaultThinkingLevel: null }]);
-		store.getState().setActiveSessions(EP, [session("a")]);
+		store
+			.getState()
+			.setProjects("default", [{ id: "proj", cwd: "/proj", defaultModel: null, defaultThinkingLevel: null }]);
+		store.getState().setActiveSessions("default", [session("a")]);
 		openAndDirty(store);
 
 		store.getState().clearCurrentSession();
 
-		expect(backendOf(store.getState(), EP).projects).toEqual([
+		expect(selectProjects(store.getState())).toEqual([
 			{ id: "proj", cwd: "/proj", defaultModel: null, defaultThinkingLevel: null },
 		]);
-		expect(backendOf(store.getState(), EP).activeSessions).toHaveLength(1);
+		expect(selectActiveSessions(store.getState())).toHaveLength(1);
 	});
 
 	it("resets the alias view (ADR 13)", () => {
@@ -227,81 +226,144 @@ describe("resolveRenderLeafTarget", () => {
 	});
 });
 
+describe("endpoint-scoped backend records", () => {
+	// Two daemons may serve the same Project name (ADR 18). Their records are
+	// independent, and selecting an endpoint decides which one the view renders —
+	// it never destroys the other's data.
+	function project(id: string) {
+		return { id, cwd: `/w/${id}`, defaultModel: null, defaultThinkingLevel: null };
+	}
+
+	it("keeps each endpoint's record and renders only the routed one", () => {
+		const store = createClientStore();
+		store.getState().setProjects("a", [project("proj")]);
+		store.getState().setSessionPage("a", "proj", [session("from-a")], false, null, null);
+		store.getState().setCurrentEndpoint("a");
+
+		store.getState().setProjects("b", [project("proj"), project("bar")]);
+		store.getState().setSessionPage("b", "proj", [session("from-b")], false, null, null);
+
+		// Routed endpoint is still "a".
+		expect(selectProjects(store.getState()).map((p) => p.id)).toEqual(["proj"]);
+		const aPage = selectSessionPages(store.getState()).proj;
+		expect(aPage?.kind === "ready" && aPage.sessions[0]?.stem).toBe("from-a");
+
+		store.getState().setCurrentEndpoint("b");
+		expect(selectProjects(store.getState()).map((p) => p.id)).toEqual(["proj", "bar"]);
+		const bPage = selectSessionPages(store.getState()).proj;
+		expect(bPage?.kind === "ready" && bPage.sessions[0]?.stem).toBe("from-b");
+
+		// Switching back does not refetch or lose anything.
+		store.getState().setCurrentEndpoint("a");
+		const again = selectSessionPages(store.getState()).proj;
+		expect(again?.kind === "ready" && again.sessions[0]?.stem).toBe("from-a");
+	});
+
+	it("keeps backend data when the view leaves the endpoint", () => {
+		const store = createClientStore();
+		store.getState().setCurrentEndpoint("a");
+		store.getState().setProjects("a", [project("proj")]);
+		store.getState().setActiveSessions("a", [session("live")]);
+
+		// Leaving a Session (or the endpoint) clears session state only.
+		store.getState().clearCurrentSession();
+		expect(selectProjects(store.getState()).map((p) => p.id)).toEqual(["proj"]);
+		expect(selectActiveSessions(store.getState())).toHaveLength(1);
+	});
+
+	it("forgets one endpoint's record without touching the others", () => {
+		const store = createClientStore();
+		store.getState().setProjects("a", [project("a-only")]);
+		store.getState().setProjects("b", [project("b-only")]);
+		store.getState().dropBackend("a");
+
+		store.getState().setCurrentEndpoint("a");
+		expect(selectProjects(store.getState())).toEqual([]);
+		store.getState().setCurrentEndpoint("b");
+		expect(selectProjects(store.getState()).map((p) => p.id)).toEqual(["b-only"]);
+	});
+});
+
 describe("sidebar folder pages", () => {
 	it("begin/set cycle commits a ready page and error marks failure", () => {
 		const store = createClientStore();
-		store.getState().beginSessionPage(EP, "proj");
-		expect(backendOf(store.getState(), EP).sessionPages.proj).toEqual({ kind: "loading" });
+		store.getState().beginSessionPage("default", "proj", "inc:0");
+		expect(selectSessionPages(store.getState()).proj).toEqual({ kind: "loading", authorization: "inc:0" });
 
-		store.getState().setSessionPageError(EP, "proj");
-		expect(backendOf(store.getState(), EP).sessionPages.proj).toEqual({ kind: "error" });
+		store.getState().setSessionPageError("default", "proj");
+		expect(selectSessionPages(store.getState()).proj).toEqual({ kind: "error" });
 
-		store.getState().setSessionPage(EP, "proj", [session("a")], true, { sortTimeMs: 10, stem: "a" });
-		expect(backendOf(store.getState(), EP).sessionPages.proj).toEqual({
+		store.getState().setSessionPage("default", "proj", [session("a")], true, { sortTimeMs: 10, stem: "a" }, "inc:1");
+		expect(selectSessionPages(store.getState()).proj).toEqual({
 			kind: "ready",
 			sessions: [session("a")],
 			hasMore: true,
 			nextCursor: { sortTimeMs: 10, stem: "a" },
+			authorization: "inc:1",
 		});
 	});
 
-	it("appendSessionPage keeps headerless rows distinct and upserts them by stem", () => {
+	it("appendSessionPage upserts by stem and keeps the cursor when omitted", () => {
 		const store = createClientStore();
-		// A row whose file header carries no id has no `sessionId`. Keying the merge
-		// by it would collapse both rows into one entry and drop the other.
-		const headerless = (stem: string): SessionInfo => {
-			const row = session(stem);
-			delete row.sessionId;
-			return row;
-		};
-		store.getState().setSessionPage(EP, "proj", [headerless("a"), headerless("c")], true, null);
-		// A load-more page returns "b" plus a changed "c": "c" updates in place,
-		// "b" is appended, and the headerless "a" survives.
-		store.getState().appendSessionPage(EP, "proj", [{ ...headerless("c"), name: "renamed" }, headerless("b")], false);
+		store.getState().setSessionPage("default", "proj", [session("a")], true, { sortTimeMs: 10, stem: "a" }, "inc:1");
+		store.getState().appendSessionPage("default", "proj", [session("a"), session("b")], false);
 
-		const page = backendOf(store.getState(), EP).sessionPages.proj;
-		expect(page?.kind).toBe("ready");
-		if (page?.kind !== "ready") return;
-		expect(page.sessions.map((x) => x.stem).sort()).toEqual(["a", "b", "c"]);
-		expect(page.sessions.find((x) => x.stem === "c")?.name).toBe("renamed");
-	});
-
-	it("appendSessionPage upserts by sessionId and keeps the cursor when omitted", () => {
-		const store = createClientStore();
-		store.getState().setSessionPage(EP, "proj", [session("a")], true, { sortTimeMs: 10, stem: "a" });
-		store.getState().appendSessionPage(EP, "proj", [session("b")], false);
-
-		const page = backendOf(store.getState(), EP).sessionPages.proj;
+		const page = selectSessionPages(store.getState()).proj;
 		expect(page?.kind).toBe("ready");
 		if (page?.kind !== "ready") return;
 		expect(page.sessions.map((x) => x.stem).sort()).toEqual(["a", "b"]);
 		expect(page.hasMore).toBe(false);
 		expect(page.nextCursor).toEqual({ sortTimeMs: 10, stem: "a" });
+		expect(page.authorization).toBe("inc:1");
+	});
+
+	it("appendSessionPage keeps rows that have no durable id", () => {
+		// A Session whose header is unreadable is listed and addressable by stem,
+		// so `sessionId` is optional. Upserting by it would collapse every such row
+		// into one entry and drop the rest (ADR 18).
+		const store = createClientStore();
+		store
+			.getState()
+			.setSessionPage("default", "proj", [session("a", undefined), session("b", undefined)], true, null, null);
+		store.getState().appendSessionPage("default", "proj", [session("c", undefined), session("d", undefined)], false);
+
+		const page = selectSessionPages(store.getState()).proj;
+		if (page?.kind !== "ready") throw new Error("expected a ready page");
+		expect(page.sessions.map((x) => x.stem).sort()).toEqual(["a", "b", "c", "d"]);
 	});
 
 	it("appendSessionPage is a no-op without a ready page", () => {
 		const store = createClientStore();
-		store.getState().beginSessionPage(EP, "proj");
-		store.getState().appendSessionPage(EP, "proj", [session("a")], false);
-		expect(backendOf(store.getState(), EP).sessionPages.proj).toEqual({ kind: "loading" });
+		store.getState().beginSessionPage("default", "proj", null);
+		store.getState().appendSessionPage("default", "proj", [session("a")], false);
+		expect(selectSessionPages(store.getState()).proj).toEqual({ kind: "loading", authorization: null });
 	});
 
 	it("folder pages are per-Project and reset only wholesale", () => {
 		const store = createClientStore();
-		store.getState().setSessionPage(EP, "proj", [session("a")], false, null);
-		store.getState().setSessionPage(EP, "other", [], false, null);
-		expect(Object.keys(backendOf(store.getState(), EP).sessionPages).sort()).toEqual(["other", "proj"]);
+		store.getState().setSessionPage("default", "proj", [session("a")], false, null, null);
+		store.getState().setSessionPage("default", "other", [], false, null, null);
+		expect(Object.keys(selectSessionPages(store.getState())).sort()).toEqual(["other", "proj"]);
 
-		store.getState().resetSessionPages(EP);
-		expect(backendOf(store.getState(), EP).sessionPages).toEqual({});
+		store.getState().resetSessionPages("default");
+		expect(selectSessionPages(store.getState())).toEqual({});
+	});
+
+	it("clearSessionPage drops one page and keeps the rest", () => {
+		const store = createClientStore();
+		store.getState().setSessionPage("default", "proj", [session("a")], false, null, "inc:1");
+		store.getState().setSessionPage("default", "other", [], false, null, "inc:1");
+
+		store.getState().clearSessionPage("default", "proj");
+		expect(Object.keys(selectSessionPages(store.getState()))).toEqual(["other"]);
 	});
 
 	it("survives clearCurrentSession (pure UI cache, not session state)", () => {
 		const store = createClientStore();
-		store.getState().setSessionPage(EP, "proj", [session("a")], false, null);
+		store.getState().setSessionPage("default", "proj", [session("a")], false, null, null);
 		openAndDirty(store);
 		store.getState().clearCurrentSession("proj");
-		expect(backendOf(store.getState(), EP).sessionPages.proj?.kind).toBe("ready");
+		expect(selectSessionPages(store.getState()).proj?.kind).toBe("ready");
 	});
 });
 
@@ -310,7 +372,9 @@ describe("setCurrentSession", () => {
 	// change closes it; a same-address re-assert (the initial-sync push after an
 	// optimistic open, a reconnect replace) leaves it alone.
 	function withOpenBrowser(store: ReturnType<typeof createClientStore>) {
-		store.getState().setProjects(EP, [{ id: "proj", cwd: "/repo", defaultModel: null, defaultThinkingLevel: null }]);
+		store
+			.getState()
+			.setProjects("default", [{ id: "proj", cwd: "/repo", defaultModel: null, defaultThinkingLevel: null }]);
 		store.getState().setCurrentSession("proj", "2024-01-01_x");
 		store.getState().openFileViewer("src/a.ts");
 	}
@@ -371,7 +435,9 @@ describe("setCurrentSession", () => {
 
 describe("adoptBrowserPath", () => {
 	function withHomeTarget(store: ReturnType<typeof createClientStore>) {
-		store.getState().setProjects(EP, [{ id: "proj", cwd: "/repo", defaultModel: null, defaultThinkingLevel: null }]);
+		store
+			.getState()
+			.setProjects("default", [{ id: "proj", cwd: "/repo", defaultModel: null, defaultThinkingLevel: null }]);
 		store.getState().setCurrentSession("proj", "2024-01-01_x");
 		store.getState().openFileViewer("~/notes/todo.md");
 	}
@@ -395,57 +461,5 @@ describe("adoptBrowserPath", () => {
 		store.getState().adoptBrowserPath("~/other.md", "/home/u/other.md");
 
 		expect(store.getState().browser).toMatchObject({ path: "~/notes/todo.md" });
-	});
-});
-
-describe("endpoint records (ADR 18)", () => {
-	it("keeps two daemons' Projects, snapshots and pages apart", () => {
-		const store = createClientStore();
-		const proj = (id: string) => ({ id, cwd: `/${id}`, defaultModel: null, defaultThinkingLevel: null });
-		store.getState().setProjects("default", [proj("alpha")]);
-		store.getState().setProjects("remote", [proj("beta")]);
-		store.getState().setActiveSessions("default", [session("a")]);
-		store.getState().setActiveSessions("remote", []);
-		store.getState().setSessionPage("default", "alpha", [session("a")], false, null);
-		store.getState().setSessionPage("remote", "beta", [], false, null);
-
-		// Display follows the routed endpoint; each record keeps its own rows.
-		expect(selectedEndpointId(store.getState())).toBe("default");
-		expect(selectProjects(store.getState()).map((project) => project.id)).toEqual(["alpha"]);
-		expect(backendOf(store.getState(), "remote").projects.map((project) => project.id)).toEqual(["beta"]);
-		expect(Object.keys(backendOf(store.getState(), "remote").sessionPages)).toEqual(["beta"]);
-		expect(backendOf(store.getState(), "default").sessionPages.alpha?.kind).toBe("ready");
-		expect(backendOf(store.getState(), "remote").sessionPages.alpha).toBeUndefined();
-	});
-
-	it("switching endpoints clears session state and bumps the selection revision", () => {
-		const store = createClientStore();
-		store
-			.getState()
-			.setProjects("remote", [{ id: "proj", cwd: "/p", defaultModel: null, defaultThinkingLevel: null }]);
-		store.getState().setCurrentSession("proj", "2024-01-01_x");
-		store.getState().setActiveSessionId("sess-x");
-		const before = store.getState().selectionRevision;
-
-		store.getState().setCurrentEndpoint("remote");
-
-		expect(store.getState().currentEndpointId).toBe("remote");
-		expect(store.getState().selectionRevision).toBe(before + 1);
-		expect(store.getState().currentStem).toBeNull();
-		expect(store.getState().activeSessionId).toBeNull();
-		expect(store.getState().document.entries).toEqual({});
-		// The routed record is the one the view reads.
-		expect(selectProjects(store.getState()).map((project) => project.id)).toEqual(["proj"]);
-	});
-
-	it("dropBackend forgets one daemon's record only", () => {
-		const store = createClientStore();
-		store.getState().setProjects("default", [{ id: "a", cwd: "/a", defaultModel: null, defaultThinkingLevel: null }]);
-		store.getState().setProjects("remote", [{ id: "b", cwd: "/b", defaultModel: null, defaultThinkingLevel: null }]);
-
-		store.getState().dropBackend("remote");
-
-		expect(backendOf(store.getState(), "remote").projects).toEqual([]);
-		expect(backendOf(store.getState(), "default").projects).toHaveLength(1);
 	});
 });

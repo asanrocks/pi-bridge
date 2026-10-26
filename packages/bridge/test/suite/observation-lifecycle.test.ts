@@ -60,6 +60,7 @@ describe("Connection observations", () => {
 		const { conn, frames } = await makeConnection();
 		const lease = fakeLease();
 		const opening = conn.observe({
+			authorization: null,
 			observation: "obs-7",
 			open: (_id, sink) => {
 				lease.sink = sink;
@@ -87,6 +88,7 @@ describe("Connection observations", () => {
 		const opened: string[] = [];
 
 		const openingA = conn.observe({
+			authorization: null,
 			observation: "obs-1",
 			open: (id) => {
 				opened.push(id);
@@ -97,6 +99,7 @@ describe("Connection observations", () => {
 		await openingA;
 
 		const openingB = conn.observe({
+			authorization: null,
 			observation: "obs-1",
 			open: (id) => {
 				opened.push(id);
@@ -116,6 +119,7 @@ describe("Connection observations", () => {
 		let opened = 0;
 
 		const first = conn.observe({
+			authorization: null,
 			observation: "obs-1",
 			open: () => {
 				opened++;
@@ -125,6 +129,7 @@ describe("Connection observations", () => {
 		await expect(first).rejects.toThrow("acquire failed");
 
 		const second = conn.observe({
+			authorization: null,
 			observation: "obs-1",
 			open: () => {
 				opened++;
@@ -143,12 +148,12 @@ describe("Connection observations", () => {
 		const clientLease = fakeLease();
 		const assignedLease = fakeLease();
 
-		const clientNamed = conn.observe({ observation: "obs-1", open: () => clientLease });
+		const clientNamed = conn.observe({ authorization: null, observation: "obs-1", open: () => clientLease });
 		clientLease.settleReady();
 		await clientNamed;
 
 		// No id: the server allocates in its own namespace.
-		const assigned = conn.observe({ open: () => assignedLease });
+		const assigned = conn.observe({ authorization: null, open: () => assignedLease });
 		assignedLease.settleReady();
 		const result = await assigned;
 		expect(result?.observation).toBe("srv-1");
@@ -163,6 +168,7 @@ describe("Connection observations", () => {
 		const { conn, frames } = await makeConnection();
 		const lease = fakeLease();
 		const opening = conn.observe({
+			authorization: null,
 			observation: "obs-1",
 			open: (_id, sink) => {
 				lease.sink = sink;
@@ -181,7 +187,7 @@ describe("Connection observations", () => {
 		// The record was released, not forgotten: re-using the id must not release
 		// the lease that the terminal frame already ended.
 		const next = fakeLease();
-		const again = conn.observe({ observation: "obs-1", open: () => next });
+		const again = conn.observe({ authorization: null, observation: "obs-1", open: () => next });
 		next.settleReady();
 		await again;
 		expect(lease.released).toBe(1);
@@ -191,6 +197,7 @@ describe("Connection observations", () => {
 		const { conn } = await makeConnection();
 		const lease = fakeLease();
 		const opening = conn.observe({
+			authorization: null,
 			observation: "obs-1",
 			open: (_id, sink) => {
 				lease.sink = sink;
@@ -210,6 +217,7 @@ describe("Connection observations", () => {
 		const { conn } = await makeConnection();
 		const lease = fakeLease();
 		const opening = conn.observe({
+			authorization: null,
 			observation: "obs-1",
 			open: (_id, sink) => {
 				lease.sink = sink;
@@ -239,7 +247,7 @@ describe("Connection observations", () => {
 					}, 10),
 				),
 		};
-		const opening = conn.observe({ observation: "obs-1", open: () => slow });
+		const opening = conn.observe({ authorization: null, observation: "obs-1", open: () => slow });
 		await opening;
 
 		await conn.dispose();

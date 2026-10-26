@@ -3,9 +3,9 @@
 //
 // A Worker owns the runtime dependencies (model runtime, settings, extensions),
 // Project configuration and Session storage, Activation reservations and idle
-// collection, and the repository read surface. It holds no transport and knows
-// no Connections: a Daemon subscribes to its events and turns them into wire
-// pushes.
+// collection, and the repository read surface. It holds no transport: in this
+// composition the Daemon runs in the same process, subscribes to the Worker's
+// events, and turns them into wire pushes (ADR 18, first migration step).
 //
 // What a Worker must never do is serve web assets or know about Connections.
 // What a Daemon must never do is construct Managers, scan Session storage, or
@@ -34,6 +34,7 @@ import type {
 	JsonValue,
 	ModelInfo,
 	ModelRef,
+	ObservationFrame,
 	PatchOp,
 	PinnedModelInfo,
 	PrefixCursor,
@@ -51,25 +52,20 @@ import { createManager, type Manager } from "./manager.ts";
 import { resolveVisibleModelKeys } from "./model-visibility.ts";
 import {
 	archiveStemFile,
-	buildProjects,
 	containedSessionFile,
 	isArchivedStem,
+	materializeProjects,
 	normalizeStem,
+	type PlannedProject,
 	type ProjectConfig,
+	planProjects,
 	resolveStemPath,
 	stemFromSessionPath,
 } from "./projects.ts";
 import { listDirectory, listFiles, readFileAtSnapshot, resolveGitBase, runGitDiff, runGitShow } from "./repository.ts";
 import { readBridgeSettings } from "./settings.ts";
 import { acquireStorageLock } from "./storage-lock.ts";
-import type {
-	ObservationFrame,
-	ObservationHandle,
-	ObservationLease,
-	SessionAccess,
-	WorkerEvent,
-	WorkerInfo,
-} from "./worker-link.ts";
+import type { ObservationHandle, ObservationLease, SessionAccess, WorkerEvent, WorkerInfo } from "./worker-link.ts";
 
 /** First page size for `sessions_changed` refreshes. */
 const SESSION_PAGE_SIZE = 10;
@@ -98,9 +94,16 @@ export interface WorkerOptions {
 	/** Idle GC delays in ms (ADR 11). Test seam. */
 	idleGcMs?: number;
 	unflushedIdleGcMs?: number;
-	/** Ids the Daemon reserves for its own surfaces (web asset roots). A Project
-	 * id that collides with one would make the Project's route unreachable. */
+	/** Ids the serving Daemon has reserved for its web asset roots. A Project
+	 * id that collides with one would make the Project's route unreachable, so
+	 * registration rejects it. The Daemon owns that list; the Worker only
+	 * enforces it. */
 	reservedProjectIds?: Iterable<string>;
+	/** Claim public Project names with the serving Daemon (ADR 18). The Daemon
+	 * resolves collisions atomically and returns the accepted names in the same
+	 * order; omitting it keeps the identity naming rule for a Worker that runs
+	 * alone. A rejected claim throws, so a Worker never serves a partial set. */
+	claimProjectNames?: (advertised: PlannedProject[]) => string[] | Promise<string[]>;
 }
 
 /** One page of a Project's Session history. */
@@ -197,6 +200,8 @@ export class Worker {
 	 * file, and flushing them concurrently buys nothing. The scope still requests
 	 * every stop before it waits, which is what makes the ordering safe. */
 	private disposalTail: Promise<void> = Promise.resolve();
+	/** Set by the first poison, so the withdrawal announcement is emitted once. */
+	private poisonAnnounced = false;
 	private eventListeners = new Set<(event: WorkerEvent) => void>();
 	private agentDir: string = "";
 	private managerFactory: NonNullable<WorkerOptions["managerFactory"]> = createManager;
@@ -208,6 +213,10 @@ export class Worker {
 	private get disposed(): boolean {
 		return !this.execution.accepting;
 	}
+	/** The configured `--allow` entries and reserved ids, kept so a losing link
+	 * can re-claim its Project names on the same Worker (ADR 18). */
+	private allow: string[] = [];
+	private reservedProjectIds: string[] | undefined;
 
 	/** Per-file mtime cache: only re-read session files whose mtime changed. */
 	private sessionMetaCache = new Map<string, { mtimeMs: number; meta: FileMeta }>();
@@ -238,21 +247,15 @@ export class Worker {
 		// Projects are static Worker configuration (ADR 11). Invalid ids,
 		// duplicate ids, shared session storage, and web-asset collisions fail
 		// startup.
-		const projects = buildProjects(
-			options.allow ?? [process.cwd()],
-			this.agentDir,
-			options.reservedProjectIds ? new Set(options.reservedProjectIds) : undefined,
-		);
-		this.projects = new Map(projects.map((project) => [project.id, project]));
-		for (const project of projects) {
-			// Settings are per Project: pi resolves a fresh Session's default model
-			// from the Project cwd's settings.json, so two Projects can differ.
-			try {
-				this.projectSettings.set(project.id, SettingsManager.create(project.cwd, this.agentDir));
-			} catch {
-				// Unreadable settings degrade to the model-runtime defaults.
-			}
-		}
+		const planned = planForRegistration(options.allow ?? [process.cwd()]);
+		const claimed = options.claimProjectNames
+			? await options.claimProjectNames(planned)
+			: planned.map((project) => project.suggestedName);
+		// Kept so a later registration can be refused when it no longer accepts an
+		// address this Worker is serving (see `applyProjectNames`).
+		this.allow = [...(options.allow ?? [process.cwd()])];
+		this.reservedProjectIds = options.reservedProjectIds ? [...options.reservedProjectIds] : undefined;
+		this.applyProjectNames(planned, claimed);
 		// Execution ownership starts before anything reads or writes Session
 		// storage: another process over the same directory must stop here instead
 		// of constructing a second Manager. A Daemon registration cannot provide
@@ -338,6 +341,38 @@ export class Worker {
 		}
 	}
 
+	/**
+	 * Install the accepted Project names. A live Session is addressed by its
+	 * public Project name, so a re-registration that no longer accepts one
+	 * would leave its runtime unreachable: refuse the registration rather than
+	 * serve Sessions under an address the directory does not name.
+	 */
+	private applyProjectNames(planned: PlannedProject[], claimed: string[]): void {
+		const accepted = new Set(claimed);
+		for (const projectId of this.projects.keys()) {
+			if (!accepted.has(projectId)) {
+				throw new Error(`Project ${projectId} is no longer accepted; refusing to re-address its live Sessions`);
+			}
+		}
+		const projects = materializeProjects(
+			planned,
+			claimed,
+			this.agentDir,
+			this.reservedProjectIds ? new Set(this.reservedProjectIds) : undefined,
+		);
+		this.projects = new Map(projects.map((p) => [p.id, p]));
+		for (const project of projects) {
+			// Settings survive a re-registration: they are Worker configuration,
+			// not registration state.
+			if (this.projectSettings.has(project.id)) continue;
+			try {
+				this.projectSettings.set(project.id, SettingsManager.create(project.cwd, this.agentDir));
+			} catch {
+				// Unreadable settings degrade to the model-runtime defaults.
+			}
+		}
+	}
+
 	/** Subscribe to served-state changes. Returns an unsubscribe function. */
 	onEvent(listener: (event: WorkerEvent) => void): () => void {
 		this.eventListeners.add(listener);
@@ -362,12 +397,18 @@ export class Worker {
 	}
 
 	/** Start sibling teardown without making the failing child await its own
-	 * drain. Poison retains exclusion even after the remaining runtimes stop: a
-	 * Worker that cannot release its claims in place can never serve again, so
-	 * every later open is refused. */
+	 * drain. Poison retains exclusion even after the remaining runtimes stop.
+	 *
+	 * A poisoned Worker cannot release its claims in place, so it can never serve
+	 * again: it announces that once, and the Daemon withdraws its registration
+	 * instead of advertising Projects whose every operation is refused (ADR 18). */
 	private poisonExecution(reason: unknown): void {
 		this.execution.poison(reason);
 		void this.execution.drain("Worker poisoned");
+		if (this.poisonAnnounced) return;
+		this.poisonAnnounced = true;
+		const error = reason instanceof Error ? reason : new Error(String(reason));
+		this.emit({ kind: "unavailable", reason: error.message });
 	}
 
 	/**
@@ -1656,6 +1697,14 @@ export function observeManager(
 
 function addressKey(projectId: string, stem: string): string {
 	return `${projectId}\0${stem}`;
+}
+
+/**
+ * Plan the Projects this Worker will serve. Naming is the Daemon's; storage
+ * exclusion is the Worker's own lock, taken after the claim commits.
+ */
+function planForRegistration(entries: string[]): PlannedProject[] {
+	return planProjects(entries);
 }
 
 // ── Lightweight session file parser (avoids SessionManager.list re-read) ─

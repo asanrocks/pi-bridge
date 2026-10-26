@@ -29,9 +29,11 @@ export interface CacheEntryRecord {
 	entry: Entry;
 }
 
-/** Cached status hint — a paint hint only, never authoritative. Every
- * initial sync replaces status with current server values. */
-export type SessionStatusHint = Partial<Status>;
+/** Cached Session metadata: a paint hint plus the registration generation that
+ * authorized the records. The hint is never authoritative — every initial sync
+ * replaces status with current server values — and `authorization` is
+ * eligibility metadata for the prefix cursor, not a status field (ADR 18). */
+export type SessionStatusHint = Partial<Status> & { authorization?: string };
 
 /**
  * Storage adapter interface (ADR 09). The IndexedDB implementation lives in
@@ -84,7 +86,7 @@ export class InMemoryEntryCacheStore implements EntryCacheStore {
  * a single session id. An empty or invalid set produces no cursor — the
  * caller then falls back to a full snapshot.
  */
-export function computeCursor(records: CacheEntryRecord[]): PrefixCursor | null {
+export function computeCursor(records: CacheEntryRecord[], authorization?: string): PrefixCursor | null {
 	if (records.length === 0) return null;
 
 	let sessionId: string | undefined;
@@ -104,6 +106,7 @@ export function computeCursor(records: CacheEntryRecord[]): PrefixCursor | null 
 		sessionId: sessionId as string,
 		lastKnownId: ordToId.get(records.length - 1) as string,
 		entryCount: records.length,
+		...(authorization === undefined ? {} : { authorization }),
 	};
 }
 
@@ -197,6 +200,10 @@ export function seedDocument(records: CacheEntryRecord[], statusHint?: Partial<S
 	const status = deriveStatus(entries);
 	if (statusHint) {
 		for (const [key, value] of Object.entries(statusHint)) {
+			// Eligibility metadata, not a Document field: a cache authorized by a
+			// replaced registration must still seed paint without leaking the
+			// generation into status.
+			if (key === "authorization") continue;
 			if (value !== undefined) {
 				(status as unknown as Record<string, unknown>)[key] = value;
 			}

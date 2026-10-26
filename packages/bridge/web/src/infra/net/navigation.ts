@@ -43,7 +43,8 @@ import {
 } from "../../../../src/core/index.ts";
 import { writeRoute } from "../lib/routes.ts";
 import { rememberAddress } from "../persist/addressIndex.ts";
-import { backendOf, getStore } from "../state/store.tsx";
+import { backendOf, getStore, selectSessionPages } from "../state/store.tsx";
+import { registrationHeld } from "./binding.ts";
 import { refreshDirectory } from "./directory.ts";
 
 /** A committed selection. `observation` is null on a Project home or launcher. */
@@ -59,6 +60,12 @@ interface Transition {
 	/** Null until an alias or a creation supplies the allocated address. */
 	projectId: string | null;
 	stem: string | null;
+	/** The registration that owned the Project when the address became known
+	 * (ADR 18). Preparation can await a cache read and an alias can await
+	 * discovery, and a Worker can be replaced meanwhile; the acquisition and the
+	 * request both name this value, so the transition cannot silently bind to the
+	 * replacement. */
+	authorization: string | null;
 	observation: ClientObservation | null;
 	/** Superseded or explicitly abandoned: it may clean up, never publish. */
 	cancelled: boolean;
@@ -98,12 +105,78 @@ export function currentAddress(): SessionAddress | null {
  * read: at the start of a user action.
  */
 export function currentTarget(): {
-	target: SessionAddress;
+	target: { projectId: string; stem: string; authorization: string };
 	client: BridgeClient;
 } {
 	const selection = current;
 	if (!selection?.observation) throw new Error("No observed session");
-	return { client: selection.client, target: selection.observation.address };
+	const observation = selection.observation;
+	if (observation.authorization === null) {
+		throw new Error(`Project ${observation.address.projectId} is not served by a live registration`);
+	}
+	return {
+		client: selection.client,
+		target: {
+			projectId: observation.address.projectId,
+			stem: observation.address.stem,
+			authorization: observation.authorization,
+		},
+	};
+}
+
+/**
+ * The registration a Project-level operation should name: the committed view's
+ * binding when it addresses the same Session, otherwise the registration that
+ * listed the row, otherwise the directory's current owner. A stale view must not
+ * close or archive a replacement Worker's Session (ADR 18).
+ *
+ * `client` is the caller's captured client — the operation is composed for one
+ * endpoint, so its binding must come from that endpoint's directory, not from
+ * whichever selection happens to be committed.
+ */
+export function authorizationFor(client: BridgeClient, projectId: string, stem: string): string | null {
+	const selection = current;
+	const observation = selection?.observation;
+	if (
+		selection?.client === client &&
+		observation?.address.projectId === projectId &&
+		observation.address.stem === stem
+	) {
+		return observation.authorization;
+	}
+	// A history row the tab is not showing: its page records the registration
+	// whose listing produced it. Without that, a close would be composed against
+	// whichever registration owns the Project by then.
+	const page = selectSessionPages(getStore().getState())[projectId];
+	if (page?.kind === "ready") return page.authorization;
+	return client.authorizationOf(projectId);
+}
+
+/** True while the committed observation's registration still owns its address.
+ * A Worker replaced under the same Project name makes the view rebind instead
+ * of commanding a different Session (ADR 18). */
+export function bindingCurrent(): boolean {
+	const selection = current;
+	if (!selection?.observation) return false;
+	const authorization = selection.observation.authorization;
+	if (authorization === null) return false;
+	return registrationHeld(selection.client, selection.observation.address.projectId, authorization);
+}
+
+/** A directory refresh must defer to user navigation. If that navigation fails,
+ * rebind only the same retained selection; a newer selection owns its own open. */
+export async function rebindCurrent(
+	endpointId: string,
+	client: BridgeClient,
+	reopen: (address: SessionAddress) => Promise<void>,
+): Promise<void> {
+	const selection = current;
+	if (!selection?.observation || selection.endpointId !== endpointId || selection.client !== client) return;
+	while (pending !== null && current === selection) await pending.finished;
+	if (current !== selection || bindingCurrent()) return;
+	const address = selection.observation.address;
+	if (client.authorizationOf(address.projectId) === null) return;
+	await reopen(address);
 }
 
 /** The observation this tab follows on that endpoint and client, or null when it
@@ -143,6 +216,7 @@ export function committedObservationRef(): {
 	observationId: string;
 	address: SessionAddress;
 	session: SessionRef | null;
+	authorization: string | null;
 } | null {
 	const selection = current;
 	const observation = selection?.observation;
@@ -152,6 +226,7 @@ export function committedObservationRef(): {
 		observationId: observation.id,
 		address: observation.address,
 		session: observation.session,
+		authorization: observation.authorization,
 	};
 }
 
@@ -285,6 +360,9 @@ async function openTarget(
 		}
 		transition.projectId = address.projectId;
 		transition.stem = address.stem;
+		// Captured once the Project is known: a replacement registration during
+		// discovery must refuse this open rather than serve it (ADR 18).
+		transition.authorization = client.authorizationOf(address.projectId);
 	}
 
 	// Without preparation there is nothing to await: acquiring synchronously keeps
@@ -309,7 +387,8 @@ function reusesCommitted(
 		selection.endpointId === endpointId &&
 		selection.client === client &&
 		selection.observation?.address.projectId === target.projectId &&
-		selection.observation.address.stem === target.stem
+		selection.observation.address.stem === target.stem &&
+		bindingCurrent()
 	);
 }
 
@@ -329,7 +408,7 @@ export async function createSession(
 	const transition = beginTransition(endpointId, client, projectId, null);
 	let reply: RpcReply;
 	try {
-		reply = await client.newSession(projectId, text, options);
+		reply = await client.newSession(projectId, text, options, transition.authorization);
 	} catch (err) {
 		endTransition(transition);
 		throw err;
@@ -351,7 +430,7 @@ export async function createSession(
 	}
 	transition.projectId = ref.projectId;
 	transition.stem = ref.stem;
-	const observation = client.beginObservation(ref.projectId, ref.stem);
+	const observation = client.beginObservation(ref.projectId, ref.stem, transition.authorization);
 	transition.observation = observation;
 	return settle(transition);
 }
@@ -508,7 +587,7 @@ function publish(view: PublishedView): void {
 		writeRoute({ kind: "project", endpointId: view.endpointId, projectId: view.projectId });
 		// The Project home composes against one Worker, so its model picker is
 		// scoped to that Worker's catalogue (ADR 18).
-		void refreshDirectory(view.endpointId, view.client).catch(() => {});
+		void refreshDirectory(view.endpointId, view.client, view.projectId).catch(() => {});
 		return;
 	}
 	const ref = view.ref;
@@ -523,7 +602,7 @@ function publish(view: PublishedView): void {
 			? { kind: "alias", alias: view.alias, endpointId: view.endpointId }
 			: { kind: "session", endpointId: view.endpointId, projectId: ref.projectId, stem: ref.stem },
 	);
-	void refreshDirectory(view.endpointId, view.client).catch(() => {});
+	void refreshDirectory(view.endpointId, view.client, ref.projectId).catch(() => {});
 }
 
 function beginTransition(
@@ -544,6 +623,11 @@ function beginTransition(
 		client,
 		projectId,
 		stem,
+		// Captured here, before any await, when the address is already known: a
+		// Worker replaced during preparation must fail this transition rather than
+		// inherit its successor's Project. A discovered address captures its
+		// binding once discovery resolves (see `openTarget`).
+		authorization: projectId === null ? null : client.authorizationOf(projectId),
 		observation: null,
 		cancelled: false,
 		committed: false,
@@ -599,7 +683,12 @@ function acquire(
 		endTransition(transition);
 		return Promise.resolve({ outcome: "failed", error: "No session address" });
 	}
-	const observation = transition.client.beginObservation(projectId, stem, prepared?.cursor ?? cursor);
+	const observation = transition.client.beginObservation(
+		projectId,
+		stem,
+		transition.authorization,
+		prepared?.cursor ?? cursor,
+	);
 	transition.observation = observation;
 	prepared?.seed?.(observation.mirror);
 	return settle(transition);

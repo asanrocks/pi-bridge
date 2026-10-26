@@ -75,22 +75,70 @@ export function validateProjectId(id: string): string {
 	return canonical;
 }
 
+/** One configured Project before its public name is assigned. A Worker
+ * advertises these; the serving Daemon claims names atomically (ADR 18), so
+ * naming must happen before the Project map is built. */
+export interface PlannedProject {
+	cwd: string;
+	/** The name the entry asks for: explicit (`<id>=<path>`) or derived from
+	 * the directory basename. */
+	suggestedName: string;
+	/** True when the user supplied the name. A conflict then fails instead of
+	 * being renamed. */
+	explicit: boolean;
+}
+
 /**
- * Materialize the daemon's Project list from `--allow` entries. Rejects
- * unaddressable ids (empty, `.`/`..`, `@`-prefixed), duplicate ids, ids
- * colliding with reserved web-asset path segments, and two Projects
- * resolving to the same pi session storage namespace.
+ * Canonicalize `--allow` entries into Projects that still need a public name.
+ * Rejects unaddressable suggestions (empty, `.`/`..`, `@`-prefixed) and two
+ * explicit entries that ask for the same name — that is a configuration error,
+ * not something to rename around.
  */
-export function buildProjects(entries: string[], agentDir: string, reservedIds?: Iterable<string>): ProjectConfig[] {
+export function planProjects(entries: string[]): PlannedProject[] {
+	const planned: PlannedProject[] = [];
+	const explicitNames = new Set<string>();
+	const cwds = new Set<string>();
+
+	for (const entry of entries) {
+		const { id: explicitId, path } = parseAllowEntry(entry);
+		const cwd = canonicalizeCwd(path);
+		// Two entries for one directory are a duplicate Project, not a naming
+		// collision: suffixing would create two addresses sharing one namespace.
+		if (cwds.has(cwd)) throw new Error(`Duplicate project: ${cwd}`);
+		cwds.add(cwd);
+		const suggestedName = validateProjectId(explicitId ?? deriveProjectId(cwd));
+		if (explicitId !== undefined) {
+			if (explicitNames.has(suggestedName)) throw new Error(`Duplicate project id: ${suggestedName}`);
+			explicitNames.add(suggestedName);
+		}
+		planned.push({ cwd, suggestedName, explicit: explicitId !== undefined });
+	}
+
+	return planned;
+}
+
+/**
+ * Turn planned Projects plus their claimed public names into the Worker's
+ * Project list. Rejects names the URL layer cannot carry, names colliding with
+ * reserved web-asset segments, and two Projects resolving to the same pi
+ * session storage namespace.
+ */
+export function materializeProjects(
+	planned: PlannedProject[],
+	names: string[],
+	agentDir: string,
+	reservedIds?: Iterable<string> | null,
+): ProjectConfig[] {
+	if (planned.length !== names.length) {
+		throw new Error("Project naming returned the wrong number of names");
+	}
 	const projects: ProjectConfig[] = [];
 	const ids = new Set<string>();
 	const sessionDirs = new Map<string, string>();
 	const reserved = reservedIds ? new Set(reservedIds) : null;
 
-	for (const entry of entries) {
-		const { id: explicitId, path } = parseAllowEntry(entry);
-		const cwd = canonicalizeCwd(path);
-		const id = validateProjectId(explicitId ?? deriveProjectId(cwd));
+	for (const [index, plan] of planned.entries()) {
+		const id = validateProjectId(names[index]!);
 
 		if (ids.has(id)) throw new Error(`Duplicate project id: ${id}`);
 		ids.add(id);
@@ -100,17 +148,29 @@ export function buildProjects(entries: string[], agentDir: string, reservedIds?:
 			throw new Error(`Project id "${id}" is reserved (collides with a web asset path)`);
 		}
 
-		const sessionDir = getDefaultSessionDir(cwd, agentDir);
+		const sessionDir = getDefaultSessionDir(plan.cwd, agentDir);
 		const owner = sessionDirs.get(sessionDir);
 		if (owner !== undefined) {
 			throw new Error(`Projects "${owner}" and "${id}" share a session storage directory: ${sessionDir}`);
 		}
 		sessionDirs.set(sessionDir, id);
 
-		projects.push({ id, cwd, sessionDir });
+		projects.push({ id, cwd: plan.cwd, sessionDir });
 	}
 
 	return projects;
+}
+
+/** Plan and name Projects without a registry — the identity naming rule. Used
+ * when a Worker runs without a serving Daemon to claim names. */
+export function buildProjects(entries: string[], agentDir: string, reservedIds?: Iterable<string>): ProjectConfig[] {
+	const planned = planProjects(entries);
+	return materializeProjects(
+		planned,
+		planned.map((plan) => plan.suggestedName),
+		agentDir,
+		reservedIds,
+	);
 }
 
 /** True for a canonical stem under the reserved archive prefix. */

@@ -18,15 +18,15 @@ import type {
 	GitDiffFileStat,
 	ImageContent,
 	ModelRef,
-	PrefixCursor,
-	SessionAddress,
+	ObservationFrame,
+	OperationTarget,
 	SessionInfo,
 	SessionListCursor,
 	SessionRef,
 	SnapshotFile,
 } from "../core/index.ts";
 import type { Worker } from "./worker.ts";
-import type { ObservationFrame, ObservationLease, WorkerEvent, WorkerInfo, WorkerLink } from "./worker-link.ts";
+import type { ObservationLease, ObservationRequest, WorkerEvent, WorkerInfo, WorkerLink } from "./worker-link.ts";
 
 export class LocalWorkerLink implements WorkerLink {
 	private worker: Worker;
@@ -35,14 +35,10 @@ export class LocalWorkerLink implements WorkerLink {
 		this.worker = worker;
 	}
 
-	observeSession(
-		address: SessionAddress,
-		cursor: PrefixCursor | null,
-		sink: (frame: ObservationFrame) => void,
-	): ObservationLease {
+	observeSession(request: ObservationRequest, sink: (frame: ObservationFrame) => void): ObservationLease {
 		// One implementation, in the Worker: acquisition, cancellation, and cleanup
 		// do not depend on locality, so this adapter only forwards the lease.
-		return this.worker.observeSession(address.projectId, address.stem, cursor, sink);
+		return this.worker.observeSession(request.target.projectId, request.target.stem, request.cursor, sink);
 	}
 
 	async createSession(
@@ -61,43 +57,43 @@ export class LocalWorkerLink implements WorkerLink {
 		return this.worker.archiveSession(projectId, stem);
 	}
 
-	prompt(target: SessionAddress, text: string, images?: ImageContent[]): Promise<void> {
+	prompt(target: OperationTarget, text: string, images?: ImageContent[]): Promise<void> {
 		return this.worker.withSession(target.projectId, target.stem, (access) => access.prompt(text, images));
 	}
 
-	abort(target: SessionAddress): Promise<void> {
+	abort(target: OperationTarget): Promise<void> {
 		return this.worker.withSession(target.projectId, target.stem, (access) => access.abort());
 	}
 
-	discardSteer(target: SessionAddress): Promise<void> {
+	discardSteer(target: OperationTarget): Promise<void> {
 		return this.worker.withSession(target.projectId, target.stem, (access) => access.discardSteer());
 	}
 
-	setModel(target: SessionAddress, provider: string, modelId: string): Promise<void> {
+	setModel(target: OperationTarget, provider: string, modelId: string): Promise<void> {
 		return this.worker.withSession(target.projectId, target.stem, (access) => access.setModel(provider, modelId));
 	}
 
-	setThinkingLevel(target: SessionAddress, level: string): Promise<void> {
+	setThinkingLevel(target: OperationTarget, level: string): Promise<void> {
 		return this.worker.withSession(target.projectId, target.stem, (access) => access.setThinkingLevel(level));
 	}
 
-	renameSession(target: SessionAddress, name: string): Promise<void> {
+	renameSession(target: OperationTarget, name: string): Promise<void> {
 		return this.worker.withSession(target.projectId, target.stem, (access) => access.renameSession(name));
 	}
 
-	setLabel(target: SessionAddress, entryId: string, label: string): Promise<void> {
+	setLabel(target: OperationTarget, entryId: string, label: string): Promise<void> {
 		return this.worker.withSession(target.projectId, target.stem, (access) => access.setLabel(entryId, label));
 	}
 
-	navigate(target: SessionAddress, entryId: string | null): Promise<void> {
+	navigate(target: OperationTarget, entryId: string | null): Promise<void> {
 		return this.worker.withSession(target.projectId, target.stem, (access) => access.navigate(entryId));
 	}
 
-	recoverTurn(target: SessionAddress): Promise<"retry" | "continue"> {
+	recoverTurn(target: OperationTarget): Promise<"retry" | "continue"> {
 		return this.worker.withSession(target.projectId, target.stem, (access) => access.recoverTurn());
 	}
 
-	gitShow(target: SessionAddress, commit: string): Promise<{ output: string; truncated: boolean }> {
+	gitShow(target: OperationTarget, commit: string): Promise<{ output: string; truncated: boolean }> {
 		return this.worker.withSession(target.projectId, target.stem, (access) =>
 			this.worker.gitShow(commit, access.cwd),
 		);

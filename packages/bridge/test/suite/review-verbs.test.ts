@@ -20,9 +20,10 @@ import type { WebSocket } from "ws";
 import { Connection, type DaemonVerbs } from "../../src/host/connection.ts";
 import { MAX_UNTRACKED_FILES, readFileAtSnapshot, runGitDiff } from "../../src/host/repository.ts";
 import {
-	attachManager,
+	attachObservation,
 	collectFrames,
 	createWsPair,
+	mockAccess,
 	mockDaemonVerbs,
 	mockSessionRef,
 	waitForFrame,
@@ -34,8 +35,8 @@ const FIXTURE_URL = new URL("../../../coding-agent/test/fixtures/before-compacti
 
 const reviewVerbs: DaemonVerbs = {
 	...mockDaemonVerbs,
-	gitDiff: (directory, oldState, newState) => runGitDiff(oldState, newState, directory),
-	readFile: (path, state) => readFileAtSnapshot(path, state ?? "worktree"),
+	gitDiff: (_projectId, directory, oldState, newState) => runGitDiff(oldState, newState, directory),
+	readFile: (_projectId, path, state) => readFileAtSnapshot(path, state ?? "worktree"),
 };
 
 describe("gitDiff / readFile verbs", () => {
@@ -51,7 +52,7 @@ describe("gitDiff / readFile verbs", () => {
 		const { serverWs, clientWs } = await createWsPair();
 		const frames = collectFrames(clientWs);
 		const conn = new Connection(serverWs, reviewVerbs, null, false);
-		await attachManager(conn, bh.manager, mockSessionRef);
+		void attachObservation(conn, mockAccess(bh.manager, mockSessionRef));
 		await waitForFrame(frames, (f) => (f as Record<string, unknown>).kind === "replace");
 		try {
 			await fn(clientWs, frames);
@@ -69,9 +70,11 @@ describe("gitDiff / readFile verbs", () => {
 	): Promise<Record<string, unknown>> {
 		// Every wire-level directive here is scoped to the repository root; the
 		// directory is part of the request (ADR 14) but not of what these tests
-		// vary.
+		// vary. The Project names the Worker that runs git (ADR 18).
 		const message =
-			body.verb === "gitDiff" && body.directory === undefined ? { ...body, directory: harnesses[0]!.tempCwd } : body;
+			body.verb === "gitDiff" && body.directory === undefined
+				? { projectId: "proj", ...body, directory: harnesses[0]!.tempCwd }
+				: { projectId: "proj", ...body };
 		clientWs.send(JSON.stringify({ id, ...message }));
 		return (await waitForFrame(frames, (f) => (f as Record<string, unknown>).id === id)) as Record<string, unknown>;
 	}

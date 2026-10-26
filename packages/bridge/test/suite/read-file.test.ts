@@ -16,9 +16,10 @@ import type { WebSocket } from "ws";
 import { Connection, type DaemonVerbs } from "../../src/host/connection.ts";
 import { MAX_READ_FILE_BYTES, readFileAtSnapshot } from "../../src/host/repository.ts";
 import {
-	attachManager,
+	attachObservation,
 	collectFrames,
 	createWsPair,
+	mockAccess,
 	mockDaemonVerbs,
 	mockSessionRef,
 	waitForFrame,
@@ -31,7 +32,7 @@ const FIXTURE_URL = new URL("../../../coding-agent/test/fixtures/before-compacti
 /** daemonVerbs with the real readFileAtSnapshot implementation (mirrors Daemon wiring). */
 const readFileVerbs: DaemonVerbs = {
 	...mockDaemonVerbs,
-	readFile: (path, state) => readFileAtSnapshot(path, state ?? "worktree"),
+	readFile: (_projectId, path, state) => readFileAtSnapshot(path, state ?? "worktree"),
 };
 
 describe("readFile verb", () => {
@@ -56,7 +57,7 @@ describe("readFile verb", () => {
 		const frames = collectFrames(clientWs);
 		const conn = new Connection(serverWs, readFileVerbs, null, false);
 		if (attach) {
-			await attachManager(conn, bh.manager, mockSessionRef);
+			void attachObservation(conn, mockAccess(bh.manager, mockSessionRef));
 			await waitForFrame(frames, (f) => (f as Record<string, unknown>).kind === "replace");
 		} else {
 			await new Promise<void>((resolve) => clientWs.once("open", resolve));
@@ -79,7 +80,11 @@ describe("readFile verb", () => {
 		state?: string,
 	): Promise<Record<string, unknown>> {
 		clientWs.send(
-			JSON.stringify(state === undefined ? { id, verb: "readFile", path } : { id, verb: "readFile", path, state }),
+			JSON.stringify(
+				state === undefined
+					? { id, verb: "readFile", projectId: "proj", path }
+					: { id, verb: "readFile", projectId: "proj", path, state },
+			),
 		);
 		const reply = await waitForFrame(frames, (f) => {
 			const r = f as Record<string, unknown>;

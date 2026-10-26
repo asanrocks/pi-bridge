@@ -99,6 +99,17 @@ applicable, normalize and resolve the `stem` within that Project's session
 namespace. `getDaemonInfo`, `listActiveSessions`, `listFiles`, and `console`
 are not Session reads.
 
+Session commands (prompt, abort, discard steer, model and thinking changes,
+rename, label, branch navigation, recovery, and `gitShow`) carry an explicit
+`target` — the address plus the registration the caller composed the command
+against. A command composed against a registration that no longer owns the
+Project is refused instead of executing on the new owner's Session; the Daemon
+answers the open, creation, close, and archive forms the same way. An omitted
+binding is a raw client that never received a directory. `readFile`,
+`listDirectory`, `gitBase`, and `gitDiff` name the Project whose Worker
+interprets the path, because an absolute path only means something inside one
+execution environment.
+
 ## Patch operations
 
 `PatchOp` is JSON Patch's `add`, `remove`, `replace`, and `move`, plus the
@@ -129,13 +140,28 @@ The initial-sync contract is cursor-aware:
 - An absent or invalid cursor produces one `replace` with a `session` reference
   and the complete initial-sync projection.
 
-The cursor is checked against the session file's ordered ids and the referenced
-`sessionId`; it does not authenticate arbitrary client cache contents. Both
-forms are address-bearing, so they establish the client's active cache key.
+The cursor is checked against the session file's ordered ids, the referenced
+`sessionId`, and its `authorization` — the daemon incarnation plus registration
+generation that produced the cached baseline. A missing or mismatched
+authorization makes the cursor ineligible, which is what keeps a restarted daemon
+from trusting equal ids over different content; the check does not authenticate
+arbitrary client cache contents. Both forms are address-bearing, so they
+establish the client's active cache key.
 
 Each observation owns its lazy subscriptions and clears them when its own
 initial sync is sent. This prevents pull state from crossing Session boundaries
 while several observations share one socket.
+
+## Delivery bounds
+
+A client socket ends when its peer stops reading instead of buffering without
+limit, because Documents are pushed faster than a stalled browser drains them.
+The budget is 8 MiB of queued bytes: the Connection closes with `1013`
+("delivery backlog exceeded") and releases every observation lease, and the
+browser reconnects and re-observes. Acquisition is releasable in every state: a
+release that arrives while an observation is still being acquired marks its
+record, so the eventual completion frees what it produced instead of pinning an
+Activation nobody references.
 
 ## No transport compaction
 

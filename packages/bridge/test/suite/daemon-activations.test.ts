@@ -89,6 +89,8 @@ function makeStubManager(opts: {
 	admitError?: Error;
 	/** Makes setModel reject — an unknown newSession model. */
 	setModelError?: Error;
+	/** How long a targeted `prompt` command runs (retention tests). */
+	promptDelayMs?: number;
 }): StubManager {
 	const cwd = opts.cwd ?? "";
 	const agentDir = opts.agentDir ?? "";
@@ -131,7 +133,10 @@ function makeStubManager(opts: {
 		removeConnection(handle) {
 			connectionHandles.delete(handle);
 		},
-		async prompt() {},
+		async prompt() {
+			events.push("prompt");
+			if (opts.promptDelayMs) await new Promise((resolve) => setTimeout(resolve, opts.promptDelayMs));
+		},
 		async promptAdmitted(text: string, images?: unknown[]) {
 			events.push("admit");
 			if (opts.admitError) throw opts.admitError;
@@ -268,12 +273,32 @@ async function startDaemon(opts: DaemonOptions): Promise<{ port: number; daemon:
 	return { port: addr.port, daemon };
 }
 
+/** The registration a client receives in its connect-time directory snapshot.
+ * Session commands name it (ADR 18), so these wire tests read it from the
+ * daemon rather than hardcoding one. */
+function registrationOf(daemon: Daemon, projectId: string): string {
+	return daemon.directory.ownerOf(projectId)?.authorization ?? "";
+}
+
 function openClient(port: number): Promise<WebSocket> {
 	return new Promise((resolvePromise, reject) => {
 		const ws = new WebSocket(`ws://127.0.0.1:${port}`);
 		ws.on("open", () => resolvePromise(ws));
 		ws.on("error", reject);
 	});
+}
+
+/** Open a client with its frame collector already attached. Needed when the
+ * server speaks first (the directory snapshot on connect): attaching the
+ * collector after `open` can miss the first frame. */
+async function openClientCollected(port: number): Promise<{ ws: WebSocket; frames: unknown[] }> {
+	const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+	const frames = collectFrames(ws);
+	await new Promise<void>((resolvePromise, reject) => {
+		ws.once("open", () => resolvePromise());
+		ws.once("error", reject);
+	});
+	return { ws, frames };
 }
 
 function collectFrames(ws: WebSocket): unknown[] {
@@ -319,73 +344,27 @@ function waitForPush(frames: unknown[], kind: string): Promise<Record<string, un
 	return waitFor(frames, (f) => f.kind === kind) as Promise<Record<string, unknown>>;
 }
 
-/** The observation each socket follows, in order: the browser holds one at a
- * time, and a test detaches by releasing it. */
-const observed = new WeakMap<WebSocket, string>();
-let observationCounter = 0;
+/** The observation id of the most recent initial sync on one socket. Every
+ * Document frame names its observation (ADR 18), so a test that wants to
+ * release what it just opened reads it back from the frames. */
+function latestObservation(frames: unknown[]): string {
+	for (let i = frames.length - 1; i >= 0; i--) {
+		const frame = frames[i] as { kind?: string; observation?: string };
+		if (frame.kind === "replace" && typeof frame.observation === "string") return frame.observation;
+	}
+	throw new Error("no initial sync seen");
+}
 
-/** Open a Session's observation the way the browser does, and wait for the
- * initial-sync push that commits it. */
-async function observe(
-	ws: WebSocket,
-	frames: unknown[],
-	projectId: string,
-	stem: string,
-): Promise<{ observation: string; session: SessionRef }> {
-	const observation = `obs-${++observationCounter}`;
-	const reply = (await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem, observation }))) as {
-		ok: boolean;
-		session?: SessionRef;
-		error?: string;
+/** Active-session count through the wire, for tests that do not hold the
+ * Daemon instance. */
+async function daemonActiveCount(port: number): Promise<number> {
+	const ws = await openClient(port);
+	const frames = collectFrames(ws);
+	const reply = (await waitForReply(frames, send(ws, { verb: "listActiveSessions" }))) as unknown as {
+		sessions: unknown[];
 	};
-	expect(reply.ok, reply.error).toBe(true);
-	if (!reply.session) throw new Error("openSession returned no Session");
-	await waitForPush(frames, "replace");
-	observed.set(ws, observation);
-	return { observation, session: reply.session };
-}
-
-/** Create a Session and follow it, as a browser does: the creation is a command
- * and the observation is the caller's. */
-async function createAndObserve(
-	ws: WebSocket,
-	frames: unknown[],
-	projectId: string,
-	text: string,
-	options: Record<string, unknown> = {},
-): Promise<{ observation: string; session: SessionRef }> {
-	const reply = (await waitForReply(
-		frames,
-		send(ws, { verb: "newSession", projectId, text, ...options }),
-	)) as unknown as { ok: boolean; session: SessionRef; error?: string };
-	expect(reply.ok, reply.error).toBe(true);
-	return observe(ws, frames, reply.session.projectId, reply.session.stem);
-}
-
-/** Document pushes a socket received for one observation. Daemon-wide pushes
- * (a directory or active-snapshot change) are not that observation's stream. */
-function documentFramesFor(frames: unknown[], observation: string): unknown[] {
-	return frames.filter((f) => {
-		const frame = f as Record<string, unknown>;
-		return (frame.kind === "patch" || frame.kind === "replace") && frame.observation === observation;
-	});
-}
-
-/** Release the socket's observation: the Session is no longer followed, and its
- * Activation becomes idle-collectable. */
-async function detachObservation(ws: WebSocket, frames: unknown[]): Promise<void> {
-	// The socket follows the observation of its most recent initial sync; tests
-	// that open by raw verb let the server assign the id, so read it back.
-	const tracked = observed.get(ws);
-	const fromFrames = [...frames]
-		.reverse()
-		.map((f) => f as { kind?: string; observation?: unknown })
-		.find((f) => f.kind === "replace" && typeof f.observation === "string")?.observation;
-	const observation = tracked ?? (typeof fromFrames === "string" ? fromFrames : undefined);
-	if (observation === undefined) return;
-	observed.delete(ws);
-	const reply = await waitForReply(frames, send(ws, { verb: "release", observation }));
-	expect(reply.ok).toBe(true);
+	ws.close();
+	return reply.sessions.length;
 }
 
 async function settle(ms = 60): Promise<void> {
@@ -606,7 +585,7 @@ describe("daemon: projects", () => {
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
 
-		const id = send(ws, { verb: "getDaemonInfo" });
+		const id = send(ws, { verb: "getDaemonInfo", projectId: basename(a) });
 		const reply = (await waitForReply(frames, id)) as unknown as {
 			pinnedModels: Array<{ provider: string; id: string; name: string }>;
 		};
@@ -625,7 +604,7 @@ describe("daemon: projects", () => {
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
 
-		const id = send(ws, { verb: "getDaemonInfo" });
+		const id = send(ws, { verb: "getDaemonInfo", projectId: basename(a) });
 		const reply = (await waitForReply(frames, id)) as unknown as { visibleModels: string[] };
 		expect(reply.visibleModels).toEqual(["faux/faux-1", "faux/faux-2"]);
 
@@ -639,7 +618,7 @@ describe("daemon: projects", () => {
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
 
-		const id = send(ws, { verb: "getDaemonInfo" });
+		const id = send(ws, { verb: "getDaemonInfo", projectId: basename(a) });
 		const reply = (await waitForReply(frames, id)) as unknown as { visibleModels: string[] };
 		expect(reply.visibleModels).toEqual([]);
 
@@ -656,10 +635,20 @@ describe("daemon: projects", () => {
 
 		await waitForReply(
 			frames,
-			send(ws, { verb: "setModelPinned", provider: "faux", modelId: "faux-1", pinned: true }),
+			send(ws, {
+				verb: "setModelPinned",
+				projectId: basename(a),
+				provider: "faux",
+				modelId: "faux-1",
+				pinned: true,
+			}),
 		);
-		const push = await waitForPush(frames, "pinned_models_changed");
-		expect(push.pinnedModels).toEqual([{ provider: "faux", id: "faux-1", name: expect.any(String) }]);
+		await waitForPush(frames, "pinned_models_changed");
+		const info = (await waitForReply(
+			frames,
+			send(ws, { verb: "getDaemonInfo", projectId: basename(a) }),
+		)) as unknown as { pinnedModels: Array<{ provider: string; id: string; name: string }> };
+		expect(info.pinnedModels).toEqual([{ provider: "faux", id: "faux-1", name: expect.any(String) }]);
 		expect(JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf-8")).enabledModels).toEqual(["faux/faux-1"]);
 
 		ws.close();
@@ -676,7 +665,13 @@ describe("daemon: projects", () => {
 
 		await waitForReply(
 			frames,
-			send(ws, { verb: "setModelPinned", provider: "faux", modelId: "faux-1", pinned: false }),
+			send(ws, {
+				verb: "setModelPinned",
+				projectId: basename(a),
+				provider: "faux",
+				modelId: "faux-1",
+				pinned: false,
+			}),
 		);
 		await waitForPush(frames, "pinned_models_changed");
 		expect(JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf-8")).enabledModels).toBeUndefined();
@@ -686,13 +681,15 @@ describe("daemon: projects", () => {
 
 	it("rejects duplicate ids and shared session storage at startup", async () => {
 		const { agentDir, a } = makeProjectRoots();
-		await expect(new Daemon().start({ agentDir, allow: [a, a] })).rejects.toThrow(/Duplicate project id/);
+		// The same directory twice is a duplicate Project, not a name collision to
+		// suffix around.
+		await expect(new Daemon().start({ agentDir, allow: [a, a] })).rejects.toThrow(/Duplicate project/);
 		// A Project id is the first URL path segment; a root asset of the same
 		// name would win over the route and make the page unreachable.
 		await expect(new Daemon().start({ agentDir, allow: [`assets=${a}`] })).rejects.toThrow(/reserved/);
-		await expect(new Daemon().start({ agentDir, allow: [`x=${a}`, `y=${a}`] })).rejects.toThrow(
-			/share a session storage directory/,
-		);
+		// Two names for one directory share its session storage: still invalid,
+		// and reported as such rather than served as two address spaces.
+		await expect(new Daemon().start({ agentDir, allow: [`x=${a}`, `y=${a}`] })).rejects.toThrow(/Duplicate project/);
 	});
 
 	it("rejects invalid and missing allow entries at startup", async () => {
@@ -700,6 +697,188 @@ describe("daemon: projects", () => {
 		await expect(new Daemon().start({ agentDir, allow: [join(a, "nope")] })).rejects.toThrow(/does not exist/);
 		await expect(new Daemon().start({ agentDir, allow: [`@latest=${a}`] })).rejects.toThrow(/Invalid project id/);
 		await expect(new Daemon().start({ agentDir, allow: [`..=${a}`] })).rejects.toThrow(/Invalid project id/);
+	});
+
+	it("resolves a derived Project-name collision with a suffix", async () => {
+		const { root, agentDir } = makeProjectRoots();
+		const first = join(root, "one", "foo");
+		const second = join(root, "two", "foo");
+		mkdirSync(first, { recursive: true });
+		mkdirSync(second, { recursive: true });
+
+		const { port } = await startDaemon({ agentDir, allow: [first, second] });
+		const ws = await openClient(port);
+		const frames = collectFrames(ws);
+
+		const id = send(ws, { verb: "getDaemonInfo" });
+		const reply = (await waitForReply(frames, id)) as unknown as { projects: Array<{ id: string; cwd: string }> };
+		// Both ask for `foo`; the second is accepted as `foo-2`, never silently
+		// dropped or merged.
+		expect(reply.projects.map((p) => p.id)).toEqual(["foo", "foo-2"]);
+
+		ws.close();
+	});
+
+	it("sends the Worker directory on connect and on every registration change", async () => {
+		const { agentDir, a } = makeProjectRoots();
+		const { port, daemon } = await startDaemon({ agentDir, allow: [a] });
+		const projectId = basename(a).toLowerCase();
+
+		const { ws, frames } = await openClientCollected(port);
+		/** Poll for the n-th directory frame: the connect snapshot is the first,
+		 * every later registration change follows it in order. */
+		const directoryFrame = async (
+			n: number,
+		): Promise<{
+			workers: Array<{ workerId: string; generation: number; authorization: string; projects: string[] }>;
+		}> => {
+			const deadline = Date.now() + 5000;
+			while (Date.now() < deadline) {
+				const matched = frames.filter((f) => (f as { kind?: string }).kind === "workers_changed");
+				if (matched.length >= n) return matched[n - 1] as never;
+				await settle(20);
+			}
+			throw new Error(`timeout waiting for directory change ${n}`);
+		};
+		const snapshot = await directoryFrame(1);
+		expect(snapshot.workers).toHaveLength(1);
+		const local = snapshot.workers[0]!;
+		expect(local.workerId).toBe("local");
+		expect(local.projects).toEqual([projectId]);
+		expect(local.authorization).toContain(String(local.generation));
+
+		// A second Worker registering the same derived name is published as an
+		// ordered change with its own generation. A registration is only routable
+		// once its link is served, so the directory announces it at that point —
+		// naming a Worker nothing can reach is what the readiness filter prevents.
+		const accepted = daemon.directory.register("remote-1", [{ name: projectId, explicit: false }]);
+		daemon.serveWorkerLink("remote-1", { onEvent: () => () => {}, dispose: async () => {} } as never);
+		const changed = await directoryFrame(2);
+		expect(accepted.projects).toEqual([`${projectId}-2`]);
+		const rows = changed.workers.map((w) => ({ id: w.workerId, projects: w.projects }));
+		expect(rows).toEqual([
+			{ id: "local", projects: [projectId] },
+			{ id: "remote-1", projects: [`${projectId}-2`] },
+		]);
+
+		// Unregistering withdraws it again.
+		daemon.directory.unregister("remote-1");
+		const after = await directoryFrame(3);
+		expect(after.workers.map((w) => w.workerId)).toEqual(["local"]);
+
+		ws.close();
+	});
+
+	it("drops a prefix cursor authorized by a replaced registration", async () => {
+		const { agentDir, a } = makeProjectRoots();
+		// A durable session whose first entry the client claims to have cached.
+		const stem = writeSessionFile(a, agentDir, "auth-1");
+		const { port, daemon } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const projectId = basename(a).toLowerCase();
+		const authorization = daemon.directory.ownerOf(projectId)?.authorization ?? "";
+		const cursor = { sessionId: "auth-1", lastKnownId: "m1", entryCount: 1 } as Record<string, unknown>;
+
+		const ws = await openClient(port);
+		const frames = collectFrames(ws);
+
+		// The live registration authorizes a cursor stamp. (Which frame shape the
+		// cursor then selects is covered by initial-sync.test.ts; the stub
+		// Manager here always emits a replace.)
+		expect(daemon.directory.authorizes(projectId, authorization)).toBe(true);
+		const open = send(ws, {
+			verb: "openSession",
+			projectId,
+			stem,
+			observation: "obs-auth",
+			cursor: { ...cursor, authorization },
+		});
+		expect((await waitForReply(frames, open)).ok).toBe(true);
+		await waitForPush(frames, "replace");
+
+		// A replaced registration invalidates the same cursor: the client gets a
+		// full replace instead of a delta against history it cannot trust.
+		const stale = send(ws, {
+			verb: "openSession",
+			projectId,
+			stem,
+			observation: "obs-stale",
+			cursor: { ...cursor, authorization: "0" },
+		});
+		expect((await waitForReply(frames, stale)).ok).toBe(true);
+		await waitFor(frames, (f) => f.kind === "replace" && f.observation === "obs-stale");
+
+		// An unauthorized cursor is equally ineligible.
+		const missing = send(ws, { verb: "openSession", projectId, stem, observation: "obs-missing", cursor });
+		expect((await waitForReply(frames, missing)).ok).toBe(true);
+		await waitFor(frames, (f) => f.kind === "replace" && f.observation === "obs-missing");
+
+		ws.close();
+	});
+
+	it("stops delivering to an observation whose registration was replaced", async () => {
+		const { agentDir, a } = makeProjectRoots();
+		const stubRef: { current: StubManager | null } = { current: null };
+		const { port, daemon } = await startDaemon({
+			agentDir,
+			allow: [a],
+			managerFactory: async (opts) => {
+				const stub = makeStubManager(opts ?? {});
+				stubRef.current = stub;
+				return stub.manager;
+			},
+		});
+		const projectId = basename(a).toLowerCase();
+		const stem = writeSessionFile(a, agentDir, "gen-1");
+
+		const ws = await openClient(port);
+		const frames = collectFrames(ws);
+		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
+		await waitForPush(frames, "replace");
+
+		const stub = stubRef.current;
+		if (!stub) throw new Error("stub not created");
+		// Count Document patches only: directory changes are separate pushes.
+		const patches = () => frames.filter((f) => (f as { kind?: string }).kind === "patch").length;
+		const live = patches();
+		stub.handles.emitPatch({ ops: [{ op: "replace", path: "/status/isStreaming", value: true }] });
+		await settle();
+		expect(patches()).toBeGreaterThan(live);
+
+		// Replace the registration that authorized the observation. The names are
+		// the same, but the generation is not: the old observation must go quiet
+		// rather than receive Documents its authorization no longer covers.
+		daemon.directory.unregister("local");
+		const replacement = daemon.directory.register("local", [{ name: projectId, explicit: false }]);
+		expect(replacement.generation).toBeGreaterThan(1);
+
+		const afterReplacement = patches();
+		stub.handles.emitPatch({ ops: [{ op: "replace", path: "/status/isStreaming", value: false }] });
+		await settle();
+		expect(patches()).toBe(afterReplacement);
+
+		// A new observation under the live registration receives normally again.
+		const reopened = send(ws, { verb: "openSession", projectId, stem, observation: "obs-new" });
+		expect((await waitForReply(frames, reopened)).ok).toBe(true);
+		const mark = patches();
+		stub.handles.emitPatch({ ops: [{ op: "replace", path: "/status/isStreaming", value: true }] });
+		await settle();
+		expect(patches()).toBeGreaterThan(mark);
+
+		ws.close();
+	});
+
+	it("refuses a duplicate explicit Project name at startup", async () => {
+		const { root, agentDir } = makeProjectRoots();
+		const first = join(root, "one", "dir");
+		const second = join(root, "two", "dir");
+		mkdirSync(first, { recursive: true });
+		mkdirSync(second, { recursive: true });
+
+		// `x=` is explicit on both entries: a conflict is a configuration error,
+		// not something to suffix around.
+		await expect(new Daemon().start({ agentDir, allow: [`x=${first}`, `x=${second}`] })).rejects.toThrow(
+			/Duplicate project id/,
+		);
 	});
 
 	it("derives a Project id from the directory basename verbatim", async () => {
@@ -769,23 +948,29 @@ describe("daemon: session scan containment", () => {
 });
 
 describe("daemon: session activation", () => {
-	it("newSession allocates an address, and observing it lists the Session as active/unflushed", async () => {
+	it("newSession attaches, lists as active/unflushed, and is addressable", async () => {
 		const { agentDir, a } = makeProjectRoots();
 		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
 		const projectId = basename(a).toLowerCase();
 
-		const { session } = await createAndObserve(ws, frames, projectId, "hello");
-		expect(session.projectId).toBe(projectId);
-		expect(session.stem).toContain(session.sessionId);
+		const id = send(ws, { verb: "newSession", projectId, text: "hello" });
+		const reply = (await waitForReply(frames, id)) as unknown as { ok: boolean; session: SessionRef };
+		expect(reply.ok).toBe(true);
+		expect(reply.session.projectId).toBe(projectId);
+		expect(reply.session.stem).toContain(reply.session.sessionId);
+		// Creation is a command: the caller observes the returned address, and
+		// that initial sync carries the already-running turn (ADR 18).
+		await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem: reply.session.stem }));
+		await waitForPush(frames, "replace");
 
 		const listId = send(ws, { verb: "listActiveSessions" });
 		const list = (await waitForReply(frames, listId)) as unknown as {
 			sessions: Array<{ sessionId: string; stem: string; active: boolean }>;
 		};
 		expect(list.sessions).toHaveLength(1);
-		expect(list.sessions[0].sessionId).toBe(session.sessionId);
+		expect(list.sessions[0].sessionId).toBe(reply.session.sessionId);
 		expect(list.sessions[0].active).toBe(true);
 
 		ws.close();
@@ -886,15 +1071,18 @@ describe("daemon: session activation", () => {
 		const frames = collectFrames(ws);
 		const projectId = basename(a).toLowerCase();
 
-		// Creation admits the prompt; the caller then observes the address, and that
-		// initial sync carries the in-flight turn.
-		await createAndObserve(ws, frames, projectId, "hello world");
+		const id = send(ws, { verb: "newSession", projectId, text: "hello world" });
+		const reply = (await waitForReply(frames, id)) as unknown as { ok: boolean; session: SessionRef };
+		expect(reply.ok).toBe(true);
+		// The initial sync the client navigates into follows its own observation.
+		await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem: reply.session.stem }));
+		await waitForPush(frames, "replace");
 
 		const stub = stubRef.current;
 		expect(stub).not.toBeNull();
 		expect(stub!.handles.admittedTexts()).toEqual(["hello world"]);
-		// Admission precedes the observation's attach (ADR 12 slice): the daemon
-		// admits the prompt, then the observation subscribes.
+		// Admission precedes the attach (ADR 12 slice): the daemon admits the
+		// prompt, then attaches the connection.
 		expect(stub!.handles.events()).toEqual(["admit", "attach"]);
 
 		ws.close();
@@ -917,11 +1105,17 @@ describe("daemon: session activation", () => {
 		const projectId = basename(a).toLowerCase();
 		const image = { type: "image", mimeType: "image/png", data: "aGk=" };
 
-		await createAndObserve(ws, frames, projectId, "look at this", {
+		const id = send(ws, {
+			verb: "newSession",
+			projectId,
+			text: "look at this",
 			images: [image],
 			model: { provider: "p", modelId: "m" },
 			thinkingLevel: "high",
 		});
+		const reply = (await waitForReply(frames, id)) as unknown as { ok: boolean; session: SessionRef };
+		expect(reply.ok).toBe(true);
+		await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem: reply.session.stem }));
 
 		const stub = stubRef.current!;
 		// The model is applied first (the first turn runs on it), then the
@@ -931,6 +1125,55 @@ describe("daemon: session activation", () => {
 		expect(stub.handles.setThinkingLevelCalls()).toEqual(["high"]);
 		expect(stub.handles.admittedCalls()).toEqual([{ text: "look at this", images: [image] }]);
 		expect(stub.handles.events()).toEqual(["model", "level", "admit", "attach"]);
+
+		ws.close();
+	});
+
+	it("holds the Activation across a targeted command with no observation", async () => {
+		// Commands do not need an observer: the Worker takes its own hold for the
+		// command's lifetime, so idle collection cannot dispose the Session
+		// between lookup and execution (ADR 18).
+		const { agentDir, a } = makeProjectRoots();
+		const { port, daemon } = await startDaemon({
+			agentDir,
+			allow: [a],
+			idleGcMs: 100,
+			managerFactory: async (opts) => makeStubManager({ ...(opts ?? {}), promptDelayMs: 400 }).manager,
+		});
+		const ws = await openClient(port);
+		const frames = collectFrames(ws);
+		const projectId = basename(a).toLowerCase();
+
+		const created = (await waitForReply(
+			frames,
+			send(ws, { verb: "newSession", projectId, text: "start" }),
+		)) as unknown as { session: SessionRef };
+
+		// No observation is ever opened. The command runs for 400ms, longer than
+		// the 100ms idle delay: its hold is what keeps the Activation alive.
+		const promptId = send(ws, {
+			verb: "prompt",
+			target: {
+				projectId,
+				stem: created.session.stem,
+				authorization: daemon.directory.ownerOf(projectId)?.authorization,
+			},
+			text: "go",
+		});
+		await settle(250);
+		const during = (await waitForReply(frames, send(ws, { verb: "listActiveSessions" }))) as unknown as {
+			sessions: unknown[];
+		};
+		expect(during.sessions).toHaveLength(1);
+
+		// The command finished: the hold is released, and only then does the idle
+		// timer apply.
+		expect((await waitForReply(frames, promptId)).ok).toBe(true);
+		await settle(200);
+		const after = (await waitForReply(frames, send(ws, { verb: "listActiveSessions" }))) as unknown as {
+			sessions: unknown[];
+		};
+		expect(after.sessions).toEqual([]);
 
 		ws.close();
 	});
@@ -955,7 +1198,7 @@ describe("daemon: session activation", () => {
 		expect(reply.ok).toBe(false);
 		expect(reply.error).toContain("Model not found");
 		// Nothing survives: the activation was disposed, not left for idle GC.
-		expect(daemon.listActiveSessions()).toHaveLength(0);
+		expect(daemon.worker.listActiveSessions()).toHaveLength(0);
 
 		ws.close();
 	});
@@ -982,7 +1225,7 @@ describe("daemon: session activation", () => {
 		expect(reply.error).toContain("no model selected");
 		// No empty session survives: the activation was disposed, not left for
 		// idle GC.
-		expect(daemon.listActiveSessions()).toHaveLength(0);
+		expect(daemon.worker.listActiveSessions()).toHaveLength(0);
 
 		// A later retry works (the address was released cleanly).
 		refuseAdmission = false;
@@ -1020,7 +1263,7 @@ describe("daemon: session activation", () => {
 			expect(reply.error).toMatch(errorRe);
 		}
 		// Nothing was created — text is a precondition, not an option.
-		expect(daemon.listActiveSessions()).toHaveLength(0);
+		expect(daemon.worker.listActiveSessions()).toHaveLength(0);
 
 		ws.close();
 	});
@@ -1044,31 +1287,41 @@ describe("daemon: session activation", () => {
 
 		const ws1 = await openClient(port);
 		const frames1 = collectFrames(ws1);
-		const first = await observe(ws1, frames1, projectId, stem);
+		const open1 = send(ws1, { verb: "openSession", projectId, stem });
+		expect((await waitForReply(frames1, open1)).ok).toBe(true);
+		await waitForPush(frames1, "replace");
 
 		// A second connection to the same address converges on the same runtime.
 		const ws2 = await openClient(port);
 		const frames2 = collectFrames(ws2);
-		const second = await observe(ws2, frames2, projectId, stem);
+		const open2 = send(ws2, { verb: "openSession", projectId, stem });
+		expect((await waitForReply(frames2, open2)).ok).toBe(true);
+		await waitForPush(frames2, "replace");
 		expect(factoryCalls).toBe(1);
 
-		// A patch from the shared activation reaches both observations.
+		// A patch from the shared activation reaches both attached tabs.
 		const stub = stubRef.current;
 		if (!stub) throw new Error("stub not created");
+		const before1 = frames1.length;
+		const before2 = frames2.length;
 		stub.handles.emitPatch({ ops: [{ op: "replace", path: "/status/isStreaming", value: true }] });
 		await settle();
-		expect(documentFramesFor(frames1, first.observation).length).toBeGreaterThan(1);
-		expect(documentFramesFor(frames2, second.observation).length).toBeGreaterThan(1);
+		expect(frames1.length).toBeGreaterThan(before1);
+		expect(frames2.length).toBeGreaterThan(before2);
 
-		// Releasing ws1's observation stops its own stream; ws2 keeps receiving.
-		await detachObservation(ws1, frames1);
-		const afterDetach = documentFramesFor(frames1, first.observation).length;
+		// Detach ws1: its own lazy patch stream stops, ws2 keeps receiving.
+		expect(
+			(await waitForReply(frames1, send(ws1, { verb: "release", observation: latestObservation(frames1) }))).ok,
+		).toBe(true);
+		const afterDetach = frames1.length;
 		stub.handles.emitPatch({ ops: [{ op: "replace", path: "/status/isStreaming", value: false }] });
 		await settle();
-		expect(documentFramesFor(frames1, first.observation).length).toBe(afterDetach);
+		expect(frames1.length).toBe(afterDetach);
 
 		// Re-opening the address reuses the live activation (no new Manager).
-		await observe(ws1, frames1, projectId, stem);
+		const reopen = send(ws1, { verb: "openSession", projectId, stem });
+		expect((await waitForReply(frames1, reopen)).ok).toBe(true);
+		await waitForPush(frames1, "replace");
 		expect(factoryCalls).toBe(1);
 
 		ws1.close();
@@ -1126,6 +1379,189 @@ describe("daemon: session activation", () => {
 		stub.handles.emitPatch({ ops: [{ op: "replace", path: "/status/isStreaming", value: true }] });
 		await settle();
 		expect(frames.length).toBeGreaterThan(before);
+
+		ws.close();
+	});
+
+	it("disposes a Manager whose creation finishes after the Worker is disposed", async () => {
+		const { agentDir, a } = makeProjectRoots();
+		let releaseFactory!: () => void;
+		const factoryGate = new Promise<void>((resolve) => {
+			releaseFactory = resolve;
+		});
+		let signalFactory!: () => void;
+		const factoryCalled = new Promise<void>((resolve) => {
+			signalFactory = resolve;
+		});
+		// The Manager is built but its creation completes only after shutdown has
+		// started. Nothing in the registry can collect it then, so the creation
+		// path itself has to dispose it.
+		const late = makeStubManager({ cwd: a, agentDir, sessionId: "late-stub" });
+		const { daemon } = await startDaemon({
+			agentDir,
+			allow: [a],
+			managerFactory: async () => {
+				signalFactory();
+				await factoryGate;
+				return late.manager;
+			},
+		});
+		const stem = writeSessionFile(a, agentDir, "late-open");
+
+		const opening = daemon.worker.openSession(basename(a), stem).catch(() => null);
+		await factoryCalled;
+		const disposal = daemon.worker.dispose();
+		releaseFactory();
+		await disposal;
+
+		// The open fails and its runtime is already disposed: a Manager that
+		// outlived the Worker would keep running with no registry entry to reach.
+		expect(await opening).toBeNull();
+		expect(late.handles.disposed()).toBe(true);
+	});
+
+	it("a failed creation releases the address so a retry starts clean", async () => {
+		const { agentDir, a } = makeProjectRoots();
+		let factoryCalls = 0;
+		const { port } = await startDaemon({
+			agentDir,
+			allow: [a],
+			managerFactory: async (opts) => {
+				factoryCalls++;
+				return makeStubManager(opts ?? {}).manager;
+			},
+		});
+		const projectId = basename(a).toLowerCase();
+		const stem = "2026-01-01T00-00-00-000Z_late";
+
+		const ws = await openClient(port);
+		const frames = collectFrames(ws);
+		// No file yet: the creation refuses before the factory runs.
+		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(false);
+		expect(factoryCalls).toBe(0);
+
+		// The reservation must not survive the failure: the same address opens
+		// once its file exists, and creates exactly one Manager.
+		writeSessionFile(a, agentDir, "late", stem);
+		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
+		await waitForPush(frames, "replace");
+		expect(factoryCalls).toBe(1);
+
+		ws.close();
+	});
+
+	it("closeSession waits for an in-flight creation, then disposes it", async () => {
+		const { agentDir, a } = makeProjectRoots();
+		let signalFactory!: () => void;
+		const factoryCalled = new Promise<void>((r) => {
+			signalFactory = r;
+		});
+		let releaseFactory!: () => void;
+		const factoryGate = new Promise<void>((r) => {
+			releaseFactory = r;
+		});
+		const stubRef: { current: StubManager | null } = { current: null };
+		const { port } = await startDaemon({
+			agentDir,
+			allow: [a],
+			managerFactory: async (opts) => {
+				signalFactory();
+				await factoryGate;
+				const stub = makeStubManager(opts ?? {});
+				stubRef.current = stub;
+				return stub.manager;
+			},
+		});
+		const projectId = basename(a).toLowerCase();
+		const stem = writeSessionFile(a, agentDir, "close-race");
+
+		const ws = await openClient(port);
+		const frames = collectFrames(ws);
+		const openId = send(ws, { verb: "openSession", projectId, stem });
+		await factoryCalled;
+
+		// The record is mid-creation: the close joins the creation instead of
+		// reporting the Session dormant and moving on.
+		const closeId = send(ws, { verb: "closeSession", projectId, stem });
+		await settle(80);
+		expect(frames.some((f) => (f as { id?: string }).id === closeId)).toBe(false);
+
+		releaseFactory();
+		expect((await waitForReply(frames, openId)).ok).toBe(true);
+		const closed = (await waitForReply(frames, closeId)) as unknown as { ok: boolean; error?: string };
+		expect(closed.ok).toBe(true);
+		// It closed the Session it waited for, not a second one.
+		expect(stubRef.current?.handles.disposed()).toBe(true);
+		expect(await daemonActiveCount(port)).toBe(0);
+
+		ws.close();
+	});
+
+	it("one socket observes two sessions and commands only the targeted one", async () => {
+		const { agentDir, a } = makeProjectRoots();
+		const stubs = new Map<string, StubManager>();
+		/** Prompt texts recorded per stub session id. */
+		const prompted = new Map<string, string[]>();
+		let factoryCalls = 0;
+		const { port, daemon } = await startDaemon({
+			agentDir,
+			allow: [a],
+			idleGcMs: 40,
+			unflushedIdleGcMs: 40,
+			managerFactory: async (opts) => {
+				factoryCalls++;
+				const stub = makeStubManager({ ...(opts ?? {}), sessionId: `sess-${factoryCalls}` });
+				stub.manager.prompt = async (text: string) => {
+					prompted.set(stub.sessionId, [...(prompted.get(stub.sessionId) ?? []), text]);
+				};
+				stubs.set(`sess-${factoryCalls}`, stub);
+				return stub.manager;
+			},
+		});
+		const projectId = basename(a).toLowerCase();
+		const stemA = writeSessionFile(a, agentDir, "obs-a");
+		const stemB = writeSessionFile(a, agentDir, "obs-b");
+
+		const ws = await openClient(port);
+		const frames = collectFrames(ws);
+
+		const openA = send(ws, { verb: "openSession", projectId, stem: stemA, observation: "client-a" });
+		const replyA = (await waitForReply(frames, openA)) as unknown as { ok: boolean; observation: string };
+		const openB = send(ws, { verb: "openSession", projectId, stem: stemB, observation: "client-b" });
+		const replyB = (await waitForReply(frames, openB)) as unknown as { ok: boolean; observation: string };
+
+		// The client names its observations, so each initial sync is routable
+		// before its reply (ADR 18).
+		expect(replyA.observation).toBe("client-a");
+		expect(replyB.observation).toBe("client-b");
+		const syncs = frames.filter(
+			(f) =>
+				(f as { kind?: string }).kind === "replace" && (f as { observation?: string }).observation !== undefined,
+		) as Array<{ observation: string }>;
+		expect(syncs.map((f) => f.observation).sort()).toEqual(["client-a", "client-b"]);
+		expect(factoryCalls).toBe(2);
+
+		// A command targets A explicitly while the socket also observes B.
+		const promptId = send(ws, {
+			verb: "prompt",
+			target: { projectId, stem: stemA, authorization: registrationOf(daemon, projectId) },
+			text: "only A",
+		});
+		expect((await waitForReply(frames, promptId)).ok).toBe(true);
+		// Only A ran the command; B's runtime saw nothing.
+		expect(prompted.get("sess-1")).toEqual(["only A"]);
+		expect(prompted.has("sess-2")).toBe(false);
+
+		// Releasing A leaves B observed: only A's activation idles out.
+		expect((await waitForReply(frames, send(ws, { verb: "release", observation: "client-a" }))).ok).toBe(true);
+		const deadline = Date.now() + 2000;
+		while (!stubs.get("sess-1")?.handles.disposed() && Date.now() < deadline) await settle(20);
+		expect(stubs.get("sess-1")?.handles.disposed()).toBe(true);
+		expect(stubs.get("sess-2")?.handles.disposed()).toBe(false);
+		const active = (await waitForReply(frames, send(ws, { verb: "listActiveSessions" }))) as unknown as {
+			sessions: Array<{ stem: string }>;
+		};
+		expect(active.sessions.map((row) => row.stem)).toEqual([stemB]);
 
 		ws.close();
 	});
@@ -1190,7 +1626,9 @@ describe("daemon: idle GC", () => {
 		const frames = collectFrames(ws);
 		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
 		await waitForPush(frames, "replace");
-		await detachObservation(ws, frames);
+		expect(
+			(await waitForReply(frames, send(ws, { verb: "release", observation: latestObservation(frames) }))).ok,
+		).toBe(true);
 
 		// Let the GC fire, then observe the empty active snapshot.
 		await settle(150);
@@ -1206,6 +1644,45 @@ describe("daemon: idle GC", () => {
 		expect(factoryCalls).toBe(2);
 
 		ws.close();
+	});
+
+	it("releases the access on socket close, so idle GC can collect", async () => {
+		const { agentDir, a } = makeProjectRoots();
+		const stubRef: { current: StubManager | null } = { current: null };
+		const { port, daemon } = await startDaemon({
+			agentDir,
+			allow: [a],
+			idleGcMs: 40,
+			unflushedIdleGcMs: 40,
+			managerFactory: async (opts) => {
+				const stub = makeStubManager(opts ?? {});
+				stubRef.current = stub;
+				return stub.manager;
+			},
+		});
+		const projectId = basename(a).toLowerCase();
+		const stem = writeSessionFile(a, agentDir, "gc-close");
+
+		const ws = await openClient(port);
+		const frames = collectFrames(ws);
+		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
+		await waitForPush(frames, "replace");
+
+		// No `detach` verb: the socket close alone must release the Worker
+		// access. Nothing else releases it, so a regression pins the activation
+		// forever — the tab is gone and no request will ever arrive.
+		ws.close();
+		const stub = stubRef.current;
+		if (!stub) throw new Error("stub not created");
+		const deadline = Date.now() + 2000;
+		while (!stub.handles.disposed() && Date.now() < deadline) await settle(20);
+		expect(stub.handles.disposed()).toBe(true);
+		expect(daemon.worker.listActiveSessions()).toEqual([]);
+
+		// A release that arrives after the Worker is torn down must not arm a
+		// timer for an activation that no longer exists.
+		await daemon.dispose();
+		expect(() => ws.close()).not.toThrow();
 	});
 
 	it("does not collect an attached activation", async () => {
@@ -1277,7 +1754,9 @@ describe("daemon: idle GC", () => {
 		const frames = collectFrames(ws);
 		expect((await waitForReply(frames, send(ws, { verb: "openSession", projectId, stem }))).ok).toBe(true);
 		await waitForPush(frames, "replace");
-		await detachObservation(ws, frames);
+		expect(
+			(await waitForReply(frames, send(ws, { verb: "release", observation: latestObservation(frames) }))).ok,
+		).toBe(true);
 
 		// GC fires and blocks inside disposal.
 		await disposeStarted;
@@ -1325,8 +1804,9 @@ describe("daemon: idle GC", () => {
 		const projectId = basename(a).toLowerCase();
 
 		expect((await waitForReply(frames, send(ws, { verb: "newSession", projectId, text: "hello" }))).ok).toBe(true);
-		await detachObservation(ws, frames);
 
+		// Creation arms the idle timer itself: no observation was ever opened, so
+		// the entry-bearing unflushed cap is what protects the runtime.
 		// Past the short idle delay: the longer unflushed cap still holds.
 		await settle(150);
 		let list = (await waitForReply(frames, send(ws, { verb: "listActiveSessions" }))) as unknown as {
@@ -1369,7 +1849,9 @@ describe("daemon: idle GC", () => {
 		const stub = stubRef.current;
 		if (!stub) throw new Error("stub not created");
 		stub.handles.setStreaming(true);
-		await detachObservation(ws, frames);
+		expect(
+			(await waitForReply(frames, send(ws, { verb: "release", observation: latestObservation(frames) }))).ok,
+		).toBe(true);
 
 		// The idle timer fires but re-arms while the session is streaming.
 		await settle(150);
@@ -1539,7 +2021,14 @@ describe("daemon: closeSession", () => {
 			true,
 		);
 		await waitForPush(victimFrames, "replace");
-		await detachObservation(victim, victimFrames);
+		expect(
+			(
+				await waitForReply(
+					victimFrames,
+					send(victim, { verb: "release", observation: latestObservation(victimFrames) }),
+				)
+			).ok,
+		).toBe(true);
 
 		killer.close();
 		victim.close();
@@ -1846,7 +2335,7 @@ describe("daemon: session listing", () => {
 
 	it("broadcasts sessions_changed for the Project and a global active snapshot", async () => {
 		const { agentDir, a } = makeProjectRoots();
-		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const { port, daemon } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
 		const projectId = basename(a).toLowerCase();
 		const stem = writeSessionFile(a, agentDir, "chg-1");
 
@@ -1860,7 +2349,11 @@ describe("daemon: session listing", () => {
 		await waitForPush(frames, "replace");
 
 		// Rename triggers a project-scoped first-page refresh.
-		const renameId = send(ws, { verb: "renameSession", target: { projectId, stem }, name: "renamed" });
+		const renameId = send(ws, {
+			target: { projectId, stem, authorization: registrationOf(daemon, projectId) },
+			verb: "renameSession",
+			name: "renamed",
+		});
 		expect((await waitForReply(frames, renameId)).ok).toBe(true);
 		const changed = await waitForPush(frames, "sessions_changed");
 		expect(changed.projectId).toBe(projectId);

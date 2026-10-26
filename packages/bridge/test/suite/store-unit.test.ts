@@ -6,11 +6,16 @@
 import { describe, expect, it } from "vitest";
 import type { Document, ImageContent } from "../../src/core/types.ts";
 import {
-	backendOf,
 	createClientStore,
 	type ExpandKeySets,
 	migrateExpandKeys,
+	selectActiveSessions,
 	selectDraftImages,
+	selectModels,
+	selectPinnedModels,
+	selectProjects,
+	selectThinkingLevels,
+	selectVisibleModels,
 } from "../../web/src/infra/state/store.ts";
 
 // ---------------------------------------------------------------------------
@@ -49,8 +54,6 @@ function docWithStatus(overrides: Partial<Document["status"]>): Document {
 // createClientStore
 // ---------------------------------------------------------------------------
 
-const EP = "default";
-
 describe("createClientStore", () => {
 	it("initial state matches expectations", () => {
 		const store = createClientStore();
@@ -60,15 +63,15 @@ describe("createClientStore", () => {
 		expect(state.connection).toEqual({ kind: "connecting" });
 		expect(state.currentProjectId).toBeNull();
 		expect(state.currentStem).toBeNull();
-		expect(backendOf(state, EP).projects).toEqual([]);
-		expect(backendOf(state, EP).activeSessions).toEqual([]);
+		expect(selectProjects(state)).toEqual([]);
+		expect(selectActiveSessions(state)).toEqual([]);
 		expect(state.expandedActionGroups).toEqual(new Set());
 		expect(state.expandedActions).toEqual(new Set());
 		expect(state.frozenActionGroups).toEqual(new Set());
 		expect(state.frozenActions).toEqual(new Set());
 		expect(state.loadingPaths).toEqual(new Set());
-		expect(backendOf(state, EP).models).toEqual([]);
-		expect(backendOf(state, EP).thinkingLevels).toEqual([]);
+		expect(selectModels(state)).toEqual([]);
+		expect(selectThinkingLevels(state)).toEqual([]);
 		expect(state.cardWrap).toBe(true);
 		expect(state.cardMarkdown).toBe(true);
 	});
@@ -100,15 +103,15 @@ describe("createClientStore", () => {
 		expect(store.getState().connection).toEqual({ kind: "init_failed", error: "boom" });
 	});
 
-	it("setProjects and setActiveSessions update the ADR 11 registries", () => {
+	it("setProjects and setActiveSessions update the routed endpoint's record", () => {
 		const store = createClientStore();
 
 		const projects = [
 			{ id: "a", cwd: "/a", defaultModel: null, defaultThinkingLevel: null },
 			{ id: "b", cwd: "/b", defaultModel: null, defaultThinkingLevel: null },
 		];
-		store.getState().setProjects(EP, projects);
-		expect(backendOf(store.getState(), EP).projects).toEqual(projects);
+		store.getState().setProjects("default", projects);
+		expect(selectProjects(store.getState())).toEqual(projects);
 
 		const sessions = [
 			{
@@ -120,14 +123,14 @@ describe("createClientStore", () => {
 				timestamp: new Date(0).toISOString(),
 			},
 		];
-		store.getState().setActiveSessions(EP, sessions);
-		expect(backendOf(store.getState(), EP).activeSessions).toEqual(sessions);
+		store.getState().setActiveSessions("default", sessions);
+		expect(selectActiveSessions(store.getState())).toEqual(sessions);
 	});
 
 	it("clearCurrentSession resets to initial state but keeps the registries", () => {
 		const store = createClientStore();
 
-		store.getState().setProjects(EP, [{ id: "a", cwd: "/a", defaultModel: null, defaultThinkingLevel: null }]);
+		store.getState().setProjects("default", [{ id: "a", cwd: "/a", defaultModel: null, defaultThinkingLevel: null }]);
 		store.getState().setCurrentSession("a", "2024-01-01_s1");
 		store.getState().toggleActionGroup("e1:0");
 
@@ -135,23 +138,34 @@ describe("createClientStore", () => {
 
 		const state = store.getState();
 		expect(state.currentProjectId).toBeNull();
-		expect(backendOf(state, EP).projects).toEqual([
-			{ id: "a", cwd: "/a", defaultModel: null, defaultThinkingLevel: null },
-		]);
+		expect(selectProjects(state)).toEqual([{ id: "a", cwd: "/a", defaultModel: null, defaultThinkingLevel: null }]);
 		expect(state.expandedActionGroups).toEqual(new Set());
 		expect(state.loadingPaths).toEqual(new Set());
 	});
 
-	it("setModels updates models, thinking levels, and pinned models", () => {
+	it("setCatalogue updates the catalogue of the Project on screen only", () => {
 		const store = createClientStore();
 		const models = [{ provider: "faux", id: "faux-1", name: "Faux 1", reasoning: false }];
 		const pinnedModels = [{ provider: "faux", id: "faux-1", name: "Faux 1" }];
 		const visibleModels = ["faux/faux-1"];
-		store.getState().setModels(EP, models, ["off", "low", "high"], pinnedModels, visibleModels);
-		expect(backendOf(store.getState(), EP).models).toEqual(models);
-		expect(backendOf(store.getState(), EP).thinkingLevels).toEqual(["off", "low", "high"]);
-		expect(backendOf(store.getState(), EP).pinnedModels).toEqual(pinnedModels);
-		expect(backendOf(store.getState(), EP).visibleModels).toEqual(visibleModels);
+		store.getState().setCurrentSession("proj", null);
+		store.getState().setCatalogue("default", "proj", {
+			models,
+			thinkingLevels: ["off", "low", "high"],
+			pinnedModels,
+			visibleModels,
+		});
+		expect(selectModels(store.getState())).toEqual(models);
+		expect(selectThinkingLevels(store.getState())).toEqual(["off", "low", "high"]);
+		expect(selectPinnedModels(store.getState())).toEqual(pinnedModels);
+		expect(selectVisibleModels(store.getState())).toEqual(visibleModels);
+
+		// A catalogue describes one Project's Worker, so another Project never
+		// reads it, and the launcher has no Project to read one for.
+		store.getState().setCurrentSession("other", null);
+		expect(selectModels(store.getState())).toEqual([]);
+		store.getState().setCurrentSession(null, null);
+		expect(selectModels(store.getState())).toEqual([]);
 	});
 
 	it("applyReplace replaces document root", () => {

@@ -21,13 +21,13 @@ import type {
 	SessionRef,
 } from "../../src/core/index.ts";
 import { Connection } from "../../src/host/connection.ts";
-import type { ConnectionHandle } from "../../src/host/index.ts";
-import * as host from "../../src/host/index.ts";
+import { type ConnectionHandle, Daemon, type DaemonOptions, type Manager } from "../../src/host/index.ts";
 import {
-	attachManager,
+	attachObservation,
 	collectFrames,
 	createWsPair,
-	managerVerbs,
+	MOCK_OBSERVATION_TARGET,
+	mockAccess,
 	mockDaemonVerbs,
 	mockSessionRef,
 	waitFor,
@@ -37,6 +37,15 @@ import type { BridgeHarness } from "./harness.ts";
 import { createBridgeHarness } from "./harness.ts";
 
 const FIXTURE_URL = new URL("../../../coding-agent/test/fixtures/before-compaction.jsonl", import.meta.url);
+
+/** The observation id of the most recent initial sync on one socket. */
+function latestObservation(frames: unknown[]): string {
+	for (let i = frames.length - 1; i >= 0; i--) {
+		const frame = frames[i] as { kind?: string; observation?: string };
+		if (frame.kind === "replace" && typeof frame.observation === "string") return frame.observation;
+	}
+	throw new Error("no initial sync seen");
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -124,7 +133,7 @@ describe("initial sync: attach", () => {
 		const pairA = await createWsPair();
 		const framesA = collectFrames(pairA.clientWs);
 		const connA = new Connection(pairA.serverWs, mockDaemonVerbs, null, false);
-		await attachManager(connA, bh.manager, ref);
+		void attachObservation(connA, mockAccess(bh.manager, ref));
 
 		const replace = (await waitForFrame(framesA, (f) => (f as { kind?: string }).kind === "replace")) as {
 			session: SessionRef;
@@ -147,7 +156,7 @@ describe("initial sync: attach", () => {
 		const pairB = await createWsPair();
 		const framesB = collectFrames(pairB.clientWs);
 		const connB = new Connection(pairB.serverWs, mockDaemonVerbs, null, false);
-		await attachManager(connB, bh.manager, ref, cursor);
+		void attachObservation(connB, mockAccess(bh.manager, ref), { cursor });
 
 		const delta = (await waitForFrame(framesB, (f) => (f as { kind?: string }).kind === "patch")) as PatchMessage;
 		expect(delta.session).toEqual(ref);
@@ -171,11 +180,13 @@ describe("initial sync: attach", () => {
 
 		const pair = await createWsPair();
 		const frames = collectFrames(pair.clientWs);
-		const conn = new Connection(pair.serverWs, managerVerbs(bh.manager), null, false);
-		await attachManager(conn, bh.manager, mockSessionRef, {
-			sessionId: bh.manager.liveSessionId,
-			lastKnownId: "no-such-entry",
-			entryCount: 1,
+		const conn = new Connection(pair.serverWs, mockDaemonVerbs, null, false);
+		void attachObservation(conn, mockAccess(bh.manager, mockSessionRef), {
+			cursor: {
+				sessionId: bh.manager.liveSessionId,
+				lastKnownId: "no-such-entry",
+				entryCount: 1,
+			},
 		});
 
 		const frame = await waitForFrame(frames, (f) => (f as { kind?: string }).kind === "replace");
@@ -196,8 +207,8 @@ describe("initial sync: attach", () => {
 
 		const pair = await createWsPair();
 		const frames = collectFrames(pair.clientWs);
-		const conn = new Connection(pair.serverWs, managerVerbs(bh.manager), null, false);
-		await attachManager(conn, bh.manager, mockSessionRef);
+		const conn = new Connection(pair.serverWs, mockDaemonVerbs, null, false);
+		void attachObservation(conn, mockAccess(bh.manager, mockSessionRef));
 		const firstReplace = (await waitForFrame(frames, (f) => (f as { kind?: string }).kind === "replace")) as {
 			document: Document;
 		};
@@ -205,14 +216,7 @@ describe("initial sync: attach", () => {
 		const bootstrapIds = new Set(committedNonSystemIds(firstReplace.document));
 
 		// Start a turn, wait until the assistant provisional exists.
-		pair.clientWs.send(
-			JSON.stringify({
-				id: "1",
-				verb: "prompt",
-				target: { projectId: mockSessionRef.projectId, stem: mockSessionRef.stem },
-				text: "go",
-			}),
-		);
+		pair.clientWs.send(JSON.stringify({ id: "1", target: MOCK_OBSERVATION_TARGET, verb: "prompt", text: "go" }));
 		await waitFor(() => bh.manager.document.entries["pending:message"] !== undefined, 5000, "pending:message");
 
 		// A second connection attaching mid-term gets the provisional
@@ -220,7 +224,7 @@ describe("initial sync: attach", () => {
 		const pair2 = await createWsPair();
 		const frames2 = collectFrames(pair2.clientWs);
 		const conn2 = new Connection(pair2.serverWs, mockDaemonVerbs, null, false);
-		await attachManager(conn2, bh.manager, mockSessionRef);
+		void attachObservation(conn2, mockAccess(bh.manager, mockSessionRef));
 
 		const frame = await waitForFrame(frames2, (f) => (f as { kind?: string }).kind === "replace");
 		const doc = (frame as { document: Document }).document;
@@ -277,6 +281,114 @@ describe("initial sync: shared activation", () => {
 		expect(entryAdds).toHaveLength(1);
 		expect(entryAdds[0].path).toBe(`/entries/${committed[entryCount].id}`);
 	});
+
+	it("a new observation does not inherit pull-based lazy subscriptions", async () => {
+		// A stub Manager with a pending entry whose lazy field can be pulled,
+		// and a controllable patch emitter.
+		const document: Document = {
+			status: {
+				leafId: "pending:message",
+				name: "",
+				model: { provider: "", modelId: "" },
+				thinkingLevel: "off",
+				isStreaming: true,
+				isCompacting: false,
+				stats: { tokens: { input: 0, output: 0, total: 0 }, cost: { total: 0 }, messages: 0 },
+				contextUsage: null,
+				pendingSteer: [],
+			},
+			entries: {
+				"pending:message": {
+					kind: "message",
+					id: "pending:message",
+					parentId: null,
+					timestamp: "",
+					role: "assistant",
+					content: [{ type: "thinking", thinking: "partial" }],
+				},
+			},
+		};
+		const handles = new Set<ConnectionHandle>();
+		const manager: Manager = {
+			get document() {
+				return document;
+			},
+			liveSessionId: "s-stub",
+			cwd: "/tmp",
+			sessionFile: "/tmp/s-stub.jsonl",
+			createdAt: new Date(0).toISOString(),
+			onPatch: () => () => {},
+			onSettled: () => () => {},
+			addConnection(handle) {
+				handles.add(handle);
+				handle.onInitialSync({ kind: "replace", session: mockSessionRef, document });
+			},
+			removeConnection(handle) {
+				handles.delete(handle);
+			},
+			prompt: async () => {},
+			promptAdmitted: async () => {},
+			executeBash: async () => {},
+			abort: async () => {},
+			discardSteer: async () => {},
+			setModel: async () => {},
+			setThinkingLevel: async () => {},
+			renameSession: async () => {},
+			setLabel: async () => {},
+			navigate: async () => {},
+			async recoverTurn(): Promise<"retry" | "continue"> {
+				return "retry";
+			},
+			dispose: async () => {},
+		};
+
+		const pair = await createWsPair();
+		const frames = collectFrames(pair.clientWs);
+		const conn = new Connection(pair.serverWs, mockDaemonVerbs, null, false);
+		void attachObservation(conn, mockAccess(manager, mockSessionRef));
+		await waitForFrame(frames, (f) => (f as { kind?: string }).kind === "replace");
+
+		const lazyPatch: Patch = {
+			ops: [{ op: "replace", path: "/entries/pending:message/content/0/thinking", value: "more" }],
+		};
+
+		// Before the pull, the lazy patch is filtered out.
+		for (const h of handles) h.onPatch(lazyPatch);
+		expect(frames.filter((f) => (f as { kind?: string }).kind === "patch")).toHaveLength(0);
+
+		// Pull subscribes the lazy path (pending entries only), then the lazy
+		// patch is delivered.
+		pair.clientWs.send(
+			JSON.stringify({
+				id: "1",
+				observation: latestObservation(frames),
+				verb: "pull",
+				requests: [{ entryId: "pending:message", fieldPath: "/entries/pending:message/content/0/thinking" }],
+			}),
+		);
+		await waitForFrame(frames, (f) => (f as { id?: string }).id === "1");
+		for (const h of handles) h.onPatch(lazyPatch);
+		await waitForFrame(frames, (f) => (f as { kind?: string }).kind === "patch");
+
+		// A second observation starts with no lazy demand (ADR 18): subscriptions
+		// are observation-local, so the same patch is filtered for it while the
+		// first observation keeps its own delivery.
+		const firstObservation = latestObservation(frames);
+		const mark = frames.length;
+		const secondObservation = await attachObservation(conn, mockAccess(manager, mockSessionRef));
+		await waitForFrame(frames, (f) => (f as { kind?: string }).kind === "replace" && frames.indexOf(f) >= mark);
+		expect(secondObservation).not.toBe(firstObservation);
+		// Release the first observation so only the new one can deliver; its
+		// demand is empty, so the lazy patch is filtered.
+		conn.release(firstObservation);
+		for (const h of handles) h.onPatch(lazyPatch);
+		// WS delivery is async — allow time for a frame that must not arrive.
+		await new Promise((resolve) => setTimeout(resolve, 250));
+		expect(frames.slice(mark).filter((f) => (f as { kind?: string }).kind === "patch")).toHaveLength(0);
+
+		pair.serverWs.close();
+		pair.clientWs.close();
+	});
 });
 
 // ---------------------------------------------------------------------------
@@ -320,11 +432,12 @@ describe("initial sync: session listing identity", () => {
 			].join("\n")}\n`,
 		);
 
-		const daemon = new host.Daemon();
+		const daemon = new Daemon();
 		cleanups.push(() => {
 			void daemon.dispose();
 		});
-		await daemon.start({ agentDir, allow: [process.cwd()] });
+		const opts: DaemonOptions = { agentDir, allow: [process.cwd()] };
+		await daemon.start(opts);
 		const addr = daemon.address;
 		if (!addr) throw new Error("daemon not listening");
 

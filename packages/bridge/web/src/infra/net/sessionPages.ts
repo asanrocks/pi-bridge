@@ -4,12 +4,16 @@
 // The sidebar's folder pages are read asynchronously and are the classic
 // "completion outlives its authority" case: a first page and a load-more for
 // the same Project may be in flight together, a reconnect may reset the pages,
-// and a second endpoint answers in its own order. So the read lives here,
+// and the Worker that answers may have been replaced. So the read lives here,
 // behind one request owner per (endpoint, Project) page, instead of inside the
 // component hook:
 //
 //   - only the newest read may publish; an older reply is dropped;
-//   - a failure never replaces a page a newer read already published.
+//   - a reply composed against a retired registration is dropped;
+//   - a failure never replaces a page a newer read already published;
+//   - a ready page records the registration that listed its rows, so a command
+//     composed from a row the tab is not showing names that registration
+//     instead of whichever one owns the Project by then (ADR 18).
 //
 // The caller only decides how to report a visible failure. Retry and rendering
 // state stay in the store.
@@ -17,6 +21,7 @@
 
 import type { BridgeClient, SessionListCursor } from "../../../../src/core/index.ts";
 import { backendOf, getStore } from "../state/store.tsx";
+import { registrationHeld } from "./binding.ts";
 import { beginRequest, finishRequest, invalidateKindRequests, isRequestCurrent, requestKey } from "./requests.ts";
 import { projectPageFromReply, SESSION_PAGE_SIZE } from "./sessionList.ts";
 
@@ -28,6 +33,26 @@ import { projectPageFromReply, SESSION_PAGE_SIZE } from "./sessionList.ts";
 export function resetProjectPages(endpointId: string): void {
 	invalidateKindRequests(endpointId, "folder");
 	getStore().getState().resetSessionPages(endpointId);
+}
+
+/**
+ * Drop pages that were composed against a registration that no longer owns its
+ * Project. A page's rows are addressed by `(projectId, stem)` and carry no
+ * Worker identity, so a close or archive composed from one would command the
+ * Project's new owner. A page still loading is likewise no longer attributable:
+ * its reply belongs to the retired registration and will be dropped, so keeping
+ * `loading` would leave the folder with nothing to refetch it. The sidebar
+ * refetches on the next expand once the page is gone.
+ */
+export function resetStalePageBindings(endpointId: string, client: BridgeClient): void {
+	const store = getStore();
+	for (const [projectId, page] of Object.entries(backendOf(store.getState(), endpointId).sessionPages)) {
+		// An error page names no rows and no read, so it is not attributable either
+		// way; the user's retry owns it.
+		if (page.kind === "error") continue;
+		if (page.authorization === client.authorizationOf(projectId)) continue;
+		store.getState().clearSessionPage(endpointId, projectId);
+	}
 }
 
 /** What a page read did, for the caller's error reporting. */
@@ -65,8 +90,9 @@ export function loadMoreFolderPage(
 }
 
 /** One page read: claim the page, resolve, then publish only while still the
- * owner. A read that lost the claim publishes nothing — including no error,
- * which would describe a page a newer read already replaced. */
+ * owner and still bound to the registration that answered (ADR 18). A read that
+ * lost either claim publishes nothing — including no error, which would
+ * describe the Project's previous owner to the current one. */
 async function readPage(
 	endpointId: string,
 	client: BridgeClient,
@@ -75,8 +101,10 @@ async function readPage(
 ): Promise<PageReadOutcome> {
 	const store = getStore();
 	const token = beginRequest(requestKey(endpointId, "folder", projectId));
-	if (cursor === null) store.getState().beginSessionPage(endpointId, projectId);
-	const owns = (): boolean => isRequestCurrent(token);
+	const authorization = client.authorizationOf(projectId);
+	if (cursor === null) store.getState().beginSessionPage(endpointId, projectId, authorization);
+	/** True while this read may still publish for its Project. */
+	const owns = (): boolean => isRequestCurrent(token) && registrationHeld(client, projectId, authorization);
 	try {
 		const reply = await client.listSessions(projectId, SESSION_PAGE_SIZE, cursor);
 		if (!owns()) return { outcome: "superseded" };
@@ -87,7 +115,9 @@ async function readPage(
 			return { outcome: "failed", error: String(reply.error ?? "list sessions failed") };
 		}
 		if (cursor === null) {
-			store.getState().setSessionPage(endpointId, projectId, page.sessions, page.hasMore, page.nextCursor);
+			store
+				.getState()
+				.setSessionPage(endpointId, projectId, page.sessions, page.hasMore, page.nextCursor, authorization);
 		} else {
 			store.getState().appendSessionPage(endpointId, projectId, page.sessions, page.hasMore, page.nextCursor);
 		}
