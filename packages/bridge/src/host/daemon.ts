@@ -14,8 +14,7 @@
 
 import { mkdirSync, rmSync } from "node:fs";
 import { createServer, type Server as HttpServer, type ServerResponse } from "node:http";
-import { dirname } from "node:path";
-import { extname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 import { type WebSocket, WebSocketServer } from "ws";
 import type { OperationTarget, PrefixCursor, ProjectInfo, SessionInfo, SessionRef } from "../core/index.ts";
 import { type AssetSource, createDiskAssetSource, createEmbeddedAssetSource } from "./asset-source.ts";
