@@ -1,31 +1,43 @@
 // pi-bridge CLI entrypoint (ADR 18).
 //
-// Usage: pi-bridge [--daemon <ws-url>] [--port <port>] [--log <path>] [--dev]
-//                  [--allow <[id=]dir>]... [--web-root <dir>]
+// Usage: pi-bridge [--mode=auto|daemon|worker] [--socket <path>] [--daemon <ws-url>]
+//                  [--port <port>] [--log <path>] [--dev] [--allow <[id=]dir>]... [--web-root <dir>]
 //
 // Roles:
-//   (default)      serve the web app and host this invocation's Projects in one
-//                  process.
-//   --daemon <url> register this invocation's Projects with a Daemon at a
-//                  WebSocket URL and serve no web surface. The link reconnects
-//                  with bounded backoff while the Project runtimes keep running.
+//   auto (default)  join a running daemon as a Worker, or start a daemon and
+//                   host a Worker in this process. Joining needs no port: the
+//                   Worker finds the daemon on one UNIX socket.
+//   daemon          serve the web app and registered Workers only. Fails if the
+//                   socket is already owned, rather than silently changing roles.
+//   worker          register these Projects with an existing daemon (local
+//                   socket by default, `--daemon <ws-url>` for a remote one).
+//                   Fails when no compatible daemon answers.
 //
 // Project configuration applies to the Worker; the web listener applies to the
-// Daemon hosting it. This build reaches a Daemon only by explicit URL; finding
-// one on a local socket arrives with discovery.
+// Daemon. A combined invocation hosts the shared daemon in the foreground, so
+// exiting it disconnects other Workers' browsers while those Workers keep
+// running.
 
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { WebSocket } from "ws";
+import { openWorkerLink, probeWorkerSocket, removeStaleSocket } from "./host/daemon-socket.ts";
+import { isSocketTaken, resolveStartupRole } from "./host/discovery.ts";
 import { Daemon, type DaemonOptions, Worker } from "./host/index.ts";
 import { type Link, webSocketLink } from "./host/transport.ts";
 import { type ServedWorker, serveWorker, WORKER_ENDPOINT } from "./host/worker-protocol.ts";
 import { commit, date, piCore, version } from "./version.ts";
 
+type Mode = "auto" | "daemon" | "worker";
+
 const USAGE = `Usage: pi-bridge [options]
 
 Options:
-  --daemon <ws-url>          Register with a Daemon at this WebSocket URL
-  --allow <[id=]dir>         Project to serve (repeatable)
-  --port <port>              Web listener port (default: first free in 33334..)
+  --mode=auto|daemon|worker  Role to take (default: auto)
+  --socket <path>            Daemon UNIX socket (default: ~/.pi/bridge.sock)
+  --daemon <ws-url>          Remote daemon to register with (implies worker mode)
+  --allow <[id=]dir>         Project to serve (repeatable; worker role)
+  --port <port>              Web listener port (daemon role)
   --web-root <dir>           Serve web assets from a directory
   --log <path>               Record WebSocket traffic as JSONL
   --dev                      Enable the browser console relay
@@ -43,6 +55,11 @@ function splitFlagValues(argv: string[]): string[] {
 	return out;
 }
 
+/** The default discovery socket: one per user, independent of pi's agent dir. */
+function defaultSocketPath(): string {
+	return join(homedir(), ".pi", "bridge.sock");
+}
+
 function fail(message: string): never {
 	console.error(`pi-bridge: ${message}`);
 	process.exit(1);
@@ -50,30 +67,45 @@ function fail(message: string): never {
 
 async function main() {
 	process.title = "pi-bridge";
+	// `--flag=value` and `--flag value` are both accepted: the documentation
+	// writes `--mode=daemon`, and muscle memory writes the space form.
 	const args = splitFlagValues(process.argv.slice(2));
-	const options: DaemonOptions = {};
+	const daemonOptions: DaemonOptions = {};
 	const allow: string[] = [];
+	let mode: Mode = "auto";
+	let socketPath = defaultSocketPath();
 	let remoteDaemon: string | null = null;
 
 	for (let i = 0; i < args.length; i++) {
 		switch (args[i]) {
+			case "--mode": {
+				const value = args[++i];
+				if (value !== "auto" && value !== "daemon" && value !== "worker") {
+					fail(`invalid --mode: ${String(value)}`);
+				}
+				mode = value;
+				break;
+			}
+			case "--socket":
+				socketPath = args[++i] ?? fail("--socket needs a path");
+				break;
 			case "--daemon":
 				remoteDaemon = args[++i] ?? fail("--daemon needs a ws:// or wss:// URL");
 				break;
 			case "--port":
-				options.port = parseInt(args[++i], 10);
+				daemonOptions.port = parseInt(args[++i], 10);
 				break;
 			case "--log":
-				options.logPath = args[++i];
+				daemonOptions.logPath = args[++i];
 				break;
 			case "--dev":
-				options.dev = true;
+				daemonOptions.dev = true;
 				break;
 			case "--allow":
 				allow.push(args[++i]);
 				break;
 			case "--web-root":
-				options.webRoot = args[++i];
+				daemonOptions.webRoot = args[++i];
 				break;
 			case "--version":
 			case "-v":
@@ -91,18 +123,60 @@ async function main() {
 		}
 	}
 
-	// Pass allow entries directly; a Worker defaults to its cwd.
-	if (allow.length > 0) options.allow = allow;
+	// Pass allow entries directly; a Worker defaults to its cwd in Worker.start.
+	if (allow.length > 0) daemonOptions.allow = allow;
+	if (remoteDaemon !== null && mode === "daemon") fail("--daemon cannot be combined with --mode=daemon");
+	if (remoteDaemon !== null) mode = "worker";
 
-	if (remoteDaemon !== null) {
-		await runWorker(remoteDaemon, options);
+	// ── Role selection ────────────────────────────────────────────────────
+	let role: "worker" | "daemon";
+	if (mode === "worker") {
+		role = "worker";
+	} else if (mode === "daemon") {
+		// Explicit daemon: never fall back to another role.
+		const probe = await probeWorkerSocket(socketPath);
+		if (probe.kind === "live") fail(`a daemon already owns ${socketPath}`);
+		if (probe.kind === "refused") fail(probe.reason);
+		if (probe.kind === "stale") removeStaleSocket(socketPath);
+		role = "daemon";
+	} else {
+		const decision = await resolveStartupRole({
+			probe: () => probeWorkerSocket(socketPath),
+			removeStale: () => removeStaleSocket(socketPath),
+		});
+		if ("error" in decision) fail(decision.error);
+		role = decision.role;
+	}
+
+	// ── Worker only ───────────────────────────────────────────────────────
+	if (role === "worker") {
+		await runWorker(remoteDaemon ?? null, socketPath, daemonOptions);
 		return;
 	}
 
+	// ── Daemon (combined by default, standalone with --mode=daemon) ───────
+	// A daemon serves the Worker socket so local Workers can join without a port
+	// guess; it hosts a Worker itself only in the combined invocation, so
+	// `--mode=daemon` never runs a Project it was not asked to serve.
 	const daemon = new Daemon();
-	await daemon.start(options);
-	const port = daemon.address?.port ?? 0;
-	report({ role: "daemon+worker", daemon, web: { port } });
+	try {
+		await daemon.start({
+			...daemonOptions,
+			localWorker: mode === "auto",
+			workerSocketPath: socketPath,
+		});
+	} catch (err) {
+		await daemon.dispose().catch(() => {});
+		// Losing the bind race is a role decision, not a failure: the winner owns
+		// the socket, so this invocation joins it (ADR 18).
+		if (mode === "auto" && isSocketTaken(err)) {
+			await runWorker(null, socketPath, daemonOptions);
+			return;
+		}
+		throw err;
+	}
+	const web = daemon.address;
+	report({ role: mode === "auto" ? "daemon+worker" : "daemon", daemon, socketPath, web });
 	installShutdown(async () => {
 		await daemon.dispose();
 	});
@@ -123,13 +197,13 @@ function delay(ms: number): Promise<void> {
 
 /**
  * Serve this process's Projects as a Worker, and keep serving them across a
- * Daemon restart. The first registration must succeed — an explicit worker
- * launch with no daemon is an error, not a retry loop. After that, a lost link
- * re-registers under the names this process already published, so an admitted
- * turn keeps running and bookmarks keep resolving. Command replies lost with the
- * link are never replayed.
+ * daemon restart (ADR 18). The first registration must succeed — an explicit
+ * worker launch with no daemon is an error, not a retry loop. After that, a
+ * lost link disposes this process's runtimes, re-registers under the names it
+ * already published, and lets clients rebuild observations from a fresh
+ * replace. Command replies lost with the link are never replayed.
  */
-async function runWorker(remoteUrl: string, options: DaemonOptions): Promise<void> {
+async function runWorker(remoteUrl: string | null, socketPath: string, options: DaemonOptions): Promise<void> {
 	let stopping = false;
 	let active: ServedWorker | null = null;
 	// Execution lifetime is the process's, not a link's: a lost registration
@@ -151,7 +225,7 @@ async function runWorker(remoteUrl: string, options: DaemonOptions): Promise<voi
 	let attempt = 0;
 	for (;;) {
 		try {
-			const link = await connectWorkerLink(remoteUrl);
+			const link = await connectWorkerLink(remoteUrl, socketPath);
 			const served = await serveWorker(link, {
 				openWorker: async (claimProjectNames) => {
 					if (instance !== null) return await instance.reclaim(claimProjectNames);
@@ -184,7 +258,7 @@ async function runWorker(remoteUrl: string, options: DaemonOptions): Promise<voi
 			// a silently suffixed name would break bookmarks and drafts.
 			preferredNames = served.acceptedNames;
 			attempt = 0;
-			report({ role: "worker", worker: served, remoteDaemon: remoteUrl });
+			report({ role: "worker", worker: served, remoteDaemon: remoteUrl, socketPath });
 			await served.closed;
 			if (active === served) active = null;
 		} catch (err) {
@@ -193,7 +267,7 @@ async function runWorker(remoteUrl: string, options: DaemonOptions): Promise<voi
 			// daemon to wait for. Later failures are a restart to ride out.
 			if (attempt === 0 && preferredNames === undefined) {
 				const message = err instanceof Error ? err.message : String(err);
-				fail(message);
+				fail(remoteUrl === null ? `${message}; start one with \`pi-bridge --mode=daemon\`` : message);
 			}
 			console.error(`pi-bridge: worker link lost (${err instanceof Error ? err.message : String(err)}); retrying`);
 		}
@@ -203,32 +277,44 @@ async function runWorker(remoteUrl: string, options: DaemonOptions): Promise<voi
 	}
 }
 
-/** Open the link a Worker registers on. */
-async function connectWorkerLink(remoteUrl: string): Promise<Link> {
-	const ws = new WebSocket(`${remoteUrl.replace(/\/$/, "")}${WORKER_ENDPOINT}`);
-	await new Promise<void>((resolve, reject) => {
-		ws.once("open", () => resolve());
-		ws.once("error", (err: Error) => reject(err));
-	});
-	return webSocketLink(ws);
+/** Open the link a Worker registers on: an explicit URL, or the daemon socket
+ * whose handshake connection this link keeps. */
+async function connectWorkerLink(remoteUrl: string | null, socketPath: string): Promise<Link> {
+	if (remoteUrl !== null) {
+		const ws = new WebSocket(`${remoteUrl.replace(/\/$/, "")}${WORKER_ENDPOINT}`);
+		await new Promise<void>((resolve, reject) => {
+			ws.once("open", () => resolve());
+			ws.once("error", (err: Error) => reject(err));
+		});
+		return webSocketLink(ws);
+	}
+	return openWorkerLink(socketPath);
 }
 
 function report(context: {
-	role: "worker" | "daemon+worker";
+	role: "worker" | "daemon" | "daemon+worker";
 	worker?: ServedWorker;
 	daemon?: Daemon;
-	remoteDaemon?: string;
-	web?: { port: number };
+	remoteDaemon?: string | null;
+	socketPath: string;
+	web?: { port: number; host: string } | null;
 }): void {
 	console.log(`pi-bridge ${version} (${commit}, ${date})`);
 	if (context.worker) {
+		const where = context.remoteDaemon ?? context.socketPath;
 		console.log(`role: worker`);
-		console.log(`daemon: ${context.remoteDaemon}`);
+		console.log(`daemon: ${where}`);
 		console.log(`projects: ${context.worker.acceptedNames.join(", ") || "(none)"}`);
 		return;
 	}
+	const web = context.web;
+	const port = web?.port ?? 0;
 	console.log(`role: ${context.role}`);
-	console.log(`web: http://localhost:${context.web?.port ?? 0}/`);
+	console.log(`daemon socket: ${context.socketPath}`);
+	if (context.role === "daemon+worker") {
+		console.log("hosting: the shared daemon (exiting disconnects other workers' browsers)");
+	}
+	console.log(`web: http://localhost:${port}/`);
 }
 
 function installShutdown(stop: () => Promise<void>): void {

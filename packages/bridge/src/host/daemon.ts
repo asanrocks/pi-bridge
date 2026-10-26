@@ -12,7 +12,9 @@
 // delivery is bound to the registration generation that authorized it.
 // ============================================================================
 
+import { mkdirSync, rmSync } from "node:fs";
 import { createServer, type Server as HttpServer, type ServerResponse } from "node:http";
+import { dirname } from "node:path";
 import { extname, join } from "node:path";
 import { type WebSocket, WebSocketServer } from "ws";
 import type { OperationTarget, PrefixCursor, ProjectInfo, SessionInfo, SessionRef } from "../core/index.ts";
@@ -25,7 +27,7 @@ import { webSocketLink } from "./transport.ts";
 import { Worker, type WorkerOptions } from "./worker.ts";
 import type { WorkerEvent, WorkerInfo, WorkerLink } from "./worker-link.ts";
 import { LocalWorkerLink } from "./worker-local.ts";
-import { LinkPeer, RemoteWorkerLink, WORKER_ENDPOINT } from "./worker-protocol.ts";
+import { LinkPeer, RemoteWorkerLink, WORKER_ENDPOINT, WORKER_PROTOCOL_VERSION } from "./worker-protocol.ts";
 
 const MIME_TYPES: Record<string, string> = {
 	".html": "text/html",
@@ -51,6 +53,12 @@ export interface DaemonOptions extends WorkerOptions {
 	/** Injectable embedded web assets (default: the bundle-time module).
 	 * Test seam for the embedded (single-file) serving path. */
 	embeddedAssets?: Record<string, string>;
+	/** Host a local Worker in this process (default). `false` serves only
+	 * registered Workers, for a standalone daemon. */
+	localWorker?: boolean;
+	/** UNIX socket that local Workers register on. Omitted means the TCP port
+	 * alone, which is all a remote Worker needs. */
+	workerSocketPath?: string;
 	/** Deadline for one Worker's capability report in `getDaemonInfo`. A Worker
 	 * that misses it contributes its last successful report instead of holding
 	 * up the reply. Test seam; the default is generous for a loaded host. */
@@ -94,6 +102,8 @@ export class Daemon {
 	private slots = new Map<string, WorkerSlot>();
 	/** The Worker registration endpoint, outside the asset surface. */
 	private workerWss: WebSocketServer | null = null;
+	private workerIpcServer: HttpServer | null = null;
+	private workerSocketPath: string | null = null;
 	private nextRemoteWorkerId = 0;
 	/** Closers for live Worker links: shutdown drops them first, so a Worker
 	 * cannot re-register against a server that is going away. */
@@ -107,6 +117,7 @@ export class Daemon {
 		this.port = options.port;
 		this.devMode = options.dev ?? false;
 		this.workerInfoTimeoutMs = options.workerInfoTimeoutMs ?? DEFAULT_WORKER_INFO_TIMEOUT_MS;
+		this.workerSocketPath = options.workerSocketPath ?? null;
 
 		// Injectable embedded assets (test seam); otherwise the bundled web
 		// assets serve when no --web-root is given (single-file distribution).
@@ -139,9 +150,9 @@ export class Daemon {
 		// claimed through the directory, so a collision is resolved — or a
 		// conflicting explicit name is refused — before any Project is served.
 		this.registry.onChange(() => this.publishDirectory());
-		// This build hosts one Worker in this process: registration and
-		// authorization exist, but there is no way to reach a second process yet.
-		{
+		// A standalone daemon hosts no Worker: it serves whatever registers. The
+		// combined invocation still hosts one by default.
+		if (options.localWorker !== false) {
 			const worker = await Worker.create({
 				...options,
 				reservedProjectIds: this.staticRoots,
@@ -663,7 +674,39 @@ export class Daemon {
 			wss.handleUpgrade(req, socket, head, (ws) => this.onClientSocket(ws));
 		});
 
+		// The UNIX socket carries Worker registration only: it is the discovery
+		// address a local Worker knows without configuration, and it never serves
+		// the browser surface.
+		if (this.workerSocketPath) await this.startWorkerSocket(this.workerSocketPath);
+
 		await this.listen();
+	}
+
+	/** Bind the Worker registration socket. A local Worker connects to this
+	 * path, so joining a running daemon needs no port guess. */
+	private async startWorkerSocket(path: string): Promise<void> {
+		// The default socket lives under `$HOME/.pi`, which nothing else creates
+		// when this process hosts no Worker: a missing parent binds as EACCES.
+		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+		const ipcWss = new WebSocketServer({ noServer: true });
+		const server = createServer();
+		server.on("upgrade", (req, socket, head) => {
+			const reqPath = (req.url ?? "").split("?")[0];
+			if (reqPath !== WORKER_ENDPOINT) {
+				socket.destroy();
+				return;
+			}
+			ipcWss.handleUpgrade(req, socket, head, (ws) => this.onWorkerSocket(ws));
+		});
+		await new Promise<void>((resolve, reject) => {
+			const onError = (err: Error) => reject(err);
+			server.once("error", onError);
+			server.listen(path, () => {
+				server.off("error", onError);
+				resolve();
+			});
+		});
+		this.workerIpcServer = server;
 	}
 
 	/** Accept one browser Connection: directory authority first, then pushes. */
@@ -704,6 +747,9 @@ export class Daemon {
 		let registered = false;
 
 		peer.onRequest(async (frame) => {
+			// Discovery handshake: a live listener is not necessarily a compatible
+			// bridge daemon, so a local Worker proves both before joining.
+			if (frame.verb === "ping") return { protocol: WORKER_PROTOCOL_VERSION };
 			// Readiness boundary: claiming names makes them owned but not yet
 			// answerable, so the Worker publishes itself only once it can serve.
 			if (frame.verb === "ready") {
@@ -769,6 +815,14 @@ export class Daemon {
 		for (const ws of this.workerWss?.clients ?? []) ws.close();
 		this.workerWss?.close();
 		this.workerWss = null;
+		if (this.workerIpcServer) {
+			const server = this.workerIpcServer;
+			this.workerIpcServer = null;
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+			// The socket file outlives the listener; removing it here is what makes
+			// the next launch see "absent" rather than "stale".
+			if (this.workerSocketPath) rmSync(this.workerSocketPath, { force: true });
+		}
 		this.connections.clear();
 		if (this.httpServer) {
 			return new Promise((resolve) => {

@@ -66,32 +66,60 @@ daemon process inherits the mode.
 
 ## Startup Roles
 
-The host splits into two roles. A **Worker** owns static Projects, Session
-storage, live Activations, the model runtime and extensions, the repository read
-surface, and Git. A **Daemon** serves web assets, owns Connections, and delivers
-Worker events as wire pushes. An Activation contains one Manager and serves
-exactly one Session for its entire lifetime; Activations are Worker-internal, so
-the wire carries Session addresses and references, never an Activation.
+An invocation takes one of two roles. A **Daemon** serves the web app and
+delivers operations to registered Workers. A **Worker** owns Project
+configuration, Sessions, the model runtime, and files, and registers its Projects
+with a Daemon. The default launch hosts both in one process.
 
-Composition is not ownership. The Daemon never constructs a Manager, scans
-Session storage, or reads Project files. Execution reaches it through
-`WorkerLink` — one interface with one implementation, `LocalWorkerLink`, which
-forwards to the in-process `Worker`. That adapter is the only place locality is
-visible, so routing code has one shape and no second state machine.
+Local discovery uses one UNIX socket, `$HOME/.pi/bridge.sock`, independent of pi's
+agent directory; `--socket` overrides it. The socket carries Worker registration
+only — never the browser surface — so a local Worker needs no port guess and the
+web listener stays free to move. Its parent directory is created before binding:
+the default path lives under `$HOME/.pi`, and a standalone daemon hosts no Worker,
+so nothing else would create it — a missing parent otherwise fails with EACCES and
+names no cause.
 
-The roles are reachable separately. A daemon launch hosts its Worker in the same
-process; `pi-bridge --daemon <ws-url>` registers this invocation's Projects with a
-Daemon elsewhere and serves no web surface at all. A Worker owns its link's
-reconnect: it re-registers on the Worker it already owns with the names it has
-already published, so an admitted turn keeps running across a Daemon restart and
-bookmarks keep resolving.
+```text
+pi-bridge                     join a live daemon as a Worker, else start both
+pi-bridge --mode=daemon       serve the web app and registered Workers only
+pi-bridge --mode=worker       register this invocation's Projects, fail if no daemon
+pi-bridge --daemon <ws-url>   register with a remote daemon (worker role)
+```
 
-The Daemon reaches execution only through the link. A Connection holds no
-Manager: opening a Session asks the link for an observation lease, which retains
-the Worker-side access and delivers initial sync before the lease reports
-readiness. Every targeted command is one link call, executed under a Worker-owned
-hold for the command's whole lifetime, so the Daemon never acquires, addresses,
-or separately releases a Session access.
+A socket file proves nothing by itself. The default launch probes it with a `ping`
+handshake and takes its role from the answer: a compatible reply means join as a
+Worker, a missing path means start a Daemon, a refused connection on a UNIX socket
+means remove the stale file and start a Daemon, and a listener that fails the
+handshake — wrong protocol version, or not a bridge at all — is reported instead
+of silently bypassed. A path that is not a UNIX socket is reported, never removed:
+a refused connect also happens for a regular file, so entry type is checked before
+any cleanup. A launch that loses the bind race joins the winner, which is the only
+case where arrival order decides the role. Disposal removes the socket file, so the
+next launch sees a missing path rather than a stale one.
+
+Startup output states the chosen role, the accepted Project names for a Worker, and
+the web address for a Daemon. A combined invocation says that it hosts the shared
+Daemon in the foreground: exiting disconnects other Workers' browsers while those
+Worker processes keep running. A standalone `--mode=daemon` exists so shared access
+is not tied to the first Project's terminal. The web listener takes the first free
+port of its default range and falls back to an OS-assigned one, so a preferred port
+taken by another process costs a different address, not a failed launch; an
+explicit `--port` is bound once and its conflict is reported instead of being
+served on a port nobody was told about.
+
+A Worker keeps serving across a Daemon restart. Its first registration must
+succeed — an explicit worker launch with no daemon is an error — but once
+registered it retries the same endpoint with bounded backoff, re-registering under
+the names it already published so bookmarks and drafts keep resolving.
+
+A registration is a transport relationship, not execution lifetime. When the link
+drops, the Worker releases the accesses and observations that registration owned
+but keeps its runtimes: `Worker.reclaim` re-claims the same Project names on the
+same instance, so an admitted turn keeps running while the Daemon is gone.
+Reclaiming a name set that no longer includes a live Session's Project is refused
+rather than re-addressing that Session. Clients rebuild their observations from a
+fresh replace; a command whose reply was lost is reported as uncertain and never
+replayed.
 
 ## Projects and Session Addresses
 

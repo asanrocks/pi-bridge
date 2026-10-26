@@ -45,6 +45,11 @@ import type {
 	WorkerLink,
 } from "./worker-link.ts";
 
+/** Wire version of the daemon↔worker protocol. A `ping` reply carrying a
+ * different value means the listener is a different bridge, which is an
+ * actionable error rather than something to guess about. */
+export const WORKER_PROTOCOL_VERSION = 1;
+
 /** The Daemon's Worker registration endpoint, outside the asset surface. */
 export const WORKER_ENDPOINT = "/__worker";
 
