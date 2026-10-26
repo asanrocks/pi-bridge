@@ -1,10 +1,10 @@
-// Ownership closure at the Worker boundary (ADR 18).
+// Ownership closure across the production adapters (ADR 18).
 //
-// The interesting failures here are ordering failures: shutdown that starts
-// while a Manager factory is still in flight, an archive that renames a file an
-// open is about to construct a Manager over, a command admitted before teardown
-// and resumed after it. These drive the real `Worker` and the real storage lock;
-// a mock that awaits nothing cannot produce the interleaving.
+// The interesting failures are ordering failures at a seam: a link that closes
+// while synchronous initial sync is being delivered, and Worker shutdown that
+// starts while a Manager factory is still in flight. These drive the real
+// Worker, the real registration server, and the real link pair; a mock that
+// awaits nothing cannot produce the interleaving.
 
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,6 +15,9 @@ import type { Document, SessionRef } from "../../src/core/index.ts";
 import type { ConnectionHandle, Manager } from "../../src/host/index.ts";
 import { Worker } from "../../src/host/index.ts";
 import { acquireStorageLock } from "../../src/host/storage-lock.ts";
+import type { Link } from "../../src/host/transport.ts";
+import { createLinkPair } from "../../src/host/transport.ts";
+import { LinkPeer, RemoteWorkerLink, serveWorker } from "../../src/host/worker-protocol.ts";
 
 const cleanups: Array<() => void | Promise<void>> = [];
 
@@ -110,6 +113,185 @@ function tempProject(label: string): { root: string; projectDir: string; agentDi
 	return { root, projectDir, agentDir, sessionDir };
 }
 
+/** A Worker end whose `send` loses the link synchronously when it delivers the
+ * initial-sync frame. This is the same reentrancy the WebSocket adapter has when
+ * delivery exceeds its budget: `notifyClose` runs inside the Worker's delivery
+ * callback. */
+function linkThatClosesDuringInitialSync(raw: Link): Link {
+	let closing = false;
+	const link: Link = {
+		send(frame) {
+			raw.send(frame);
+			const inner = frame.frame as { kind?: string } | undefined;
+			if (!closing && frame.kind === "frame" && inner?.kind === "replace") {
+				closing = true;
+				link.close();
+			}
+		},
+		onMessage: (listener) => raw.onMessage(listener),
+		onClose: (listener) => raw.onClose(listener),
+		close: () => raw.close(),
+	};
+	return link;
+}
+
+/** A Worker served over a link pair, with a Daemon peer that answers
+ * registration and readiness. */
+async function serveStubWorker(
+	managerOptions: Omit<StubOptions, "sessionPath" | "sessionId">,
+	label: string,
+): Promise<{
+	peer: LinkPeer;
+	worker: Worker;
+	served: Awaited<ReturnType<typeof serveWorker>>;
+	sessionDir: string;
+	projectId: string;
+}> {
+	const { projectDir, agentDir, sessionDir } = tempProject(label);
+	writeFileSync(join(sessionDir, "target.jsonl"), `${JSON.stringify({ type: "session", id: "sess-target" })}\n`);
+	const [daemonEnd, workerEnd] = createLinkPair();
+	const peer = new LinkPeer(daemonEnd);
+	peer.onRequest(async (frame) => {
+		if (frame.verb === "register")
+			return { projects: (frame.projects as Array<{ name: string }>).map((p) => p.name) };
+		return {};
+	});
+	let worker: Worker | null = null;
+	const served = await serveWorker(linkThatClosesDuringInitialSync(workerEnd), {
+		openWorker: (claimProjectNames) =>
+			Worker.create({
+				agentDir,
+				allow: [projectDir],
+				idleGcMs: 1,
+				unflushedIdleGcMs: 1,
+				claimProjectNames,
+				managerFactory: async () =>
+					stubManager({
+						sessionPath: join(sessionDir, "target.jsonl"),
+						sessionId: "sess-target",
+						...managerOptions,
+					}),
+			}).then((created) => {
+				worker = created;
+				return created;
+			}),
+	});
+	if (worker === null) throw new Error("Worker was not created");
+	const current: Worker = worker;
+	cleanups.push(() => current.dispose().catch(() => {}));
+	return { peer, worker: current, served, sessionDir, projectId: "proj" };
+}
+
+describe("ownership closure at the registration seam", () => {
+	it("releases the observation when a link closes during synchronous initial sync", async () => {
+		let removals = 0;
+		let syncs = 0;
+		const { peer, worker, served, projectId } = await serveStubWorker(
+			{
+				addConnection: (handle, ref) => {
+					syncs += 1;
+					handle.onInitialSync({ kind: "replace", session: ref, document: emptyDocument() });
+				},
+				onRemoveConnection: () => {
+					removals += 1;
+				},
+			},
+			"sync-close",
+		);
+
+		// The reply cannot arrive: the link dies inside the delivery that precedes
+		// it. What matters is that the lease produced after that close is cleaned up.
+		void peer
+			.request({
+				verb: "observeSession",
+				target: { projectId, stem: "target", authorization: "inc:1" },
+				observation: "obs-1",
+				cursor: null,
+			})
+			.catch(() => {});
+		await served.closed;
+
+		expect(syncs).toBe(1);
+		// The link-local slot accepted the lease only for cleanup and released it:
+		// the Manager subscription is gone, so no access is retained.
+		expect(removals).toBe(1);
+		// No access retains the Activation, so the idle policy collects it.
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(worker.listActiveSessions()).toEqual([]);
+		expect(served.worker.listActiveSessions()).toEqual([]);
+		peer.dispose();
+	});
+
+	it("releases the observation when initial sync fails during acquisition", async () => {
+		let removals = 0;
+		const { peer, served, projectId } = await serveStubWorker(
+			{
+				addConnection: () => {
+					throw new Error("initial sync failed");
+				},
+				onRemoveConnection: () => {
+					removals += 1;
+				},
+			},
+			"sync-failure",
+		);
+
+		const reply = await peer.request({
+			verb: "observeSession",
+			target: { projectId, stem: "target", authorization: "inc:1" },
+			observation: "obs-1",
+			cursor: null,
+		});
+		expect(reply.ok).toBe(false);
+		expect(String(reply.error)).toMatch(/initial sync failed/);
+		// The failed acquisition released its own access instead of leaving the
+		// record for a later release or link close.
+		expect(removals).toBe(1);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(served.worker.listActiveSessions()).toEqual([]);
+	});
+
+	it("installs no event subscription when the link closes while the Worker is still being created", async () => {
+		// A close during startup drains a registration that owns nothing yet. The
+		// subscription is installed after `openWorker` resolves, so installing it
+		// then would outlive the drain and buffer events for a registration that is
+		// already gone (ADR 18).
+		const [daemonEnd, workerEnd] = createLinkPair();
+		const peer = new LinkPeer(daemonEnd);
+		peer.onRequest(async (frame) => {
+			if (frame.verb === "register") return { projects: [] };
+			return {};
+		});
+		const gate = deferred<void>();
+		let subscriptions = 0;
+		const stub = {
+			onEvent: () => {
+				subscriptions += 1;
+				return () => {
+					subscriptions -= 1;
+				};
+			},
+		} as unknown as Worker;
+
+		const serving = serveWorker(workerEnd, {
+			openWorker: async () => {
+				await gate.promise;
+				return stub;
+			},
+		});
+		// The link drops before the Worker exists, so `releaseAll` sees an empty
+		// registration.
+		await settle();
+		workerEnd.close();
+		await settle();
+		gate.resolve();
+
+		await expect(serving).rejects.toThrow(/closed/);
+		expect(subscriptions).toBe(0);
+		peer.dispose();
+	});
+});
+
 describe("ownership closure at Worker shutdown", () => {
 	it("drains sibling runtimes on poison without retrying the failed Manager or releasing storage", async () => {
 		const { projectDir, agentDir, sessionDir } = tempProject("poison-siblings");
@@ -122,7 +304,7 @@ describe("ownership closure at Worker shutdown", () => {
 			agentDir,
 			allow: [projectDir],
 			managerFactory: async (options) => {
-				const file = options?.sessionPath ?? "";
+				const file = options!.sessionPath!;
 				const first = file.endsWith("first.jsonl");
 				return stubManager({
 					sessionPath: file,
@@ -182,6 +364,44 @@ describe("ownership closure at Worker shutdown", () => {
 		expect(worker.listActiveSessions()).toEqual([]);
 	});
 
+	it("drains a link's observation wrappers when the peer closes", async () => {
+		// A link that closes on its own must not wait for a caller to dispose it:
+		// the link-local scope is what owns those wrappers, so it drains on close.
+		const [daemonEnd, workerEnd] = createLinkPair();
+		const peer = new LinkPeer(daemonEnd);
+		peer.onRequest(async (frame) =>
+			frame.verb === "observeSession"
+				? { ok: true, session: { projectId: "proj", stem: "target", sessionId: "sess-target" } }
+				: {},
+		);
+		const link = new RemoteWorkerLink(peer);
+		const lease = link.observeSession(
+			{ target: { projectId: "proj", stem: "target", authorization: "inc:1" }, observation: "obs-1", cursor: null },
+			() => {},
+		);
+		// Let the request leave and stay pending: no peer answers it here.
+		await settle();
+
+		// The socket drops. The observation record goes with it, so the link refuses
+		// a new wrapper before any `dispose()` call arrives.
+		daemonEnd.close();
+		expect(() =>
+			link.observeSession(
+				{
+					target: { projectId: "proj", stem: "target", authorization: "inc:1" },
+					observation: "obs-2",
+					cursor: null,
+				},
+				() => {},
+			),
+		).toThrow(/draining|disposed/);
+		// Disposal joins the drain that the close already started, and the abandoned
+		// acquisition settles instead of staying pending.
+		await expect(lease.ready).rejects.toThrow(/Worker link closed/);
+		await link.dispose();
+		workerEnd.close();
+	});
+
 	it("drains an admitted command before releasing storage exclusion", async () => {
 		// A command holds its Activation through asynchronous preflight, which the
 		// Manager's disposal does not necessarily await. Without admission it can
@@ -218,6 +438,33 @@ describe("ownership closure at Worker shutdown", () => {
 		cleanups.push(() => successor.dispose());
 	});
 
+	it("sends the release for a remote acquisition that timed out", async () => {
+		const verbs: string[] = [];
+		const peer = {
+			onPush: () => {},
+			onClose: () => {},
+			request: async (body: { verb?: string }) => {
+				verbs.push(String(body.verb));
+				if (body.verb === "observeSession") throw new Error("Worker link request timed out");
+				return { ok: true };
+			},
+			dispose: () => {},
+		} as unknown as LinkPeer;
+		const link = new RemoteWorkerLink(peer);
+
+		// The reply never arrived, so the Worker may still be acquiring. The failed
+		// slot must request its own cancellation instead of leaving that work to a
+		// later release or link close.
+		const lease = link.observeSession(
+			{ target: { projectId: "proj", stem: "target", authorization: "inc:1" }, observation: "obs-1", cursor: null },
+			() => {},
+		);
+		await expect(lease.ready).rejects.toThrow(/timed out/);
+		lease.release();
+		await link.dispose();
+
+		expect(verbs).toEqual(["observeSession", "releaseObservation"]);
+	});
 	it("retains storage exclusion until a pending Manager factory has cleaned up", async () => {
 		const { projectDir, agentDir, sessionDir } = tempProject("shutdown-factory");
 		const createGate = deferred<void>();

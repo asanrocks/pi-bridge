@@ -44,20 +44,8 @@ import type {
 import { MAX_IMAGE_BASE64_LENGTH, MAX_IMAGES_PER_MESSAGE } from "../core/index.ts";
 import { LifecycleScope, type Slot } from "./lifecycle.ts";
 import type { TrafficLogger } from "./logger.ts";
+import { MAX_DELIVERY_BACKLOG_BYTES } from "./transport.ts";
 import type { ObservationLease } from "./worker-link.ts";
-
-/**
- * Backlog at which a client that stopped reading loses its socket. Document
- * frames are large and can arrive faster than a stalled peer drains them, so an
- * unbounded buffer would grow without limit. Closing is the recovery path: it
- * releases the observations and Worker accesses that socket held, and the
- * browser reconnects and re-observes. The budget is deliberately generous — a
- * healthy initial sync of a large Session must never trip it.
- *
- * The framed Worker link carries the same budget for its own socket; it lives
- * beside that link because the link owns its socket.
- */
-export const MAX_DELIVERY_BACKLOG_BYTES = 8 * 1024 * 1024;
 
 // ============================================================================
 // DaemonVerbs — the Connection → Daemon seam (ADR 11)

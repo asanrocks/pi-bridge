@@ -20,10 +20,12 @@ import { type AssetSource, createDiskAssetSource, createEmbeddedAssetSource } fr
 import { Connection, type DaemonVerbs } from "./connection.ts";
 import embeddedAssets from "./embedded-assets.ts";
 import { TrafficLogger } from "./logger.ts";
-import { type WorkerRegistration, WorkerRegistry } from "./registration.ts";
+import { type AdvertisedProject, type WorkerRegistration, WorkerRegistry } from "./registration.ts";
+import { webSocketLink } from "./transport.ts";
 import { Worker, type WorkerOptions } from "./worker.ts";
 import type { WorkerEvent, WorkerInfo, WorkerLink } from "./worker-link.ts";
 import { LocalWorkerLink } from "./worker-local.ts";
+import { LinkPeer, RemoteWorkerLink, WORKER_ENDPOINT } from "./worker-protocol.ts";
 
 const MIME_TYPES: Record<string, string> = {
 	".html": "text/html",
@@ -90,6 +92,12 @@ export class Daemon {
 	private workerInstance: Worker | null = null;
 	private registry = new WorkerRegistry();
 	private slots = new Map<string, WorkerSlot>();
+	/** The Worker registration endpoint, outside the asset surface. */
+	private workerWss: WebSocketServer | null = null;
+	private nextRemoteWorkerId = 0;
+	/** Closers for live Worker links: shutdown drops them first, so a Worker
+	 * cannot re-register against a server that is going away. */
+	private peerClosers = new Map<string, () => void>();
 	/** Serialized form of the last published directory, so an unchanged snapshot
 	 * is not re-sent. */
 	private publishedDirectory: string | null = null;
@@ -170,22 +178,24 @@ export class Daemon {
 	 * Serve one registered Worker. The link outlives registration handling so
 	 * late frames from a replaced registration can be recognized and dropped.
 	 */
-	serveWorkerLink(workerId: string, link: WorkerLink, initialActive: SessionInfo[] = []): void {
+	serveWorkerLink(workerId: string, link: WorkerLink, initialActive: SessionInfo[] = [], ready = true): void {
 		// A Worker id can be retried on the same socket after a refused
 		// registration; the previous slot never owns a name, so replacing it
 		// only drops its event subscription.
 		this.slots.get(workerId)?.unsubscribe();
 		const slot: WorkerSlot = {
 			link,
-			ready: true,
+			ready,
 			active: initialActive,
 			info: null,
 			unsubscribe: link.onEvent((event) => this.onWorkerEvent(workerId, event)),
 		};
 		this.slots.set(workerId, slot);
-		// A slot makes its claimed names routable, so the directory must announce
-		// them here: registration claims names before the link exists.
-		this.publishDirectory();
+		// A ready slot makes its claimed names routable, so the directory must
+		// announce them here even when registration's own change was held back
+		// (a registration can be claimed before its link exists). An unready slot
+		// publishes nothing: the `ready` handshake does that.
+		if (ready) this.publishDirectory();
 	}
 
 	/** Stop serving a Worker: its Projects become unavailable, its observations
@@ -394,7 +404,7 @@ export class Daemon {
 		return conn.observe({
 			observation,
 			authorization,
-			open: (_id, sink) => link.observeSession({ target, cursor }, sink),
+			open: (id, sink) => link.observeSession({ target, observation: id, cursor }, sink),
 		});
 	}
 
@@ -637,12 +647,19 @@ export class Daemon {
 			res.end(read.content);
 		});
 
-		// One upgrade surface: browser Connections. A Worker reaches this Daemon
-		// in-process, so there is no registration endpoint to route.
+		// Two upgrade surfaces on one port: browser Connections and Worker
+		// registrations. They never share a socket, so routing is a path check at
+		// the upgrade, not a frame heuristic.
 		const wss = new WebSocketServer({ noServer: true });
+		this.workerWss = new WebSocketServer({ noServer: true });
 		this.wss = wss;
 
 		this.httpServer.on("upgrade", (req, socket, head) => {
+			const path = (req.url ?? "").split("?")[0];
+			if (path === WORKER_ENDPOINT) {
+				this.workerWss?.handleUpgrade(req, socket, head, (ws) => this.onWorkerSocket(ws));
+				return;
+			}
 			wss.handleUpgrade(req, socket, head, (ws) => this.onClientSocket(ws));
 		});
 
@@ -674,10 +691,84 @@ export class Daemon {
 		});
 	}
 
+	/**
+	 * Accept one remote Worker: its first request must be `register`, which
+	 * claims Project names atomically. Answering that request is what makes the
+	 * registration live, so a Worker exists before any operation can be routed
+	 * to it. A disconnect releases the name claim and ends its observations.
+	 */
+	private onWorkerSocket(ws: WebSocket): void {
+		const workerId = `worker-${++this.nextRemoteWorkerId}`;
+		const peer = new LinkPeer(webSocketLink(ws));
+		let link: RemoteWorkerLink | null = null;
+		let registered = false;
+
+		peer.onRequest(async (frame) => {
+			// Readiness boundary: claiming names makes them owned but not yet
+			// answerable, so the Worker publishes itself only once it can serve.
+			if (frame.verb === "ready") {
+				const slot = registered ? this.slots.get(workerId) : undefined;
+				if (!slot) throw new Error(`Worker is not registered: ${workerId}`);
+				if (!slot.ready) {
+					// Read the capability report before publishing: a client refreshes
+					// `getDaemonInfo` on the directory change, and an unreported Worker
+					// would answer the other Projects' reads with no metadata for its own.
+					await this.readWorkerInfo(slot);
+					slot.ready = true;
+					this.publishDirectory();
+				}
+				return {};
+			}
+			if (frame.verb !== "register") throw new Error(`Worker is not registered: ${String(frame.verb)}`);
+			if (registered) throw new Error(`Worker is already registered: ${workerId}`);
+			const advertised = (frame.projects ?? []) as AdvertisedProject[];
+			const preferred = frame.preferred as string[] | undefined;
+			// The link is usable only once the name claim commits, so the slot exists
+			// while the directory change is published. A refused claim removes the
+			// slot again: a link that owns no Project must never appear in the
+			// delivery aggregation, or `getDaemonInfo` would query it forever. The
+			// slot starts unready, so this claim publishes nothing until `ready`.
+			const remote = new RemoteWorkerLink(peer);
+			this.serveWorkerLink(workerId, remote, [], false);
+			let registration: WorkerRegistration;
+			try {
+				registration = this.registry.register(workerId, advertised, preferred);
+			} catch (err) {
+				// Remove the slot without publishing: the refused registration claimed
+				// no name, so the directory never named it. Its event subscription goes
+				// with it — the link stays open to carry the error reply and a retry on
+				// the same socket, so leaving the listener behind would accumulate one
+				// per refusal.
+				this.slots.get(workerId)?.unsubscribe();
+				this.slots.delete(workerId);
+				throw err;
+			}
+			link = remote;
+			registered = true;
+			return { workerId, generation: registration.generation, projects: registration.projects };
+		});
+
+		this.peerClosers.set(workerId, () => peer.dispose(new Error("Worker disconnected")));
+		peer.onClose(() => {
+			this.peerClosers.delete(workerId);
+			const remote = link;
+			// A Worker that never completed registration claimed nothing.
+			if (!registered || !remote) return;
+			this.dropWorker(workerId);
+		});
+	}
+
 	private async stopServer(): Promise<void> {
+		// Worker links first: a Worker that reconnects during shutdown must not
+		// register against a server that is already going away.
+		for (const close of this.peerClosers.values()) close();
+		this.peerClosers.clear();
 		for (const ws of this.wss?.clients ?? []) ws.close();
 		this.wss?.close();
 		this.wss = null;
+		for (const ws of this.workerWss?.clients ?? []) ws.close();
+		this.workerWss?.close();
+		this.workerWss = null;
 		this.connections.clear();
 		if (this.httpServer) {
 			return new Promise((resolve) => {

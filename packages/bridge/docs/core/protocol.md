@@ -158,7 +158,9 @@ A client socket ends when its peer stops reading instead of buffering without
 limit, because Documents are pushed faster than a stalled browser drains them.
 The budget is 8 MiB of queued bytes: the Connection closes with `1013`
 ("delivery backlog exceeded") and releases every observation lease, and the
-browser reconnects and re-observes. Acquisition is releasable in every state: a
+browser reconnects and re-observes. A daemon↔worker link closes at the same
+budget, and that closure releases the observations and pending requests the link
+owned. Acquisition is releasable in every state: a
 release that arrives while an observation is still being acquired marks its
 record, so the eventual completion frees what it produced instead of pinning an
 Activation nobody references.

@@ -50,7 +50,8 @@ export type { ObservationFrame } from "../core/index.ts";
 export interface ObservationRequest {
 	/** Address plus the registration the Daemon resolved for it. */
 	target: OperationTarget;
-	/** Resume point for the initial sync. */
+	/** Client-owned id; frames and releases name it. */
+	observation: string;
 	cursor: PrefixCursor | null;
 }
 

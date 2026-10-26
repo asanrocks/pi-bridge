@@ -251,8 +251,8 @@ export class Worker {
 		const claimed = options.claimProjectNames
 			? await options.claimProjectNames(planned)
 			: planned.map((project) => project.suggestedName);
-		// Kept so a later registration can be refused when it no longer accepts an
-		// address this Worker is serving (see `applyProjectNames`).
+		// Kept for `reclaim`: a registration's link can be lost and re-established
+		// while the runtimes this Worker owns keep executing.
 		this.allow = [...(options.allow ?? [process.cwd()])];
 		this.reservedProjectIds = options.reservedProjectIds ? [...options.reservedProjectIds] : undefined;
 		this.applyProjectNames(planned, claimed);
@@ -339,6 +339,22 @@ export class Worker {
 		} finally {
 			slot.release();
 		}
+	}
+
+	/**
+	 * Re-claim this Worker's Project names for a new Daemon registration. A
+	 * registration is a transport relationship, not execution lifetime: when the
+	 * link drops, in-flight turns must keep running, so a reconnecting process
+	 * reuses one Worker instance instead of creating a successor that would dispose
+	 * every Manager. The accepted names are re-applied to the existing Project
+	 * configuration.
+	 */
+	async reclaim(claimProjectNames: NonNullable<WorkerOptions["claimProjectNames"]>): Promise<Worker> {
+		if (this.disposed) throw new Error("Worker is disposed");
+		const planned = planForRegistration(this.allow);
+		const claimed = await claimProjectNames(planned);
+		this.applyProjectNames(planned, claimed);
+		return this;
 	}
 
 	/**

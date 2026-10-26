@@ -79,6 +79,13 @@ Session storage, or reads Project files. Execution reaches it through
 forwards to the in-process `Worker`. That adapter is the only place locality is
 visible, so routing code has one shape and no second state machine.
 
+The roles are reachable separately. A daemon launch hosts its Worker in the same
+process; `pi-bridge --daemon <ws-url>` registers this invocation's Projects with a
+Daemon elsewhere and serves no web surface at all. A Worker owns its link's
+reconnect: it re-registers on the Worker it already owns with the names it has
+already published, so an admitted turn keeps running across a Daemon restart and
+bookmarks keep resolving.
+
 The Daemon reaches execution only through the link. A Connection holds no
 Manager: opening a Session asks the link for an observation lease, which retains
 the Worker-side access and delivers initial sync before the lease reports
@@ -149,7 +156,12 @@ registration is ready — its Project operations answer — because the director
 navigation authority: publishing earlier would send an open app to a Project that
 refuses every request. Clients receive an authoritative `workers_changed`
 snapshot when they connect, followed by one ordered change per registration or
-withdrawal.
+withdrawal. A link that drops withdraws its set through the same path a
+withdrawal uses: the directory stops naming those Projects, the observations that
+registration authorized end, and late frames from the dead link cannot reach a
+replacement. The served-state subscription is installed before the readiness
+handshake and buffers until it completes, so an event that fires while a Worker is
+re-registering — a settle, a rename — is delivered instead of dropped.
 
 Each accepted registration carries a fresh **generation** and an
 **authorization** — the Daemon's incarnation id plus that generation. Cached
@@ -332,6 +344,64 @@ inside one execution environment, so the Project selects the Worker rather than
 serving as an allowlist. `gitShow` carries the target's binding for the same
 reason. `pull` is Connection-local. `console` is accepted only in dev mode
 and is a no-op acknowledgement.
+
+## Worker transport
+
+A Daemon reaches every Worker through the same contract (`WorkerLink`): an
+observation is one operation that resolves the Session, retains its Activation,
+and returns a releasable lease; commands carry their target and run under a
+Worker-owned hold. The in-process Worker is an adapter over the same interface a
+remote Worker implements, so routing and Connection code never branch on
+locality.
+
+A remote Worker registers over the Daemon's Worker endpoint (`/__worker`, an
+upgrade path on the serving port, outside the asset surface). `src/host/transport.ts`
+is the channel itself: a WebSocket, or an in-memory pair that delivers on a later
+microtask so neither end re-enters. Both adapters drop malformed input and leave
+the link usable, because one bad frame must not kill a link that carries a live
+Document.
+
+The channel uses one framing rule, the same as the browser channel: a frame with
+an `id` and a `verb` is a request, a frame with `id` and `ok` is its reply, and a
+frame with no `id` is a push. Observation frames and served-state events are
+pushes. `observeSession` carries the target, a link-local observation id, and the
+cursor; the Worker returns its lease synchronously and emits initial sync before
+that lease's `ready` resolves, so the reply is the readiness boundary. Both ends
+reserve their wrapper slot before the request or the factory can produce an
+effect, which is what makes `releaseObservation` meaningful in every state: it
+names the same id, and a release during acquisition requests the stop instead of
+becoming a no-op. A failed readiness releases the link-local slot rather than
+leaving it for a later release or a link close.
+
+The observation id is the link's, not the browser's. Every browser socket names
+its own observations from `obs-1`, so forwarding that id unchanged would make two
+tabs share one Worker observation: the link allocates `wo-N`, keys its sinks by
+it, and translates back to the Connection's id. A Connection id is client-named
+(`obs-N`) or server-assigned (`srv-N`), and the two namespaces never overlap, so
+a raw client that omits an id cannot release or hijack a browser's observation.
+
+A link request has a bounded deadline except for the commands whose duration is
+the turn itself: `prompt` and `recoverTurn` wait for the reply that means the
+turn ended, and only a closed link rejects them, because a fixed deadline would
+report a healthy multi-minute turn as failed while it kept running. A deadline
+alone is not enough for an operation that creates Worker-side state: an
+`observeSession` that times out can still finish on the Worker, so the abandoned
+request releases its id and the Worker ends whatever the completion produced.
+
+Silence is a failure, not an idleness signal: an open Session with no turn
+running sends nothing for hours. Each end therefore sends a link-local heartbeat
+frame, which carries no `id` and is consumed above push delivery, so it is
+neither a request, a reply, nor a verb. A peer that sends nothing for the
+deadline loses its link on the same close path as a socket drop — which is what
+releases the registration, its observation wrappers, and its names — instead of
+holding them until TCP notices, which can take hours. The timer is unref'd, so
+liveness cannot keep a process alive on its own.
+
+A link whose peer stops reading is closed at the delivery budget instead of
+buffered, and that closure releases the observations and pending requests only
+that registration owned. A link that closes drains its own scope of observation
+wrappers on the close itself, so a caller that never returns to `dispose()` it
+cannot leave a wrapper or an abandoned acquisition behind.
 
 ## Activation Registry
 
