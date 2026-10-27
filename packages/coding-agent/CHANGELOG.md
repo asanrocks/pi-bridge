@@ -133,6 +133,7 @@
 - Added `qwen4-max-preview` to the Qwen Token Plan Individual providers ([#12259](https://github.com/earendil-works/pi/issues/12259))
 - Added `deepseek-v4.1-flash` and `deepseek-v4.1-flash-1017` to the Qwen Token Plan Individual providers, and per-plan key variables `QWEN_TOKEN_PLAN_TEAM_API_KEY`, `QWEN_TOKEN_PLAN_TEAM_CN_API_KEY`, `QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY`, and `QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY`; the shared `QWEN_TOKEN_PLAN_API_KEY` and `QWEN_TOKEN_PLAN_CN_API_KEY` still work ([#11773](https://github.com/earendil-works/pi/issues/11773))
 - Added a transcript notice when OpenAI drops reasoning items from a request, such as `OpenAI dropped 2 reasoning items: prefix_mismatch (details in session)` after compaction on GPT-6.2. Like the Anthropic thinking notice, it is shown when `showCacheMissNotices` is on and only when more items are dropped than in the previous response. Both notices now name the reasons
+- Session events name the entry they will persist as. `message_start`, `message_update`, `message_end`, and the tool-execution lifecycle carry `entryId`, reserved before the item can be observed and consumed by the matching append, so a consumer never has to match a streamed item to its persisted entry by heuristic. `SessionManager.reserveEntryId()`, `releaseEntryId()`, and `appendMessage(message, reservedId?)` expose the reservation, and `readEntries(from)` returns the appended suffix with its next position, selected leaf, and list version.
 
 ### Changed
 
