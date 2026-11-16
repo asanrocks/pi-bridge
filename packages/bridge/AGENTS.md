@@ -24,6 +24,11 @@ Then read the docs for the area being changed:
 - Keep bridge as one package with browser-safe `core` and `viewmodel`, Node-only
   `host`, and the web client. Neither pure layer may depend on filesystem,
   network, DOM, terminal, or Node runtime APIs.
+- A directory under `src/host/` that is a component (`session-runtime/`,
+  `listings/`) exposes only `index.ts` and `contract.ts`. Importing any other
+  file in it is an error: `scripts/check-bridge-boundaries.mjs` (part of the
+  root `npm run check`) enforces the rule for production code and tests, and
+  each component's sanctioned test door is listed there.
 - New browser-safe modules must be exported from `src/index.ts` and exercised
   in the root `scripts/browser-smoke-entry.ts` so tree-shaking cannot hide them.
   The curated smoke gate resolves exports from `dist/`; changed exports need

@@ -461,6 +461,11 @@ the component in production code and in tests. The one allowlist entry is
 Manager-shaped fixtures through the production binding path, so every other
 test file imports only the public entry.
 
+The same check covers the listings component (`src/host/listings/`), whose
+public surface is `listings/index.ts` and `listings/contract.ts`; its own unit
+test (`test/suite/session-locations.test.ts`) is its allowlisted door, and
+`test/suite/listings-component.test.ts` exercises the public API alone.
+
 The component exposes:
 
 - `createSessionRuntime(options)` builds the pi runtime and returns a
@@ -1121,16 +1126,18 @@ Worker keeps materialized.
 `listQueue` is the global queue: every Inbox and Later Session across every
 Project — membership is the location store's key set, in memory, not the
 registry and not a directory scan, so a dormant Inbox Session is a queue row
-with no runtime and a browsed archived Session is not a row at all. The Worker
-keeps that slice **materialized** (ADR 24): a metadata-only trigger rebuilds
-live rows from the registry's `metadata()` and reuses the stored dormant rows,
-so an activity or streaming callback reads no Session file; registration,
-placement, Trash, close, rename, and the `listQueue` query itself rebuild in
-full, which is also how an external filesystem edit is discovered. The listings
-component owns that decision: a caller reports a typed fact (`registered`,
-`collected`, `settled`, `streaming`, `activity`) and the component chooses the
-rebuild scope, the publication urgency, and whether the Project's cached
-history went stale. A stored
+with no runtime and a browsed archived Session is not a row at all. The listings
+component (`src/host/listings/`, public entry `listings/index.ts`) keeps that
+slice **materialized** (ADR 24) and owns every consequence a fact has for it: a
+metadata-only fact rebuilds live rows from the registry's `metadata()` and
+reuses the stored dormant rows, so an activity or streaming callback reads no
+Session file; a registration, collection, placement, Trash, close, rename, or
+compaction rebuilds in full, which is also how an external filesystem edit is
+discovered. The Worker reports what happened — `registered`, `collected`,
+`settled`, `streaming`, `activity`, `created`, `renamed`, `compacted`, `closed`
+— and the component chooses the rebuild scope, the publication urgency, whether
+the Project's cached history went stale, and when the resulting delta ships.
+A stored
 record whose stem resolves to no file and no Activation — moved or deleted on
 disk after the record was written — renders no row, and the next boot's
 recovery prunes it. The slice is ordered Inbox → Later, each group by placement
@@ -1290,15 +1297,18 @@ file; the preference is hand-edited until an editing verb exists.
 
 ### Queue publication
 
-The queue is the one synchronized listing (ADR 24). The Worker reports
-*changes*: a `queue_changed` event carries the registration-local `version` its
-slice moved to, the complete changed rows, the addresses that left, and the
+The queue is the one synchronized listing (ADR 24). The listings component
+publishes the Worker's half: a `queue_changed` event carries the
+registration-local `version` its slice moved to, the complete changed rows, the
+addresses that left, and the
 `origin` the Daemon publishes at (`user` for a gesture a person made, `runtime`
 for execution state). Rows
-are diffed against the slice the Worker keeps materialized, so several
+are diffed against the slice the component keeps materialized, so several
 callbacks observing one transition — and repeated callbacks observing none —
-emit nothing. `history_changed` names a Project whose cached history a trigger
-touched (settlement, rename, creation, Trash, placement); it carries no rows.
+emit nothing. The component also decides which facts stale a Project's cached
+history (a settlement, a rename, a compaction, a creation, a Trash, a
+placement); the Worker forwards that notice and the Daemon folds it into the
+next delta's `invalidateHistory`, which is why it carries no rows.
 `session_settled` reports one execution ending, with how it ended: `completed`,
 `aborted` (Stop, Archive, Trash, an explicit close, or a disposal), or `error`.
 The Manager reports both settle boundaries it observes — pi's `turn_end`, which

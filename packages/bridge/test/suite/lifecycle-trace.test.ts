@@ -77,6 +77,26 @@ describe("lifecycle trace", () => {
 		expect(parked.ok).toBe(true);
 		const laterQueue = await d.daemon.listQueue();
 		expect(laterQueue[0].location).toBe("later");
+
+		// The browser holds the same slice: the admission reached it as a delta,
+		// the move republished the row, and the move staled the Project's cached
+		// history. Nothing in the Worker named a rebuild or a history notice.
+		await waitFor(
+			() =>
+				getStore()
+					.getState()
+					.queue.find((row) => row.stem === "trace-queue")?.location === "later",
+			"the move to reach the store's queue",
+		);
+		// A history notice rides the next queue delta as `invalidateHistory`.
+		expect(
+			tc.frames.some(
+				(frame) =>
+					frame.kind === "queue_changed" &&
+					Array.isArray(frame.invalidateHistory) &&
+					frame.invalidateHistory.includes(d.projectId),
+			),
+		).toBe(true);
 	});
 
 	it("attach, stream, and seal converge: the mirror projects the canonical Document", async () => {

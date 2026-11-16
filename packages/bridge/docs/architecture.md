@@ -122,7 +122,13 @@ pi runtime, the Manager's canonical Document, command admission, observations,
 lifecycle notifications, and disposal. Its public entry exposes a builder and
 a runtime handle; the Manager itself is private. The Manager subscribes to pi,
 applies live events, and installs persisted entries from pi's entry list
-through one refresh boundary; it sends patches to its listeners. A Connection owns one WebSocket, one attachment, and
+through one refresh boundary; it sends patches to its listeners. A second
+component, the listings (`src/host/listings/`), owns what a Session is in a
+listing: the durable placement store, a Project's history rows, and the
+Worker's materialized queue with its versioned publications. Callers report
+what happened (a runtime joined or left, an execution settled, a rename
+completed, a placement) and the component decides the rebuild and the
+consequences; the queue store and the catalog are private to it. A Connection owns one WebSocket, one attachment, and
 the RPC demux; it sends initial sync before later live patches and stamps every
 observation frame with the attachment generation. Lazy demand and the filtering
 it implies belong to the observation (the Worker), so a Connection holds no
