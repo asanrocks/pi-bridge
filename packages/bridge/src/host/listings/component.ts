@@ -17,13 +17,7 @@ import { compareQueueRows, type SessionInfo } from "../../core/index.ts";
 import type { ProjectConfig } from "../projects.ts";
 import type { QueueSnapshot, SessionAddress, SessionPage } from "../worker-contract.ts";
 import { assertNoSessionIdConflicts, createSessionCatalog, scanDurableSessionIds } from "./catalog.ts";
-import type {
-	ListingLiveSession,
-	ListingLiveSource,
-	ListingPublication,
-	ListingRefreshInput,
-	SessionListings,
-} from "./contract.ts";
+import type { ListingLiveSession, ListingLiveSource, ListingPublication, SessionListings } from "./contract.ts";
 import { createSessionLocations, type SessionLocations, type SessionLocationsOptions } from "./locations.ts";
 
 export interface ListingsOptions {
@@ -36,6 +30,17 @@ export interface ListingsOptions {
 	readonly onWarning?: SessionLocationsOptions["onWarning"];
 	/** The placement clock (a test seam: stamps are the queue's order). */
 	readonly now?: SessionLocationsOptions["now"];
+}
+
+/** How much of the slice a rebuild re-reads: `live` reuses the dormant rows
+ * already held, `full` re-reads them (which is how an external filesystem edit
+ * is discovered). */
+type ListingQueueRebuild = "live" | "full";
+
+/** One rebuild request; `origin` is the urgency the Daemon publishes at. */
+interface ListingRefreshInput {
+	readonly rebuild: ListingQueueRebuild;
+	readonly origin: "user" | "runtime";
 }
 
 /** The queue slice's address key. */
@@ -117,10 +122,6 @@ export function createSessionListings(options: ListingsOptions): SessionListings
 			return { sessions: [...published.values()].sort(compareQueueRows), version };
 		},
 
-		refresh(input) {
-			rebuild(input);
-		},
-
 		note(change) {
 			switch (change.kind) {
 				case "registered":
@@ -172,14 +173,21 @@ export function createSessionListings(options: ListingsOptions): SessionListings
 			publishHistory(address.projectId);
 		},
 
-		promote(address) {
+		async admit(address, run) {
 			requireProject(address.projectId);
-			return locations.promote(address.projectId, address.stem);
-		},
-
-		restore(address, token) {
-			requireProject(address.projectId);
-			locations.restore(address.projectId, address.stem, token);
+			const token = locations.promote(address.projectId, address.stem);
+			// The submitted message places the Session in Inbox before the turn
+			// starts, so the queue shows what the user is waiting on.
+			rebuild({ rebuild: "full", origin: "user" });
+			try {
+				return await run();
+			} catch (error) {
+				// A refused preflight restores the placement it replaced. The store
+				// refuses the restore when a newer admission or user move wrote since.
+				locations.restore(address.projectId, address.stem, token);
+				rebuild({ rebuild: "full", origin: "user" });
+				throw error;
+			}
 		},
 
 		prune(addresses) {

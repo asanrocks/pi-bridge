@@ -5,7 +5,7 @@
 // the rows a Project's history yields, and the Worker's materialized queue with
 // its versioned publications. Execution stays in `session-runtime/`: the
 // component reads live listing facts through `ListingLiveSource` and learns
-// about execution changes through `refresh`, and it never holds a runtime.
+// about execution changes through `note`, and it never holds a runtime.
 //
 // `catalog.ts` (durable reads) and `locations.ts` (the placement store) are
 // implementation details; outside code imports `index.ts` or this module, which
@@ -15,7 +15,6 @@
 import type { SessionInfo, SessionListCursor, SessionLocation, SessionRef } from "../../core/index.ts";
 import type { SessionMetadata } from "../session-runtime/index.ts";
 import type { QueueSnapshot, SessionAddress, SessionPage } from "../worker-contract.ts";
-import type { AdmissionToken } from "./locations.ts";
 
 // ---------------------------------------------------------------------------
 // Live input
@@ -36,19 +35,6 @@ export type ListingLiveSource = () => readonly ListingLiveSession[];
 // ---------------------------------------------------------------------------
 // Queue rebuilds and publications
 // ---------------------------------------------------------------------------
-
-/** How much of the queue slice a rebuild re-reads. `live` rebuilds live rows
- * from the runtime's metadata and reuses the dormant rows already held, so a
- * streaming or activity callback reads no Session file; `full` re-reads
- * dormant rows too, which is how an external filesystem edit is discovered. */
-export type ListingQueueRebuild = "live" | "full";
-
-/** One rebuild request. `origin` is the urgency the Daemon publishes at: `user`
- * for a gesture a person made, `runtime` for execution state. */
-export interface ListingRefreshInput {
-	readonly rebuild: ListingQueueRebuild;
-	readonly origin: "user" | "runtime";
-}
 
 /** The queue slice moved: complete changed rows, the addresses that left, and
  * the version the slice advanced to. A version is registration-local and
@@ -103,9 +89,6 @@ export interface SessionListings {
 	 * to. Reading it rebuilds in full, which is also what discovers filesystem
 	 * edits. */
 	listQueue(): QueueSnapshot;
-	/** Re-read the slice and publish what changed. A no-op rebuild publishes
-	 * nothing. */
-	refresh(input: ListingRefreshInput): void;
 	/** Apply one runtime fact: the component owns the rebuild it needs and the
 	 * history notice it implies. */
 	note(change: ListingChange): void;
@@ -116,13 +99,11 @@ export interface SessionListings {
 	/** A user move (Inbox, Later, or Archive). Durable-or-fail; publishes the
 	 * row's move and stales the Project's history. */
 	place(address: SessionAddress, location: SessionLocation): void;
-	/** A message was submitted: place the Session in Inbox under a fresh
-	 * admission token, returned for `restore` when the admission is refused.
-	 * Best-effort durability: the execution outranks its bookkeeping. */
-	promote(address: SessionAddress): AdmissionToken;
-	/** The admission was refused before the run started: restore the placement
-	 * it replaced. A no-op when a newer admission or user move wrote since. */
-	restore(address: SessionAddress, token: AdmissionToken): void;
+	/** Submit work that places its Session in Inbox: the placement is written
+	 * and published before `run`, and restored (and republished) when `run`
+	 * refuses it before admission. Best-effort durability for the placement:
+	 * the execution outranks its bookkeeping. */
+	admit<T>(address: SessionAddress, run: () => Promise<T>): Promise<T>;
 	/** The Sessions left discovery: drop their records. Durable-or-fail;
 	 * publishes the rows leaving the queue and stales the Projects' history. */
 	prune(addresses: readonly SessionAddress[]): void;

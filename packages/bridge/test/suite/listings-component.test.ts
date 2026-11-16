@@ -196,3 +196,43 @@ describe("listings: mutation consequences", () => {
 		expect(fx.events.map((event) => event.kind)).toEqual(["history"]);
 	});
 });
+
+describe("listings: admission", () => {
+	it("places the Session in Inbox and keeps it when the run is admitted", async () => {
+		const fx = makeFixture();
+		writeSession(fx.sessionDir, "a", "id-a");
+		await fx.listings.admit({ projectId: "proj", stem: "a" }, async () => {});
+		expect(fx.listings.locationOf({ projectId: "proj", stem: "a" })).toBe("inbox");
+		expect(fx.events.map((event) => event.kind)).toEqual(["queue"]);
+	});
+
+	it("restores the placement it replaced when the run refuses", async () => {
+		const fx = makeFixture();
+		placed(fx, "a", "id-a");
+		fx.listings.place({ projectId: "proj", stem: "a" }, "later");
+		fx.events.length = 0;
+
+		await expect(
+			fx.listings.admit({ projectId: "proj", stem: "a" }, async () => {
+				throw new Error("refused");
+			}),
+		).rejects.toThrow("refused");
+		expect(fx.listings.locationOf({ projectId: "proj", stem: "a" })).toBe("later");
+		// The promotion and the restore each published the row that existed then.
+		expect(fx.events.map((event) => event.kind)).toEqual(["queue", "queue"]);
+	});
+
+	it("keeps a user move that landed while the admission was unwinding", async () => {
+		const fx = makeFixture();
+		placed(fx, "a", "id-a");
+		const address = { projectId: "proj", stem: "a" };
+
+		await expect(
+			fx.listings.admit(address, async () => {
+				fx.listings.place(address, "archive");
+				throw new Error("refused");
+			}),
+		).rejects.toThrow("refused");
+		expect(fx.listings.locationOf(address)).toBe("archive");
+	});
+});

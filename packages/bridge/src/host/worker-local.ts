@@ -850,18 +850,11 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 							? {}
 							: { thinkingLevel: thinkingLevel ?? fallbackThinkingLevel }),
 					});
-					// The first prompt places the Session like any other message —
-					// in Inbox — and a refused preflight restores the placement it
-					// replaced.
-					const admission = listings.promote({ projectId: project.id, stem: record.ref.stem });
-					listings.refresh({ rebuild: "full", origin: "user" });
-					try {
-						await runtime.commands().prompt(text, images);
-					} catch (err) {
-						listings.restore({ projectId: project.id, stem: record.ref.stem }, admission);
-						listings.refresh({ rebuild: "full", origin: "user" });
-						throw err;
-					}
+					// The first prompt places the Session like any other message, in
+					// Inbox, and a refused preflight restores the placement it replaced.
+					await listings.admit({ projectId: project.id, stem: record.ref.stem }, () =>
+						runtime.commands().prompt(text, images),
+					);
 					listings.note({ kind: "created", address: record.ref });
 				} catch (err) {
 					await registry.collect(record);
@@ -938,15 +931,9 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			// A submitted message places the Session in Inbox before the turn
 			// starts, so the queue shows what the user is waiting on; a refused
 			// preflight restores the placement it replaced.
-			const token = listings.promote({ projectId: target.projectId, stem: target.stem });
-			listings.refresh({ rebuild: "full", origin: "user" });
-			try {
-				await admission.prompt(text, images, model, thinkingLevel);
-			} catch (err) {
-				listings.restore({ projectId: target.projectId, stem: target.stem }, token);
-				listings.refresh({ rebuild: "full", origin: "user" });
-				throw err;
-			}
+			await listings.admit({ projectId: target.projectId, stem: target.stem }, () =>
+				admission.prompt(text, images, model, thinkingLevel),
+			);
 		},
 		abort: async (target) => admissionFor(target).abort(),
 		discardSteer: async (target) => admissionFor(target).discardSteer(),
@@ -968,15 +955,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			// Recovery starts a turn on both of its paths, so it places the
 			// Session in Inbox like any other submitted work — and a refusal
 			// restores the placement it replaced.
-			const token = listings.promote({ projectId: target.projectId, stem: target.stem });
-			listings.refresh({ rebuild: "full", origin: "user" });
-			try {
-				return await admission.recoverTurn();
-			} catch (err) {
-				listings.restore({ projectId: target.projectId, stem: target.stem }, token);
-				listings.refresh({ rebuild: "full", origin: "user" });
-				throw err;
-			}
+			return listings.admit({ projectId: target.projectId, stem: target.stem }, () => admission.recoverTurn());
 		},
 
 		// ── Queries ─────────────────────────────────────────────────────
