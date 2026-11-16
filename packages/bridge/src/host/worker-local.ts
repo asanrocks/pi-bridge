@@ -39,14 +39,11 @@ import {
 import {
 	AGENT_MESSAGE_CUSTOM_TYPE,
 	compareQueueRows,
-	filterPatchForSocket,
 	type ModelInfo,
 	type ModelRef,
 	type PinnedModelInfo,
 	type PinnedModelSelection,
-	type PrefixCursor,
 	type ProjectInfo,
-	type PullRequestItem,
 	type SessionInfo,
 	type SessionListCursor,
 	type SessionLocation,
@@ -71,8 +68,9 @@ import {
 } from "./agent-control.ts";
 import { POLICY_CUSTOM_TYPE, subAgentPolicy } from "./agent-policy.ts";
 import { createLifecycleScope } from "./lifecycle-scope.ts";
-import type { ConnectionHandle, createManager, Manager } from "./manager.ts";
+import type { createManager, Manager } from "./manager.ts";
 import { resolveVisibleModelKeys } from "./model-visibility.ts";
+import { createObservationTable } from "./observation-table.ts";
 import { setWorkerTitle } from "./process-title.ts";
 import {
 	containedSessionFile,
@@ -86,13 +84,7 @@ import {
 	trashStemFile,
 } from "./projects.ts";
 import { listDirectory, listFiles, readFileAtSnapshot, resolveGitBase, runGitDiff, runGitShow } from "./repository.ts";
-import {
-	DEFAULT_IDLE_GC_MS,
-	DEFAULT_UNFLUSHED_IDLE_GC_MS,
-	type ObservationCapability,
-	type SessionAdmission,
-	type SessionCapability,
-} from "./session-actor.ts";
+import { DEFAULT_IDLE_GC_MS, DEFAULT_UNFLUSHED_IDLE_GC_MS, type SessionAdmission } from "./session-actor.ts";
 import {
 	assertNoSessionIdConflicts,
 	type CatalogLiveEntry,
@@ -108,10 +100,6 @@ import type {
 	SessionTarget,
 	WorkerEvent,
 	WorkerInfo,
-	WorkerObservation,
-	WorkerObservationFrame,
-	WorkerObservationSink,
-	WorkerPulledValue,
 	WorkerRegistration,
 	WorkerService,
 } from "./worker-contract.ts";
@@ -196,20 +184,6 @@ export interface LocalWorker extends WorkerService {
 	setLink(state: "up" | "down"): void;
 }
 
-interface ObservationState {
-	id: string;
-	record: ActivationRecord;
-	sink: WorkerObservationSink;
-	capability: SessionCapability | null;
-	observation: ObservationCapability | null;
-	/** This observation's lazy demand: the paths it pulled while live. Live
-	 * patches are filtered against it here, so a Connection never receives
-	 * withheld content it did not ask for (and a remote Worker never ships it).
-	 * An initial sync clears it: the frame is already the full state. */
-	demand: Set<string>;
-	released: boolean;
-}
-
 export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 	const projects = new Map(options.projects.map((project) => [project.id, project]));
 	const idleGcMs = options.idleGcMs ?? DEFAULT_IDLE_GC_MS;
@@ -217,7 +191,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 	const incarnation = randomUUID();
 	const registration: WorkerRegistration = { id: `local-${incarnation}`, incarnation, generation: 1 };
 
-	const observations = new Map<string, ObservationState>();
+	const observations = createObservationTable();
 	const listeners = new Set<(event: WorkerEvent) => void>();
 	let disposed = false;
 	/** The Daemon link, as the dialed-out deployment sees it (always `up` for an
@@ -492,7 +466,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			for (const manager of liveManagers) {
 				if (manager.liveSessionId === record.ref.sessionId) liveManagers.delete(manager);
 			}
-			endObservations(record);
+			observations.endFor(record);
 		},
 	});
 
@@ -888,95 +862,6 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		return containedSessionFile(project.sessionDir, resolveStemPath(project.sessionDir, stem)) !== null;
 	};
 
-	/** Install one observation on a live record: the counted capability that
-	 * keeps the Activation alive, plus the handle that forwards the Manager's
-	 * stream to the sink. The initial sync is emitted synchronously by
-	 * `observe`, so a caller never receives the observation without it. */
-	const installObservation = (record: ActivationRecord, sink: WorkerObservationSink, cursor: PrefixCursor | null) => {
-		const state: ObservationState = {
-			id: randomUUID(),
-			record,
-			sink,
-			capability: null,
-			observation: null,
-			demand: new Set(),
-			released: false,
-		};
-		const deliver = (frame: WorkerObservationFrame): void => {
-			if (state.released) return;
-			try {
-				state.sink(frame);
-			} catch {
-				// A throwing sink is a caller bug; it must not corrupt the actor.
-			}
-		};
-		const handle: ConnectionHandle = {
-			onPatch: (patch) => {
-				// Filter at the observation, not at the socket: demand belongs to the
-				// stream that declared it, so two observations of one Session each
-				// receive exactly what they pulled.
-				const ops = filterPatchForSocket([...patch.ops], state.demand);
-				if (ops.length > 0) deliver({ kind: "patch", ops });
-			},
-			onInitialSync: (frame) => {
-				// An initial sync is the observation's full state, so it clears its
-				// demand. Both forms are address-bearing: a replace carries its
-				// Document, a cursor-validated delta carries the SessionRef its ops
-				// apply to.
-				state.demand.clear();
-				if (frame.kind === "replace")
-					deliver({ kind: "replace", session: frame.session, document: frame.document });
-				else deliver({ kind: "patch", session: frame.session, ops: frame.ops });
-			},
-		};
-		const capability = record.actor.capability();
-		const observation = capability.observe(handle, cursor);
-		state.capability = capability;
-		state.observation = observation;
-		observations.set(state.id, state);
-
-		const release = async (): Promise<void> => {
-			if (state.released) return;
-			state.released = true;
-			observations.delete(state.id);
-			await state.observation?.release();
-			await state.capability?.release();
-		};
-
-		return {
-			id: state.id,
-			target: targetOf(record),
-			pull: async (requests: readonly PullRequestItem[]): Promise<WorkerPulledValue[]> => {
-				const values = await capability.pull([...requests]);
-				// A live value keeps streaming: register its path as this
-				// observation's demand so later patches for it are delivered here.
-				for (const value of values) if (value.live) state.demand.add(value.fieldPath);
-				return values;
-			},
-			release,
-		} satisfies WorkerObservation;
-	};
-
-	/** End every observation of a registration whose indexes are gone: the
-	 * terminal frame is delivered (the actor's close already flushed the final
-	 * patches), then the handles are released. */
-	function endObservations(record: ActivationRecord): void {
-		for (const state of [...observations.values()]) {
-			if (state.record !== record) continue;
-			if (!state.released) {
-				state.released = true;
-				observations.delete(state.id);
-				try {
-					state.sink({ kind: "closed", address: { projectId: record.ref.projectId, stem: record.ref.stem } });
-				} catch {
-					// see deliver
-				}
-			}
-			void state.observation?.release();
-			void state.capability?.release();
-		}
-	}
-
 	return {
 		registration,
 
@@ -986,7 +871,12 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			const stem = normalizeStem(address.stem);
 			const abs = resolveStemPath(project.sessionDir, stem);
 			const record = await registry.open(project, stem, abs);
-			const observation = installObservation(record, sessionOptions.sink, sessionOptions.cursor ?? null);
+			const observation = observations.install({
+				record,
+				target: targetOf(record),
+				sink: sessionOptions.sink,
+				cursor: sessionOptions.cursor ?? null,
+			});
 			return { target: observation.target, observation };
 		},
 
@@ -1065,7 +955,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 				}
 				return record;
 			});
-			const observation = installObservation(record, sink, null);
+			const observation = observations.install({ record, target: targetOf(record), sink, cursor: null });
 			return { target: observation.target, observation };
 		},
 
@@ -1301,12 +1191,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			disposed = true;
 			setWorkerTitle(null);
 			disposeDrain = (async () => {
-				for (const state of [...observations.values()]) {
-					state.released = true;
-					observations.delete(state.id);
-					void state.observation?.release();
-					void state.capability?.release();
-				}
+				observations.endAll();
 				listeners.clear();
 				await registry.dispose();
 				await settingsMutations.close();

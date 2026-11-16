@@ -59,7 +59,8 @@ the agent-control tools (`src/host/agent-control.ts`: the tree, the tool
 semantics, and the residency high-water; the spawn chooses the child's
 SessionManager directory, which is what makes the tree the storage layout, and
 `stemForAgentPath` is the one place that path/stem mapping is computed),
-and the observation table. The Daemon holds no
+and delegates the observation table to `src/host/observation-table.ts`. The
+Daemon holds no
 Activation state and never sees a Manager: it resolves a Project, asks the
 Worker for an observation, and stamps the frames the observation delivers.
 The repository read surface (`src/host/repository.ts`: snapshot reads,
@@ -72,8 +73,12 @@ liveness signal that keeps the Activation alive) plus one observer handle over
 the Manager's patch stream. The initial sync is emitted synchronously during
 acquisition, so a caller never receives an observation without its baseline.
 Releasing it removes that handle and that capability — sibling observations
-and the Session's command admission are untouched. When a registration is
-collected, the Worker ends its observations after the actor's close flushed
+and the Session's command admission are untouched. The table is the only
+holder of either: `install` is the only way to obtain the capability, `release`
+is the only way to drop it, and an install whose acquisition fails releases the
+capability it took, so a failed attach cannot pin an Activation. When a
+registration is collected, the Worker ends its observations after the actor's
+close flushed
 the final patches: the `closed` frame is delivered before `collect` resolves,
 so `session_closed` precedes the close reply on the wire.
 
