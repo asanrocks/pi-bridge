@@ -299,13 +299,6 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		};
 	};
 
-	/** A Project's cached history may be stale. A notice, never a page: the
-	 * receiver decides whether it holds that history at all. */
-	const emitHistoryChanged = (projectId: string): void => {
-		if (disposed) return;
-		emit({ kind: "history_changed", projectId });
-	};
-
 	/** The listings component's publications become this Worker's events: the
 	 * component owns the slice, its version, the difference, and which changes
 	 * stale a Project's cached history; the Worker owns the wire vocabulary. */
@@ -869,7 +862,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 						listings.refresh({ rebuild: "full", origin: "user" });
 						throw err;
 					}
-					emitHistoryChanged(project.id);
+					listings.note({ kind: "created", address: record.ref });
 				} catch (err) {
 					await registry.collect(record);
 					throw err;
@@ -893,7 +886,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			} else if (!(await sessionExistsAt(project, stem))) {
 				throw new Error(`No such session: ${stem}`);
 			}
-			listings.refresh({ rebuild: "full", origin: "user" });
+			listings.note({ kind: "closed", address: { projectId: project.id, stem } });
 		},
 
 		trashSession: async (address) => {
@@ -937,8 +930,6 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 				pruned.push({ projectId: project.id, stem: target });
 			}
 			listings.prune(pruned);
-			emitHistoryChanged(project.id);
-			listings.refresh({ rebuild: "full", origin: "user" });
 		},
 
 		// ── Session commands (target-addressed) ─────────────────────────
@@ -963,15 +954,12 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			const result = await admissionFor(target).compact(customInstructions);
 			// The CompactionEntry is an appended entry: the row's message count and
 			// last activity move, and the Project's cached history is stale.
-			listings.refresh({ rebuild: "full", origin: "user" });
-			emitHistoryChanged(target.projectId);
+			listings.note({ kind: "compacted", address: { projectId: target.projectId, stem: target.stem } });
 			return result;
 		},
 		renameSession: async (target, name) => {
 			await admissionFor(target).renameSession(name);
-			// The name is row content and history content alike.
-			listings.refresh({ rebuild: "full", origin: "user" });
-			emitHistoryChanged(target.projectId);
+			listings.note({ kind: "renamed", address: { projectId: target.projectId, stem: target.stem } });
 		},
 		setLabel: async (target, entryId, label) => admissionFor(target).setLabel(entryId, label),
 		navigate: async (target, entryId) => admissionFor(target).navigate(entryId),
@@ -1012,12 +1000,9 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			}
 			if (!(await sessionExistsAt(project, stem))) throw new Error(`No such session: ${stem}`);
 			// Durable-or-fail: a failed write leaves the store untouched, so a retry
-			// re-attempts it instead of reporting a move that never landed.
+			// re-attempts it instead of reporting a move that never landed. The
+			// component publishes the row's move and the history notice.
 			listings.place({ projectId: project.id, stem }, location);
-			// The row changes place, and the Project's cached history groups it
-			// differently.
-			listings.refresh({ rebuild: "full", origin: "user" });
-			emitHistoryChanged(project.id);
 		},
 
 		// ── Environment (Worker-owned reads and settings) ───────────────

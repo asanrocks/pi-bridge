@@ -73,16 +73,21 @@ export type ListingPublication =
  * amount: the component decides how much it has to re-read and what the fact
  * implies for the queue and for a Project's cached history.
  *
- * The kinds are the runtime's execution facts, which have no caller-owned
- * consequences: a runtime joined or left the live set, an execution settled,
- * or a row's live metadata moved. Durable content changes enter through the
- * caller's own operation in later commits. */
+ * Execution facts (`registered`, `collected`, `settled`, `streaming`,
+ * `activity`) come from the runtime's lifecycle. Content facts (`created`,
+ * `renamed`, `compacted`) report a durable change the caller completed;
+ * `closed` reports a runtime the caller ended. Placement changes are the
+ * component's own operations (`place`, `prune`), not facts a caller reports. */
 export type ListingChange =
 	| { readonly kind: "registered"; readonly address: SessionAddress }
 	| { readonly kind: "collected"; readonly address: SessionAddress }
 	| { readonly kind: "settled"; readonly address: SessionAddress }
 	| { readonly kind: "streaming"; readonly address: SessionAddress }
-	| { readonly kind: "activity"; readonly address: SessionAddress };
+	| { readonly kind: "activity"; readonly address: SessionAddress }
+	| { readonly kind: "created"; readonly address: SessionAddress }
+	| { readonly kind: "renamed"; readonly address: SessionAddress }
+	| { readonly kind: "compacted"; readonly address: SessionAddress }
+	| { readonly kind: "closed"; readonly address: SessionAddress };
 
 // ---------------------------------------------------------------------------
 // The component
@@ -108,7 +113,8 @@ export interface SessionListings {
 	/** The Session's durable place at its address (`archive` when no record
 	 * exists). */
 	locationOf(address: SessionAddress): SessionLocation;
-	/** A user move (Inbox, Later, or Archive). Durable-or-fail. */
+	/** A user move (Inbox, Later, or Archive). Durable-or-fail; publishes the
+	 * row's move and stales the Project's history. */
 	place(address: SessionAddress, location: SessionLocation): void;
 	/** A message was submitted: place the Session in Inbox under a fresh
 	 * admission token, returned for `restore` when the admission is refused.
@@ -117,7 +123,8 @@ export interface SessionListings {
 	/** The admission was refused before the run started: restore the placement
 	 * it replaced. A no-op when a newer admission or user move wrote since. */
 	restore(address: SessionAddress, token: AdmissionToken): void;
-	/** The Sessions left discovery: drop their records. Durable-or-fail. */
+	/** The Sessions left discovery: drop their records. Durable-or-fail;
+	 * publishes the rows leaving the queue and stales the Projects' history. */
 	prune(addresses: readonly SessionAddress[]): void;
 
 	/** The durable stems a Project's storage holds (the trash subtree and the

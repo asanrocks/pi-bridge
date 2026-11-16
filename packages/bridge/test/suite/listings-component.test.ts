@@ -142,3 +142,57 @@ describe("listings: history consequences", () => {
 		expect(fx.events.some((event) => event.kind === "history")).toBe(false);
 	});
 });
+
+describe("listings: placement operations publish their consequences", () => {
+	it("a move publishes the row's new place and stales the history", () => {
+		const fx = makeFixture();
+		writeSession(fx.sessionDir, "a", "id-a");
+		fx.listings.place({ projectId: "proj", stem: "a" }, "inbox");
+		expect(fx.events.map((event) => event.kind)).toEqual(["queue", "history"]);
+		const queue = fx.events[0];
+		expect(queue?.kind === "queue" ? queue.upsert[0]?.location : undefined).toBe("inbox");
+	});
+
+	it("a prune publishes the removal and stales the history", () => {
+		const fx = makeFixture();
+		placed(fx, "a", "id-a");
+		fx.listings.prune([{ projectId: "proj", stem: "a" }]);
+		expect(fx.events.map((event) => event.kind)).toEqual(["queue", "history"]);
+		const queue = fx.events[0];
+		expect(queue?.kind === "queue" ? queue.remove : undefined).toEqual([{ projectId: "proj", stem: "a" }]);
+	});
+});
+
+describe("listings: mutation consequences", () => {
+	it("a rename rebuilds the durable row and stales the history", () => {
+		const fx = makeFixture();
+		placed(fx, "a", "id-a");
+		writeSession(fx.sessionDir, "a", "id-a", "Renamed");
+		fx.listings.note({ kind: "renamed", address: { projectId: "proj", stem: "a" } });
+		expect(fx.events.map((event) => event.kind)).toEqual(["queue", "history"]);
+		const queue = fx.events[0];
+		expect(queue?.kind === "queue" ? queue.upsert[0]?.name : undefined).toBe("Renamed");
+	});
+
+	it("a close moves the row to dormant and stales nothing", () => {
+		const fx = makeFixture();
+		placed(fx, "a", "id-a");
+		// A running row, so ending the execution is a visible change.
+		fx.setLive([liveSession(fx.sessionDir, "a", "id-a", true)]);
+		fx.listings.note({ kind: "activity", address: { projectId: "proj", stem: "a" } });
+		fx.events.length = 0;
+
+		fx.setLive([]);
+		fx.listings.note({ kind: "closed", address: { projectId: "proj", stem: "a" } });
+		expect(fx.events.map((event) => event.kind)).toEqual(["queue"]);
+		const queue = fx.events[0];
+		expect(queue?.kind === "queue" ? queue.upsert[0]?.activity : undefined).toBeUndefined();
+	});
+
+	it("a creation stales the history: its admission already published the row", () => {
+		const fx = makeFixture();
+		placed(fx, "a", "id-a");
+		fx.listings.note({ kind: "created", address: { projectId: "proj", stem: "a" } });
+		expect(fx.events.map((event) => event.kind)).toEqual(["history"]);
+	});
+});

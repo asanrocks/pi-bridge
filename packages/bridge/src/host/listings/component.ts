@@ -140,6 +140,22 @@ export function createSessionListings(options: ListingsOptions): SessionListings
 					// The row's live metadata moved; dormant rows cannot have changed.
 					rebuild({ rebuild: "live", origin: "runtime" });
 					return;
+				case "created":
+					// The admission that created the Session already published its row.
+					publishHistory(change.address.projectId);
+					return;
+				case "renamed":
+				case "compacted":
+					// The name is row content, and both append an entry: the durable row
+					// and the Project's history both moved.
+					rebuild({ rebuild: "full", origin: "user" });
+					publishHistory(change.address.projectId);
+					return;
+				case "closed":
+					// The runtime ended: the address is dormant, and a person made the
+					// gesture, so the row moves on screen now.
+					rebuild({ rebuild: "full", origin: "user" });
+					return;
 			}
 		},
 
@@ -150,6 +166,10 @@ export function createSessionListings(options: ListingsOptions): SessionListings
 		place(address, location) {
 			requireProject(address.projectId);
 			locations.place(address.projectId, address.stem, location);
+			// The row changes place, and the Project's cached history groups it
+			// differently.
+			rebuild({ rebuild: "full", origin: "user" });
+			publishHistory(address.projectId);
 		},
 
 		promote(address) {
@@ -163,10 +183,17 @@ export function createSessionListings(options: ListingsOptions): SessionListings
 		},
 
 		prune(addresses) {
+			const projects = new Set<string>();
 			for (const address of addresses) {
 				requireProject(address.projectId);
 				locations.prune(address.projectId, address.stem);
+				projects.add(address.projectId);
 			}
+			if (addresses.length === 0) return;
+			// The rows left discovery together: one publication, and one history
+			// notice per Project whose history contained them.
+			rebuild({ rebuild: "full", origin: "user" });
+			for (const projectId of projects) publishHistory(projectId);
 		},
 
 		durableStems(projectId) {
