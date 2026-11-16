@@ -15,10 +15,11 @@ import { Connection } from "../../src/host/connection.ts";
 import type { DaemonVerbs } from "../../src/host/connection-verbs.ts";
 import type { ProjectConfig } from "../../src/host/projects.ts";
 import { bindWorkerCommands } from "../../src/host/session-commands.ts";
-import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
+import type { SessionObserver } from "../../src/host/session-runtime/index.ts";
 import { createLocalWorker, type LocalRuntimeFactory, type LocalWorker } from "../../src/host/worker-local.ts";
 import { buildStamp } from "../../src/version.ts";
 import { collectFrames, createWsPair, waitForFrame, waitForOpen } from "./conn-helpers.ts";
+import type { Manager } from "./runtime-stub.ts";
 import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 
 // ---------------------------------------------------------------------------
@@ -35,7 +36,7 @@ interface StubManager extends Manager {
 
 function stubManager(sessionPath: string | undefined): StubManager {
 	const sessionId = sessionPath ? basename(sessionPath, ".jsonl") : `fresh-${Math.random().toString(36).slice(2)}`;
-	const connectionHandles = new Set<ConnectionHandle>();
+	const connectionHandles = new Set<SessionObserver>();
 	const calls: string[] = [];
 	let disposed = 0;
 	const base = {
@@ -69,7 +70,7 @@ function stubManager(sessionPath: string | undefined): StubManager {
 		sessionFile: sessionPath ?? `/proj/${sessionId}.jsonl`,
 		createdAt: new Date(0).toISOString(),
 		onPatch: () => () => {},
-		addConnection(handle: ConnectionHandle, session: Parameters<Manager["addConnection"]>[1]) {
+		addConnection(handle: SessionObserver, session: Parameters<Manager["addConnection"]>[1]) {
 			connectionHandles.add(handle);
 			handle.onInitialSync({
 				kind: "replace",
@@ -77,7 +78,7 @@ function stubManager(sessionPath: string | undefined): StubManager {
 				document: base.document,
 			});
 		},
-		removeConnection(handle: ConnectionHandle) {
+		removeConnection(handle: SessionObserver) {
 			connectionHandles.delete(handle);
 		},
 		onSettled: () => () => {},

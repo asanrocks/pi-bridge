@@ -8,7 +8,8 @@
 import { describe, expect, it } from "vitest";
 import type { Document, SessionRef } from "../../src/core/index.ts";
 import { ActivationRegistry } from "../../src/host/activation-registry.ts";
-import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
+import type { SessionObserver } from "../../src/host/session-runtime/index.ts";
+import type { Manager } from "./runtime-stub.ts";
 import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 
 const REF: SessionRef = { projectId: "p", sessionId: "s", stem: "a" };
@@ -38,7 +39,7 @@ function gatedManager(onDispose: () => Promise<void>): Manager {
 		sessionFile: "/repo/sessions/a.jsonl",
 		createdAt: new Date(0).toISOString(),
 		onPatch: () => () => {},
-		addConnection(handle: ConnectionHandle) {
+		addConnection(handle: SessionObserver) {
 			handle.onInitialSync({ kind: "replace", session: REF, document });
 		},
 		removeConnection: () => {},

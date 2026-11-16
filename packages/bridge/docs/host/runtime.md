@@ -454,8 +454,11 @@ for one Session. Its public surface is `session-runtime/index.ts` (the runtime
 handle and factory) and `session-runtime/contract.ts` (the types);
 `manager.ts`, `actor.ts`, and `create.ts` are implementation details. A
 source-level check (`scripts/check-bridge-session-runtime-boundary.mjs`, part
-of `npm run check`) rejects an import of an internal file from outside the
-component, so the rule is enforced rather than described.
+of the root `npm run check`) rejects an import of an internal file from outside
+the component in production code and in tests. The one allowlist entry is
+`test/suite/runtime-stub.ts`, the component's test double: it installs
+Manager-shaped fixtures through the production binding path, so every other
+test file imports only the public entry.
 
 The component exposes:
 

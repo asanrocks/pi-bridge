@@ -16,11 +16,12 @@ import { Connection } from "../../src/host/connection.ts";
 import type { DaemonVerbs } from "../../src/host/connection-verbs.ts";
 import type { ProjectConfig } from "../../src/host/projects.ts";
 import { bindWorkerCommands } from "../../src/host/session-commands.ts";
-import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
+import type { SessionObserver } from "../../src/host/session-runtime/index.ts";
 import type { ObservedSession, WorkerObservationSink } from "../../src/host/worker-contract.ts";
 import { createLocalWorker, type LocalRuntimeFactory, type LocalWorker } from "../../src/host/worker-local.ts";
 import { buildStamp } from "../../src/version.ts";
 import { collectFrames, createWsPair, waitForFrame, waitForOpen } from "./conn-helpers.ts";
+import type { Manager } from "./runtime-stub.ts";
 import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 
 // ---------------------------------------------------------------------------
@@ -77,7 +78,7 @@ function traceManager(stem: string, sessionFile = `/proj/sessions/${stem}.jsonl`
 		sessionFile,
 		createdAt: new Date(0).toISOString(),
 		onPatch: () => () => {},
-		addConnection(handle: ConnectionHandle) {
+		addConnection(handle: SessionObserver) {
 			handle.onInitialSync({ kind: "replace", session: ref, document });
 		},
 		removeConnection: () => {},

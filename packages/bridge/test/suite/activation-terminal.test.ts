@@ -11,7 +11,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Document, SessionRef } from "../../src/core/index.ts";
 import { ActivationRegistry } from "../../src/host/activation-registry.ts";
 import type { ProjectConfig } from "../../src/host/projects.ts";
-import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
+import type { SessionObserver } from "../../src/host/session-runtime/index.ts";
+import type { Manager } from "./runtime-stub.ts";
 import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 
 function stubManager(sessionId: string): Manager & { disposeCalls(): number } {
@@ -24,7 +25,7 @@ function stubManager(sessionId: string): Manager & { disposeCalls(): number } {
 		sessionFile: `/repo/${sessionId}.jsonl`,
 		createdAt: new Date(0).toISOString(),
 		onPatch: () => () => {},
-		addConnection(handle: ConnectionHandle) {
+		addConnection(handle: SessionObserver) {
 			handle.onInitialSync({ kind: "replace", session: ref, document: base.document });
 		},
 		removeConnection: () => {},

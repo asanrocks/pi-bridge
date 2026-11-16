@@ -9,9 +9,8 @@
 
 import { describe, expect, it } from "vitest";
 import type { Document } from "../../src/core/index.ts";
-import { builderForManager } from "../../src/host/session-runtime/create.ts";
 import type { RuntimeCommands, SessionRuntime, SessionRuntimeBuilder } from "../../src/host/session-runtime/index.ts";
-import type { Manager } from "../../src/host/session-runtime/manager.ts";
+import { builderForManager, type Manager } from "./runtime-stub.ts";
 
 const REF = { projectId: "p", sessionId: "s1", stem: "stem" };
 const AUTHORIZATION = { incarnation: "inc", generation: 1 };

@@ -6,10 +6,9 @@ import { filterPatchForSocket, type PrefixCursor, type SessionInfo, type Session
 import type { Connection } from "../../src/host/connection.ts";
 import type { DaemonVerbs } from "../../src/host/connection-verbs.ts";
 import { bindSessionCommands } from "../../src/host/session-commands.ts";
-import { createSessionActor } from "../../src/host/session-runtime/actor.ts";
-import type { Manager } from "../../src/host/session-runtime/manager.ts";
 import type { WorkerObservation } from "../../src/host/worker-contract.ts";
 import { buildStamp } from "../../src/version.ts";
+import { type Manager, runtimeBuilderFromManager } from "./runtime-stub.ts";
 
 /** Create an in-process WebSocket pair (server + client). */
 export function createWsPair(): Promise<{ serverWs: WebSocket; clientWs: WebSocket }> {
@@ -82,8 +81,8 @@ export function waitFor(cond: () => boolean, timeout = 5000, what = "condition")
 	});
 }
 
-/** Attach a hand-built Manager to a Connection through the real attachment
- * seam: one observation over a Session actor, exactly as the Worker installs
+/** Attach a hand-built Manager to a Connection through the component's public
+ * handle: one observation over a bound runtime, exactly as the Worker installs
  * one. Tests exercise the Connection protocol, not the Worker. */
 export async function attachTestManager(
 	conn: Connection,
@@ -91,18 +90,17 @@ export async function attachTestManager(
 	ref: SessionRef,
 	cursor: PrefixCursor | null = null,
 ): Promise<{ close: () => void }> {
-	const actor = createSessionActor({
-		manager,
-		ref,
-		authorization: { incarnation: "test", generation: 1 },
+	const runtime = runtimeBuilderFromManager(manager).bind(ref, {
+		incarnation: "test",
+		generation: 1,
 	});
-	const capability = actor.capability();
-	const admission = actor.admission();
+	const capability = runtime.capability();
+	const commands = runtime.commands();
 	const target = {
 		projectId: ref.projectId,
 		stem: ref.stem,
 		sessionId: ref.sessionId,
-		cwd: manager.cwd,
+		cwd: runtime.cwd,
 		worker: { id: "test-worker", incarnation: "test", generation: 1 },
 		activation: 1,
 	} as const;
@@ -146,14 +144,14 @@ export async function attachTestManager(
 			target,
 			observation: stream,
 			commands: bindSessionCommands(target, {
-				prompt: (text, images) => admission.prompt(text, images),
-				abort: () => admission.abort(),
-				discardSteer: () => admission.discardSteer(),
-				compact: (customInstructions) => admission.compact(customInstructions),
-				renameSession: (name) => admission.renameSession(name),
-				setLabel: (entryId, label) => admission.setLabel(entryId, label),
-				navigate: (entryId) => admission.navigate(entryId),
-				recoverTurn: () => admission.recoverTurn(),
+				prompt: (text, images) => commands.prompt(text, images),
+				abort: () => commands.abort(),
+				discardSteer: () => commands.discardSteer(),
+				compact: (customInstructions) => commands.compact(customInstructions),
+				renameSession: (name) => commands.renameSession(name),
+				setLabel: (entryId, label) => commands.setLabel(entryId, label),
+				navigate: (entryId) => commands.navigate(entryId),
+				recoverTurn: () => commands.recoverTurn(),
 				pull: (requests) => stream.pull(requests),
 			}),
 		};

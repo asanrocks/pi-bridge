@@ -13,8 +13,8 @@
 
 import { describe, expect, it } from "vitest";
 import type { Document, SessionRef } from "../../src/core/index.ts";
-import { createSessionActor, type SessionActor } from "../../src/host/session-runtime/actor.ts";
-import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
+import type { SessionObserver } from "../../src/host/session-runtime/index.ts";
+import { createSessionActor, type Manager, type SessionActor } from "./runtime-stub.ts";
 
 const REF: SessionRef = { projectId: "p", sessionId: "s1", stem: "stem" };
 const AUTHORIZATION = { incarnation: "inc", generation: 1 };
@@ -38,7 +38,7 @@ function stubManager(): Manager & {
 	disposeCount(): number;
 } {
 	const log: string[] = [];
-	const handles = new Set<ConnectionHandle>();
+	const handles = new Set<SessionObserver>();
 	let disposed = 0;
 	const base = {
 		document: { status: { isStreaming: false, isCompacting: false }, entries: {} } as unknown as Document,
@@ -47,12 +47,12 @@ function stubManager(): Manager & {
 		sessionFile: "/proj/s1.jsonl",
 		createdAt: new Date(0).toISOString(),
 		onPatch: () => () => {},
-		addConnection(handle: ConnectionHandle) {
+		addConnection(handle: SessionObserver) {
 			handles.add(handle);
 			log.push("add");
 			handle.onInitialSync({ kind: "replace", session: REF, document: base.document });
 		},
-		removeConnection(handle: ConnectionHandle) {
+		removeConnection(handle: SessionObserver) {
 			handles.delete(handle);
 			log.push("remove");
 		},
@@ -87,7 +87,7 @@ function stubManager(): Manager & {
 	} as unknown as Manager & { log: string[]; emitPatch(): void; disposeCount(): number };
 }
 
-function observerFor(log: string[]): ConnectionHandle {
+function observerFor(log: string[]): SessionObserver {
 	return {
 		onPatch: () => log.push("patch"),
 		onInitialSync: () => log.push("initial-sync"),

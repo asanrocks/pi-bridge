@@ -24,7 +24,7 @@ import type {
 import { isEntrySealed } from "../../src/core/index.ts";
 import { Connection } from "../../src/host/connection.ts";
 import { Daemon, type DaemonOptions } from "../../src/host/index.ts";
-import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
+import type { SessionObserver } from "../../src/host/session-runtime/index.ts";
 import {
 	attachTestManager,
 	collectFrames,
@@ -36,6 +36,7 @@ import {
 } from "./conn-helpers.ts";
 import type { BridgeHarness } from "./harness.ts";
 import { createBridgeHarness } from "./harness.ts";
+import type { Manager } from "./runtime-stub.ts";
 
 const FIXTURE_URL = new URL("../../../coding-agent/test/fixtures/before-compaction.jsonl", import.meta.url);
 
@@ -44,7 +45,7 @@ const FIXTURE_URL = new URL("../../../coding-agent/test/fixtures/before-compacti
 // ---------------------------------------------------------------------------
 
 /** Collecting handle for raw (no-WebSocket) Manager attachment. */
-class FrameCollector implements ConnectionHandle {
+class FrameCollector implements SessionObserver {
 	frames: Array<InitialSyncFrame> = [];
 	patches: Patch[] = [];
 	onPatch(patch: Patch): void {
@@ -328,7 +329,7 @@ describe("initial sync: subscription reset", () => {
 				},
 			},
 		};
-		const handles = new Set<ConnectionHandle>();
+		const handles = new Set<SessionObserver>();
 		const manager: Manager = {
 			get document() {
 				return document;

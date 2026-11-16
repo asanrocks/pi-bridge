@@ -15,8 +15,8 @@ import WebSocket from "ws";
 import type { Document, Patch, RpcReply, SessionRef } from "../../src/core/index.ts";
 import { MAX_PINNED_MODELS } from "../../src/core/index.ts";
 import { Daemon, type DaemonOptions, type Settlement } from "../../src/host/index.ts";
-import type { SessionRuntimeOptions } from "../../src/host/session-runtime/index.ts";
-import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
+import type { SessionObserver, SessionRuntimeOptions } from "../../src/host/session-runtime/index.ts";
+import type { Manager } from "./runtime-stub.ts";
 import { runtimeFactoryOf } from "./runtime-stub.ts";
 
 // ---------------------------------------------------------------------------
@@ -112,7 +112,7 @@ function makeStubManager(opts: {
 	const setModelCalls: Array<{ provider: string; modelId: string }> = [];
 	const setThinkingLevelCalls: string[] = [];
 	const settledListeners = new Set<(settlement: Settlement) => void>();
-	const connectionHandles = new Set<ConnectionHandle>();
+	const connectionHandles = new Set<SessionObserver>();
 	let wasDisposed = false;
 
 	const manager: Manager = {
@@ -210,7 +210,7 @@ function makeStubManager(opts: {
 
 function patchListenerCount(
 	patchListeners: Set<(patch: Patch) => void>,
-	connectionHandles: Set<ConnectionHandle>,
+	connectionHandles: Set<SessionObserver>,
 ): number {
 	// The daemon registers one onPatch listener per activation for the
 	// streaming-state broadcast; attached Connections add a handle each.

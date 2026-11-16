@@ -1,12 +1,21 @@
-// Test seam: present a hand-built Manager as the Session runtime component's
-// builder. Production code cannot reach this (the boundary check covers src/),
-// and the builder is the component's own, so a stub runtime exercises the real
-// binding, admission, and close path without reimplementing the actor.
+// Test seam: the one sanctioned door to the Session runtime component's
+// implementation for tests. Production code cannot reach this (the boundary
+// check covers src/), and every other test file imports only the component's
+// public entry plus the helpers here, so a cross-component test cannot grow a
+// private dependency on the Manager or the actor by accident.
+//
+// The helpers preserve the real production path: a Manager-shaped double is
+// installed through the component's own builder, so binding, admission, and
+// close are the code under test rather than a reimplementation.
 
+import { createSessionActor, type SessionActor } from "../../src/host/session-runtime/actor.ts";
 import { builderForManager } from "../../src/host/session-runtime/create.ts";
 import type { SessionRuntimeBuilder, SessionRuntimeOptions } from "../../src/host/session-runtime/index.ts";
-import type { Manager } from "../../src/host/session-runtime/manager.ts";
+import { createManager, type Manager } from "../../src/host/session-runtime/manager.ts";
 import type { LocalRuntimeFactory } from "../../src/host/worker-local.ts";
+
+export { createManager, createSessionActor, builderForManager };
+export type { Manager, SessionActor };
 
 export function runtimeBuilderFromManager(manager: Manager): SessionRuntimeBuilder {
 	return builderForManager(manager);

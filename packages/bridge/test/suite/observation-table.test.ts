@@ -15,8 +15,7 @@ import type {
 } from "../../src/core/index.ts";
 import type { ActivationRecord } from "../../src/host/activation-registry.ts";
 import { createObservationTable } from "../../src/host/observation-table.ts";
-import type { SessionCapability } from "../../src/host/session-runtime/actor.ts";
-import type { ConnectionHandle } from "../../src/host/session-runtime/manager.ts";
+import type { RuntimeCapability, SessionObserver } from "../../src/host/session-runtime/index.ts";
 import type { SessionTarget, WorkerObservationFrame } from "../../src/host/worker-contract.ts";
 
 const REF: SessionRef = { projectId: "proj", sessionId: "s1", stem: "a" };
@@ -24,7 +23,7 @@ const REF: SessionRef = { projectId: "proj", sessionId: "s1", stem: "a" };
 /** A record whose runtime hands out one scripted capability. The table reads
  * only `ref` (for the terminal frame's address) and `runtime.capability()`, so
  * the rest of the record is the test's stand-in. */
-function recordOf(capability: SessionCapability): ActivationRecord {
+function recordOf(capability: RuntimeCapability): ActivationRecord {
 	const runtime = { capability: () => capability } as unknown as ActivationRecord["runtime"];
 	return { id: "rec-1", ref: REF, runtime } as unknown as ActivationRecord;
 }
@@ -39,9 +38,9 @@ function targetOf(): SessionTarget {
 }
 
 interface FakeCapability {
-	readonly capability: SessionCapability;
+	readonly capability: RuntimeCapability;
 	/** The handle the table registered, once it installed one. */
-	observer(): ConnectionHandle;
+	observer(): SessionObserver;
 	cursor(): PrefixCursor | null;
 	capabilityReleases(): number;
 	observationReleases(): number;
@@ -53,7 +52,7 @@ interface FakeCapability {
 }
 
 function fakeCapability(): FakeCapability {
-	let observer: ConnectionHandle | null = null;
+	let observer: SessionObserver | null = null;
 	let seenCursor: PrefixCursor | null = null;
 	let capabilityReleases = 0;
 	let observationReleases = 0;
@@ -61,9 +60,9 @@ function fakeCapability(): FakeCapability {
 	let observeError: string | null = null;
 	let live = true;
 
-	const capability: SessionCapability = {
+	const capability: RuntimeCapability = {
 		ref: REF,
-		observe(registered: ConnectionHandle, cursor: PrefixCursor | null) {
+		observe(registered: SessionObserver, cursor: PrefixCursor | null) {
 			if (observeError !== null) throw new Error(observeError);
 			observer = registered;
 			seenCursor = cursor;
@@ -82,7 +81,7 @@ function fakeCapability(): FakeCapability {
 		release: async () => {
 			capabilityReleases++;
 		},
-	} as unknown as SessionCapability;
+	} as unknown as RuntimeCapability;
 
 	return {
 		capability,

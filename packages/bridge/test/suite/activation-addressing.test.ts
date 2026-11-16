@@ -15,7 +15,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Document } from "../../src/core/index.ts";
 import { type ActivationRecord, ActivationRegistry } from "../../src/host/activation-registry.ts";
 import type { ProjectConfig } from "../../src/host/projects.ts";
-import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
+import type { SessionObserver } from "../../src/host/session-runtime/index.ts";
+import type { Manager } from "./runtime-stub.ts";
 import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 
 // ---------------------------------------------------------------------------
@@ -40,7 +41,7 @@ function gatedStub(sessionId: string, sessionFile: string, opts?: { holdDispose?
 	const gate = new Promise<void>((resolve) => {
 		release = resolve;
 	});
-	const connectionHandles = new Set<ConnectionHandle>();
+	const connectionHandles = new Set<SessionObserver>();
 	const document = {
 		status: { isStreaming: false, isCompacting: false },
 		entries: {},
@@ -55,11 +56,11 @@ function gatedStub(sessionId: string, sessionFile: string, opts?: { holdDispose?
 		onSettled: () => () => {},
 		activity: () => ({ phase: "idle" as const, tool: null, recoverable: false }),
 		onActivityChange: () => () => {},
-		addConnection(handle: ConnectionHandle, session: Parameters<Manager["addConnection"]>[1]) {
+		addConnection(handle: SessionObserver, session: Parameters<Manager["addConnection"]>[1]) {
 			connectionHandles.add(handle);
 			handle.onInitialSync({ kind: "replace", session, document });
 		},
-		removeConnection(handle: ConnectionHandle) {
+		removeConnection(handle: SessionObserver) {
 			connectionHandles.delete(handle);
 		},
 		prompt: async () => {},

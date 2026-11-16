@@ -14,9 +14,9 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import type { SessionOutcome, SessionRef } from "../../src/core/index.ts";
 import type { ProjectConfig } from "../../src/host/projects.ts";
-import type { Settlement } from "../../src/host/session-runtime/index.ts";
-import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
+import type { SessionObserver, Settlement } from "../../src/host/session-runtime/index.ts";
 import { createLocalWorker, type LocalRuntimeFactory, type LocalWorker } from "../../src/host/worker-local.ts";
+import type { Manager } from "./runtime-stub.ts";
 import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 
 // ---------------------------------------------------------------------------
@@ -99,7 +99,7 @@ function fakeManager(sessionPath: string | undefined): FakeManager {
 		sessionFile: sessionPath ?? `/proj/${sessionId}.jsonl`,
 		createdAt: new Date(0).toISOString(),
 		onPatch: () => () => {},
-		addConnection(handle: ConnectionHandle, session: SessionRef) {
+		addConnection(handle: SessionObserver, session: SessionRef) {
 			handle.onInitialSync({
 				kind: "replace",
 				session,

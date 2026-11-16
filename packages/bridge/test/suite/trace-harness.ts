@@ -24,12 +24,11 @@ import {
 } from "../../src/core/index.ts";
 import { Daemon } from "../../src/host/index.ts";
 import type { SessionRuntimeOptions } from "../../src/host/session-runtime/index.ts";
-import type { Manager } from "../../src/host/session-runtime/manager.ts";
-import { createManager } from "../../src/host/session-runtime/manager.ts";
 import { createConnectionPipeline, type FlushScheduler } from "../../web/src/infra/net/connectionPipeline.ts";
 import { navigationOpen, resetNavigationForTests } from "../../web/src/infra/net/navigation.ts";
 import { getStore } from "../../web/src/infra/state/store.ts";
-import { runtimeBuilderFromManager } from "./runtime-stub.ts";
+import type { Manager } from "./runtime-stub.ts";
+import { createManager, runtimeBuilderFromManager } from "./runtime-stub.ts";
 
 const FIXTURE = new URL("../fixtures/before-compaction.jsonl", import.meta.url).pathname;
 

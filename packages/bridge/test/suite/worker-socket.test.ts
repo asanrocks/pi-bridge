@@ -14,13 +14,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import type { Document, Patch } from "../../src/core/index.ts";
 import type { ProjectConfig } from "../../src/host/projects.ts";
-import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
+import type { SessionObserver } from "../../src/host/session-runtime/index.ts";
 import { connectWorker } from "../../src/host/worker-client.ts";
 import type { WorkerObservationFrame } from "../../src/host/worker-contract.ts";
 import type { LocalRuntimeFactory, LocalWorker } from "../../src/host/worker-local.ts";
 import { createLocalWorker } from "../../src/host/worker-local.ts";
 import { createWorkerSocketServer, serveWorkerConnection } from "../../src/host/worker-server.ts";
 import { buildStamp } from "../../src/version.ts";
+import type { Manager } from "./runtime-stub.ts";
 import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 
 const cleanups: Array<() => void | Promise<void>> = [];
@@ -35,7 +36,7 @@ interface StubManager extends Manager {
 
 function stubManager(sessionPath: string | undefined): StubManager {
 	const sessionId = sessionPath ? basename(sessionPath, ".jsonl") : `fresh-${Math.random().toString(36).slice(2)}`;
-	const handles = new Set<ConnectionHandle>();
+	const handles = new Set<SessionObserver>();
 	let disposed = 0;
 	const document = {
 		status: {
@@ -69,11 +70,11 @@ function stubManager(sessionPath: string | undefined): StubManager {
 		sessionFile: sessionPath ?? `/proj/${sessionId}.jsonl`,
 		createdAt: new Date(0).toISOString(),
 		onPatch: () => () => {},
-		addConnection(handle: ConnectionHandle, session: Parameters<Manager["addConnection"]>[1]) {
+		addConnection(handle: SessionObserver, session: Parameters<Manager["addConnection"]>[1]) {
 			handles.add(handle);
 			handle.onInitialSync({ kind: "replace", session, document });
 		},
-		removeConnection(handle: ConnectionHandle) {
+		removeConnection(handle: SessionObserver) {
 			handles.delete(handle);
 		},
 		onSettled: () => () => {},
