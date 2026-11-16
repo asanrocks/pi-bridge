@@ -23,6 +23,17 @@ export {
 export type { DiscoverySteps, ProbeResult, StartupRole } from "./discovery.ts";
 export { isSocketTaken, resolveStartupRole } from "./discovery.ts";
 export type {
+	AdmissionToken,
+	ListingLiveSession,
+	ListingLiveSource,
+	ListingPublication,
+	ListingQueueRebuild,
+	ListingRefreshInput,
+	ListingsOptions,
+	SessionListings,
+} from "./listings/index.ts";
+export { createSessionListings } from "./listings/index.ts";
+export type {
 	DaemonTitleState,
 	SessionActivity,
 	SessionPhase,
@@ -30,12 +41,8 @@ export type {
 	WorkerTitleState,
 } from "./process-title.ts";
 export { bootstrapProcessTitle, setDaemonTitle, setWorkerTitle } from "./process-title.ts";
-export type { CatalogLiveEntry, SessionCatalog } from "./session-catalog.ts";
-export { assertNoSessionIdConflicts, createSessionCatalog } from "./session-catalog.ts";
 export type { SessionCommandSurface, SessionCommands } from "./session-commands.ts";
 export { bindSessionCommands, bindWorkerCommands } from "./session-commands.ts";
-export type { AdmissionToken, Placement, SessionLocations } from "./session-locations.ts";
-export { createSessionLocations } from "./session-locations.ts";
 export type {
 	ActivationAuthorization,
 	ContextMail,

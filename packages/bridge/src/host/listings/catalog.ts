@@ -1,5 +1,6 @@
 // ============================================================================
-// Session catalog — the durable Session listing (Worker-side).
+// Session catalog — the durable Session listing (a listings-component
+// internal).
 //
 // A listing answers "what Sessions exist in this Project, newest first", which
 // is a storage question: it reads the Project's Session directory, parses the
@@ -8,9 +9,9 @@
 // is fresher than the last flush). It owns no Activation state and never
 // disposes anything.
 //
-// The module lives with the Worker because that is where the Session
-// directory is addressable: the Daemon's listing verbs route here, and a
-// remote Worker would answer them itself.
+// The module lives inside `src/host/listings/` because that is the component
+// that owns listings: the queue slice, its membership, and its publications are
+// built from these reads.
 // ============================================================================
 
 import { Buffer } from "node:buffer";
@@ -22,13 +23,12 @@ import {
 	type SessionListCursor,
 	type SessionLocation,
 	type SessionRef,
-} from "../core/index.ts";
-import { clampPreview } from "./preview.ts";
-import { containedSessionFile, isTrashedStem, type ProjectConfig, resolveStemPath } from "./projects.ts";
-import type { Placement } from "./session-locations.ts";
-import type { SessionMetadata } from "./session-runtime/index.ts";
-
-import type { SessionPage } from "./worker-contract.ts";
+} from "../../core/index.ts";
+import { clampPreview } from "../preview.ts";
+import { containedSessionFile, isTrashedStem, type ProjectConfig, resolveStemPath } from "../projects.ts";
+import type { SessionMetadata } from "../session-runtime/index.ts";
+import type { SessionPage } from "../worker-contract.ts";
+import type { Placement } from "./locations.ts";
 
 /** One live Activation as the catalog needs it: the address for the row, and
  * the actor's typed listing facts. The catalog never sees a Manager. */

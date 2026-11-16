@@ -38,13 +38,11 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
 	AGENT_MESSAGE_CUSTOM_TYPE,
-	compareQueueRows,
 	type ModelInfo,
 	type ModelRef,
 	type PinnedModelInfo,
 	type PinnedModelSelection,
 	type ProjectInfo,
-	type SessionInfo,
 	type SessionListCursor,
 	type SessionLocation,
 	type SessionOutcome,
@@ -68,6 +66,12 @@ import {
 } from "./agent-control.ts";
 import { POLICY_CUSTOM_TYPE, subAgentPolicy } from "./agent-policy.ts";
 import { createLifecycleScope } from "./lifecycle-scope.ts";
+import {
+	createSessionListings,
+	type ListingLiveSession,
+	type ListingPublication,
+	type SessionListings,
+} from "./listings/index.ts";
 import { resolveVisibleModelKeys } from "./model-visibility.ts";
 import { createObservationTable } from "./observation-table.ts";
 import { setWorkerTitle } from "./process-title.ts";
@@ -83,13 +87,6 @@ import {
 	trashStemFile,
 } from "./projects.ts";
 import { listDirectory, listFiles, readFileAtSnapshot, resolveGitBase, runGitDiff, runGitShow } from "./repository.ts";
-import {
-	assertNoSessionIdConflicts,
-	type CatalogLiveEntry,
-	createSessionCatalog,
-	scanDurableSessionIds,
-} from "./session-catalog.ts";
-import { createSessionLocations, type SessionLocations } from "./session-locations.ts";
 import {
 	DEFAULT_IDLE_GC_MS,
 	DEFAULT_UNFLUSHED_IDLE_GC_MS,
@@ -109,12 +106,6 @@ import type {
 	WorkerRegistration,
 	WorkerService,
 } from "./worker-contract.ts";
-
-/** The queue slice's address key, and the identity a completion suppression is
- * recorded under. */
-function addressKey(projectId: string, stem: string): string {
-	return `${projectId}\0${stem}`;
-}
 
 /** The last assistant text a branch produced, stopping at the entry a full fork
  * copied last: inherited parent messages are the parent's answer, not this
@@ -222,18 +213,13 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		}
 	};
 
-	const liveEntries = (): CatalogLiveEntry[] =>
+	const liveEntries = (): ListingLiveSession[] =>
 		registry.live().map((record) => ({ ref: record.ref, metadata: record.runtime.metadata() }));
 
 	// A pre-rename `.archive/` namespace becomes `.trash/` before anything reads
 	// storage: "archive" now names a location, and the directory that held
 	// files moved away is what "trash" means.
 	for (const project of projects.values()) migrateLegacyTrashDir(project.sessionDir, console.error);
-	const catalog = createSessionCatalog(projects);
-	// The durable, user-visible placements: Worker-owned storage beside the
-	// sessions they describe, loaded once at construction. Running is a runtime
-	// attribute and has no stored form, so a restart has nothing to recover.
-	const locations: SessionLocations = createSessionLocations(projects);
 
 	// ── Environment: settings, catalogue, repository ───────────────────
 	//
@@ -313,49 +299,6 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		};
 	};
 
-	/** This Worker's materialized queue slice, keyed by address. It is the base
-	 * every delta is diffed against and the snapshot `listQueue` reports, so a
-	 * Daemon never seeds from a query that raced a delta (ADR 24). */
-	let publishedQueue = new Map<string, SessionInfo>();
-	/** Registration-local version: bumped once per emitted queue delta. */
-	let queueVersion = 0;
-
-	/** Rows a metadata-only refresh may reuse: a dormant row's file cannot have
-	 * changed except through a trigger that asks for a full rebuild. */
-	const reusedQueueRows = (): Map<string, SessionInfo> => publishedQueue;
-
-	/**
-	 * Refresh the queue slice and publish the difference.
-	 *
-	 * `live` rebuilds live rows from registry metadata and reuses dormant rows,
-	 * so streaming, activity, and settle triggers read no Session files. `full`
-	 * re-reads dormant rows; only registration, placement, Trash, close, and
-	 * rename triggers need it. `origin` is the publication urgency the Daemon
-	 * applies: `user` for a gesture a person made (its row must move on screen
-	 * now), `runtime` for execution state.
-	 */
-	const refreshQueue = (mode: "live" | "full", origin: "user" | "runtime"): void => {
-		if (disposed) return;
-		const rows = catalog.listQueue(liveEntries(), locations, mode === "live" ? reusedQueueRows() : undefined);
-		const next = new Map<string, SessionInfo>();
-		const upsert: SessionInfo[] = [];
-		for (const row of rows) {
-			const key = addressKey(row.projectId, row.stem);
-			next.set(key, row);
-			const previous = publishedQueue.get(key);
-			// Repeated callbacks observing one transition produce identical rows:
-			// nothing to publish, which is what removes the duplicate traffic.
-			if (previous === undefined || JSON.stringify(previous) !== JSON.stringify(row)) upsert.push(row);
-		}
-		const remove = [...publishedQueue.values()]
-			.filter((row) => !next.has(addressKey(row.projectId, row.stem)))
-			.map((row) => ({ projectId: row.projectId, stem: row.stem }));
-		publishedQueue = next;
-		if (upsert.length > 0 || remove.length > 0) {
-			emit({ kind: "queue_changed", version: ++queueVersion, origin, upsert, remove });
-		}
-	};
-
 	/** A Project's cached history may be stale. A notice, never a page: the
 	 * receiver decides whether it holds that history at all. */
 	const emitHistoryChanged = (projectId: string): void => {
@@ -363,17 +306,33 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		emit({ kind: "history_changed", projectId });
 	};
 
+	/** The listings component's publications become this Worker's events: the
+	 * component owns the slice, its version, and the difference; the Worker
+	 * owns the wire vocabulary. */
+	function forwardPublication(publication: ListingPublication): void {
+		if (disposed) return;
+		if (publication.kind === "queue") {
+			emit({
+				kind: "queue_changed",
+				version: publication.version,
+				origin: publication.origin,
+				upsert: publication.upsert,
+				remove: publication.remove,
+			});
+		}
+	}
+
 	/** One execution ended, with how it ended. Membership is not consulted and
 	 * nothing is withheld: whether a stop or a failure deserves a notification is
 	 * the client's decision, so the report is the fact only (ADR 24). */
 	const emitSettled = (ref: SessionRef, outcome: SessionOutcome): void => {
 		if (disposed) return;
-		const row = publishedQueue.get(addressKey(ref.projectId, ref.stem));
+		const name = listings.nameOf({ projectId: ref.projectId, stem: ref.stem });
 		emit({
 			kind: "session_settled",
 			session: ref,
 			outcome,
-			...(row?.name !== undefined ? { name: row.name } : {}),
+			...(name !== undefined ? { name } : {}),
 		});
 	};
 
@@ -432,7 +391,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			// execution's own end is reported. pi emits a turn boundary after every
 			// assistant step, so only the execution boundary is a settle — otherwise
 			// a tool-using turn would report itself once per tool batch (ADR 24).
-			refreshQueue("live", "runtime");
+			listings.refresh({ rebuild: "live", origin: "runtime" });
 			emitHistoryChanged(ref.projectId);
 			if (settlement.boundary === "execution") {
 				lastOutcomes.set(ref.sessionId, settlement.outcome);
@@ -441,20 +400,20 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			refreshTitle();
 		},
 		onStreamingChange: () => {
-			refreshQueue("live", "runtime");
+			listings.refresh({ rebuild: "live", origin: "runtime" });
 			refreshTitle();
 		},
 		onRegistryChange: () => {
 			// Registration and collection move the address between live and
 			// dormant, which changes what a row can be read from.
-			refreshQueue("full", "runtime");
+			listings.refresh({ rebuild: "full", origin: "runtime" });
 			refreshTitle();
 		},
 		onActivityChange: () => {
 			// The runtime changed phase (a tool started, text began streaming):
 			// the queue's activity line moved. The runtime dedupes these to phase
 			// transitions, so this cannot fire per token.
-			refreshQueue("live", "runtime");
+			listings.refresh({ rebuild: "live", origin: "runtime" });
 			refreshTitle();
 		},
 		onRegistered: (record) => {
@@ -484,14 +443,10 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 
 	refreshTitle();
 
-	// Seed the materialized slice before anything can observe it: `listQueue`
-	// reports it as the baseline and the first delta is a difference from it.
-	// Nothing is emitted here — a registration's seed is the query, not a push.
-	publishedQueue = new Map(
-		catalog.listQueue(liveEntries(), locations).map((row) => [addressKey(row.projectId, row.stem), row] as const),
-	);
-
-	assertNoSessionIdConflicts(projects);
+	// The listings component seeds its slice from the registry, so it is built
+	// after it; its publications become this Worker's events.
+	const listings: SessionListings = createSessionListings({ projects, live: liveEntries });
+	listings.onPublication(forwardPublication);
 
 	const requireProject = (projectId: string): ProjectConfig => {
 		const project = projects.get(projectId);
@@ -907,13 +862,13 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 					// The first prompt places the Session like any other message —
 					// in Inbox — and a refused preflight restores the placement it
 					// replaced.
-					const admission = locations.promote(project.id, record.ref.stem);
-					refreshQueue("full", "user");
+					const admission = listings.promote({ projectId: project.id, stem: record.ref.stem });
+					listings.refresh({ rebuild: "full", origin: "user" });
 					try {
 						await runtime.commands().prompt(text, images);
 					} catch (err) {
-						locations.restore(project.id, record.ref.stem, admission);
-						refreshQueue("full", "user");
+						listings.restore({ projectId: project.id, stem: record.ref.stem }, admission);
+						listings.refresh({ rebuild: "full", origin: "user" });
 						throw err;
 					}
 					emitHistoryChanged(project.id);
@@ -940,7 +895,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			} else if (!(await sessionExistsAt(project, stem))) {
 				throw new Error(`No such session: ${stem}`);
 			}
-			refreshQueue("full", "user");
+			listings.refresh({ rebuild: "full", origin: "user" });
 		},
 
 		trashSession: async (address) => {
@@ -957,7 +912,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 						...liveEntries()
 							.filter((entry) => entry.ref.projectId === project.id)
 							.map((entry) => entry.ref.stem),
-						...scanDurableSessionIds(project).keys(),
+						...listings.durableStems(project.id),
 					],
 					stem,
 				);
@@ -968,11 +923,12 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 				if (record) await registry.collect(record);
 			}
 			// Re-read after the stop: a finalized turn may have created its file.
-			const durable = scanDurableSessionIds(project);
+			const durable = listings.durableStems(project.id);
 			// The addressed Session must have a file to move. A descendant may not — a
 			// child whose first turn never flushed has no file, but its runtime is gone
 			// and its placement is all that is left to drop — and that is not a failure.
 			if (!durable.has(stem)) throw new Error(`Session has no file to trash: ${stem}`);
+			const pruned: SessionAddress[] = [];
 			for (const target of subtree()) {
 				// A Session that never flushed has no file to move: its runtime is gone
 				// and the placement is all that is left to drop.
@@ -980,10 +936,11 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 				// The trashed Sessions leave discovery and the queue together: the move
 				// takes the file out of the Project's namespace and the prune drops the
 				// placement record keyed by the stem it was addressed at.
-				locations.prune(project.id, target);
+				pruned.push({ projectId: project.id, stem: target });
 			}
+			listings.prune(pruned);
 			emitHistoryChanged(project.id);
-			refreshQueue("full", "user");
+			listings.refresh({ rebuild: "full", origin: "user" });
 		},
 
 		// ── Session commands (target-addressed) ─────────────────────────
@@ -992,13 +949,13 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			// A submitted message places the Session in Inbox before the turn
 			// starts, so the queue shows what the user is waiting on; a refused
 			// preflight restores the placement it replaced.
-			const token = locations.promote(target.projectId, target.stem);
-			refreshQueue("full", "user");
+			const token = listings.promote({ projectId: target.projectId, stem: target.stem });
+			listings.refresh({ rebuild: "full", origin: "user" });
 			try {
 				await admission.prompt(text, images, model, thinkingLevel);
 			} catch (err) {
-				locations.restore(target.projectId, target.stem, token);
-				refreshQueue("full", "user");
+				listings.restore({ projectId: target.projectId, stem: target.stem }, token);
+				listings.refresh({ rebuild: "full", origin: "user" });
 				throw err;
 			}
 		},
@@ -1008,14 +965,14 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			const result = await admissionFor(target).compact(customInstructions);
 			// The CompactionEntry is an appended entry: the row's message count and
 			// last activity move, and the Project's cached history is stale.
-			refreshQueue("full", "user");
+			listings.refresh({ rebuild: "full", origin: "user" });
 			emitHistoryChanged(target.projectId);
 			return result;
 		},
 		renameSession: async (target, name) => {
 			await admissionFor(target).renameSession(name);
 			// The name is row content and history content alike.
-			refreshQueue("full", "user");
+			listings.refresh({ rebuild: "full", origin: "user" });
 			emitHistoryChanged(target.projectId);
 		},
 		setLabel: async (target, entryId, label) => admissionFor(target).setLabel(entryId, label),
@@ -1025,28 +982,25 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			// Recovery starts a turn on both of its paths, so it places the
 			// Session in Inbox like any other submitted work — and a refusal
 			// restores the placement it replaced.
-			const token = locations.promote(target.projectId, target.stem);
-			refreshQueue("full", "user");
+			const token = listings.promote({ projectId: target.projectId, stem: target.stem });
+			listings.refresh({ rebuild: "full", origin: "user" });
 			try {
 				return await admission.recoverTurn();
 			} catch (err) {
-				locations.restore(target.projectId, target.stem, token);
-				refreshQueue("full", "user");
+				listings.restore({ projectId: target.projectId, stem: target.stem }, token);
+				listings.refresh({ rebuild: "full", origin: "user" });
 				throw err;
 			}
 		},
 
 		// ── Queries ─────────────────────────────────────────────────────
 		listSessions: async (projectId: string, max?: number, cursor?: SessionListCursor | null): Promise<SessionPage> =>
-			catalog.listSessions(projectId, max, cursor ?? null, liveEntries(), locations),
+			listings.listSessions(projectId, max, cursor ?? null),
 		// The materialized slice: the same state the deltas are diffed against,
 		// so a seed and the delta that follows it cannot disagree. A query is a
 		// full rebuild, which is also where external filesystem edits are
 		// discovered — they publish as an ordinary delta (ADR 24).
-		listQueue: async () => {
-			refreshQueue("full", "runtime");
-			return { sessions: [...publishedQueue.values()].sort(compareQueueRows), version: queueVersion };
-		},
+		listQueue: async () => listings.listQueue(),
 
 		setSessionLocation: async (address: SessionAddress, location: SessionLocation): Promise<void> => {
 			const project = requireProject(address.projectId);
@@ -1061,10 +1015,10 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			if (!(await sessionExistsAt(project, stem))) throw new Error(`No such session: ${stem}`);
 			// Durable-or-fail: a failed write leaves the store untouched, so a retry
 			// re-attempts it instead of reporting a move that never landed.
-			locations.place(project.id, stem, location);
+			listings.place({ projectId: project.id, stem }, location);
 			// The row changes place, and the Project's cached history groups it
 			// differently.
-			refreshQueue("full", "user");
+			listings.refresh({ rebuild: "full", origin: "user" });
 			emitHistoryChanged(project.id);
 		},
 

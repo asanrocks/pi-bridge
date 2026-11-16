@@ -1,0 +1,153 @@
+// ============================================================================
+// Session listings — durable queries, placement, and the materialized queue.
+//
+// One owner for the three things a listing needs: the rows a Project's storage
+// yields (`catalog.ts`), the durable placement of every Session
+// (`locations.ts`), and the Worker's published queue slice. The queue is
+// rebuilt from those two sources and diffed against what was published, so
+// callers never compute a delta, keep a version, or remember which rebuild a
+// change needs once they name the change.
+//
+// Membership is the placement store's key set, never a directory scan: a
+// dormant Inbox Session is a row with no runtime, and a browsed archived
+// Session is not a row at all.
+// ============================================================================
+
+import { compareQueueRows, type SessionInfo } from "../../core/index.ts";
+import type { ProjectConfig } from "../projects.ts";
+import type { QueueSnapshot, SessionAddress, SessionPage } from "../worker-contract.ts";
+import { assertNoSessionIdConflicts, createSessionCatalog, scanDurableSessionIds } from "./catalog.ts";
+import type {
+	ListingLiveSession,
+	ListingLiveSource,
+	ListingPublication,
+	ListingRefreshInput,
+	SessionListings,
+} from "./contract.ts";
+import { createSessionLocations, type SessionLocations, type SessionLocationsOptions } from "./locations.ts";
+
+export interface ListingsOptions {
+	/** The Projects this Worker serves; their Session directories are the
+	 * storage the rows are read from. */
+	readonly projects: Map<string, ProjectConfig>;
+	/** The live Sessions to overlay, read at publication time. */
+	readonly live: ListingLiveSource;
+	/** Placement-store warnings (quarantine, failed migration). */
+	readonly onWarning?: SessionLocationsOptions["onWarning"];
+	/** The placement clock (a test seam: stamps are the queue's order). */
+	readonly now?: SessionLocationsOptions["now"];
+}
+
+/** The queue slice's address key. */
+function queueKey(address: SessionAddress): string {
+	return `${address.projectId}\0${address.stem}`;
+}
+
+export function createSessionListings(options: ListingsOptions): SessionListings {
+	const { projects } = options;
+	const catalog = createSessionCatalog(projects);
+	const locations: SessionLocations = createSessionLocations(projects, {
+		onWarning: options.onWarning,
+		now: options.now,
+	});
+	// A durable session id claimed by two addresses is unsupported input: the
+	// cache key would be ambiguous. Startup is the one place to refuse it.
+	assertNoSessionIdConflicts(projects);
+
+	/** The materialized slice: the base every delta is diffed against, and the
+	 * rows a dormant-only rebuild reuses. */
+	let published = new Map<string, SessionInfo>();
+	/** Registration-local publication version, bumped once per delta. */
+	let version = 0;
+	const listeners = new Set<(publication: ListingPublication) => void>();
+
+	const requireProject = (projectId: string): ProjectConfig => {
+		const project = projects.get(projectId);
+		if (project === undefined) throw new Error(`Unknown project: ${projectId}`);
+		return project;
+	};
+
+	const live = (): readonly ListingLiveSession[] => options.live();
+
+	const rebuild = ({ rebuild: scope, origin }: ListingRefreshInput): void => {
+		const rows = catalog.listQueue(live(), locations, scope === "live" ? published : undefined);
+		const next = new Map<string, SessionInfo>();
+		const upsert: SessionInfo[] = [];
+		for (const row of rows) {
+			const key = queueKey(row);
+			next.set(key, row);
+			const previous = published.get(key);
+			// Repeated callbacks observing one transition produce identical rows:
+			// nothing to publish, which is what removes the duplicate traffic.
+			if (previous === undefined || JSON.stringify(previous) !== JSON.stringify(row)) upsert.push(row);
+		}
+		const remove = [...published.values()]
+			.filter((row) => !next.has(queueKey(row)))
+			.map((row) => ({ projectId: row.projectId, stem: row.stem }));
+		published = next;
+		if (upsert.length === 0 && remove.length === 0) return;
+		version += 1;
+		for (const listener of [...listeners]) listener({ kind: "queue", version, origin, upsert, remove });
+	};
+
+	// Seed the slice before anything can observe it: `listQueue` reports it as
+	// the baseline and the first delta is a difference from it. Nothing is
+	// emitted — a registration's seed is the query, not a push.
+	published = new Map(catalog.listQueue(live(), locations).map((row) => [queueKey(row), row] as const));
+
+	return {
+		listSessions(projectId, max, cursor): SessionPage {
+			return catalog.listSessions(projectId, max, cursor, live(), locations);
+		},
+
+		listQueue(): QueueSnapshot {
+			// A query is a full rebuild: it is where an external filesystem edit
+			// is discovered, and it publishes as an ordinary delta.
+			rebuild({ rebuild: "full", origin: "runtime" });
+			return { sessions: [...published.values()].sort(compareQueueRows), version };
+		},
+
+		refresh(input) {
+			rebuild(input);
+		},
+
+		locationOf(address) {
+			return locations.locationOf(address.projectId, address.stem);
+		},
+
+		place(address, location) {
+			requireProject(address.projectId);
+			locations.place(address.projectId, address.stem, location);
+		},
+
+		promote(address) {
+			requireProject(address.projectId);
+			return locations.promote(address.projectId, address.stem);
+		},
+
+		restore(address, token) {
+			requireProject(address.projectId);
+			locations.restore(address.projectId, address.stem, token);
+		},
+
+		prune(addresses) {
+			for (const address of addresses) {
+				requireProject(address.projectId);
+				locations.prune(address.projectId, address.stem);
+			}
+		},
+
+		durableStems(projectId) {
+			return new Set(scanDurableSessionIds(requireProject(projectId)).keys());
+		},
+
+		nameOf(address) {
+			return published.get(queueKey(address))?.name;
+		},
+
+		onPublication(listener) {
+			listeners.add(listener);
+			return () => listeners.delete(listener);
+		},
+	};
+}

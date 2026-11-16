@@ -9,8 +9,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { createSessionLocations, type SessionLocations } from "../../src/host/listings/locations.ts";
 import type { ProjectConfig } from "../../src/host/projects.ts";
-import { createSessionLocations, type SessionLocations } from "../../src/host/session-locations.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures

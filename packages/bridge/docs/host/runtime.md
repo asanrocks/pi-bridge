@@ -52,14 +52,15 @@ attach and stamps the frames it forwards, which is the rule in
 `src/host/worker-local.ts` is that contract's in-process implementation. It
 owns the Activation registry, the per-session choreography (Manager creation,
 registration, the pre-attach model/thinking choices, first-prompt admission),
-the Session catalog (`src/host/session-catalog.ts`: directory scan, durable
-metadata parse, live overlay), the session-location store
-(`src/host/session-locations.ts`: the durable user-visible placement),
 the agent-control tools (`src/host/agent-control.ts`: the tree, the tool
 semantics, and the residency high-water; the spawn chooses the child's
 SessionManager directory, which is what makes the tree the storage layout, and
 `stemForAgentPath` is the one place that path/stem mapping is computed),
 and delegates the observation table to `src/host/observation-table.ts`. The
+listings component (`src/host/listings/`) owns what a Session is in a listing:
+the durable placement store, the Project's history rows
+(`listings/catalog.ts`: directory scan, durable metadata parse, live overlay),
+and the Worker's materialized queue with its versioned publications. The
 Daemon holds no
 Activation state and never sees a Manager: it resolves a Project, asks the
 Worker for an observation, and stamps the frames the observation delivers.
@@ -453,7 +454,7 @@ header supplies the durable cache identity.
 for one Session. Its public surface is `session-runtime/index.ts` (the runtime
 handle and factory) and `session-runtime/contract.ts` (the types);
 `manager.ts`, `actor.ts`, and `create.ts` are implementation details. A
-source-level check (`scripts/check-bridge-session-runtime-boundary.mjs`, part
+source-level check (`scripts/check-bridge-boundaries.mjs`, part
 of the root `npm run check`) rejects an import of an internal file from outside
 the component in production code and in tests. The one allowlist entry is
 `test/suite/runtime-stub.ts`, the component's test double: it installs
@@ -910,9 +911,12 @@ The timer model and its reservation invariant govern this runtime.
 
 ## Session locations
 
-`src/host/session-locations.ts` is the durable, user-visible placement of every
+`src/host/listings/locations.ts` is the durable, user-visible placement of every
 Session: **Inbox** (the attention list), **Later** (parked by decision), or
-**Archive** (the default resting place — browsable history). Only the first two
+**Archive** (the default resting place — browsable history). It is an
+implementation detail of the listings component
+(`src/host/listings/`), which is the Worker's one owner of placement, history
+rows, and the materialized queue. Only the first two
 are stored, at `<sessionDir>/.pi-bridge/locations.json` (one file per Project,
 keyed by the session's stem — its address, so the record names the queue row it
 needs with no index and no directory scan; the stem is stable for every

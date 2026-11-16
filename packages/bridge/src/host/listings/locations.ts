@@ -55,8 +55,8 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { SessionLocation } from "../core/index.ts";
-import { containedSessionFile, normalizeStem, type ProjectConfig, resolveStemPath } from "./projects.ts";
+import type { SessionLocation } from "../../core/index.ts";
+import { containedSessionFile, normalizeStem, type ProjectConfig, resolveStemPath } from "../projects.ts";
 
 /** The identity of one admission, minted when a message places its Session in
  * Inbox. Opaque outside this module. */
