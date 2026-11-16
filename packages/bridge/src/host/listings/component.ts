@@ -87,7 +87,17 @@ export function createSessionListings(options: ListingsOptions): SessionListings
 		published = next;
 		if (upsert.length === 0 && remove.length === 0) return;
 		version += 1;
-		for (const listener of [...listeners]) listener({ kind: "queue", version, origin, upsert, remove });
+		publish({ kind: "queue", version, origin, upsert, remove });
+	};
+
+	const publish = (publication: ListingPublication): void => {
+		for (const listener of [...listeners]) listener(publication);
+	};
+
+	/** A Project's cached history is stale: a settle, a placement, a mutation.
+	 * A notice, never a page. */
+	const publishHistory = (projectId: string): void => {
+		publish({ kind: "history", projectId });
 	};
 
 	// Seed the slice before anything can observe it: `listQueue` reports it as
@@ -109,6 +119,28 @@ export function createSessionListings(options: ListingsOptions): SessionListings
 
 		refresh(input) {
 			rebuild(input);
+		},
+
+		note(change) {
+			switch (change.kind) {
+				case "registered":
+				case "collected":
+					// Registration and collection move the address between live and
+					// dormant, which changes what a row can be read from.
+					rebuild({ rebuild: "full", origin: "runtime" });
+					return;
+				case "settled":
+					// The runtime's metadata advanced (a flush): the live row is rebuilt
+					// from memory, and the Project's cached history is now stale.
+					rebuild({ rebuild: "live", origin: "runtime" });
+					publishHistory(change.address.projectId);
+					return;
+				case "streaming":
+				case "activity":
+					// The row's live metadata moved; dormant rows cannot have changed.
+					rebuild({ rebuild: "live", origin: "runtime" });
+					return;
+			}
 		},
 
 		locationOf(address) {

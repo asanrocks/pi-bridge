@@ -9,6 +9,7 @@
 export type { ListingsOptions } from "./component.ts";
 export { createSessionListings } from "./component.ts";
 export type {
+	ListingChange,
 	ListingLiveSession,
 	ListingLiveSource,
 	ListingPublication,

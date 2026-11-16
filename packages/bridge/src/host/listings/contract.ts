@@ -53,13 +53,36 @@ export interface ListingRefreshInput {
 /** The queue slice moved: complete changed rows, the addresses that left, and
  * the version the slice advanced to. A version is registration-local and
  * monotone; an empty difference publishes nothing. */
-export interface ListingPublication {
-	readonly kind: "queue";
-	readonly version: number;
-	readonly origin: "user" | "runtime";
-	readonly upsert: SessionInfo[];
-	readonly remove: SessionAddress[];
-}
+export type ListingPublication =
+	| {
+			readonly kind: "queue";
+			readonly version: number;
+			readonly origin: "user" | "runtime";
+			readonly upsert: SessionInfo[];
+			readonly remove: SessionAddress[];
+	  }
+	/** This Project's cached history may be stale. A notice, never a page: the
+	 * receiver decides whether it holds that history at all. */
+	| { readonly kind: "history"; readonly projectId: string };
+
+// ---------------------------------------------------------------------------
+// Change inputs
+// ---------------------------------------------------------------------------
+
+/** One fact about a Session that can move the listings. A fact, not a rebuild
+ * amount: the component decides how much it has to re-read and what the fact
+ * implies for the queue and for a Project's cached history.
+ *
+ * The kinds are the runtime's execution facts, which have no caller-owned
+ * consequences: a runtime joined or left the live set, an execution settled,
+ * or a row's live metadata moved. Durable content changes enter through the
+ * caller's own operation in later commits. */
+export type ListingChange =
+	| { readonly kind: "registered"; readonly address: SessionAddress }
+	| { readonly kind: "collected"; readonly address: SessionAddress }
+	| { readonly kind: "settled"; readonly address: SessionAddress }
+	| { readonly kind: "streaming"; readonly address: SessionAddress }
+	| { readonly kind: "activity"; readonly address: SessionAddress };
 
 // ---------------------------------------------------------------------------
 // The component
@@ -78,6 +101,9 @@ export interface SessionListings {
 	/** Re-read the slice and publish what changed. A no-op rebuild publishes
 	 * nothing. */
 	refresh(input: ListingRefreshInput): void;
+	/** Apply one runtime fact: the component owns the rebuild it needs and the
+	 * history notice it implies. */
+	note(change: ListingChange): void;
 
 	/** The Session's durable place at its address (`archive` when no record
 	 * exists). */

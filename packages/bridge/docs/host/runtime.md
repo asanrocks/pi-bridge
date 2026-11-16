@@ -1126,7 +1126,11 @@ keeps that slice **materialized** (ADR 24): a metadata-only trigger rebuilds
 live rows from the registry's `metadata()` and reuses the stored dormant rows,
 so an activity or streaming callback reads no Session file; registration,
 placement, Trash, close, rename, and the `listQueue` query itself rebuild in
-full, which is also how an external filesystem edit is discovered. A stored
+full, which is also how an external filesystem edit is discovered. The listings
+component owns that decision: a caller reports a typed fact (`registered`,
+`collected`, `settled`, `streaming`, `activity`) and the component chooses the
+rebuild scope, the publication urgency, and whether the Project's cached
+history went stale. A stored
 record whose stem resolves to no file and no Activation — moved or deleted on
 disk after the record was written — renders no row, and the next boot's
 recovery prunes it. The slice is ordered Inbox → Later, each group by placement

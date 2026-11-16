@@ -307,8 +307,8 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 	};
 
 	/** The listings component's publications become this Worker's events: the
-	 * component owns the slice, its version, and the difference; the Worker
-	 * owns the wire vocabulary. */
+	 * component owns the slice, its version, the difference, and which changes
+	 * stale a Project's cached history; the Worker owns the wire vocabulary. */
 	function forwardPublication(publication: ListingPublication): void {
 		if (disposed) return;
 		if (publication.kind === "queue") {
@@ -319,7 +319,9 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 				upsert: publication.upsert,
 				remove: publication.remove,
 			});
+			return;
 		}
+		emit({ kind: "history_changed", projectId: publication.projectId });
 	}
 
 	/** One execution ended, with how it ended. Membership is not consulted and
@@ -386,34 +388,30 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		idleGcMs,
 		unflushedIdleGcMs,
 		onSettled: (ref, settlement) => {
-			// The runtime's metadata advanced (a flush): the live row is rebuilt
-			// from memory, the Project's cached history is now stale, and the
-			// execution's own end is reported. pi emits a turn boundary after every
-			// assistant step, so only the execution boundary is a settle — otherwise
-			// a tool-using turn would report itself once per tool batch (ADR 24).
-			listings.refresh({ rebuild: "live", origin: "runtime" });
-			emitHistoryChanged(ref.projectId);
+			// The execution's own end is reported; whether it is a turn boundary or
+			// the whole run decides the metadata rescan and the settlement event.
+			// pi emits a turn boundary after every assistant step, so only the
+			// execution boundary carries an outcome (ADR 24).
+			listings.note({ kind: "settled", address: ref });
 			if (settlement.boundary === "execution") {
 				lastOutcomes.set(ref.sessionId, settlement.outcome);
 				emitSettled(ref, settlement.outcome);
 			}
 			refreshTitle();
 		},
-		onStreamingChange: () => {
-			listings.refresh({ rebuild: "live", origin: "runtime" });
+		onStreamingChange: (ref) => {
+			listings.note({ kind: "streaming", address: ref });
 			refreshTitle();
 		},
-		onRegistryChange: () => {
-			// Registration and collection move the address between live and
-			// dormant, which changes what a row can be read from.
-			listings.refresh({ rebuild: "full", origin: "runtime" });
+		onRegistryChange: (ref, change) => {
+			listings.note({ kind: change, address: ref });
 			refreshTitle();
 		},
-		onActivityChange: () => {
+		onActivityChange: (ref) => {
 			// The runtime changed phase (a tool started, text began streaming):
 			// the queue's activity line moved. The runtime dedupes these to phase
 			// transitions, so this cannot fire per token.
-			listings.refresh({ rebuild: "live", origin: "runtime" });
+			listings.note({ kind: "activity", address: ref });
 			refreshTitle();
 		},
 		onRegistered: (record) => {

@@ -80,11 +80,12 @@ export interface ActivationRegistryOptions {
 	 * boundary it was: one pi turn or the whole execution. */
 	onSettled: (ref: SessionRef, settlement: Settlement) => void;
 	/** A live Activation's streaming flag changed. */
-	onStreamingChange: () => void;
+	onStreamingChange: (ref: SessionRef) => void;
 	/** A live Activation's activity phase changed (the process title's source). */
-	onActivityChange?: () => void;
-	/** An Activation was registered or finished collecting. */
-	onRegistryChange: () => void;
+	onActivityChange?: (ref: SessionRef) => void;
+	/** An Activation was registered or finished collecting. The fact names the
+	 * Activation it is about, so a listener keeps no address book of its own. */
+	onRegistryChange: (ref: SessionRef, change: "registered" | "collected") => void;
 	/** One Activation finished registering, before it serves anything. The
 	 * Worker uses this to reinstate per-Session state that outlives a runtime
 	 * (an agent's collaboration brief). */
@@ -279,8 +280,8 @@ export class ActivationRegistry {
 				if (record !== undefined) void this.collect(record);
 			},
 			onSettled: (settlement) => this.options.onSettled(ref, settlement),
-			onStreamingChange: () => this.options.onStreamingChange(),
-			onActivityChange: () => this.options.onActivityChange?.(),
+			onStreamingChange: () => this.options.onStreamingChange(ref),
+			onActivityChange: () => this.options.onActivityChange?.(ref),
 		});
 		record = {
 			id: randomUUID(),
@@ -298,7 +299,7 @@ export class ActivationRegistry {
 			stem: ref.stem,
 		});
 
-		this.options.onRegistryChange();
+		this.options.onRegistryChange(registered.ref, "registered");
 		this.options.onRegistered?.(registered);
 		return registered;
 	}
@@ -360,7 +361,7 @@ export class ActivationRegistry {
 		// interleave — the terminal fact is set without a separate flag.
 		record.collecting = this.disposeRecord(record).finally(() => {
 			record.collecting = null;
-			this.options.onRegistryChange();
+			this.options.onRegistryChange(record.ref, "collected");
 		});
 		await record.collecting;
 	}
