@@ -51,11 +51,13 @@ const productionDeps: SessionDeps = {
 let controller: SessionController = createSessionController(productionDeps);
 
 /** Test seam: replace the application instance with one built from overrides.
- * The old instance is closed, so its admitted effects cannot publish into the
- * successor's view. */
-export function resetNavigationForTests(overrides?: Partial<SessionDeps>): void {
-	void controller.close();
+ * The replacement happens synchronously (a closed instance publishes nothing),
+ * and the returned promise is the old instance's drain — await it when a test
+ * needs proof that the previous lifetime ended. */
+export function resetNavigationForTests(overrides?: Partial<SessionDeps>): Promise<void> {
+	const draining = controller.close();
 	controller = createSessionController({ ...productionDeps, ...overrides });
+	return draining;
 }
 
 /** The document the last cache write for `sessionId` was planned against. */

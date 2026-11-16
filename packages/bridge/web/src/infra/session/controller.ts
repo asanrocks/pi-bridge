@@ -503,9 +503,9 @@ function stageOpen(
 	},
 	epoch: number,
 	transitionId: number,
-	deps: SessionDeps,
+	runtime: StepRuntime,
 ): { state: ControllerState; effects: ReactorEffect<ControllerMessage>[] } {
-	const port = deps.port;
+	const port = runtime.deps.port;
 	// A superseded transition never committed; remember its target so its
 	// late initial sync cannot commit over the successor.
 	const abandoned = state.pending ? { key: sessionKey(state.pending.view) } : state.abandoned;
@@ -531,7 +531,7 @@ function stageOpen(
 	}
 	return {
 		state: { ...state, pending, abandoned, intentEpoch: epoch },
-		effects: [prepareEffect(view, options.sessionIdHint, transitionId, options.reply, deps)],
+		effects: [prepareEffect(view, options.sessionIdHint, transitionId, options.reply, runtime.deps)],
 	};
 }
 
@@ -577,16 +577,26 @@ function settleOpen(
 	return { ...state, current, pending: null, candidate: null };
 }
 
+/** What one instance's step may reach: the injected world, the instance's
+ * transition counter and cache base, and whether the instance has closed. */
+interface StepRuntime {
+	readonly deps: SessionDeps;
+	nextTransitionId(): number;
+	/** Install the pre-promotion document as the cache write base. */
+	adoptCacheBase(sessionId: string, doc: Document): void;
+	/** A closed instance admits no new externally visible work. */
+	isClosed(): boolean;
+}
+
+const CLOSED: SessionResult = { ok: false, error: "navigation closed" };
+
 function applyMessage(
 	state: ControllerState,
 	message: ControllerMessage,
 	context: { epoch: number; send(message: ControllerMessage): void },
-	deps: SessionDeps,
-	nextTransitionId: () => number,
-	/** Install the pre-promotion document as the cache write base. Owned by the
-	 * controller instance, so the step receives it rather than reaching out. */
-	adoptCacheBase: (sessionId: string, doc: Document) => void,
+	runtime: StepRuntime,
 ): { state: ControllerState; effects?: ReactorEffect<ControllerMessage>[] } {
+	const { deps } = runtime;
 	switch (message.kind) {
 		case "open":
 		case "boot": {
@@ -608,8 +618,8 @@ function applyMessage(
 					reply: message.reply,
 				},
 				context.epoch,
-				nextTransitionId(),
-				deps,
+				runtime.nextTransitionId(),
+				runtime,
 			);
 		}
 
@@ -617,6 +627,16 @@ function applyMessage(
 			// Cancelled by a terminal close: the caller settled at cancel time,
 			// and the runtime it targeted is gone — no RPC, no seeding. Prune.
 			if (state.cancelled.delete(message.transition)) return { state };
+			if (runtime.isClosed()) {
+				// The owner closed while its cache read was in flight: a closed
+				// instance starts no new work, so this completion sends no RPC
+				// and publishes nothing. It still settles its caller.
+				if (state.pending !== null && state.pending.id === message.transition) {
+					return { state: settleOpen(state, state.pending, CLOSED, undefined, deps) };
+				}
+				message.reply?.(CLOSED);
+				return { state };
+			}
 			const pending = state.pending;
 			if (pending === null || pending.id !== message.transition || state.intentEpoch !== pending.intentEpoch) {
 				// Admission gate: a superseded transition sends nothing. The server
@@ -671,7 +691,7 @@ function applyMessage(
 						? deps.port.renderedDocument()
 						: seedDocument(seed.records, seed.hint ?? undefined);
 					deps.getClient()?.mirror.applyReplace(doc);
-					adoptCacheBase(seed.sessionId, doc);
+					runtime.adoptCacheBase(seed.sessionId, doc);
 					if (!sameSession && seed.records.length > 0) {
 						deps.port.paintLocalDocument(doc);
 					}
@@ -700,6 +720,11 @@ function applyMessage(
 		}
 
 		case "latestResolved": {
+			if (runtime.isClosed()) {
+				// A closed instance admits no transition the lookup would start.
+				message.reply?.(CLOSED);
+				return { state };
+			}
 			// A resolution that lands after a newer intent commits nothing —
 			// it cannot re-enter as a fresh intent over the successor's view.
 			// The caller still settles: silently, like the old no-target press.
@@ -737,8 +762,8 @@ function applyMessage(
 					reply: message.reply,
 				},
 				context.epoch,
-				nextTransitionId(),
-				deps,
+				runtime.nextTransitionId(),
+				runtime,
 			);
 		}
 
@@ -1062,7 +1087,7 @@ function applyMessage(
 						state.candidate !== null ? promoteCandidate(state.candidate, ref.sessionId, message.ops) : null;
 					if (promoted) {
 						deps.getClient()?.mirror.applyReplace(promoted.doc);
-						adoptCacheBase(ref.sessionId, promoted.before);
+						runtime.adoptCacheBase(ref.sessionId, promoted.before);
 					}
 				}
 				commitObservation(ref, deps);
@@ -1224,11 +1249,54 @@ function snapshotOf(state: ControllerState): SessionSnapshot {
 	};
 }
 
+/** The publication gate. A closed instance still drains its admitted work —
+ * effects settle, callers settle — but nothing it decides afterwards may reach
+ * the store, the route, or the address index: those belong to the successor
+ * or to a page that is going away. Reads pass through; only writes are gated. */
+function publishingPort(port: SessionViewPort, isClosed: () => boolean): SessionViewPort {
+	return {
+		renderedAddress: () => port.renderedAddress(),
+		renderedSessionId: () => port.renderedSessionId(),
+		renderedDocumentEmpty: () => port.renderedDocumentEmpty(),
+		renderedDocument: () => port.renderedDocument(),
+		projectUnavailable: (projectId) => port.projectUnavailable(projectId),
+		setAddressViaAlias: (viaAlias) => {
+			if (!isClosed()) port.setAddressViaAlias(viaAlias);
+		},
+		stageAddress: (projectId, stem) => {
+			if (!isClosed()) port.stageAddress(projectId, stem);
+		},
+		commitObservation: (ref, doc, revision) => {
+			if (!isClosed()) port.commitObservation(ref, doc, revision);
+		},
+		commitAddress: (projectId, stem, sessionId) => {
+			if (!isClosed()) port.commitAddress(projectId, stem, sessionId);
+		},
+		publishSessionId: (sessionId) => {
+			if (!isClosed()) port.publishSessionId(sessionId);
+		},
+		paintLocalDocument: (doc) => {
+			if (!isClosed()) port.paintLocalDocument(doc);
+		},
+		restoreView: (view, sessionId, doc) => {
+			if (!isClosed()) port.restoreView(view, sessionId, doc);
+		},
+		clearSession: (retainProjectId) => {
+			if (!isClosed()) port.clearSession(retainProjectId);
+		},
+		writeRoute: (route) => {
+			if (!isClosed()) port.writeRoute(route);
+		},
+	};
+}
+
 /** Build one controller. All state — the reactor, transition ids, the
  * candidate, creation slots, the committed generation, and the cache base —
  * belongs to this instance and is discarded by `close`. */
 export function createSessionController(deps: SessionDeps): SessionController {
 	let nextTransitionId = 1;
+	let closed = false;
+	const stepDeps: SessionDeps = { ...deps, port: publishingPort(deps.port, () => closed) };
 	// The last cache-written document per session (ADR 09). Both halves of
 	// selection seed it (boot seeding and candidate promotion), and the
 	// connection pipeline advances it on every write-through.
@@ -1240,25 +1308,21 @@ export function createSessionController(deps: SessionDeps): SessionController {
 	 * caller never observes an unhandled rejection. */
 	function request(build: (reply: Reply) => ControllerMessage): Promise<SessionResult> {
 		return new Promise<SessionResult>((resolve) => {
-			reactor.send(build(resolve)).catch(() => {
-				resolve({ ok: false, error: "navigation closed" });
-			});
+			reactor.send(build(resolve)).catch(() => resolve(CLOSED));
 		});
 	}
 
 	const reactor: Reactor<ControllerState, ControllerMessage> = createReactor<ControllerState, ControllerMessage>({
 		initial: initialState(),
 		step: (state, message, context) =>
-			applyMessage(
-				state,
-				message,
-				context,
-				deps,
-				() => nextTransitionId++,
-				(sessionId, doc) => {
+			applyMessage(state, message, context, {
+				deps: stepDeps,
+				nextTransitionId: () => nextTransitionId++,
+				adoptCacheBase: (sessionId, doc) => {
 					cacheBase.value = { sessionId, doc };
 				},
-			),
+				isClosed: () => closed,
+			}),
 		onUnhandledEffectError: (error) => {
 			console.error("session controller effect failed", error);
 		},
@@ -1361,7 +1425,12 @@ export function createSessionController(deps: SessionDeps): SessionController {
 			return cacheBase.value;
 		},
 
-		close: () => reactor.close(),
+		close() {
+			// Stop publication synchronously, then drain: the drain proves the
+			// lifetime ended; the gate proves it cannot publish while doing so.
+			closed = true;
+			return reactor.close();
+		},
 	};
 }
 

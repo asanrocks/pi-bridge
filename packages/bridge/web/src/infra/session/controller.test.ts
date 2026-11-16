@@ -94,6 +94,7 @@ function recordingPort(): RecordingPort {
 function fakeClient(): {
 	client: BridgeClient;
 	mirror: { document: Document; revision: number; applyReplace(doc: Document): void };
+	openCalls: string[];
 	replyOpen(reply: RpcReply | Promise<RpcReply>): void;
 	replyCreate(reply: RpcReply | Promise<RpcReply>): void;
 } {
@@ -110,15 +111,20 @@ function fakeClient(): {
 		session: REF,
 	} as unknown as RpcReply;
 	let nextCreate: RpcReply | Promise<RpcReply> = { ok: false, error: "unused" } as unknown as RpcReply;
+	const openCalls: string[] = [];
 	const client = {
 		mirror,
-		openSession: async () => nextOpen,
+		openSession: async (projectId: string, stem: string) => {
+			openCalls.push(`${projectId}/${stem}`);
+			return nextOpen;
+		},
 		newSession: async () => nextCreate,
 		detach: async () => ({ ok: true }) as unknown as RpcReply,
 	} as unknown as BridgeClient;
 	return {
 		client,
 		mirror,
+		openCalls,
 		replyOpen(reply) {
 			nextOpen = reply;
 		},
@@ -211,6 +217,32 @@ describe("session controller: lifetime", () => {
 		expect(controller.close()).toBe(closing);
 		await closing;
 		await expect(opened).resolves.toBeDefined();
+	});
+
+	it("a closed controller publishes nothing and starts no new work", async () => {
+		const port = recordingPort();
+		const client = fakeClient();
+		// Hold the prepare's cache read so the close lands mid-transition.
+		const cacheRead = deferred<{ records: CacheEntryRecord[]; hint: null }>();
+		const controller = createSessionController({
+			...deps(port, client.client),
+			lookupSessionId: () => "id-a",
+			loadSession: () => cacheRead.promise,
+		});
+
+		const opened = controller.open({ projectId: "proj", stem: "a" });
+		await tick();
+		const publishedBeforeClose = port.writes.length;
+		const closing = controller.close();
+		cacheRead.resolve({ records: cachedRecords(), hint: null });
+		await closing;
+
+		// The caller still settles, the drain proves the lifetime ended, and
+		// nothing the drain decided reached the outside world.
+		await expect(opened).resolves.toMatchObject({ ok: false, error: "navigation closed" });
+		expect(controller.phase).toBe("closed");
+		expect(port.writes.length).toBe(publishedBeforeClose);
+		expect(client.openCalls).toEqual([]);
 	});
 });
 
