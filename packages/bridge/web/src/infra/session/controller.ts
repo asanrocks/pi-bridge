@@ -47,7 +47,7 @@ import {
 	type ReactorEffect,
 	seedDocument,
 } from "../../../../src/core/index.ts";
-import { promoteCandidate, type SessionCandidate } from "../net/sessionCandidate.ts";
+import { promoteCandidate, type SessionCandidate } from "./candidate.ts";
 import type {
 	CachedPrefix,
 	LocalSeed,
@@ -83,8 +83,8 @@ interface PendingTransition {
 	viaAlias: boolean;
 	/** The last committed view, restored when a navigate-mode open fails. */
 	previous: { view: SessionView; sessionId: string | null };
-	/** Settles the caller when the transition's RPC settles (the effect
-	 * fires it; a cancel that lands first wins, later fires no-op). */
+	/** Settles the caller from the step that decides this transition's
+	 * outcome (a cancel that settles first wins; a later fire is a no-op). */
 	reply: Reply | undefined;
 	synced: boolean;
 }
@@ -136,8 +136,8 @@ type Reply = (result: SessionResult) => void;
 
 const NOT_CONNECTED: SessionResult = { ok: false, error: "not connected" };
 
-/** An RPC reply's error field is JsonValue on the wire; keep the navigation
- * result's error a string so callers can toast it directly. */
+/** An RPC reply's error field is JsonValue on the wire; keep a result's error
+ * a string so callers can toast it directly. */
 function errorMessage(value: unknown, fallback: string): string {
 	return typeof value === "string" && value !== "" ? value : fallback;
 }
@@ -244,15 +244,16 @@ type ControllerMessage =
 			generation: number;
 	  }
 	// A cache-first local restore completed (ADR 09, value-only per ADR 19):
-	// the values the cache read produced. The actor decides whether they
+	// the values the cache read produced. The controller decides whether they
 	// become visible — the restore itself writes nothing.
 	| { kind: "localSeed"; seed: LocalSeed };
 
 // ---------------------------------------------------------------------------
-// Effects — value-only. Each observes and returns a completion message, and
-// settles its caller on every path (a promise resolves once, so a cancel
-// that settled the caller first makes the later fire a no-op). No effect
-// writes store, mirror, candidate, route, or address state.
+// Effects — value-only. Each observes and returns a completion message; the
+// step that receives it decides the outcome and settles the caller, so a
+// caller's await resumes only after the decision it awaited was applied. No
+// effect writes the view, the candidate, the route, the address, or the cache
+// base.
 // ---------------------------------------------------------------------------
 
 /**
@@ -923,7 +924,7 @@ function applyMessage(
 			//   - A pending transition targeting the address is cancelled
 			//     unconditionally. The close may name the attachment that
 			//     transition is still acquiring — the server-side attach and the
-			//     close crossed on the wire — so its generation is one the actor
+			//     close crossed on the wire — so its generation is one the controller
 			//     has not committed (and may never commit). The runtime is gone;
 			//     the open must not attach to a corpse whatever the close names.
 			//   - The committed view may be ended only when the close names the
@@ -1139,9 +1140,9 @@ function applyMessage(
 		}
 
 		case "localSeed": {
-			// A cache-first restore's values arrived (ADR 09); the actor decides
+			// A cache-first restore's values arrived (ADR 09); the controller decides
 			// whether they become visible (ADR 19). The guard reads the port's
-			// own publications on purpose: navigation maintains exactly the
+			// own publications on purpose: the controller maintains exactly the
 			// invariants it reads — the address is staged before the RPC
 			// resolves, and the durable session id lands only with an
 			// address-bearing initial sync — so a stale cache read can never

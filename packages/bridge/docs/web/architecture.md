@@ -459,42 +459,63 @@ an old address or the reverse. A normal live patch has no SessionRef and only
 advances the current mirror (the pipeline's coalesced flush). The
 address-bearing frame is therefore the synchronization barrier at which the
 target session becomes authoritative — and the whole publication at that
-barrier is the navigation reactor's, not the pipeline's: the pipeline drops
+barrier is the Session component's, not the pipeline's: the pipeline drops
 its coalesced old-session ops (the barrier), forwards the frame, and then
-writes the cache records for the observation the reactor committed — the
+writes the cache records for the observation the controller committed — the
 delta write-through runs only under the committed session id, so a frame the
-reactor ignored (superseded, abandoned, cancelled) publishes nothing and
+controller ignored (superseded, abandoned, cancelled) publishes nothing and
 persists nothing.
 
 ### Navigation
 
-`navigation.ts` is the browser view actor (ADR 19): the one owner of
-browser Session selection. Opening a
-Session, showing a Project home, leaving to the Launcher, and resolving the
-`/@latest` alias are transitions of one state machine — built on the core
-reactor primitive — whose state is the committed view (`current`), at most
-one in-flight session transition (`pending`), the candidate document seeded
-for that transition, the most recently superseded or closed target
-(`abandoned`), the cancelled transitions, and the committed attachment
-generation. Observation delivery is typed — the pipeline hands over
-`ViewObservationEvent` values (`viewEvents.ts`) through one seam
-(`navigationObservation`), deciding nothing itself — and every observation
-frame carries the attachment generation that produced it (ADR 19): the
-actor records the generation of the frame that committed the view, a
-re-assert or `session_closed` from any other generation never commits or
-ends the view (same address or not; a null committed generation means no
-observation is committed, so nothing re-asserts).
+`web/src/infra/session/` is the browser Session component (ADR 19): the one
+owner of browser Session selection. Opening a Session, showing a Project home,
+leaving to the Launcher, and resolving the `@latest` alias are transitions of
+one state machine — built on the core reactor primitive — whose state is the
+committed view (`current`), at most one in-flight session transition
+(`pending`), the candidate document seeded for that transition, the most
+recently superseded or closed target (`abandoned`), creation intents, the
+cancelled transitions, the committed attachment generation, and the cache
+base. All of it belongs to one controller instance: two instances share no
+state, and a test builds one from injected dependencies. The component's
+public surface is `session/index.ts` and `session/contract.ts`; everything
+else in the directory is private (`scripts/check-bridge-boundaries.mjs`
+enforces it).
 
-Every read and write of published state goes through the **view port**
-(`viewPort.ts`, ADR 19): the port is the complete inventory of the actor's
-inputs (the rendered address, the published session id, the rendered
-document facts) and outputs (stage, commit, restore, clear, paint, route,
-alias flag). The store, the history API, and the address index are one
-adapter's mechanics behind it (`createNavigationViewPort`), injectable
-through `NavigationDeps.port`; the actor's steps never touch them
-directly, so the local-seed race guard and the close/rollback decisions
-read one owner's publication — their own. One
-authority rule governs the whole module:
+The contract keeps three facts apart. The **requested target** is `pending` —
+what an operation asked to show, never mistaken for a view. The **displayed
+view** is `view` — the last decision published to the port. The **committed
+attachment** is `sessionId` and `generation` — which exist only once an
+address-bearing initial sync landed, so a pending open's content is
+provisional until then. A command's promise settles from the step that owns
+the decision (confirm, rollback, fallback, supersession), so an await never
+resumes before the view it awaited has been published.
+
+Observation delivery is typed — the pipeline hands over `ViewObservationEvent`
+values (`viewEvents.ts`, the component's `SessionObservation` plus the
+pipeline-only live patch) through one seam (`navigationObservation`),
+deciding nothing itself — and every observation frame carries the attachment
+generation that produced it (ADR 19): the controller records the generation of
+the frame that committed the view, a re-assert or `session_closed` from any
+other generation never commits or ends the view (same address or not; a null
+committed generation means no observation is committed, so nothing
+re-asserts).
+
+Every read and write of published state goes through the **view port** — the
+component's `SessionViewPort`, implemented by `viewPort.ts` (ADR 19). The port
+is the complete inventory of the controller's inputs (the rendered address,
+the published session id, the rendered document facts) and outputs (stage,
+commit, restore, clear, paint, route, alias flag). The store, the history API,
+and the address index are one adapter's mechanics behind it
+(`createNavigationViewPort`), injectable through `SessionDeps.port`; the
+controller's steps never touch them directly, so the local-seed race guard and
+the close/rollback decisions read one owner's publication — their own.
+
+`navigation.ts` is the app's wiring of the component: it builds the production
+dependencies (the socket singleton, the store-backed port, the address index,
+the IndexedDB cache, the alias resolver), owns the one application instance,
+and forwards the existing `navigation*` calls while call sites migrate. One
+authority rule governs the component:
 
 > A step may read and write anything; an effect may only observe and return
 > a message.
@@ -727,10 +748,10 @@ whenever the composer is connected, and it states every failure in the row
 instead of a toast.
 
 A session switch can have old-session patches in flight until the target's
-initial sync arrives. The candidate document is the navigation reactor's
+initial sync arrives. The candidate document is the Session controller's
 *transition state*: the `prepared` step stages it from the cache records the
 prepare effect read (only for the transition that still owns the view), and
-the promoting `sync` step consumes it atomically — `sessionCandidate.ts`
+the promoting `sync` step consumes it atomically — `session/candidate.ts`
 holds the pure promotion function, keyed by `sessionId`, with no module
 state of its own. The old active mirror remains in service until promotion.
 A newer transition supersedes an in-flight one through the intent-epoch

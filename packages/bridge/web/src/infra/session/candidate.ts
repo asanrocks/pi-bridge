@@ -1,6 +1,6 @@
 // ============================================================================
-// sessionCandidate — the ADR 09 candidate document for a live session
-// switch, as pure functions.
+// Candidate document — the ADR 09 candidate for one session switch, as pure
+// functions.
 //
 // While an openSession RPC is in flight, the connection is still subscribed
 // to the old session: old-session patches (including teardown finals) may
@@ -11,7 +11,7 @@
 // is atomic: the candidate becomes the mirror only when its initial sync
 // has applied.
 //
-// The candidate itself is the navigation reactor's transition state — seeded
+// The candidate itself is the Session controller's transition state — seeded
 // by the step of the opening transition (from message-carried cache records)
 // and consumed by the step of its promoting initial-sync frame. There is no
 // module-level registry: whoever seeds it is the step, by construction.

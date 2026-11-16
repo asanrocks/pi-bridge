@@ -9,7 +9,7 @@
 // ============================================================================
 
 import { describe, expect, it } from "vitest";
-import type { BridgeClient, Document, RpcReply, SessionRef } from "../../../../src/core/index.ts";
+import type { BridgeClient, CacheEntryRecord, Document, RpcReply, SessionRef } from "../../../../src/core/index.ts";
 import { initFromEntries } from "../../../../src/core/index.ts";
 import {
 	createSessionController,
@@ -126,6 +126,27 @@ function fakeClient(): {
 			nextCreate = reply;
 		},
 	};
+}
+
+/** One cached entry: a prefix a prepare effect turns into a candidate. */
+function cachedRecords(): CacheEntryRecord[] {
+	return [
+		{
+			sessionId: "id-a",
+			ord: 0,
+			entryId: "e0",
+			entry: {
+				kind: "message",
+				id: "e0",
+				parentId: null,
+				timestamp: "2024-01-01T00:00:00Z",
+				ord: 0,
+				isSealed: true,
+				role: "user",
+				content: [{ type: "text", text: "seed" }],
+			},
+		},
+	];
 }
 
 function deps(port: SessionViewPort, client: BridgeClient | null): SessionDeps {
@@ -302,6 +323,59 @@ describe("session controller: instance isolation", () => {
 		await settle(a);
 		expect(a.snapshot().view).toEqual({ kind: "session", projectId: "proj", stem: "a" });
 		expect(b.snapshot().view).toEqual({ kind: "launcher" });
+	});
+
+	it("a frame delivered to one controller cannot promote another's candidate", async () => {
+		const portA = recordingPort();
+		const portB = recordingPort();
+		const clientA = fakeClient();
+		const clientB = fakeClient();
+		const heldA = deferred<RpcReply>();
+		clientA.replyOpen(heldA.promise);
+		const a = createSessionController({
+			...deps(portA, clientA.client),
+			lookupSessionId: () => "id-a",
+			loadSession: async () => ({ records: cachedRecords(), hint: null }),
+		});
+		const b = createSessionController(deps(portB, clientB.client));
+
+		const openedA = a.open({ projectId: "proj", stem: "a" });
+		await tick();
+		// A seeded a candidate from its cache; B receiving the same address's
+		// frame must not promote it into a view for B.
+		b.observe({ kind: "initial_sync", ref: REF, ops: [], generation: 4 });
+		await tick();
+		expect(b.snapshot()).toMatchObject({ view: { kind: "launcher" }, generation: null });
+
+		heldA.resolve({ ok: true, session: REF } as unknown as RpcReply);
+		await openedA;
+		await settle(a);
+		expect(a.snapshot().view).toEqual({ kind: "session", projectId: "proj", stem: "a" });
+	});
+
+	it("creation intents are distinct per instance", async () => {
+		const clientA = fakeClient();
+		const clientB = fakeClient();
+		const heldA = deferred<RpcReply>();
+		const heldB = deferred<RpcReply>();
+		clientA.replyCreate(heldA.promise);
+		clientB.replyCreate(heldB.promise);
+		const a = createSessionController(deps(recordingPort(), clientA.client));
+		const b = createSessionController(deps(recordingPort(), clientB.client));
+
+		const createdA = a.create("proj", "a");
+		const createdB = b.create("proj", "b");
+		await tick();
+		const idA = a.snapshot().pending;
+		const idB = b.snapshot().pending;
+		expect(idA).toMatchObject({ kind: "create" });
+		expect(idB).toMatchObject({ kind: "create" });
+		if (idA?.kind !== "create" || idB?.kind !== "create") throw new Error("expected creations");
+		expect(idA.operationId).not.toBe(idB.operationId);
+
+		heldA.resolve({ ok: false, error: "refused" } as unknown as RpcReply);
+		heldB.resolve({ ok: false, error: "refused" } as unknown as RpcReply);
+		await Promise.all([createdA, createdB]);
 	});
 
 	it("two controllers keep independent cache bases", () => {

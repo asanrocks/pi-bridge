@@ -19,7 +19,7 @@ import {
 	seedDocument,
 	statusHintOfDocument,
 } from "../../src/core/index.ts";
-import { promoteCandidate, type SessionCandidate } from "../../web/src/infra/net/sessionCandidate.ts";
+import { promoteCandidate, type SessionCandidate } from "../../web/src/infra/session/index.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures

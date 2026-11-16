@@ -13,10 +13,11 @@
 // gates capabilities (sync, mutation), never rendering.
 // ============================================================================
 
-import type { CacheEntryRecord, Document, SessionStatusHint } from "../../../../src/core/index.ts";
+import type { CacheEntryRecord, SessionStatusHint } from "../../../../src/core/index.ts";
 import { seedDocument } from "../../../../src/core/index.ts";
 import { lookupSessionId } from "../persist/addressIndex.ts";
 import { getEntryCache } from "../persist/entryCache.ts";
+import type { LocalSeed } from "../session/index.ts";
 
 /** Injectable seams (tests): the address→id map and the cache read. */
 export interface LocalRestoreDeps {
@@ -29,17 +30,10 @@ const defaultLocalRestoreDeps: LocalRestoreDeps = {
 	loadSession: (sessionId) => getEntryCache().then((cache) => cache.loadSession(sessionId)),
 };
 
-/** What a local restore produced: the values, and nothing else. The view
- * actor decides whether they become visible. */
-export interface LocalSessionSeed {
-	/** The address the seed restores. */
-	readonly projectId: string;
-	readonly stem: string;
-	/** The durable session id the cached records belong to. */
-	readonly sessionId: string;
-	/** The seeded document — last-known state, never authoritative. */
-	readonly doc: Document;
-}
+/** What a local restore produced: the values, and nothing else. The Session
+ * component decides whether they become visible, so its contract owns the
+ * shape; this module keeps the reading of the local truth. */
+export type LocalSessionSeed = LocalSeed;
 
 /**
  * Read the route's session from the local cache, before and independent of

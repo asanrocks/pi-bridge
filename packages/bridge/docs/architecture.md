@@ -167,9 +167,11 @@ directory refuses to serve rather than writing JSONL unsynchronized.
 DocumentMirror applies `replace` and `patch` pushes with immutable structural
 sharing. The web store holds the current Document root, the current
 Project/stem address, Project metadata, the queue, draft and
-UI state. The route-driven connection layer seeds an optional cache mirror,
-opens the URL address, promotes the target after an address-bearing initial
-sync, and reissues visible lazy pulls.
+UI state. The browser Session component (`web/src/infra/session/`) owns
+Session selection — the requested target, the displayed view, and the
+committed attachment — behind one contract; the route-driven connection layer
+seeds an optional cache mirror, opens the URL address, promotes the target
+after an address-bearing initial sync, and reissues visible lazy pulls.
 
 ## 4. Data model
 
@@ -381,15 +383,17 @@ These are the load-bearing rules for changes across layers:
     observation frame carries the attachment generation that produced it —
     ownership on the wire is mandatory, and a frame from another attachment
     is dropped before the mirror and the view see it (ADR 19).
-15. **The URL selects navigation.** The navigation reactor is the single
-    owner of browser Session selection: it stages, commits on the
-    address-bearing initial sync, and rolls back or falls back per
-    transition; no other module writes the current address, the session id,
-    the navigation route, or the candidate mirror. Every read and write of
-    published state goes through the view port
-    (`web/src/infra/net/viewPort.ts`) — the typed seam that is the actor's
-    complete input/output surface — so the store, the route, and the address
-    index are one adapter's mechanics (ADR 19).
+15. **The URL selects navigation.** The browser Session component
+    (`web/src/infra/session/`) is the single owner of browser Session
+    selection: it stages, commits on the address-bearing initial sync, and
+    rolls back or falls back per transition; no other module writes the
+    current address, the session id, the navigation route, or the candidate
+    mirror. Its state belongs to one controller instance, and its public
+    surface is the component contract. Every read and write of published
+    state goes through the view port (`SessionViewPort`, implemented by
+    `web/src/infra/net/viewPort.ts`) — the typed seam that is the
+    controller's complete input/output surface — so the store, the route, and
+    the address index are one adapter's mechanics (ADR 19).
 16. **The cache is disposable derived state.** Server validation and
     authoritative initial sync determine correctness, not IndexedDB contents.
 17. **Async work is admitted by a named owner.** Every asynchronous
