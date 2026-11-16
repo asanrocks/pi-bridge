@@ -1,52 +1,27 @@
 // ============================================================================
-// connectionPipeline — per-connection push ingestion. One pipeline is created
-// per WebSocket and owns:
-//   - patch coalescing (store writes coalesced to one per animation frame
-//     while visible, ~1s while hidden),
-//   - the ADR 09 cache write-through (delta writes planned against the
-//     session's cache base) and the full-replace repair path.
-// Selection and the address-bearing publication are the navigation
-// reactor's (ADR 09/18's single-owner rule): initial-sync frames are
-// forwarded there (navigationObservation), and the reactor commits the
-// address, the session id, the document, and the revision as ONE store
-// write — this module never publishes a document it did not own the address
-// pairing for, so no subscriber can observe a new document under an old
-// address or the reverse. After cleanup() the pipeline is frozen: a dead or
-// superseded connection never writes into the store or the cache.
+// connectionPipeline — one connection's transport adapter.
+//
+// The socket delivers typed pushes; this module routes them by owner. Session
+// content (initial sync, live patches, a terminal close) and routing removal
+// go to the Session component (`web/src/infra/session/`), which applies the
+// replica, decides the view, coalesces live operations, publishes the document
+// with its revision, and plans the cache writes that publication implies. The
+// pipeline decides nothing about Session content and holds no document state.
+//
+// Listing and daemon frames are not Session content and are applied here: the
+// queue (snapshot then deltas, with a lost delta replacing the socket), the
+// settle occurrence log, the daemon aggregate, and the withdrawal notice. Those
+// are store writes whose only ordering rule is the frame's own revision.
+//
+// After cleanup() the pipeline is frozen: a dead or superseded connection
+// never writes into the store, and it drops the Session component's buffered
+// publication so the successor's connection owns it.
 // ============================================================================
 
-import {
-	type BridgeClient,
-	cacheRecordsOfDocument,
-	type PatchOp,
-	planCacheWrites,
-	type ServerPushMessage,
-	statusHintOfDocument,
-} from "../../../../src/core/index.ts";
+import type { BridgeClient, ServerPushMessage } from "../../../../src/core/index.ts";
 import { rememberAddress } from "../persist/addressIndex.ts";
-import { getEntryCache } from "../persist/entryCache.ts";
 import { getStore } from "../state/store.ts";
-import { advanceCacheBase, cacheBaseDocFor, navigationObservation } from "./navigation.ts";
-
-/** Injectable scheduling for the pipeline's coalescing (the browser's
- * rAF/visibility APIs in production; deterministic fakes in tests — this
- * module is DOM-free, so the cross-layer trace harness can run it in Node).
- * `scheduleFrame` returns the cancel for a scheduled flush. */
-export interface FlushScheduler {
-	/** True while the tab is hidden (coalescing drops to ~1s). */
-	hidden(): boolean;
-	/** Register a visibility listener; the return value removes it. */
-	onVisibilityChange(listener: () => void): () => void;
-	/** Schedule one flush; the return value cancels it. */
-	scheduleFrame(flush: () => void): () => void;
-}
-
-export interface ConnectionPipeline {
-	/** Push handler for BridgeClient.onPush. No-op after cleanup. */
-	onPush(push: ServerPushMessage): void;
-	/** Tear down coalescing state + the visibility listener; freeze writes. */
-	cleanup(): void;
-}
+import { navigationInterruptPublication, navigationObservation } from "./navigation.ts";
 
 /** What the pipeline may ask of its owner when its own state is no longer
  * trustworthy (a queue revision gap). Repair belongs to the Connection,
@@ -55,132 +30,20 @@ export interface PipelineOwner {
 	onResyncNeeded(reason: string): void;
 }
 
-export function createConnectionPipeline(
-	client: BridgeClient,
-	scheduler: FlushScheduler,
-	owner?: PipelineOwner,
-): ConnectionPipeline {
+export interface ConnectionPipeline {
+	/** Push handler for BridgeClient.onPush. No-op after cleanup. */
+	onPush(push: ServerPushMessage): void;
+	/** Tear down the connection's delivery: freeze writes and drop the Session
+	 * component's pending publication for this socket. */
+	cleanup(): void;
+}
+
+export function createConnectionPipeline(client: BridgeClient, owner?: PipelineOwner): ConnectionPipeline {
 	let disposed = false;
-
-	// ── Patch coalescing ────────────────────────────────────────────────
-	// The mirror is always current (BridgeClient applies patches before
-	// onPush fires). Store writes are coalesced to one per animation
-	// frame (visible) or ~1s (hidden), capping the urgent render rate at
-	// the flush cadence rather than the token cadence. A `replace` push
-	// flushes immediately (load-bearing: reconnect/session switch resets
-	// state wholesale), as does any patch touching `/status` (see the
-	// live-patch handler).
-	let pendingOps: PatchOp[] | null = null;
-	let frameCancel: (() => void) | null = null;
-	let hideTimer: ReturnType<typeof setTimeout> | null = null;
-
-	const cancelPending = () => {
-		if (frameCancel !== null) {
-			frameCancel();
-			frameCancel = null;
-		}
-		if (hideTimer !== null) {
-			clearTimeout(hideTimer);
-			hideTimer = null;
-		}
-	};
-
-	/** Initial-sync barrier: drop the old session's coalesced live ops and
-	 * publish nothing. The address-bearing publication is the navigation
-	 * reactor's — one store write for the address, the id, the document, and
-	 * the revision — so this module must not publish the (new-session)
-	 * document around it. */
-	const barrier = () => {
-		cancelPending();
-		pendingOps = null;
-	};
-
-	const flush = () => {
-		cancelPending();
-		pendingOps = null;
-		// Frozen pipeline: a dead or superseded connection must not write
-		// its (frozen) mirror into the store.
-		if (disposed) return;
-		const store = getStore();
-		const after = client.mirror.document;
-		// One store write: the document and the revision it was published with
-		// describe the same mirror snapshot, so a same-shape replacement can
-		// never pair new content with a stale revision (or vice versa).
-		store.getState().applyReplace(after, client.mirror.revision);
-		// Write-through (ADR 09) for the live patch just coalesced: persist
-		// committed-entry deltas under the active session, planned against
-		// the session's cache base.
-		const sessionId = store.getState().activeSessionId;
-		if (sessionId) {
-			const baseDoc = cacheBaseDocFor(sessionId, after.status);
-			const writes = planCacheWrites(sessionId, baseDoc, after);
-			advanceCacheBase(sessionId, after);
-			if (writes.length > 0) {
-				void getEntryCache()
-					.then((cache) => {
-						if (!disposed) return cache.writeEntries(sessionId, writes);
-					})
-					.catch(() => {});
-			}
-		}
-	};
-
-	/** Delta cache write-through under the committed observation: plans
-	 * against the session's cache base (the promotion installed it) and
-	 * writes only when the reactor committed this frame's session — a frame
-	 * the reactor ignored (superseded, abandoned, cancelled) published
-	 * nothing, and must not write through either. */
-	const writeThroughDelta = (ref: { sessionId: string }) => {
-		if (disposed) return;
-		const store = getStore();
-		if (store.getState().activeSessionId !== ref.sessionId) return;
-		const after = client.mirror.document;
-		const baseDoc = cacheBaseDocFor(ref.sessionId, after.status);
-		const writes = planCacheWrites(ref.sessionId, baseDoc, after);
-		advanceCacheBase(ref.sessionId, after);
-		if (writes.length > 0) {
-			void getEntryCache()
-				.then((cache) => {
-					if (!disposed) return cache.writeEntries(ref.sessionId, writes);
-				})
-				.catch(() => {});
-		}
-	};
-
-	const scheduleFlush = () => {
-		if (scheduler.hidden()) {
-			if (hideTimer === null) hideTimer = setTimeout(flush, 1000);
-		} else if (frameCancel === null) {
-			frameCancel = scheduler.scheduleFrame(flush);
-		}
-	};
-
-	const offVisibilityChange = scheduler.onVisibilityChange(() => {
-		if (scheduler.hidden()) {
-			if (frameCancel !== null) {
-				frameCancel();
-				frameCancel = null;
-			}
-			if (pendingOps !== null && hideTimer === null) {
-				hideTimer = setTimeout(flush, 1000);
-			}
-		} else {
-			if (hideTimer !== null) {
-				clearTimeout(hideTimer);
-				hideTimer = null;
-			}
-			if (pendingOps !== null) flush();
-		}
-	});
-
-	// ── Push handler ───────────────────────────────────────────────────
 
 	const onPush = (push: ServerPushMessage) => {
 		if (disposed) return;
 		const store = getStore();
-		// ADR 13: while viewing through an alias (`/@latest` or
-		// `/<project>/@latest`) the URL keeps the alias form — address-bearing
-		// frames commit the store address only.
 
 		// The global queue (ADR 24): a snapshot establishes the baseline, a delta
 		// must be exactly one revision ahead of what this client holds. A gap
@@ -216,7 +79,7 @@ export function createConnectionPipeline(
 		// The daemon aggregate (registrations, the pinned scope, ADR 15): one
 		// absolute frame. The store drops one older than what this page holds, and
 		// a Project that left it is no longer routed — its home and its Sessions
-		// have nowhere to be, so the navigation actor lands on the launcher.
+		// have nowhere to be, so the Session component lands on the launcher.
 		if (push.kind === "daemon_info_changed") {
 			const before = store.getState();
 			store.getState().applyDaemonInfo(push);
@@ -231,8 +94,9 @@ export function createConnectionPipeline(
 
 		// A Worker registration withdrew. The Daemon sends this before the frames
 		// that describe the loss, so the store already knows why when the closes
-		// arrive: the Launcher names the Project, and the view actor lands on the
-		// launcher rather than a Project home that the next aggregate removes.
+		// arrive: the Launcher names the Project, and the Session component lands
+		// on the launcher rather than a Project home that the next aggregate
+		// removes.
 		if (push.kind === "worker_unavailable") {
 			store.getState().noteWorkerUnavailable(push.projectIds, push.reason);
 			const names = push.projectIds.map((projectId) => `"${projectId}"`).join(", ");
@@ -248,10 +112,7 @@ export function createConnectionPipeline(
 		// Terminal ownership (host): the live runtime behind an address ended (a
 		// Session was moved to Archive or Trash) and the server has already
 		// severed this connection's attachment, so the document on screen can
-		// never progress again. When it names the rendered Session, land on the Project home
-		// like a failed open — the route, the address, and the session identity
-		// all go, and a later command cannot reach a disposed runtime. A close of
-		// some other Session changes nothing here: the list pushes cover it.
+		// never progress again.
 		if (push.kind === "session_closed") {
 			navigationObservation({
 				kind: "session_closed",
@@ -262,16 +123,10 @@ export function createConnectionPipeline(
 			return;
 		}
 
-		// replace: initial-sync barrier + cache repair (ADR 09). The mirror
-		// already holds the snapshot. A replace always carries the session ref
-		// (ADR 11) — it is an initial sync, and its publication is the
-		// navigation reactor's: one store write for the address, the id, the
-		// document, and the revision. The repair rewrites the target session's
-		// cache wholesale with the server's authoritative snapshot — correct
-		// for that session id whether or not the reactor commits the frame
-		// as the rendered view.
+		// Address-bearing initial sync (replace, or a cursor-aware delta): the
+		// Session component applies the replica, commits the attachment as one
+		// publication, and owns the resulting cache repair/write-through.
 		if (push.kind === "replace") {
-			barrier();
 			navigationObservation({
 				kind: "initial_sync",
 				generation: push.generation,
@@ -279,29 +134,9 @@ export function createConnectionPipeline(
 				ops: null,
 				operationId: push.operationId,
 			});
-			const ref = push.session;
-			const doc = client.mirror.document;
-			const repairRecords = cacheRecordsOfDocument(ref.sessionId, doc);
-			// The repair rewrites the whole session by design — the snapshot
-			// becomes the new cache base.
-			advanceCacheBase(ref.sessionId, doc);
-			void getEntryCache()
-				.then((cache) => {
-					if (!disposed) return cache.replaceSession(ref.sessionId, repairRecords, statusHintOfDocument(doc));
-				})
-				.catch(() => {});
-			store.getState().bumpPullTick();
 			return;
 		}
-
-		// Initial-sync delta (ADR 09): a patch frame carrying `session`. If a
-		// candidate mirror is pending for that session, the reactor applies
-		// the delta to the candidate and promotes it atomically — the mirror's
-		// own application ran against the old-session base and is discarded.
-		// The reactor's commit publishes the observation (one store write);
-		// the delta write-through below runs only under that committed id.
 		if (push.kind === "patch" && push.session) {
-			barrier();
 			navigationObservation({
 				kind: "initial_sync",
 				generation: push.generation,
@@ -309,30 +144,14 @@ export function createConnectionPipeline(
 				ops: push.ops,
 				operationId: push.operationId,
 			});
-			writeThroughDelta(push.session);
-			store.getState().bumpPullTick();
 			return;
 		}
 
-		// Live patch without an address: buffer ops, then flush or schedule.
-		// A patch touching /status is urgent — it flushes synchronously,
-		// bypassing the coalescing timer: that timer (rAF visible, 1s hidden)
-		// never fires in a backgrounded tab, so a coalesced status write
-		// would defer the streaming→idle transition to the resume flush,
-		// where document.hidden reads stale — losing the store-level
-		// turn-completion notification (useStatusNotifications). Status
-		// patches are rare (turn boundaries, status renames), so this costs
-		// nothing against the token-append coalescing.
+		// Live content on the committed attachment: the component buffers it and
+		// publishes the replica on its schedule. The client already dropped a
+		// frame from another attachment (ADR 19).
 		if (push.kind === "patch") {
-			if (pendingOps === null) pendingOps = [];
-			for (const op of push.ops) pendingOps.push(op);
-			// A live patch that replaced an entry the mirror already held
-			// (sealing in place, or an authoritative rewrite) advanced the
-			// mirror's revision; the flush publishes the document and its
-			// revision together, and the projection re-runs on the revision —
-			// the structural cache key cannot see a same-id content change.
-			if (push.ops.some((op) => op.path.startsWith("/status"))) flush();
-			else scheduleFlush();
+			navigationObservation({ kind: "live_patch", generation: push.generation, ops: push.ops });
 		}
 	};
 
@@ -340,9 +159,7 @@ export function createConnectionPipeline(
 		onPush,
 		cleanup() {
 			disposed = true;
-			offVisibilityChange();
-			cancelPending();
-			pendingOps = null;
+			navigationInterruptPublication(client);
 		},
 	};
 }

@@ -57,6 +57,14 @@ export function createNavigationViewPort(): NavigationViewPort {
 		publishSessionId(sessionId) {
 			getStore().getState().setActiveSessionId(sessionId);
 		},
+		publishDocument(doc, revision) {
+			// A live flush extends the committed document: the address and its
+			// authority are unchanged, only the content and its revision move.
+			getStore().getState().applyReplace(doc, revision);
+		},
+		publishPullActivity() {
+			getStore().getState().bumpPullTick();
+		},
 		paintLocalDocument(doc) {
 			// A local paint is a publication outside the mirror: the store's
 			// own revision counter advances, exactly like a cache restore, and

@@ -21,16 +21,23 @@
 // open resolves with the RPC's outcome, and a commit is the step's decision
 // (a superseded transition resolves `superseded` and commits nothing).
 //
-// Publication (store, route, cache) is not this contract's job. The component
-// reads and writes published state only through `SessionViewPort`, which the
-// app implements; the store remains the UI's publication until the component
-// owns document publication too.
+// The replica is this component's too. The transport hands it typed push
+// events; the component buffers live operations, flushes them on its own
+// schedule (a status operation is urgent), and publishes the replica's
+// document and revision as one write. Nothing outside the component coalesces,
+// barriers, or writes the document into the store: `SessionViewPort` is that
+// write surface, and the app adapter implements it over the store.
+//
+// Cache persistence is a consequence of publication, not a second authority:
+// the component plans it from the document it just published and the cache base
+// it owns. A failed or late write changes performance, never correctness.
 // ============================================================================
 
 import type {
 	BridgeClient,
 	CacheEntryRecord,
 	Document,
+	EntryCacheStore,
 	ImageContent,
 	ModelRef,
 	PatchOp,
@@ -39,6 +46,23 @@ import type {
 	SessionStatusHint,
 	Status,
 } from "../../../../src/core/index.ts";
+
+// ---------------------------------------------------------------------------
+// Publication schedule
+// ---------------------------------------------------------------------------
+
+/** The browser's frame and visibility APIs, injected: the controller coalesces
+ * streaming writes to one per frame while visible and to a coarse timer while
+ * hidden (backgrounded tabs suspend animation frames), and tests drive the
+ * schedule deterministically. */
+export interface FlushScheduler {
+	/** True while the tab is hidden. */
+	hidden(): boolean;
+	/** Register a visibility listener; the return value removes it. */
+	onVisibilityChange(listener: () => void): () => void;
+	/** Schedule one flush; the return value cancels it. */
+	scheduleFrame(flush: () => void): () => void;
+}
 
 // ---------------------------------------------------------------------------
 // View vocabulary
@@ -113,9 +137,8 @@ export interface SessionSnapshot {
 // ---------------------------------------------------------------------------
 
 /** Typed observation events, delivered by the connection pipeline. The
- * controller decides whether an event becomes a view; the pipeline decides
- * nothing. A live patch is not a view event: document publication is the
- * pipeline's until this component owns it. */
+ * controller decides whether an event becomes a view and owns document
+ * publication; the pipeline decides nothing. */
 export type SessionObservation =
 	| {
 			readonly kind: "initial_sync";
@@ -124,6 +147,14 @@ export type SessionObservation =
 			/** Null for a replace; the cursor-aware delta's ops otherwise. */
 			readonly ops: PatchOp[] | null;
 			readonly operationId?: string;
+	  }
+	/** A live delta on the committed attachment: content only, never a selection
+	 * decision. The client has already applied it to the replica (and dropped it
+	 * when its generation names another attachment). */
+	| {
+			readonly kind: "live_patch";
+			readonly generation: number;
+			readonly ops: PatchOp[];
 	  }
 	| {
 			readonly kind: "session_closed";
@@ -192,6 +223,12 @@ export interface SessionViewPort {
 	commitAddress(projectId: string | null, stem: string | null, sessionId: string | null): void;
 	/** Publish the durable session id alone (the address is staged first). */
 	publishSessionId(sessionId: string | null): void;
+	/** Publish the replica's document with the revision it was read at, as ONE
+	 * write. Authoritative state is unchanged: a live flush extends the
+	 * committed document, and only an address-bearing commit changes authority. */
+	publishDocument(doc: Document, revision: number): void;
+	/** Invalidate projections that read content a pull filled (the pull tick). */
+	publishPullActivity(): void;
 	/** Paint a locally restored document: a publication outside the mirror. */
 	paintLocalDocument(doc: Document): void;
 	/** Restore a previously committed view after a failed navigate. */
@@ -215,8 +252,11 @@ export interface SessionDeps {
 	port: SessionViewPort;
 	/** The address index's remembered durable id for an address. */
 	lookupSessionId(projectId: string, stem: string): string | undefined;
-	/** Read one session's cached prefix. */
-	loadSession(sessionId: string): Promise<{ records: CacheEntryRecord[]; hint: SessionStatusHint | null }>;
+	/** The disposable entry cache: a cached prefix read, write-through, and
+	 * repair. Injected so the component runs without IndexedDB in tests. */
+	entryCache(): Promise<EntryCacheStore>;
+	/** The coalescing/visibility schedule for live publication. */
+	scheduler: FlushScheduler;
 	/** Resolve the `@latest` alias inside its scope. */
 	resolveLatest(client: BridgeClient, projectId: string | null): Promise<SessionInfo | null>;
 }
@@ -253,8 +293,13 @@ export interface SessionController {
 
 	/** Reveal a cache-first local restore, if the wire has not claimed it. */
 	localSeed(seed: LocalSeed): Promise<void>;
-	/** Deliver one observation event. */
+	/** Deliver one observation event. Applies synchronously when the mailbox is
+	 * idle (the transport's call path is never inside a step). */
 	observe(event: SessionObservation): void;
+	/** Drop the live operations buffered from `client` (or every buffer when
+	 * omitted). A socket that ended must not publish through its successor's
+	 * connection, and must not clear the successor's own buffer. */
+	interruptPublication(client?: BridgeClient): void;
 
 	/** The document the last cache write for `sessionId` was planned against. */
 	cacheBaseFor(sessionId: string, fallbackStatus: Status): Document;

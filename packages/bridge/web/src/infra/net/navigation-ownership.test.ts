@@ -7,7 +7,13 @@
 // creation is the newest intent.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BridgeClient, CacheEntryRecord, Document, RpcReply } from "../../../../src/core/index.ts";
+import type {
+	BridgeClient,
+	CacheEntryRecord,
+	Document,
+	EntryCacheStore,
+	RpcReply,
+} from "../../../../src/core/index.ts";
 import { initFromEntries } from "../../../../src/core/index.ts";
 import { getStore } from "../state/store.tsx";
 import {
@@ -20,6 +26,19 @@ import {
 
 function emptyDocument(): Document {
 	return initFromEntries([]);
+}
+
+/** The component reads and writes one cache: tests supply a store whose reads
+ * they control and whose writes are inert (publication tests assert the plan
+ * separately). */
+function cacheStoreFor(
+	load: (sessionId: string) => Promise<{ records: CacheEntryRecord[]; hint: null }>,
+): () => Promise<EntryCacheStore> {
+	return async () => ({
+		loadSession: load,
+		writeEntries: async () => {},
+		replaceSession: async () => {},
+	});
 }
 
 function gate<T>(): { promise: Promise<T>; open: (value: T) => void } {
@@ -68,7 +87,7 @@ function recordingClient(): RecordingClient {
 	const calls: string[] = [];
 	const loads = new Map<string, () => Promise<{ records: CacheEntryRecord[]; hint: null }>>();
 	const client = {
-		mirror: { applyReplace: () => {} },
+		mirror: { document: emptyDocument(), revision: 0, applyReplace: () => {} },
 		openSession: async (projectId: string, stem: string) => {
 			calls.push(`open:${stem}`);
 			return { ok: true, session: { projectId, stem, sessionId: `id-${stem}` } } as unknown as RpcReply;
@@ -115,7 +134,7 @@ describe("command emission follows intent order", () => {
 		resetNavigationForTests({
 			getClient: () => fake.client,
 			lookupSessionId: (_projectId, stem) => `id-${stem}`,
-			loadSession: (sessionId) => fake.loadSession(sessionId),
+			entryCache: cacheStoreFor((sessionId) => fake.loadSession(sessionId)),
 		});
 
 		// A is opened first and superseded by B before its cache read lands.
@@ -148,7 +167,7 @@ describe("view commits require an owner", () => {
 		resetNavigationForTests({
 			getClient: () => fake.client,
 			lookupSessionId: () => "id-a",
-			loadSession: (sessionId) => fake.loadSession(sessionId),
+			entryCache: cacheStoreFor((sessionId) => fake.loadSession(sessionId)),
 		});
 
 		const opening = navigationOpen({ projectId: "proj", stem: "a" });

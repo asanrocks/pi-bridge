@@ -1,9 +1,10 @@
-// connectionPipeline — the live-patch flush policy. Status ops are urgent:
-// they flush the store synchronously, bypassing the coalescing timer.
-// Everything else defers to the rAF/1s schedule. Backgrounded tabs suspend
-// those timers, so a deferred status write would only land at the resume
-// flush — the turn-completion notification (observed at store level by
-// useStatusNotifications) depends on seeing the transition at arrival.
+// connectionPipeline — push routing. The pipeline owns no Session content:
+// initial syncs, live patches, terminal closes, and routing removal go to the
+// Session component, which applies the replica, coalesces live operations,
+// publishes the document, and plans cache writes. Listing and daemon frames
+// stay here. These tests pin the routing (the pipeline's only job) and the
+// non-document handlers; the component's publication policy is tested through
+// its own contract in web/src/infra/session/controller.test.ts.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -14,21 +15,19 @@ import type {
 	ServerPushMessage,
 } from "../../../../src/core/index.ts";
 import { initFromEntries } from "../../../../src/core/index.ts";
+import type { FlushScheduler } from "../session/index.ts";
 import { getStore } from "../state/store.tsx";
-import { type ConnectionPipeline, createConnectionPipeline, type FlushScheduler } from "./connectionPipeline.ts";
+import { type ConnectionPipeline, createConnectionPipeline } from "./connectionPipeline.ts";
 import { navigationOpen, resetNavigationForTests } from "./navigation.ts";
 
-// The pipeline's scheduling is an injected FlushScheduler; the manual fake
-// records the requested frame without firing it, so deferred flushes stay
-// pending for the assertions below (and `flushFrame` settles one on demand).
-function manualScheduler(): { scheduler: FlushScheduler; frameRequested(): boolean; flushFrame(): void } {
+/** The component's schedule, driven by hand: a live patch is buffered until
+ * the test fires the requested frame. */
+function manualScheduler(): { scheduler: FlushScheduler; flushFrame(): void } {
 	let frame: (() => void) | null = null;
-	let requested = false;
 	const scheduler: FlushScheduler = {
 		hidden: () => false,
 		onVisibilityChange: () => () => {},
 		scheduleFrame(flush: () => void) {
-			requested = true;
 			frame = flush;
 			return () => {
 				frame = null;
@@ -37,7 +36,6 @@ function manualScheduler(): { scheduler: FlushScheduler; frameRequested(): boole
 	};
 	return {
 		scheduler,
-		frameRequested: () => requested,
 		flushFrame: () => {
 			const f = frame;
 			frame = null;
@@ -46,29 +44,18 @@ function manualScheduler(): { scheduler: FlushScheduler; frameRequested(): boole
 	};
 }
 
-// The pipeline reads client.mirror.document at flush time (the real
-// BridgeClient has already applied the patch to the mirror before onPush
-// fires), so the fake swaps the mirror document between pushes and bumps
-// `revision` the way DocumentMirror does when a patch replaces an entry root.
+/** The client stand-in the wire would be: the mirror already holds the applied
+ * frame when onPush fires, and the selection RPCs resolve. */
 function fakeClient(): {
 	client: BridgeClient;
 	mirror: { document: ReturnType<typeof initFromEntries>; revision: number };
 } {
 	const mirror = { document: initFromEntries([]), revision: 0 };
-	// openSession/newSession succeed immediately, so an address-bearing frame
-	// pushed right after a navigation intent arrives while its transition is
-	// still pending — the wire order (the server pushes the initial sync
-	// before the RPC reply).
 	const client = {
 		mirror,
 		openSession: async (projectId: string, stem: string) => ({
 			ok: true,
 			session: { projectId, sessionId: `id-${stem}`, stem },
-		}),
-		newSession: async (projectId: string, _text: string, options: { operationId: string }) => ({
-			ok: true,
-			session: { projectId, sessionId: "s2", stem: "next" },
-			operationId: options.operationId,
 		}),
 	} as unknown as BridgeClient;
 	return { client, mirror };
@@ -78,104 +65,24 @@ function patch(ops: PatchOp[]): ServerPushMessage {
 	return { kind: "patch", ops, generation: 1 };
 }
 
-describe("connectionPipeline live-patch flush policy", () => {
+describe("connectionPipeline routing", () => {
 	let pipeline: ConnectionPipeline | null = null;
+	const g = globalThis as unknown as { window?: unknown };
+
+	beforeEach(() => {
+		g.window = { location: { pathname: "/" }, history: { replaceState: vi.fn() } };
+	});
 
 	afterEach(() => {
 		pipeline?.cleanup();
 		pipeline = null;
+		delete g.window;
 	});
 
-	it("flushes a status-op patch synchronously", () => {
-		const sched = manualScheduler();
-		const { client, mirror } = fakeClient();
-		pipeline = createConnectionPipeline(client, sched.scheduler);
-		const next = initFromEntries([]);
-		mirror.document = next;
-
-		pipeline.onPush(patch([{ op: "replace", path: "/status/isStreaming", value: false }]));
-
-		// No frame/timer yield: the store must already hold the new document.
-		expect(getStore().getState().document).toBe(next);
-		expect(sched.frameRequested()).toBe(false);
-	});
-
-	it("flushes a mixed status + append batch synchronously", () => {
-		const { client, mirror } = fakeClient();
-		pipeline = createConnectionPipeline(client, manualScheduler().scheduler);
-		const next = initFromEntries([]);
-		mirror.document = next;
-
-		pipeline.onPush(
-			patch([
-				{ op: "append", path: "/entries/e1/content/0/text", value: "hi" },
-				{ op: "replace", path: "/status/isStreaming", value: false },
-			]),
-		);
-
-		expect(getStore().getState().document).toBe(next);
-	});
-
-	it("defers a non-status patch to the coalescing schedule", () => {
-		const sched = manualScheduler();
-		const { client, mirror } = fakeClient();
-		pipeline = createConnectionPipeline(client, sched.scheduler);
-		const next = initFromEntries([]);
-		mirror.document = next;
-
-		pipeline.onPush(patch([{ op: "append", path: "/entries/e1/content/0/text", value: "hi" }]));
-
-		// Scheduled (a frame requested), not applied — the store still holds
-		// the previous document until the coalescing flush fires.
-		expect(getStore().getState().document).not.toBe(next);
-		expect(sched.frameRequested()).toBe(true);
-	});
-
-	it("publishes the mirror revision when a live patch replaces an entry root", () => {
-		// A same-id content replacement can be invisible to the structural
-		// ViewModel cache key (same ids, same lengths), so re-projection is
-		// gated on the document revision — a declared projection input the
-		// pipeline publishes from the mirror, with the document it describes.
-		const { client, mirror } = fakeClient();
-		pipeline = createConnectionPipeline(client, manualScheduler().scheduler);
-		const next = initFromEntries([]);
-		mirror.document = next;
-
-		const pullBefore = getStore().getState().pullTick;
-		// An ordinary append-only patch defers; nothing publishes yet.
-		pipeline.onPush(patch([{ op: "append", path: "/entries/e1/content/0/text", value: "hi" }]));
-		expect(getStore().getState().docRevision).toBe(mirror.revision);
-		expect(getStore().getState().pullTick).toBe(pullBefore);
-
-		// The mirror counted a replacement (sealing in place, or a rewrite):
-		// the flush publishes the document together with its revision, and the
-		// pull tick is not the channel for it anymore.
-		mirror.revision += 1;
-		const replaced = initFromEntries([]);
-		mirror.document = replaced;
-		pipeline.onPush(
-			patch([
-				{ op: "add", path: "/entries/e1", value: {} },
-				{ op: "replace", path: "/status/isStreaming", value: false },
-			]),
-		);
-		expect(getStore().getState().document).toBe(replaced);
-		expect(getStore().getState().docRevision).toBe(mirror.revision);
-		expect(getStore().getState().pullTick).toBe(pullBefore);
-	});
-
-	it("an address-bearing replace is never observed torn: the address, the id, the document, and the revision land in one store write", async () => {
-		// G3: the replace path used to publish the new session's document
-		// before the address committed (and the delta path committed the
-		// address before the document), so a store subscriber could observe
-		// the new document under the old address or the reverse. The
-		// publication is now the navigation reactor's — one store write — and
-		// this subscriber asserts the pair is never torn.
-		const w = globalThis as unknown as { window?: unknown };
-		w.window = { location: { pathname: "/" }, history: { replaceState: vi.fn() } };
+	it("forwards an address-bearing replace: the address, the id, the document, and the revision land in one store write", async () => {
 		const { client, mirror } = fakeClient();
 		resetNavigationForTests({ getClient: () => client });
-		pipeline = createConnectionPipeline(client, manualScheduler().scheduler);
+		pipeline = createConnectionPipeline(client);
 
 		const observed: Array<{ stem: string | null; sessionId: string | null; doc: unknown }> = [];
 		const unsubscribe = getStore().subscribe((s) => {
@@ -187,8 +94,7 @@ describe("connectionPipeline live-patch flush policy", () => {
 			mirror.revision += 1;
 
 			// The frame arrives while an open transition for the target is
-			// pending — the wire order. (An unattributed frame with no owning
-			// transition can no longer select a new address at all.)
+			// pending — the wire order (the initial sync precedes the reply).
 			const opened = navigationOpen({ projectId: "proj", stem: "next" });
 			pipeline.onPush({
 				kind: "replace",
@@ -214,8 +120,42 @@ describe("connectionPipeline live-patch flush policy", () => {
 			}
 		} finally {
 			unsubscribe();
-			delete w.window;
 		}
+	});
+
+	it("routes a live patch to the component, which publishes on its schedule", () => {
+		const { client, mirror } = fakeClient();
+		const sched = manualScheduler();
+		resetNavigationForTests({ getClient: () => client, scheduler: sched.scheduler });
+		pipeline = createConnectionPipeline(client);
+		const before = getStore().getState().document;
+		const next = initFromEntries([]);
+		mirror.document = next;
+		mirror.revision += 1;
+
+		pipeline.onPush(patch([{ op: "append", path: "/entries/e1/content/0/text", value: "hi" }]));
+		// Buffered, not published: the component's schedule owns the write.
+		expect(getStore().getState().document).toBe(before);
+		sched.flushFrame();
+		expect(getStore().getState().document).toBe(next);
+		expect(getStore().getState().docRevision).toBe(mirror.revision);
+	});
+
+	it("cleanup drops the component's pending publication", () => {
+		const { client, mirror } = fakeClient();
+		const sched = manualScheduler();
+		resetNavigationForTests({ getClient: () => client, scheduler: sched.scheduler });
+		pipeline = createConnectionPipeline(client);
+		const before = getStore().getState().document;
+		mirror.document = initFromEntries([]);
+		mirror.revision += 1;
+
+		pipeline.onPush(patch([{ op: "append", path: "/entries/e1/content/0/text", value: "hi" }]));
+		pipeline.cleanup();
+		pipeline = null;
+		sched.flushFrame();
+		// The buffer belonged to the socket that ended.
+		expect(getStore().getState().document).toBe(before);
 	});
 });
 
@@ -251,7 +191,8 @@ describe("connectionPipeline session_closed handling", () => {
 
 	it("lands on the Project home when the closed Session is the rendered one", async () => {
 		const { client, mirror } = fakeClient();
-		pipeline = createConnectionPipeline(client, manualScheduler().scheduler);
+		resetNavigationForTests({ getClient: () => client });
+		pipeline = createConnectionPipeline(client);
 		// Commit the rendered view through a real attach (generation 1), as
 		// the wire would: a close may end only the committed observation.
 		const opened = navigationOpen({ projectId: "proj", stem: "stem" });
@@ -280,7 +221,8 @@ describe("connectionPipeline session_closed handling", () => {
 
 	it("ignores a close of some other Session", async () => {
 		const { client, mirror } = fakeClient();
-		pipeline = createConnectionPipeline(client, manualScheduler().scheduler);
+		resetNavigationForTests({ getClient: () => client });
+		pipeline = createConnectionPipeline(client);
 		const opened = navigationOpen({ projectId: "proj", stem: "stem" });
 		const committed = initFromEntries([]);
 		mirror.document = committed;
@@ -355,12 +297,12 @@ describe("connectionPipeline daemon_info_changed handling", () => {
 		});
 	});
 
-	/** Commit the rendered session through a real attach, so the reactor holds it
-	 * as the committed view the aggregate change then has to end. */
+	/** Commit the rendered session through a real attach, so the component holds
+	 * it as the committed view the aggregate change then has to end. */
 	async function commitRenderedSession(projectId: string, stem: string): Promise<void> {
 		const { client, mirror } = fakeClient();
 		resetNavigationForTests({ getClient: () => client });
-		pipeline = createConnectionPipeline(client, manualScheduler().scheduler);
+		pipeline = createConnectionPipeline(client);
 		const opened = navigationOpen({ projectId, stem });
 		const committed = initFromEntries([]);
 		mirror.document = committed;
@@ -415,7 +357,8 @@ describe("connectionPipeline daemon_info_changed handling", () => {
 
 	it("carries the pinned scope on the same frame", () => {
 		const { client } = fakeClient();
-		pipeline = createConnectionPipeline(client, manualScheduler().scheduler);
+		resetNavigationForTests({ getClient: () => client });
+		pipeline = createConnectionPipeline(client);
 		const pinnedModels = [{ provider: "faux", id: "faux-1", name: "Faux 1" }];
 
 		pipeline.onPush({ ...daemonInfo(1, []), pinnedModels });
@@ -425,7 +368,8 @@ describe("connectionPipeline daemon_info_changed handling", () => {
 
 	it("records a withdrawn Worker's Projects and clears them when they are served again", () => {
 		const { client } = fakeClient();
-		pipeline = createConnectionPipeline(client, manualScheduler().scheduler);
+		resetNavigationForTests({ getClient: () => client });
+		pipeline = createConnectionPipeline(client);
 
 		pipeline.onPush({ kind: "worker_unavailable", projectIds: ["proj"], reason: "worker link closed" });
 

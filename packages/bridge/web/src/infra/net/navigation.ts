@@ -14,16 +14,23 @@
 // new code. The facade disappears once every caller holds the instance.
 // ============================================================================
 
-import type { Status } from "../../../../src/core/index.ts";
+import type { BridgeClient } from "../../../../src/core/index.ts";
 import { lookupSessionId } from "../persist/addressIndex.ts";
 import { getEntryCache } from "../persist/entryCache.ts";
-import type { CreateOptions, SessionController, SessionDeps, SessionResult, SessionTarget } from "../session/index.ts";
+import type {
+	CreateOptions,
+	SessionController,
+	SessionDeps,
+	SessionObservation,
+	SessionResult,
+	SessionTarget,
+} from "../session/index.ts";
 import { createSessionController } from "../session/index.ts";
 import { getStore } from "../state/store.ts";
+import { createBrowserFlushScheduler } from "./browserScheduler.ts";
 import { getGlobalClient } from "./client.ts";
 import { resolveLatestSession } from "./latestSession.ts";
 import type { LocalSessionSeed } from "./sessionBoot.ts";
-import type { NavigationEvent } from "./viewEvents.ts";
 import { createNavigationViewPort } from "./viewPort.ts";
 
 // Re-exported for callers that still name the old types (the component's
@@ -40,7 +47,8 @@ const productionDeps: SessionDeps = {
 	getClient: () => getGlobalClient(),
 	port: createNavigationViewPort(),
 	lookupSessionId,
-	loadSession: async (sessionId) => (await getEntryCache()).loadSession(sessionId),
+	entryCache: () => getEntryCache(),
+	scheduler: createBrowserFlushScheduler(),
 	// The alias resolution reads the directory slices the store holds
 	// (projects, queue) — directory input, not view authority; the seam itself
 	// is injectable.
@@ -58,16 +66,6 @@ export function resetNavigationForTests(overrides?: Partial<SessionDeps>): Promi
 	const draining = controller.close();
 	controller = createSessionController({ ...productionDeps, ...overrides });
 	return draining;
-}
-
-/** The document the last cache write for `sessionId` was planned against. */
-export function cacheBaseDocFor(sessionId: string, fallbackStatus: Status) {
-	return controller.cacheBaseFor(sessionId, fallbackStatus);
-}
-
-/** Advance the cache base to the document the pipeline just wrote through. */
-export function advanceCacheBase(sessionId: string, doc: Parameters<SessionController["advanceCacheBase"]>[1]): void {
-	controller.advanceCacheBase(sessionId, doc);
 }
 
 /** The current cache base (tests and diagnostics). */
@@ -108,10 +106,15 @@ export function navigationLocalSeed(seed: LocalSessionSeed): Promise<void> {
 }
 
 /** The transport pipeline's typed observation delivery: the one seam for the
- * events the component consumes. A live patch is not an observation here —
- * the pipeline publishes it as part of document publication, which the
- * component does not own yet. */
-export function navigationObservation(event: NavigationEvent): void {
-	if (event.kind === "patch") return;
+ * events the component consumes. Live patches are content, not selection, but
+ * their publication is the component's too. */
+export function navigationObservation(event: SessionObservation): void {
 	controller.observe(event);
+}
+
+/** A socket ended: its buffered live operations and scheduled publication
+ * belong to that connection, so they are dropped rather than allowed to
+ * publish through the successor (or to clear the successor's own buffer). */
+export function navigationInterruptPublication(client?: BridgeClient): void {
+	controller.interruptPublication(client);
 }

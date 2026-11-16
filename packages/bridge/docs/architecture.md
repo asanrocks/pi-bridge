@@ -379,7 +379,8 @@ These are the load-bearing rules for changes across layers:
     filter is the observation's: its demand is the only subscription set, and an
     initial sync clears it.
 14. **Wire frames have one owner.** BridgeClient and Connection construct the
-    envelopes; feature code uses typed methods and push data. Every
+    envelopes; the browser Session component applies the replica and publishes
+    it; feature code uses typed methods and push data. Every
     observation frame carries the attachment generation that produced it —
     ownership on the wire is mandatory, and a frame from another attachment
     is dropped before the mirror and the view see it (ADR 19).
@@ -427,7 +428,8 @@ guarded against.
 | `LifecycleScope` (git-stamp observations) | Serialized stamp observations per bind | Observation order | `GitStampExtensionBundle.end()` — called by `Manager.dispose()` *before* the runtime is disposed, so every drained observation appends to a live runtime |
 | ActivationRegistry | Creation reservations, the address and durable-session-id indexes, and the collection choreography | Address-keyed reservations; the actor's phase is terminal per registration | `collect()`/`dispose()` — joinable: a second caller awaits the in-flight disposal / the memoized drain |
 | Manager teardown | Runtime disposal, observation-scope drain | — | `dispose()` — idempotent and joinable; the observation scope drains before the runtime goes |
-| Connection pipeline | Push ingestion, cache write-through, coalescing | `disposed` freezes writes; deltas gate on the committed session id | `cleanup()` — pending ops dropped, in-flight cache writes gated |
+| Browser Session component (`web/src/infra/session/`) | Navigation transitions, replica ingestion, live publication, and cache write-through | Steps apply in mailbox order; buffered live operations are dropped by an initial-sync barrier and by `close`; cache writes gate on the committed session id and on the instance's lifetime | `close()` — stops publication synchronously, drops the schedule, drains admitted work |
+| Connection pipeline | Push routing; listing and daemon frame application | `disposed` freezes writes; a queue revision gap replaces the socket | `cleanup()` — frozen; drops the Session component's pending publication for that socket |
 | Pull loop | Lazy-value pulls | Reply admitted only for unchanged seal state and unfetched fields | `cancelPullRetry()` at teardown; reconnect replaces the client |
 | Worker service (`host/worker-contract.ts`) | Observations and target-addressed commands across the Daemon → Worker boundary | Address-keyed reservations; a command names its target's activation and is refused once it ended; an observation is released independently | `dispose()` — stop admission, drain observations and admitted work, dispose every runtime |
 | Agent control (`host/agent-control.ts`) | Spawned-agent records, per-agent mailbox activity counters, one `wait_agent` timer per waiting tool call, and the residency high-water; the agent tree itself is read from Session stems, not stored | A settlement is pushed to the spawner's mailbox and resolves waiters; a record whose runtime was unloaded is loaded from its address when addressed; the storage layout is the tree, so a spawn's directory decides its parent and its name is claimed by creating the file exclusively | Timer cleared when the wait resolves (mailbox activity, steered input, or the deadline); settled runtimes past the high-water are unloaded with their status kept; the Worker's runtime disposal ends every agent. The path/stem mapping is the Worker's (`stemForAgentPath`, reached through `AgentControlDeps.addressOf`); the tool names and mail payload are `core/agent-contract.ts` |

@@ -15,6 +15,7 @@ import type {
 	BridgeClient,
 	CacheEntryRecord,
 	Document,
+	EntryCacheStore,
 	PatchOp,
 	PrefixCursor,
 	RpcReply,
@@ -46,6 +47,19 @@ const REF_C: SessionRef = { projectId: "proj", sessionId: "id-c", stem: "c" };
 
 function emptyDocument(): Document {
 	return initFromEntries([]);
+}
+
+/** The component reads and writes one cache: tests supply a store whose reads
+ * they control and whose writes are inert (publication tests assert the plan
+ * separately). */
+function cacheStoreFor(
+	load: (sessionId: string) => Promise<{ records: CacheEntryRecord[]; hint: null }>,
+): () => Promise<EntryCacheStore> {
+	return async () => ({
+		loadSession: load,
+		writeEntries: async () => {},
+		replaceSession: async () => {},
+	});
 }
 
 function resetStore(overrides: Record<string, unknown> = {}): void {
@@ -242,7 +256,9 @@ describe("Navigation", () => {
 		resetNavigationForTests({
 			getClient: () => fake.client,
 			lookupSessionId: (_projectId, stem) => `id-${stem}`,
-			loadSession: async (sessionId) => (sessionId === "id-a" ? loadA.promise : { records: [], hint: null }),
+			entryCache: cacheStoreFor(async (sessionId) =>
+				sessionId === "id-a" ? loadA.promise : { records: [], hint: null },
+			),
 		});
 		const openedA = navigationOpen({ projectId: "proj", stem: "a" });
 		const openedB = navigationOpen({ projectId: "proj", stem: "b" });
@@ -298,7 +314,7 @@ describe("Navigation", () => {
 		resetNavigationForTests({
 			getClient: () => fake.client,
 			lookupSessionId: () => "id-a",
-			loadSession: async () => ({ records: recordsFor("id-a"), hint: null }),
+			entryCache: cacheStoreFor(async () => ({ records: recordsFor("id-a"), hint: null })),
 		});
 		const fail = gate<RpcReply>();
 		fake.openReplies.push(fail.promise);
@@ -323,7 +339,7 @@ describe("Navigation", () => {
 		resetNavigationForTests({
 			getClient: () => fake.client,
 			lookupSessionId: () => "id-a",
-			loadSession: async () => ({ records: recordsFor("id-a"), hint: null }),
+			entryCache: cacheStoreFor(async () => ({ records: recordsFor("id-a"), hint: null })),
 		});
 		const booted = navigationBoot({ projectId: "proj", stem: "a" });
 		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
@@ -339,7 +355,7 @@ describe("Navigation", () => {
 		resetNavigationForTests({
 			getClient: () => fake.client,
 			lookupSessionId: () => "id-b",
-			loadSession: async () => ({ records: recordsFor("id-b"), hint: null }),
+			entryCache: cacheStoreFor(async () => ({ records: recordsFor("id-b"), hint: null })),
 		});
 
 		// The server pushes the initial sync before the reply; gate the reply
@@ -365,8 +381,9 @@ describe("Navigation", () => {
 			lookupSessionId: (_projectId, stem) => `id-${stem}`,
 			// Only the target has a cached prefix — the committed view being
 			// switched from stays the wire's.
-			loadSession: async (sessionId) =>
+			entryCache: cacheStoreFor(async (sessionId) =>
 				sessionId === "id-b" ? { records: recordsFor("id-b"), hint: null } : { records: [], hint: null },
+			),
 		});
 		// A committed view to switch from.
 		const openedA = navigationOpen({ projectId: "proj", stem: "a" });
@@ -397,7 +414,7 @@ describe("Navigation", () => {
 		resetNavigationForTests({
 			getClient: () => fake.client,
 			lookupSessionId: (_projectId, stem) => `id-${stem}`,
-			loadSession: async (sessionId) => ({ records: recordsFor(sessionId), hint: null }),
+			entryCache: cacheStoreFor(async (sessionId) => ({ records: recordsFor(sessionId), hint: null })),
 		});
 		const openedA = navigationOpen({ projectId: "proj", stem: "a" });
 		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
@@ -429,7 +446,7 @@ describe("Navigation", () => {
 		resetNavigationForTests({
 			getClient: () => fake.client,
 			lookupSessionId: () => "id-a",
-			loadSession: async () => ({ records: recordsFor("id-a"), hint: null }),
+			entryCache: cacheStoreFor(async () => ({ records: recordsFor("id-a"), hint: null })),
 		});
 		const openedA = navigationOpen({ projectId: "proj", stem: "a" });
 		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
@@ -513,7 +530,7 @@ describe("Navigation", () => {
 		resetNavigationForTests({
 			getClient: () => fake.client,
 			lookupSessionId: () => "id-a",
-			loadSession: () => loadA.promise,
+			entryCache: cacheStoreFor(() => loadA.promise),
 		});
 		const openedA = navigationOpen({ projectId: "proj", stem: "a" });
 		const created = navigationCreate("proj", "first prompt");
@@ -668,8 +685,9 @@ describe("Navigation", () => {
 		resetNavigationForTests({
 			getClient: () => fake.client,
 			lookupSessionId: (_projectId, stem) => `id-${stem}`,
-			loadSession: async (sessionId) =>
+			entryCache: cacheStoreFor(async (sessionId) =>
 				sessionId === "id-a" ? loadA.promise : { records: recordsFor("id-b"), hint: null },
+			),
 		});
 		// Open A (cache read gated), then supersede with B (cache read
 		// immediate): B seeds its candidate and sends its RPC first.
@@ -702,7 +720,9 @@ describe("Navigation", () => {
 		resetNavigationForTests({
 			getClient: () => fake.client,
 			lookupSessionId: (_projectId, stem) => `id-${stem}`,
-			loadSession: async (sessionId) => (sessionId === "id-a" ? loadA.promise : { records: [], hint: null }),
+			entryCache: cacheStoreFor(async (sessionId) =>
+				sessionId === "id-a" ? loadA.promise : { records: [], hint: null },
+			),
 		});
 		const bootedA = navigationBoot({ projectId: "proj", stem: "a" });
 		// Supersede with an open to B that commits.
@@ -897,7 +917,7 @@ describe("Navigation", () => {
 		resetNavigationForTests({
 			getClient: () => fake.client,
 			lookupSessionId: () => "id-a",
-			loadSession: () => load.promise,
+			entryCache: cacheStoreFor(() => load.promise),
 		});
 		const opened = navigationOpen({ projectId: "proj", stem: "a" });
 		expect(getStore().getState().currentStem).toBe("a"); // staged

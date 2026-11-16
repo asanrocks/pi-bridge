@@ -22,7 +22,6 @@ import { APP_BUILD } from "../lib/buildStamp.ts";
 import { parseRoute } from "../lib/routes.ts";
 import type { ConnectionState } from "../state/store.ts";
 import { getStore } from "../state/store.tsx";
-import { createBrowserFlushScheduler } from "./browserScheduler.ts";
 import { type BuildMismatch, detectBuildMismatch } from "./buildMismatch.ts";
 import { setGlobalClient } from "./client.ts";
 import { createConnectionPipeline } from "./connectionPipeline.ts";
@@ -261,10 +260,12 @@ export function useConnection(): { retry: () => void } {
 			clientRef.current = client;
 			setGlobalClient(client);
 
-			// Push ingestion + coalescing + cache write-through, frozen at cleanup.
-			// A revision gap in the queue is unrecoverable on this socket, so the
-			// owner replaces the connection and the new snapshot repairs it.
-			const pipeline = createConnectionPipeline(client, createBrowserFlushScheduler(), {
+			// Push routing, frozen at cleanup. Session content goes to the Session
+			// component (which owns its replica, publication, and cache); listing
+			// and daemon frames are applied here. A revision gap in the queue is
+			// unrecoverable on this socket, so the owner replaces the connection
+			// and the new snapshot repairs it.
+			const pipeline = createConnectionPipeline(client, {
 				onResyncNeeded: (reason) => {
 					getStore()
 						.getState()

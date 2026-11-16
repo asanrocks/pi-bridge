@@ -1,9 +1,10 @@
 # ADR 0025: The browser Session component
 
-**Status:** Proposed. Phase 1 (contract, instance, and navigation ownership) is
-implemented; the app wiring and the remaining responsibilities are not. This
-record is the adoption checklist; while it is Proposed it does not define
-current behavior — [web architecture](../web/architecture.md) does.
+**Status:** Proposed. Phases 1 and 2 (contract, instance, navigation
+ownership, and the replica/publication/cache responsibilities) are implemented;
+lazy pulls, the production wiring, and the facade removal are not. This record
+is the adoption checklist; while it is Proposed it does not define current
+behavior — [web architecture](../web/architecture.md) does.
 
 ## Context
 
@@ -28,16 +29,20 @@ cache base. `navigation.ts` is a facade that builds the production
 dependencies and owns one instance. Closing an instance stops publication
 synchronously and drains admitted work; a closed instance starts no new work.
 
-Phase 2 (next). The owner of the WebSocket lifecycle (`useConnection`) creates
-the controller with its dependencies and closes it on unmount and on
-replacement. Consumers receive the instance instead of module-level functions.
+Phase 2 (done). Replica ingestion and document publication moved behind the
+boundary: the component buffers live patches, applies an initial-sync barrier,
+publishes the replica's document and revision on an injected schedule, and
+plans cache write-through and repair from the document it published. The
+connection pipeline is now a router that decides nothing about Session
+content.
 
-Phase 3. Cache write-through planning, the cache baseline, and lazy-pull
-demand move behind the same boundary. Document publication stays with the
-connection pipeline until it can move with its ordering and convergence
-guarantees, and the contract says so.
+Phase 3. Lazy-pull demand, in-flight bookkeeping, and retries move behind the
+same boundary; `pullQueue.ts` becomes a forwarder to the component.
 
-Phase 4. The facade is deleted and the boundary check no longer needs it.
+Phase 4. The owner of the WebSocket lifecycle (`useConnection`) creates the
+controller with its dependencies and closes it on unmount and on replacement;
+consumers receive the instance instead of module-level functions, and the
+navigation facade is deleted.
 
 ## Acceptance criteria
 

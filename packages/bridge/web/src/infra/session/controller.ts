@@ -19,11 +19,14 @@
 // the route, the address, or the cache base happens in a step, where the
 // message's epoch is available.
 //
-// The controller owns *selection*: the committed view, the pending transition
-// and its candidate, creation intents, and the cache base. It does not own
-// document publication (the connection pipeline publishes the mirror's
-// document today) or lazy pulls; `SessionViewPort` is the complete surface it
-// reads and writes, so those mechanics stay with the app adapter.
+// The controller owns *selection and the replica*: the committed view, the
+// pending transition and its candidate, creation intents, the committed
+// attachment, the cache base, and the document the transport's frames move.
+// It buffers live operations, flushes them on its own schedule (a status
+// operation is urgent), publishes the document and its revision as one write,
+// and plans the cache writes that publication implies. `SessionViewPort` is
+// the complete surface it publishes through, so the store, the route, and the
+// address index stay one adapter's mechanics.
 //
 // This module is the component's implementation; `contract.ts` is its public
 // surface and `index.ts` its entry. Nothing outside `session/` may import
@@ -41,11 +44,14 @@ import type {
 	SessionRef,
 } from "../../../../src/core/index.ts";
 import {
+	cacheRecordsOfDocument,
 	computeCursor,
 	createReactor,
+	planCacheWrites,
 	type Reactor,
 	type ReactorEffect,
 	seedDocument,
+	statusHintOfDocument,
 } from "../../../../src/core/index.ts";
 import { promoteCandidate, type SessionCandidate } from "./candidate.ts";
 import type {
@@ -275,7 +281,7 @@ function prepareEffect(
 				let seed: SessionSeed | null = null;
 				if (sessionId) {
 					try {
-						const { records, hint } = await deps.loadSession(sessionId);
+						const { records, hint } = await (await deps.entryCache()).loadSession(sessionId);
 						seed = { sessionId, records, hint };
 					} catch {
 						seed = null; // cache read failure: plain open, full replace
@@ -1197,6 +1203,10 @@ function applyMessage(
 // The controller
 // ---------------------------------------------------------------------------
 
+/** The hidden-tab publication interval: backgrounded tabs suspend animation
+ * frames, so a scheduled frame flush would never run while hidden. */
+const HIDDEN_FLUSH_MS = 1_000;
+
 /** Creation operation ids are unique for the process, not per instance: an
  * initial-sync frame attributed to a creation must never match a newer
  * controller's creation after this component is replaced (a test reset, a page
@@ -1275,6 +1285,12 @@ function publishingPort(port: SessionViewPort, isClosed: () => boolean): Session
 		publishSessionId: (sessionId) => {
 			if (!isClosed()) port.publishSessionId(sessionId);
 		},
+		publishDocument: (doc, revision) => {
+			if (!isClosed()) port.publishDocument(doc, revision);
+		},
+		publishPullActivity: () => {
+			if (!isClosed()) port.publishPullActivity();
+		},
 		paintLocalDocument: (doc) => {
 			if (!isClosed()) port.paintLocalDocument(doc);
 		},
@@ -1291,16 +1307,173 @@ function publishingPort(port: SessionViewPort, isClosed: () => boolean): Session
 }
 
 /** Build one controller. All state — the reactor, transition ids, the
- * candidate, creation slots, the committed generation, and the cache base —
- * belongs to this instance and is discarded by `close`. */
+ * candidate, creation slots, the committed generation, the cache base, the
+ * pending live operations, and their schedule — belongs to this instance and
+ * is discarded by `close`. */
 export function createSessionController(deps: SessionDeps): SessionController {
 	let nextTransitionId = 1;
 	let closed = false;
 	const stepDeps: SessionDeps = { ...deps, port: publishingPort(deps.port, () => closed) };
 	// The last cache-written document per session (ADR 09). Both halves of
-	// selection seed it (boot seeding and candidate promotion), and the
-	// connection pipeline advances it on every write-through.
+	// selection seed it (boot seeding and candidate promotion), and publication
+	// advances it after every write-through.
 	const cacheBase: { value: { sessionId: string; doc: Document } | null } = { value: null };
+
+	// ── Replica publication ──────────────────────────────────────────────
+	//
+	// A streamed turn is a run of live ops; publishing each one would put a
+	// store write on the token cadence. The buffer is instance state outside the
+	// reactor because it decides nothing about selection: it holds content the
+	// replica already applied, and a flush publishes the replica's CURRENT
+	// document and revision (so coalescing can never publish an older root).
+	let pendingOps: PatchOp[] | null = null;
+	/** The socket the buffered operations came from. The buffer belongs to one
+	 * connection: a flush after a reconnect must not publish the successor's
+	 * replica as if the old attachment's ops produced it. */
+	let pendingOwner: BridgeClient | null = null;
+	let frameCancel: (() => void) | null = null;
+	let hideTimer: ReturnType<typeof setTimeout> | null = null;
+
+	const cancelScheduled = (): void => {
+		if (frameCancel !== null) {
+			frameCancel();
+			frameCancel = null;
+		}
+		if (hideTimer !== null) {
+			clearTimeout(hideTimer);
+			hideTimer = null;
+		}
+	};
+
+	/** Write the replica's document and revision as one publication, then plan
+	 * the cache writes it implies. A closed instance publishes neither. */
+	const publishReplica = (): void => {
+		if (closed) return;
+		const mirror = deps.getClient()?.mirror;
+		if (mirror === undefined) return;
+		const doc = mirror.document;
+		deps.port.publishDocument(doc, mirror.revision);
+		writeThrough(deps.port.renderedSessionId(), doc);
+	};
+
+	const flush = (): void => {
+		const owner = pendingOwner;
+		cancelScheduled();
+		pendingOps = null;
+		pendingOwner = null;
+		// The socket that buffered the ops ended or was replaced: the successor's
+		// replica is not this buffer's to publish.
+		if (owner !== null && owner !== deps.getClient()) return;
+		publishReplica();
+	};
+
+	const scheduleFlush = (): void => {
+		ensureVisibilityListener();
+		if (deps.scheduler.hidden()) {
+			if (hideTimer === null) hideTimer = setTimeout(flush, HIDDEN_FLUSH_MS);
+		} else if (frameCancel === null) {
+			frameCancel = deps.scheduler.scheduleFrame(flush);
+		}
+	};
+
+	/** Registered on the first live publication, not at construction: a boot
+	 * with no streaming Session never touches the browser's visibility API, and
+	 * a Node test can construct the production wiring without a DOM. */
+	let offVisibilityChange: (() => void) | null = null;
+	const ensureVisibilityListener = (): void => {
+		if (offVisibilityChange !== null) return;
+		offVisibilityChange = deps.scheduler.onVisibilityChange(() => {
+			if (deps.scheduler.hidden()) {
+				if (frameCancel !== null) {
+					frameCancel();
+					frameCancel = null;
+				}
+				if (pendingOps !== null && hideTimer === null) hideTimer = setTimeout(flush, HIDDEN_FLUSH_MS);
+			} else {
+				if (hideTimer !== null) {
+					clearTimeout(hideTimer);
+					hideTimer = null;
+				}
+				if (pendingOps !== null) flush();
+			}
+		});
+	};
+
+	/** The initial-sync barrier and socket teardown: the buffered ops describe
+	 * the attachment that just ended, so they are dropped, never published. A
+	 * teardown names its socket; it must not clear a successor's buffer. */
+	const interruptPublication = (client?: BridgeClient): void => {
+		if (client !== undefined && pendingOwner !== null && pendingOwner !== client) return;
+		cancelScheduled();
+		pendingOps = null;
+		pendingOwner = null;
+	};
+
+	/** Live content: buffer it and publish on the schedule. A status op is
+	 * urgent (see the contract): it flushes synchronously, because a hidden
+	 * tab's timer would defer the streaming→idle transition to the resume
+	 * flush and the completion notification would read stale visibility. */
+	const ingestLivePatch = (client: BridgeClient, ops: PatchOp[]): void => {
+		if (pendingOwner !== client) {
+			// A new socket starts a new buffer; the previous one belonged to an
+			// attachment that ended.
+			interruptPublication();
+			pendingOwner = client;
+			pendingOps = [];
+		}
+		for (const op of ops) pendingOps?.push(op);
+		if (ops.some((op) => op.path.startsWith("/status"))) flush();
+		else scheduleFlush();
+	};
+
+	// ── Cache write-through (a publication consequence) ──────────────────
+
+	/** Persist the committed-entry delta between the session's cache base and
+	 * the document just published. Runs only under the committed session id, so
+	 * a frame the controller did not commit (superseded, abandoned, cancelled)
+	 * persists nothing. */
+	const writeThrough = (sessionId: string | null, doc: Document): void => {
+		if (closed || sessionId === null) return;
+		const base: Document =
+			cacheBase.value !== null && cacheBase.value.sessionId === sessionId
+				? cacheBase.value.doc
+				: { status: doc.status, entries: {} };
+		const writes = planCacheWrites(sessionId, base, doc);
+		cacheBase.value = { sessionId, doc };
+		if (writes.length === 0) return;
+		void deps
+			.entryCache()
+			.then((cache) => {
+				if (!closed) return cache.writeEntries(sessionId, writes);
+			})
+			.catch(() => {});
+	};
+
+	/** A replace is authoritative for the whole session: rewrite its cache and
+	 * drop stale suffixes, whether or not the frame committed this view. */
+	const repairCache = (sessionId: string, doc: Document): void => {
+		const records = cacheRecordsOfDocument(sessionId, doc);
+		cacheBase.value = { sessionId, doc };
+		if (closed) return;
+		void deps
+			.entryCache()
+			.then((cache) => {
+				if (!closed) return cache.replaceSession(sessionId, records, statusHintOfDocument(doc));
+			})
+			.catch(() => {});
+	};
+
+	/** The publication consequences of one applied observation. The step has
+	 * committed (or ignored) the frame; this persists what the replica now
+	 * holds and re-registers visible pulls. */
+	const afterObservation = (message: ControllerMessage): void => {
+		if (message.kind !== "sync") return;
+		const mirror = deps.getClient()?.mirror;
+		if (mirror === undefined) return;
+		if (message.ops === null) repairCache(message.ref.sessionId, mirror.document);
+		else writeThrough(message.ref.sessionId, mirror.document);
+		deps.port.publishPullActivity();
+	};
 
 	/** Send one intent and resolve when its request settles. The step settles
 	 * the caller through the reply; a refused admission (a closed controller)
@@ -1404,10 +1577,28 @@ export function createSessionController(deps: SessionDeps): SessionController {
 		observe(event) {
 			// A closed controller refuses the delivery; a frame arriving after
 			// close describes a view nothing owns anymore.
+			if (closed) return;
+			// Live content decides nothing about selection: it is buffered and
+			// published on the schedule, never applied through the reactor.
+			if (event.kind === "live_patch") {
+				const client = deps.getClient();
+				if (client === null) return;
+				ingestLivePatch(client, event.ops);
+				return;
+			}
 			const message = observationMessage(event);
 			if (message === null) return;
+			// The initial-sync barrier precedes its own commit: coalesced ops belong
+			// to the attachment being replaced.
+			if (message.kind === "sync") interruptPublication();
+			// The transport's call path is never inside a step, so `send` applies
+			// synchronously; `afterObservation` therefore reads the decision the
+			// step just made (the committed id and the cache base it adopted).
 			void reactor.send(message).catch(() => {});
+			afterObservation(message);
 		},
+
+		interruptPublication,
 
 		cacheBaseFor(sessionId, fallbackStatus) {
 			// The fallback is status-only: a session with no base yet has nothing
@@ -1427,17 +1618,21 @@ export function createSessionController(deps: SessionDeps): SessionController {
 
 		close() {
 			// Stop publication synchronously, then drain: the drain proves the
-			// lifetime ended; the gate proves it cannot publish while doing so.
+			// lifetime ended; the gate proves it cannot publish while doing so. A
+			// scheduled flush belongs to the lifetime that ended, so it is dropped
+			// rather than allowed to publish through a successor's connection.
 			closed = true;
+			offVisibilityChange?.();
+			offVisibilityChange = null;
+			interruptPublication();
 			return reactor.close();
 		},
 	};
 }
 
-/** The reactor message one observation becomes. Displayed selection is the
- * only thing an observation may move here; document publication and lazy
- * demand are not this component's yet. */
-function observationMessage(event: SessionObservation): ControllerMessage {
+/** The reactor message one observation becomes. Displayed selection and the
+ * replica's publication are this component's; lazy demand is not yet. */
+function observationMessage(event: SessionObservation): ControllerMessage | null {
 	if (event.kind === "initial_sync") {
 		return {
 			kind: "sync",
@@ -1447,6 +1642,7 @@ function observationMessage(event: SessionObservation): ControllerMessage {
 			generation: event.generation,
 		};
 	}
+	if (event.kind === "live_patch") return null;
 	if (event.kind === "session_closed") {
 		return { kind: "closed", projectId: event.projectId, stem: event.stem, generation: event.generation };
 	}

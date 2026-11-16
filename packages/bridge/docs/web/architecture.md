@@ -400,30 +400,18 @@ is the same shape as a reconnect that still holds its document in memory.
 
 `connectionTransport.ts` adapts WebSocket send/receive to the browser-safe
 `BridgeTransport` and owns the backoff calculation. `connectionPipeline.ts`
-receives BridgeClient pushes and is the write boundary for store, route, and
-cache updates:
+routes each push to its owner and holds no Session state itself:
 
-- live patch operations are coalesced into one store flush per animation frame
-  while visible and approximately one second while hidden — except that a
-  patch touching `/status` flushes synchronously: backgrounded tabs suspend
-  their timers, so a coalesced status write would only land at the resume
-  flush, with a stale `document.hidden` read, losing the turn-completion
-  notification that observes the streaming→idle transition at store level;
-- every flush publishes the mirror's document together with its monotonic
-  revision as one store write — the two values always describe the same
-  mirror snapshot. The revision is advanced by a same-id entry-root
-  replacement (sealing in place, an authoritative rewrite) or a wholesale
-  replace, and is a declared projection input: structural identity cannot see
-  that content changed, so re-projection is gated on the published revision,
-  not on a side channel. Publishers outside the mirror (cache restore,
-  cache seeding) call the same publication action and advance the store's
-  own counter, so their same-shape replacements re-project too;
-- a replace is an immediate flush barrier;
-- live deltas use `planCacheWrites` against a per-session `cacheBase`, writing
-  sealed, ordered cache records through the IndexedDB adapter;
-- a replace repairs the entire session cache, including deleting stale suffix
-  records, and establishes the new cache base; and
-  before the new Document root is published.
+- Session content — an address-bearing initial sync, a live patch, or a
+  terminal close — goes to the browser Session component (`session/`), which
+  applies the replica, decides the view, coalesces live operations, publishes
+  the document with its revision, and plans the cache writes that publication
+  implies (see [The browser Session component](#the-browser-session-component));
+- routing removal (a `daemon_info_changed` frame that lost a Project) goes to
+  the same component as one `projects_removed` observation;
+- listing and daemon frames are applied to the store here: the queue (ordered
+  by its revision), the settle occurrence log, the daemon aggregate, and the
+  withdrawal notice.
 
 The pipeline handles listing pushes without touching the Document. The queue
 arrives as a `queue_changed` snapshot first and then as deltas: one store
@@ -455,16 +443,19 @@ An address-bearing `replace` or initial-sync `patch` establishes
 `activeSessionId`, `currentProjectId`, `currentStem`, the address index entry,
 and the route — in ONE store write (`commitObservation`), together with the
 document and its revision, so no subscriber can observe a new document under
-an old address or the reverse. A normal live patch has no SessionRef and only
-advances the current mirror (the pipeline's coalesced flush). The
-address-bearing frame is therefore the synchronization barrier at which the
-target session becomes authoritative — and the whole publication at that
-barrier is the Session component's, not the pipeline's: the pipeline drops
-its coalesced old-session ops (the barrier), forwards the frame, and then
-writes the cache records for the observation the controller committed — the
-delta write-through runs only under the committed session id, so a frame the
-controller ignored (superseded, abandoned, cancelled) publishes nothing and
-persists nothing.
+an old address or the reverse. A normal live patch has no SessionRef: it is
+content only, buffered by the Session component and published on its schedule
+with the replica's current document and revision.
+
+The address-bearing frame is therefore the synchronization barrier at which
+the target session becomes authoritative, and the whole publication at that
+barrier is the Session component's. The component drops its buffered
+old-session operations before committing the frame (the barrier), then writes
+the cache records for the observation it committed — the delta write-through
+runs only under the committed session id, so a frame the controller ignored
+(superseded, abandoned, cancelled) persists nothing. A replace repairs the
+entire session cache, including deleting stale suffix records, and establishes
+the new cache base.
 
 ### Navigation
 
@@ -491,15 +482,32 @@ provisional until then. A command's promise settles from the step that owns
 the decision (confirm, rollback, fallback, supersession), so an await never
 resumes before the view it awaited has been published.
 
-Observation delivery is typed — the pipeline hands over `ViewObservationEvent`
-values (`viewEvents.ts`, the component's `SessionObservation` plus the
-pipeline-only live patch) through one seam (`navigationObservation`),
-deciding nothing itself — and every observation frame carries the attachment
-generation that produced it (ADR 19): the controller records the generation of
-the frame that committed the view, a re-assert or `session_closed` from any
-other generation never commits or ends the view (same address or not; a null
-committed generation means no observation is committed, so nothing
-re-asserts).
+Observation delivery is typed — the pipeline hands over
+`SessionObservation` values (initial sync, live patch, terminal close,
+routing removal) through one seam (`navigationObservation`), deciding nothing
+itself — and every observation frame carries the attachment generation that
+produced it (ADR 19): the controller records the generation of the frame that
+committed the view, a re-assert or `session_closed` from any other generation
+never commits or ends the view (same address or not; a null committed
+generation means no observation is committed, so nothing re-asserts).
+
+The controller also owns the replica and its publication. The transport has
+already applied a frame to `DocumentMirror`; a live patch is buffered (never
+applied through the reactor, which decides selection only), and the buffer
+belongs to the socket that filled it: a reconnect's mirror is never published
+as if the old attachment's operations produced it, and an ending socket's
+teardown drops only its own buffer. A buffer is published on an injected
+schedule: one store write per animation frame while visible, a
+coarse one-second timer while hidden, and synchronously when the batch
+touches `/status` (a backgrounded tab's deferred status write would lose the
+streaming→idle transition the completion notification reads). A flush
+publishes the replica's *current* document and revision together, so
+coalescing can never publish an older root. An address-bearing initial sync
+is the barrier: it drops the buffer before committing the attachment. The
+component also plans the cache writes each publication implies: the delta
+against the session's cache base (only under the committed session id) and a
+whole-session repair for a replace. A cache failure changes performance, not
+correctness; a closed instance publishes nothing and persists nothing.
 
 Every read and write of published state goes through the **view port** — the
 component's `SessionViewPort`, implemented by `viewPort.ts` (ADR 19). The port

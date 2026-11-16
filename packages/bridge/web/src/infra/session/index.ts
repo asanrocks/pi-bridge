@@ -12,6 +12,7 @@ export { promoteCandidate, type SessionCandidate } from "./candidate.ts";
 export type {
 	CachedPrefix,
 	CreateOptions,
+	FlushScheduler,
 	LocalSeed,
 	PendingSessionTransition,
 	PublishedAddress,

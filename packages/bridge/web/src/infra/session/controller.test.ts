@@ -9,10 +9,18 @@
 // ============================================================================
 
 import { describe, expect, it } from "vitest";
-import type { BridgeClient, CacheEntryRecord, Document, RpcReply, SessionRef } from "../../../../src/core/index.ts";
+import type {
+	BridgeClient,
+	CacheEntryRecord,
+	Document,
+	EntryCacheStore,
+	RpcReply,
+	SessionRef,
+} from "../../../../src/core/index.ts";
 import { initFromEntries } from "../../../../src/core/index.ts";
 import {
 	createSessionController,
+	type FlushScheduler,
 	type LocalSeed,
 	type PublishedAddress,
 	type SessionController,
@@ -28,6 +36,19 @@ import {
 
 function emptyDocument(): Document {
 	return initFromEntries([]);
+}
+
+/** The component reads and writes one cache: tests supply a store whose reads
+ * they control and whose writes are inert (publication tests assert the plan
+ * separately). */
+function cacheStoreFor(
+	load: (sessionId: string) => Promise<{ records: CacheEntryRecord[]; hint: null }>,
+): () => Promise<EntryCacheStore> {
+	return async () => ({
+		loadSession: load,
+		writeEntries: async () => {},
+		replaceSession: async () => {},
+	});
 }
 
 const REF: SessionRef = { projectId: "proj", sessionId: "id-a", stem: "a" };
@@ -70,6 +91,11 @@ function recordingPort(): RecordingPort {
 			sessionId = committed;
 			writes.push(`session-id:${committed ?? ""}`);
 		},
+		publishDocument: (published, revision) => {
+			doc = published;
+			writes.push(`publish@${revision}`);
+		},
+		publishPullActivity: () => writes.push("pull-activity"),
 		paintLocalDocument: (painted) => {
 			doc = painted;
 			writes.push("paint");
@@ -155,13 +181,84 @@ function cachedRecords(): CacheEntryRecord[] {
 	];
 }
 
-function deps(port: SessionViewPort, client: BridgeClient | null): SessionDeps {
+function deps(
+	port: SessionViewPort,
+	client: BridgeClient | null,
+	scheduler: FlushScheduler = manualScheduler().scheduler,
+): SessionDeps {
 	return {
 		getClient: () => client,
 		port,
 		lookupSessionId: () => undefined,
-		loadSession: async () => ({ records: [], hint: null }),
+		entryCache: cacheStoreFor(async () => ({ records: [], hint: null })),
+		scheduler,
 		resolveLatest: async () => null,
+	};
+}
+
+/** The component's publication schedule, driven by hand. */
+function manualScheduler(): {
+	scheduler: FlushScheduler;
+	frameRequested(): boolean;
+	flushFrame(): void;
+} {
+	let frame: (() => void) | null = null;
+	let requested = false;
+	const scheduler: FlushScheduler = {
+		hidden: () => false,
+		onVisibilityChange: () => () => {},
+		scheduleFrame(flush: () => void) {
+			requested = true;
+			frame = flush;
+			return () => {
+				frame = null;
+			};
+		},
+	};
+	return {
+		scheduler,
+		frameRequested: () => requested,
+		flushFrame: () => {
+			const f = frame;
+			frame = null;
+			f?.();
+		},
+	};
+}
+
+/** A recording cache store: the component's persistence consequences are
+ * observable without IndexedDB. */
+function recordingCache(
+	load: (sessionId: string) => Promise<{ records: CacheEntryRecord[]; hint: null }> = async () => ({
+		records: [],
+		hint: null,
+	}),
+): {
+	store: EntryCacheStore;
+	writes: Array<{ sessionId: string; records: CacheEntryRecord[] }>;
+	repairs: Array<{ sessionId: string; records: CacheEntryRecord[] }>;
+} {
+	const writes: Array<{ sessionId: string; records: CacheEntryRecord[] }> = [];
+	const repairs: Array<{ sessionId: string; records: CacheEntryRecord[] }> = [];
+	const store: EntryCacheStore = {
+		loadSession: load,
+		writeEntries: async (sessionId, records) => {
+			writes.push({ sessionId, records });
+		},
+		replaceSession: async (sessionId, records) => {
+			repairs.push({ sessionId, records });
+		},
+	};
+	return { store, writes, repairs };
+}
+
+/** A document holding one sealed entry (the form a cache record carries). */
+function sealedDocument(): Document {
+	const record = cachedRecords()[0];
+	if (record === undefined) throw new Error("fixture missing");
+	return {
+		status: emptyDocument().status,
+		entries: { [record.entryId]: record.entry },
 	};
 }
 
@@ -227,7 +324,7 @@ describe("session controller: lifetime", () => {
 		const controller = createSessionController({
 			...deps(port, client.client),
 			lookupSessionId: () => "id-a",
-			loadSession: () => cacheRead.promise,
+			entryCache: cacheStoreFor(() => cacheRead.promise),
 		});
 
 		const opened = controller.open({ projectId: "proj", stem: "a" });
@@ -367,7 +464,7 @@ describe("session controller: instance isolation", () => {
 		const a = createSessionController({
 			...deps(portA, clientA.client),
 			lookupSessionId: () => "id-a",
-			loadSession: async () => ({ records: cachedRecords(), hint: null }),
+			entryCache: cacheStoreFor(async () => ({ records: cachedRecords(), hint: null })),
 		});
 		const b = createSessionController(deps(portB, clientB.client));
 
@@ -430,5 +527,274 @@ describe("session controller: local seed", () => {
 		await controller.localSeed(seed);
 		expect(port.writes).toEqual(["stage:proj/a", "session-id:id-a", "paint"]);
 		await controller.close();
+	});
+});
+
+describe("session controller: replica publication", () => {
+	it("publishes a status operation synchronously, bypassing the schedule", () => {
+		const port = recordingPort();
+		const client = fakeClient();
+		const sched = manualScheduler();
+		const controller = createSessionController(deps(port, client.client, sched.scheduler));
+		const next = emptyDocument();
+		client.mirror.document = next;
+		client.mirror.revision = 3;
+
+		controller.observe({
+			kind: "live_patch",
+			generation: 1,
+			ops: [{ op: "replace", path: "/status/isStreaming", value: false }],
+		});
+
+		// No frame/timer yield: the store already holds the replica and its
+		// revision. A hidden tab's timer would defer the turn-completion
+		// transition past the resume flush.
+		expect(port.writes).toContain("publish@3");
+		expect(sched.frameRequested()).toBe(false);
+	});
+
+	it("defers ordinary content and publishes the replica's current document and revision", () => {
+		const port = recordingPort();
+		const client = fakeClient();
+		const sched = manualScheduler();
+		const controller = createSessionController(deps(port, client.client, sched.scheduler));
+		client.mirror.document = emptyDocument();
+		client.mirror.revision = 0;
+
+		controller.observe({
+			kind: "live_patch",
+			generation: 1,
+			ops: [{ op: "append", path: "/entries/e1/content/0/text", value: "hi" }],
+		});
+		expect(port.writes.some((w) => w.startsWith("publish@"))).toBe(false);
+		expect(sched.frameRequested()).toBe(true);
+
+		// More frames land before the flush: the publication is the replica's
+		// current root, never an older buffered one.
+		const latest = sealedDocument();
+		client.mirror.document = latest;
+		client.mirror.revision = 4;
+		sched.flushFrame();
+
+		expect(port.writes).toContain("publish@4");
+		expect(port.renderedDocument()).toBe(latest);
+	});
+
+	it("an initial sync is the barrier: buffered operations of the old attachment never publish", async () => {
+		const port = recordingPort();
+		const client = fakeClient();
+		const sched = manualScheduler();
+		const held = deferred<RpcReply>();
+		client.replyOpen(held.promise);
+		const controller = createSessionController(deps(port, client.client, sched.scheduler));
+
+		const openedB = controller.open({ projectId: "proj", stem: "b" });
+		await tick();
+		// Content of the attachment being replaced is buffered.
+		controller.observe({
+			kind: "live_patch",
+			generation: 1,
+			ops: [{ op: "append", path: "/entries/e1/content/0/text", value: "old" }],
+		});
+		expect(sched.frameRequested()).toBe(true);
+
+		client.mirror.document = sealedDocument();
+		client.mirror.revision += 1;
+		controller.observe({
+			kind: "initial_sync",
+			ref: { projectId: "proj", stem: "b", sessionId: "id-b" },
+			ops: null,
+			generation: 2,
+		});
+		expect(port.writes.some((w) => w.startsWith("commit:proj/b@"))).toBe(true);
+		const afterCommit = port.writes.length;
+
+		// The barrier dropped the old buffer and its frame: a later flush has
+		// nothing to publish for the previous attachment.
+		sched.flushFrame();
+		expect(port.writes.length).toBe(afterCommit);
+
+		held.resolve({ ok: true, session: { projectId: "proj", stem: "b", sessionId: "id-b" } } as unknown as RpcReply);
+		await openedB;
+		await controller.close();
+	});
+
+	it("closing drops a pending publication", async () => {
+		const port = recordingPort();
+		const client = fakeClient();
+		const sched = manualScheduler();
+		const controller = createSessionController(deps(port, client.client, sched.scheduler));
+		controller.observe({
+			kind: "live_patch",
+			generation: 1,
+			ops: [{ op: "append", path: "/entries/e1/content/0/text", value: "hi" }],
+		});
+		client.mirror.document = sealedDocument();
+		client.mirror.revision = 2;
+		await controller.close();
+		sched.flushFrame();
+		expect(port.writes.some((w) => w.startsWith("publish@"))).toBe(false);
+	});
+
+	it("interruptPublication drops the buffer without closing the instance", () => {
+		const port = recordingPort();
+		const client = fakeClient();
+		const sched = manualScheduler();
+		const controller = createSessionController(deps(port, client.client, sched.scheduler));
+		controller.observe({
+			kind: "live_patch",
+			generation: 1,
+			ops: [{ op: "append", path: "/entries/e1/content/0/text", value: "hi" }],
+		});
+		controller.interruptPublication();
+		client.mirror.document = sealedDocument();
+		client.mirror.revision = 2;
+		sched.flushFrame();
+		expect(port.writes.some((w) => w.startsWith("publish@"))).toBe(false);
+	});
+});
+
+describe("session controller: cache coordination", () => {
+	it("plans a live flush's write-through against the cache base and advances it", async () => {
+		const port = recordingPort();
+		const client = fakeClient();
+		const sched = manualScheduler();
+		const cache = recordingCache();
+		const controller = createSessionController({
+			...deps(port, client.client, sched.scheduler),
+			entryCache: async () => cache.store,
+		});
+		const opened = controller.open({ projectId: "proj", stem: "a" });
+		await tick();
+		client.mirror.document = emptyDocument();
+		controller.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 1 });
+		opened.then((r) => expect(r.ok).toBe(true));
+		// The replace repaired the cache and established the base.
+		await tick();
+		cache.writes.length = 0;
+
+		const sealed = sealedDocument();
+		client.mirror.document = sealed;
+		client.mirror.revision = 1;
+		controller.observe({
+			kind: "live_patch",
+			generation: 1,
+			ops: [{ op: "add", path: "/entries/e0", value: sealed.entries.e0 as never }],
+		});
+		sched.flushFrame();
+		await tick();
+
+		// The delta between the repair's base and the published document is
+		// what the cache receives, and the base advanced with the publication.
+		expect(cache.writes).toHaveLength(1);
+		expect(cache.writes[0]?.sessionId).toBe("id-a");
+		expect(cache.writes[0]?.records.map((r) => r.entryId)).toEqual(["e0"]);
+		expect(controller.currentCacheBase()).toEqual({ sessionId: "id-a", doc: sealed });
+		await controller.close();
+	});
+
+	it("a replace repairs the whole session cache and re-registers pulls", async () => {
+		const port = recordingPort();
+		const client = fakeClient();
+		const cache = recordingCache();
+		const controller = createSessionController({ ...deps(port, client.client), entryCache: async () => cache.store });
+		const doc = sealedDocument();
+		client.mirror.document = doc;
+		controller.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 1 });
+		await tick();
+
+		expect(cache.repairs).toHaveLength(1);
+		expect(cache.repairs[0]?.sessionId).toBe("id-a");
+		expect(controller.currentCacheBase()).toEqual({ sessionId: "id-a", doc });
+		expect(port.writes).toContain("pull-activity");
+		await controller.close();
+	});
+
+	it("a cache failure changes performance, not correctness", async () => {
+		const port = recordingPort();
+		const client = fakeClient();
+		const controller = createSessionController({
+			...deps(port, client.client),
+			entryCache: async () => {
+				throw new Error("cache unavailable");
+			},
+		});
+		client.mirror.document = sealedDocument();
+		controller.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 1 });
+		await tick();
+		// The cache read failed, but the cache base (the replica's committed
+		// prefix) still advanced; nothing surfaced as an error.
+		expect(controller.currentCacheBase()?.sessionId).toBe("id-a");
+		await controller.close();
+	});
+
+	it("a closed controller persists nothing from a late cache read", async () => {
+		const port = recordingPort();
+		const client = fakeClient();
+		const cache = recordingCache();
+		const held = deferred<EntryCacheStore>();
+		const controller = createSessionController({ ...deps(port, client.client), entryCache: () => held.promise });
+		client.mirror.document = sealedDocument();
+		controller.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 1 });
+
+		await controller.close();
+		held.resolve(cache.store);
+		await tick();
+
+		expect(cache.repairs).toHaveLength(0);
+		expect(cache.writes).toHaveLength(0);
+	});
+});
+
+describe("session controller: publication belongs to its socket", () => {
+	it("a patch buffered from a replaced client never publishes the successor's replica", () => {
+		const port = recordingPort();
+		const first = fakeClient();
+		const second = fakeClient();
+		let current = first.client;
+		const sched = manualScheduler();
+		const controller = createSessionController({ ...deps(port, null, sched.scheduler), getClient: () => current });
+		controller.observe({
+			kind: "live_patch",
+			generation: 1,
+			ops: [{ op: "append", path: "/entries/e1/content/0/text", value: "old" }],
+		});
+
+		// The reconnect lands before the flush: the successor's mirror is not
+		// this buffer's to publish.
+		current = second.client;
+		second.mirror.document = sealedDocument();
+		second.mirror.revision = 2;
+		sched.flushFrame();
+		expect(port.writes.some((w) => w.startsWith("publish@"))).toBe(false);
+	});
+
+	it("an ending socket's interrupt does not clear the successor's buffer", () => {
+		const port = recordingPort();
+		const first = fakeClient();
+		const second = fakeClient();
+		let current = first.client;
+		const sched = manualScheduler();
+		const controller = createSessionController({ ...deps(port, null, sched.scheduler), getClient: () => current });
+		controller.observe({
+			kind: "live_patch",
+			generation: 1,
+			ops: [{ op: "append", path: "/entries/e1/content/0/text", value: "old" }],
+		});
+
+		current = second.client;
+		const successor = sealedDocument();
+		second.mirror.document = successor;
+		second.mirror.revision = 5;
+		controller.observe({
+			kind: "live_patch",
+			generation: 2,
+			ops: [{ op: "replace", path: "/status/name", value: "new" }],
+		});
+		// The successor's status patch flushes synchronously; the ending
+		// socket's teardown arrives after and must not touch it.
+		controller.interruptPublication(first.client);
+		expect(port.writes).toContain("publish@5");
+		expect(port.renderedDocument()).toBe(successor);
 	});
 });
