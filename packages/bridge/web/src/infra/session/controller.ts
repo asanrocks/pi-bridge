@@ -1603,6 +1603,15 @@ export function createSessionController(deps: SessionDeps): SessionController {
 				schedulePullRetry();
 			}
 		} catch {
+			// The request failed, so its paths are not provably filled. Hold them
+			// on the backoff exactly like a null reply, so a render before the
+			// timer fires cannot redeclare them and re-request immediately. A
+			// path whose value did land before a later publication failure is
+			// simply filtered by `planPull` when the backoff releases it.
+			for (const path of paths) {
+				waiting.add(path);
+				backingOffPaths.add(path);
+			}
 			schedulePullRetry();
 		} finally {
 			for (const path of paths) {

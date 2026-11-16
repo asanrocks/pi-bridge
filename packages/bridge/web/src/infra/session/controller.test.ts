@@ -831,6 +831,11 @@ class DeferredTransport implements BridgeTransport {
 		const held = this.pendingPulls.splice(0, this.pendingPulls.length);
 		for (const pull of held) this.onMessage?.(JSON.stringify({ id: pull.id, ok: true, values, generation }));
 	}
+
+	fail(error = "pull failed"): void {
+		const held = this.pendingPulls.splice(0, this.pendingPulls.length);
+		for (const pull of held) this.onMessage?.(JSON.stringify({ id: pull.id, ok: false, error }));
+	}
 }
 
 const THINKING_PATH = (id: string) => `/entries/${id}/content/0/thinking`;
@@ -1158,6 +1163,44 @@ describe("session controller: mixed pull replies", () => {
 			controller.demandPulls([{ entryId: "a1", fieldPath: THINKING_PATH("a1") }]);
 			await vi.advanceTimersByTimeAsync(0);
 			expect(transport.held).toBe(1);
+			await controller.close();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
+describe("session controller: failed pull requests", () => {
+	it("holds the failed paths on the backoff instead of letting a render re-request them", async () => {
+		vi.useFakeTimers();
+		try {
+			const port = recordingPort();
+			const { client, transport, mirror } = pullClient();
+			mirror.setGeneration(1);
+			mirror.applyReplace(thinkingDocument("a1"));
+			const controller = createSessionController(deps(port, client));
+
+			controller.demandPulls([{ entryId: "a1", fieldPath: THINKING_PATH("a1") }]);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(transport.held).toBe(1);
+			transport.fail();
+			await vi.advanceTimersByTimeAsync(0);
+
+			// The field is still unavailable and now waits out the backoff: a
+			// render before the timer fires declares it again and sends nothing.
+			controller.demandPulls([{ entryId: "a1", fieldPath: THINKING_PATH("a1") }]);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(transport.held).toBe(0);
+			expect(port.writes.some((w) => w.startsWith("publish@"))).toBe(false);
+
+			// The backoff releases it; the next declaration goes out.
+			await vi.advanceTimersByTimeAsync(1_000);
+			controller.demandPulls([{ entryId: "a1", fieldPath: THINKING_PATH("a1") }]);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(transport.held).toBe(1);
+			transport.reply([{ entryId: "a1", fieldPath: THINKING_PATH("a1"), value: "after retry" }]);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(thinkingOf(mirror.document, "a1")).toBe("after retry");
 			await controller.close();
 		} finally {
 			vi.useRealTimers();

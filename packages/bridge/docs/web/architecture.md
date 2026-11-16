@@ -790,13 +790,14 @@ Components never call the `pull` verb directly.
 Filled values publish immediately and reset the retry delay to one second.
 A field the reply leaves null (or omits) is *still unavailable*: it stays in
 the in-flight set, so a render triggered by another field's progress cannot
-redeclare it, and it is released only by the backoff bump. That bump, and a
-failure, use a one-second doubling delay capped at 30 seconds; the component
-owns the timer, releases the waiting paths when it fires, and clears it on
-close. A mixed reply therefore publishes progress without turning the
-unavailable field into a render-cadence retry. Reconnect replace pushes also
-bump `pullTick`, so visible lazy fields register again against the repaired
-mirror.
+redeclare it, and it is released only by the backoff bump. A failed request
+holds every path it carried the same way, so an intervening render cannot
+retry it immediately. The backoff is a one-second doubling delay capped at 30
+seconds; the component owns the timer, releases the waiting paths when it
+fires, and clears it on close. A mixed or failed batch therefore cannot turn
+an unavailable field into a render-cadence retry. Reconnect replace pushes
+also bump `pullTick`, so visible lazy fields register again against the
+repaired mirror.
 
 A reply is admitted only while it still describes the current view. A
 reconnect replaces the global client, so a reply arriving on the old socket
