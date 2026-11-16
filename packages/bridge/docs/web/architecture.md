@@ -787,11 +787,16 @@ against the replica and the paths it already has in flight (`planPull`), sends
 one pull, ingests the values into the mirror, and publishes the new root.
 Components never call the `pull` verb directly.
 
-A successful non-null value resets the retry delay to one second and bumps
-`pullTick` through the port. Null values and failures schedule a retry-driven
-bump with a one-second doubling delay capped at 30 seconds; the component owns
-that timer and clears it on close. Reconnect replace pushes also bump
-`pullTick`, so visible lazy fields register again against the repaired mirror.
+Filled values publish immediately and reset the retry delay to one second.
+A field the reply leaves null (or omits) is *still unavailable*: it stays in
+the in-flight set, so a render triggered by another field's progress cannot
+redeclare it, and it is released only by the backoff bump. That bump, and a
+failure, use a one-second doubling delay capped at 30 seconds; the component
+owns the timer, releases the waiting paths when it fires, and clears it on
+close. A mixed reply therefore publishes progress without turning the
+unavailable field into a render-cadence retry. Reconnect replace pushes also
+bump `pullTick`, so visible lazy fields register again against the repaired
+mirror.
 
 A reply is admitted only while it still describes the current view. A
 reconnect replaces the global client, so a reply arriving on the old socket

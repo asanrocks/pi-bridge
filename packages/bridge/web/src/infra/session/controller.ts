@@ -1493,21 +1493,29 @@ export function createSessionController(deps: SessionDeps): SessionController {
 
 	let pendingDemand: PullRequestItem[] = [];
 	let demandScheduled = false;
-	/** Field paths with a pull in flight (or acknowledged as loading): a
-	 * second declaration of the same path waits for the first. */
+	/** Field paths with a pull in flight, or waiting out its retry backoff: a
+	 * second declaration of the same path waits for the first read to settle. */
 	const loadingPaths = new Set<string>();
+	/** Paths whose reply was a null (not filled yet): they stay in
+	 * `loadingPaths` so a progress-triggered render cannot redeclare them
+	 * immediately, and are released when the backoff fires. */
+	const backingOffPaths = new Set<string>();
 	let pullRetryDelay = PULL_RETRY_BASE_MS;
 	let pullRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
 	/** Retry by invalidating the projection after a capped delay: visible
 	 * actions re-declare their demand on the next render, exactly like the
-	 * reconnect path, so no request list survives in a timer. */
+	 * reconnect path, so no request list survives in a timer. The paths waiting
+	 * on this backoff are released first — until then, a render for another
+	 * field's progress must not ask for them again. */
 	const schedulePullRetry = (): void => {
 		if (closed || pullRetryTimer !== null) return;
 		const delay = pullRetryDelay;
 		pullRetryDelay = Math.min(pullRetryDelay * 2, PULL_RETRY_CAP_MS);
 		pullRetryTimer = setTimeout(() => {
 			pullRetryTimer = null;
+			for (const path of backingOffPaths) loadingPaths.delete(path);
+			backingOffPaths.clear();
 			if (!closed) deps.port.publishPullActivity();
 		}, delay);
 	};
@@ -1542,6 +1550,9 @@ export function createSessionController(deps: SessionDeps): SessionController {
 		}
 		const paths = needed.map((item) => item.fieldPath);
 		for (const path of paths) loadingPaths.add(path);
+		/** Paths this reply leaves unavailable: retained in `loadingPaths` past
+		 * the `finally`, released by the backoff. */
+		const waiting = new Set<string>();
 
 		try {
 			const reply = await client.pull(needed);
@@ -1555,35 +1566,48 @@ export function createSessionController(deps: SessionDeps): SessionController {
 			// longer holds.
 			if (mirror.generation === null || reply.generation !== mirror.generation) return;
 
-			const current = reply.values.filter((value) => {
-				const entry = mirror.document.entries[value.entryId];
-				// A session switch replaced the mirror; writing the old entry
-				// would auto-create it inside the successor.
-				if (entry === undefined) return false;
+			const byPath = new Map(reply.values.map((value) => [value.fieldPath, value]));
+			const filled: typeof reply.values = [];
+			for (const item of needed) {
+				const entry = mirror.document.entries[item.entryId];
+				// A session switch replaced the mirror; writing the old entry would
+				// fabricate it inside the successor.
+				if (entry === undefined) continue;
 				// A seal replaced the entry with persisted content.
-				if (sealedAtIssue.get(value.entryId) !== isEntrySealed(entry)) return false;
-				// Only a still-unfetched field may be filled: a live patch may
-				// already have delivered newer content.
-				const held = getAtPath(mirror.document, value.fieldPath);
-				return held === null || held === undefined;
-			});
-			if (current.length > 0) {
-				mirror.ingestPullResponse(current);
-				deps.port.publishDocument(mirror.document, mirror.revision);
+				if (sealedAtIssue.get(item.entryId) !== isEntrySealed(entry)) continue;
+				const held = getAtPath(mirror.document, item.fieldPath);
+				// A live patch may already have delivered newer content.
+				if (held !== null && held !== undefined) continue;
+				const value = byPath.get(item.fieldPath);
+				// The field is still unfilled on an in-flight entry: the deltas or
+				// the seal will push it, and a retry waits out the backoff. Keeping
+				// the path loaded until then is what stops another field's progress
+				// from redeclaring it on the next render.
+				if (value === undefined || value.value === null) {
+					waiting.add(item.fieldPath);
+					continue;
+				}
+				filled.push(value);
 			}
-			// A null value means the field is not filled yet on an in-flight
-			// entry: the deltas or the seal will push it. Retry rides the
-			// backoff, never the render cadence.
-			if (current.some((value) => value.value !== null)) {
+
+			if (filled.length > 0) {
+				mirror.ingestPullResponse(filled);
+				deps.port.publishDocument(mirror.document, mirror.revision);
+				// Progress resets the backoff; the fields still waiting retry at the
+				// base delay.
 				pullRetryDelay = PULL_RETRY_BASE_MS;
 				deps.port.publishPullActivity();
-			} else {
+			}
+			if (waiting.size > 0) {
+				for (const path of waiting) backingOffPaths.add(path);
 				schedulePullRetry();
 			}
 		} catch {
 			schedulePullRetry();
 		} finally {
-			for (const path of paths) loadingPaths.delete(path);
+			for (const path of paths) {
+				if (!waiting.has(path)) loadingPaths.delete(path);
+			}
 		}
 	};
 
@@ -1749,6 +1773,7 @@ export function createSessionController(deps: SessionDeps): SessionController {
 			}
 			pendingDemand = [];
 			loadingPaths.clear();
+			backingOffPaths.clear();
 			return reactor.close();
 		},
 	};

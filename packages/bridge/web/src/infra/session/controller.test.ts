@@ -1078,3 +1078,89 @@ describe("session controller: lazy pulls", () => {
 		expect(transport.held).toBe(0);
 	});
 });
+
+describe("session controller: mixed pull replies", () => {
+	it("publishes the filled values while keeping an unavailable field on its backoff", async () => {
+		vi.useFakeTimers();
+		try {
+			const port = recordingPort();
+			const { client, transport, mirror } = pullClient();
+			mirror.setGeneration(1);
+			const doc = thinkingDocument("a1");
+			doc.entries.a2 = thinkingDocument("a2").entries.a2 as Document["entries"][string];
+			mirror.applyReplace(doc);
+			const controller = createSessionController(deps(port, client));
+
+			controller.demandPulls([
+				{ entryId: "a1", fieldPath: THINKING_PATH("a1") },
+				{ entryId: "a2", fieldPath: THINKING_PATH("a2") },
+			]);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(transport.requests).toHaveLength(1);
+			expect(transport.requests[0]).toHaveLength(2);
+
+			// One field is available, the other is still streaming.
+			transport.reply([
+				{ entryId: "a1", fieldPath: THINKING_PATH("a1"), value: "ready" },
+				{ entryId: "a2", fieldPath: THINKING_PATH("a2"), value: null },
+			]);
+			await vi.advanceTimersByTimeAsync(0);
+
+			// The filled value is published immediately...
+			expect(thinkingOf(mirror.document, "a1")).toBe("ready");
+			expect(port.writes).toContain(`publish@${mirror.revision}`);
+			// ...but a render triggered by that publication cannot redeclare the
+			// unavailable field before the backoff: it is still in flight from
+			// the component's point of view.
+			controller.demandPulls([{ entryId: "a2", fieldPath: THINKING_PATH("a2") }]);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(transport.held).toBe(0);
+
+			// The backoff releases it and bumps the projection; the next render
+			// redeclares it and one pull goes out.
+			const bumps = port.writes.filter((w) => w === "pull-activity").length;
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(port.writes.filter((w) => w === "pull-activity").length).toBe(bumps + 1);
+
+			controller.demandPulls([{ entryId: "a2", fieldPath: THINKING_PATH("a2") }]);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(transport.requests).toHaveLength(1);
+			transport.reply([{ entryId: "a2", fieldPath: THINKING_PATH("a2"), value: "later" }]);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(thinkingOf(mirror.document, "a2")).toBe("later");
+			await controller.close();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("a field the reply omits is treated as unavailable and retried", async () => {
+		vi.useFakeTimers();
+		try {
+			const port = recordingPort();
+			const { client, transport, mirror } = pullClient();
+			mirror.setGeneration(1);
+			mirror.applyReplace(thinkingDocument("a1"));
+			const controller = createSessionController(deps(port, client));
+
+			controller.demandPulls([{ entryId: "a1", fieldPath: THINKING_PATH("a1") }]);
+			await vi.advanceTimersByTimeAsync(0);
+			transport.reply([]);
+			await vi.advanceTimersByTimeAsync(0);
+
+			// Still loaded: no immediate redeclare, and no publication.
+			controller.demandPulls([{ entryId: "a1", fieldPath: THINKING_PATH("a1") }]);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(transport.held).toBe(0);
+			expect(port.writes.some((w) => w.startsWith("publish@"))).toBe(false);
+
+			await vi.advanceTimersByTimeAsync(1_000);
+			controller.demandPulls([{ entryId: "a1", fieldPath: THINKING_PATH("a1") }]);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(transport.held).toBe(1);
+			await controller.close();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
