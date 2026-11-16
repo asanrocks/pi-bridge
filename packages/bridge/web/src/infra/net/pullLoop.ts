@@ -5,7 +5,7 @@
 // via setDrainer) and ingests the reply into the DocumentMirror.
 // ============================================================================
 
-import { getAtPath, isEntrySealed, type JsonValue, planPull } from "../../../../src/core/index.ts";
+import { getAtPath, isEntrySealed, planPull } from "../../../../src/core/index.ts";
 import { getStore } from "../state/store.ts";
 import { getGlobalClient } from "./client.ts";
 import { drainPullQueue } from "./pullQueue.ts";
@@ -66,7 +66,6 @@ export async function flushPullQueue(): Promise<void> {
 
 	try {
 		const reply = await client.pull(needed);
-		if (!reply.ok) throw new Error(String(reply.error ?? "pull failed"));
 
 		// Stale-client guard: a reconnect replaces the global client, so this
 		// reply belongs to a socket nothing listens to anymore — neither its
@@ -81,14 +80,10 @@ export async function flushPullQueue(): Promise<void> {
 		// observation the view no longer holds. A mirror with no established
 		// generation holds no observation either. The reattached initial sync
 		// bumps pullTick, so visible fields re-register; no retry is scheduled.
-		const replyGeneration = (reply as Record<string, unknown>).generation;
-		if (client.mirror.generation === null || replyGeneration !== client.mirror.generation) {
+		if (client.mirror.generation === null || reply.generation !== client.mirror.generation) {
 			return;
 		}
 
-		const values = (reply as Record<string, unknown>).values as
-			| Array<{ entryId: string; fieldPath: string; value: unknown }>
-			| undefined;
 		// Stale-value guards. A reply is a read of the state the request left, so
 		// it may only fill a field that is still unfetched in the entry it was
 		// issued for:
@@ -100,7 +95,7 @@ export async function flushPullQueue(): Promise<void> {
 		//   - a seal replaced the entry under the same id with persisted content;
 		//   - a live patch already filled the field, and it is newer than a read
 		//     taken before it (streamed appends included).
-		const current = (values ?? []).filter((v) => {
+		const current = reply.values.filter((v) => {
 			const entry = client.mirror.document.entries[v.entryId];
 			if (entry === undefined) return false;
 			if (sealedAtIssue.get(v.entryId) !== isEntrySealed(entry)) return false;
@@ -108,9 +103,7 @@ export async function flushPullQueue(): Promise<void> {
 			return held === null || held === undefined;
 		});
 		if (current.length > 0) {
-			client.mirror.ingestPullResponse(
-				current.map((v) => ({ entryId: v.entryId, fieldPath: v.fieldPath, value: v.value as JsonValue })),
-			);
+			client.mirror.ingestPullResponse(current);
 			// One store write, revision included: the document and its revision
 			// describe the same mirror snapshot.
 			store.getState().applyReplace(client.mirror.document, client.mirror.revision);

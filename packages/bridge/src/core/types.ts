@@ -734,7 +734,20 @@ export interface TextPolishRequest {
 
 export interface PullRequest {
 	verb: "pull";
-	requests: { entryId: string; fieldPath: string }[];
+	requests: PullRequestItem[];
+}
+
+/** One lazy field a client asks for: the entry it belongs to and the document
+ * path of the field. */
+export interface PullRequestItem {
+	entryId: string;
+	fieldPath: string;
+}
+
+/** One requested field's canonical value. A sealed entry answers with the
+ * persisted value; a live form answers the current partial one. */
+export interface PulledValue extends PullRequestItem {
+	value: JsonValue;
 }
 
 export interface ListFilesRequest {
@@ -1213,7 +1226,7 @@ export interface TextPolishReply {
 export interface PullReply {
 	id: string;
 	ok: true;
-	values: { entryId: string; fieldPath: string; value: JsonValue }[];
+	values: PulledValue[];
 	/** The attachment generation current when the request was admitted
 	 * (ADR 19), required: the values describe that attachment's document, so
 	 * a client whose mirror has since advanced (a reattach on this socket)

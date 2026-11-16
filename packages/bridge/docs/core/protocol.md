@@ -173,6 +173,14 @@ even if a switch has since moved the Connection elsewhere. Mutations
 enter the session's serialized mutation line; turns, aborts, and reads run
 immediately but tracked (see [host runtime](../host/runtime.md)).
 
+A verb whose result a client reads as a value has one reply type, shared by
+the handler that builds it (`satisfies PullReply`) and the client that
+consumes it. `BridgeClient` decodes those replies at the socket
+(`core/replies.ts`), so a consumer holds the typed value instead of re-reading
+a generic result bag, and a reply outside its contract fails there rather than
+becoming a field a later layer misinterprets. `RpcReply` remains the loose
+envelope for verbs whose result is acknowledgement only.
+
 | Verb | Address / binding | Successful reply and effects |
 | --- | --- | --- |
 | `prompt` | Attached Session | `{ ok: true }` once pi's preflight admitted the prompt — the message is queued or the turn started, and streaming and settle patches follow. The reply never waits for the turn (ADR 12 Reply semantics), so a client is free to disconnect while the turn runs. Optional images are bounded by the host wire limits. Optional `model` and `thinkingLevel` carries are the stateless client API's selection: applied to pi's session before the turn (a differing model is recorded as a `model_change`; pi re-derives the level for a model switch unless a level is carried, and clamps a carried level to the model's supported levels). Applied only while idle — a queued steer keeps the running model. An omitted carry leaves the session's current selection (the last applied one) in force; that selection is also what unattended runs (recovery, compaction) use. A malformed `model`, and a `thinkingLevel` naming a level outside the set `getDaemonInfo` reports, are refused before anything is applied; an unknown model fails the prompt. |
@@ -182,7 +190,7 @@ immediately but tracked (see [host runtime](../host/runtime.md)).
 | `setPinnedModels` | Daemon-global (ADR 20) | `{ ok: true }` after the global `enabledModels` scope is replaced with the request's ordered list and flushed. The reply is acknowledgement only: the *resulting* resolved list follows in a `daemon_info_changed` push, because the host filters entries the catalogue cannot resolve and keeps the first occurrence of a duplicate identity — a replacement is a proposal, the push is the verdict. Position is meaning (the head is a fresh Session's default model, the order is the cycle order) and an entry's thinking level round-trips verbatim. A malformed entry, a level outside the set `getDaemonInfo` reports, or more than the wire cap is refused before the scope is touched. |
 | `renameSession` | Attached Session | `{ ok: true }`; the name change arrives as a queue row update, and the Project's cached history is invalidated. |
 | `navigate` | Attached Session | `{ ok: true }`; changes `status.leafId` and rebuilds the agent branch context. |
-| `pull` | Attached Session and its observation's demand | `{ ok: true, values: { entryId, fieldPath, value }[] }`. Provisional paths become the observation's live demand; committed paths are one-shot. |
+| `pull` | Attached Session and its observation's demand | `{ ok: true, values: { entryId, fieldPath, value }[], generation }`. Provisional paths become the observation's live demand; committed paths are one-shot. `generation` is the attachment generation current when the request was admitted (see *Attachment generations*), so a reply that lands after a reattach is dropped. |
 | `openSession` | Project plus `stem`; reattaches this Connection | `{ ok: true, session: SessionRef }`. The initial `replace` or cursor patch is pushed before the reply. An optional `PrefixCursor` selects the delta path. |
 | `newSession` | Project; first prompt text and an `operationId` are required | `{ ok: true, session: SessionRef, operationId }`. Model/thinking choices are applied and the first prompt is admitted before attach (a `model` pick without a level resolves one as a fresh session on that model — see `ProjectInfo.defaultThinkingLevel`); initial sync carries the in-flight turn and the operation id. Refused admission leaves no empty live Session. A missing `operationId` is refused — an unattributed creation cannot be admitted by a selection owner. |
 | `detach` | This Connection | `{ ok: true }`; releases the attachment and returns the client to Project-level navigation. |

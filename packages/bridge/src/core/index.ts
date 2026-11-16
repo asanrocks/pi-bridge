@@ -23,7 +23,7 @@ export {
 	seedDocument,
 	statusHintOfDocument,
 } from "./cache.ts";
-export type { BridgeTransport, PullRequestItem, PullResponseItem } from "./client.ts";
+export type { BridgeTransport } from "./client.ts";
 export { BridgeClient, DocumentMirror, planPull } from "./client.ts";
 export { CompactCodec } from "./compact-codec.ts";
 export {
@@ -74,6 +74,7 @@ export type {
 export { createReactor } from "./reactor.ts";
 export type { RecoverableTurnInfo } from "./recovery.ts";
 export { computeRecoverableTurn } from "./recovery.ts";
+export { decodePullReply } from "./replies.ts";
 export { buildInitialSync, validateCursor } from "./sync.ts";
 export type {
 	AbortRequest,
@@ -139,8 +140,10 @@ export type {
 	PrefixCursor,
 	ProjectInfo,
 	PromptRequest,
+	PulledValue,
 	PullReply,
 	PullRequest,
+	PullRequestItem,
 	QueueChangedMessage,
 	QueueDeltaMessage,
 	QueueSnapshotMessage,

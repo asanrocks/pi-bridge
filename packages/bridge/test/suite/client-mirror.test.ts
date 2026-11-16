@@ -3,8 +3,8 @@ import {
 	type Document,
 	DocumentMirror,
 	type PatchOp,
+	type PulledValue,
 	type PullRequestItem,
-	type PullResponseItem,
 } from "../../src/core/index.ts";
 
 function emptyDoc(): Document {
@@ -245,7 +245,7 @@ describe("DocumentMirror", () => {
 				},
 			});
 
-			const values: PullResponseItem[] = [
+			const values: PulledValue[] = [
 				{ entryId: "e1", fieldPath: "/entries/e1/content/0/text", value: "Hello World" },
 			];
 

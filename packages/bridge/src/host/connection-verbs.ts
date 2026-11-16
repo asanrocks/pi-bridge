@@ -38,6 +38,7 @@ import type {
 	PinnedModelSelection,
 	PrefixCursor,
 	PromptRequest,
+	PullReply,
 	PullRequest,
 	ReadFileRequest,
 	RenameSessionRequest,
@@ -325,13 +326,15 @@ const sessionVerbs: Record<string, VerbHandler> = {
 	pull: async (ctx, msg) => {
 		const m = msg as unknown as PullRequest;
 		if (!m.requests || !Array.isArray(m.requests)) throw new Error("Missing `requests` array");
-		const values = await ctx.requireCommands().pull(m.requests);
-		const out: Array<{ entryId: string; fieldPath: string; value: JsonValue }> = values.map((value) => ({
-			entryId: value.entryId,
-			fieldPath: value.fieldPath,
-			value: value.value,
-		}));
-		ctx.send({ id: msg.id, ok: true, values: out, generation: ctx.attachmentGeneration });
+		const pulled = await ctx.requireCommands().pull(m.requests);
+		// The reply is PullReply: the demand flag a live value carries is the
+		// Worker's own, not part of what the client reads.
+		ctx.send({
+			id: msg.id,
+			ok: true,
+			values: pulled.map(({ entryId, fieldPath, value }) => ({ entryId, fieldPath, value })),
+			generation: ctx.attachmentGeneration,
+		} satisfies PullReply);
 	},
 };
 

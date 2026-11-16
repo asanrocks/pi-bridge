@@ -12,7 +12,6 @@
 
 import type { AgentMessageKind } from "../core/agent-contract.ts";
 import { isAgentTool, parseAgentMessageDetails } from "../core/agent-contract.ts";
-import type { PullRequestItem } from "../core/client.ts";
 import { entryPath } from "../core/document-path.ts";
 import {
 	GIT_STAMP_CUSTOM_TYPE,
@@ -33,6 +32,7 @@ import type {
 	MessageEntry,
 	ModelInfo,
 	ModelRef,
+	PullRequestItem,
 	RecoverableTurnKind,
 	ToolCallBlock,
 	ToolResultEntry,

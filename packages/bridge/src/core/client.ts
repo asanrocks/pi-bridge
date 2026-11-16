@@ -9,6 +9,7 @@
 import { CompactCodec } from "./compact-codec.ts";
 import { applyPatch, getAtPath, setAtPath } from "./document.ts";
 import { entryIdOf } from "./document-path.ts";
+import { decodePullReply } from "./replies.ts";
 import type {
 	Document,
 	GitDiffState,
@@ -19,6 +20,9 @@ import type {
 	PinnedModelSelection,
 	PrefixCursor,
 	PromptRequest,
+	PulledValue,
+	PullReply,
+	PullRequestItem,
 	RpcReply,
 	RpcRequestBody,
 	ServerPushMessage,
@@ -26,21 +30,6 @@ import type {
 	SessionLocation,
 	SnapshotState,
 } from "./types.ts";
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-export interface PullRequestItem {
-	entryId: string;
-	fieldPath: string;
-}
-
-export interface PullResponseItem {
-	entryId: string;
-	fieldPath: string;
-	value: JsonValue;
-}
 
 /** The push kinds on the wire (`ServerPushMessage`): an object frame with no
  * `id` and a kind outside this set is a protocol violation — the daemon and
@@ -134,7 +123,7 @@ export class DocumentMirror {
 	 * Merge pull response values into the document.
 	 * Produces a new Document root with each field set; replaces the mirror.
 	 */
-	ingestPullResponse(values: PullResponseItem[]): void {
+	ingestPullResponse(values: readonly PulledValue[]): void {
 		this.document = values.reduce((doc, v) => setAtPath(doc, v.fieldPath, v.value), this.document);
 	}
 }
@@ -374,8 +363,11 @@ export class BridgeClient {
 		return this.call({ verb: "textPolish", text });
 	}
 
-	pull(requests: { entryId: string; fieldPath: string }[]): Promise<RpcReply> {
-		return this.call({ verb: "pull", requests });
+	/** Read one batch of lazy fields from the attached observation. The reply
+	 * names the attachment generation its values describe: a mirror that has
+	 * moved on (a reattach on this socket) drops them. */
+	async pull(requests: PullRequestItem[]): Promise<PullReply> {
+		return decodePullReply(await this.call({ verb: "pull", requests }));
 	}
 
 	/** Detach from the attached session (back to the Project home). */

@@ -256,6 +256,24 @@ describe("pull loop stale-reply guards", () => {
 		expect(entry.content[0].thinking).toBeNull();
 	});
 
+	it("writes nothing from a reply that violates its contract", async () => {
+		// The reply is decoded at the socket, so a wrong shape is a throw rather
+		// than a bag the loop re-reads. The failure path is the ordinary one: the
+		// field stays unfetched and the retry rides the backoff.
+		const { client, transport } = makeClient();
+		setGlobalClient(client);
+		seed(client, docOf("a1"));
+		enqueuePulls([{ entryId: "a1", fieldPath: THINKING("a1") }]);
+
+		const flushing = flushPullQueue();
+		transport.reply([{ entryId: "a1", fieldPath: THINKING("a1"), value: "unreachable" }], { generation: "one" });
+		await flushing;
+
+		expect(thinkingOf(client.mirror.document, "a1")).toBeNull();
+		expect(getStore().getState().loadingPaths.size).toBe(0);
+		cancelPullRetry();
+	});
+
 	it("cancelPullRetry clears a scheduled retry: teardown owns the timer", async () => {
 		// A null reply (field not filled on an in-flight entry) schedules the
 		// capped backoff. The control case proves the timer really fires;
