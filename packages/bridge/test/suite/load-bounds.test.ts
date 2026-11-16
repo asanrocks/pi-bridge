@@ -11,8 +11,8 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/compat
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
-import { setGlobalClient } from "../../web/src/infra/net/client.ts";
 import { enqueuePulls } from "../../web/src/infra/net/pullQueue.ts";
+import { setSessionClient } from "../../web/src/infra/net/sessionApp.ts";
 import { getStore } from "../../web/src/infra/state/store.ts";
 import {
 	assertMirrorProjectsCanonical,
@@ -56,7 +56,7 @@ const clients: TraceClient[] = [];
 afterEach(async () => {
 	while (clients.length) clients.pop()?.close();
 	while (daemons.length) await daemons.pop()?.cleanup();
-	setGlobalClient(null);
+	setSessionClient(null);
 });
 
 describe("streamed tool payload bounds", () => {
@@ -84,7 +84,7 @@ describe("streamed tool payload bounds", () => {
 		// so the remaining updates arrive as suffix appends. A client that
 		// never pulled receives none of them (the lazy-marked append is
 		// withheld like the full-field replace it encodes).
-		setGlobalClient(tc.client);
+		setSessionClient(tc.client);
 		const prompt = tc.client.prompt("run it");
 		// The fixture carries its own (sealed) tool results; the probe targets
 		// the accumulating tool's own live form.

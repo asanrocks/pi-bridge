@@ -42,6 +42,7 @@ import type {
 	ModelRef,
 	PatchOp,
 	PullRequestItem,
+	RpcReply,
 	SessionInfo,
 	SessionRef,
 	SessionStatusHint,
@@ -262,6 +263,22 @@ export interface SessionDeps {
 	resolveLatest(client: BridgeClient, projectId: string | null): Promise<SessionInfo | null>;
 }
 
+/** The verbs bound to the committed attachment. A command is issued only
+ * while the displayed Session is the one the connection is attached to; a
+ * provisional cache paint, a transition in flight, or a disconnected socket
+ * has no target to address, so `SessionController.sessionCommands` returns
+ * null instead of sending into whatever the socket still holds. */
+export interface SessionCommands {
+	prompt(text: string, images?: ImageContent[], model?: ModelRef, thinkingLevel?: string): Promise<RpcReply>;
+	abort(): Promise<RpcReply>;
+	discardSteer(): Promise<RpcReply>;
+	compact(customInstructions?: string): Promise<RpcReply>;
+	renameSession(name: string): Promise<RpcReply>;
+	setLabel(entryId: string, label: string): Promise<RpcReply>;
+	navigate(entryId: string | null): Promise<RpcReply>;
+	recoverTurn(): Promise<RpcReply>;
+}
+
 /** The creation options a send carries (the stateless client API). */
 export interface CreateOptions {
 	readonly images?: ImageContent[];
@@ -276,6 +293,12 @@ export interface SessionController {
 	snapshot(): SessionSnapshot;
 	/** "open" until close begins. */
 	readonly phase: "open" | "closing" | "closed";
+
+	/** The verbs of the committed attachment, or null while the displayed
+	 * target is provisional (a pending transition, a cache paint, or no
+	 * committed initial sync yet). Callers never address a Session the view
+	 * does not hold. */
+	sessionCommands(): SessionCommands | null;
 
 	/** Open a Session by address (user navigation). */
 	open(target: SessionTarget, options?: { sessionId?: string }): Promise<SessionResult>;

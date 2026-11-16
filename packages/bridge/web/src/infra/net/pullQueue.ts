@@ -7,15 +7,15 @@
 // no queue: a module-level outbox would outlive the component instance and
 // make two instances share pull state.
 //
-// Kept under this name while call sites migrate; the component contract
-// (`session/index.ts`) is the supported surface for new code.
+// Kept under this name while call sites migrate; `sessionDemandPulls` in
+// `sessionApp.ts` is the application's supported surface.
 // ============================================================================
 
 import type { PullRequestItem } from "../../../../src/core/index.ts";
-import { navigationDemandPulls } from "./navigation.ts";
+import { sessionDemandPulls } from "./sessionApp.ts";
 
 /** Declare lazy content a rendered view needs. Idempotent: the component
  * filters duplicates, already-fetched fields, and in-flight reads. */
 export function enqueuePulls(items: PullRequestItem[]): void {
-	navigationDemandPulls(items);
+	sessionDemandPulls(items);
 }

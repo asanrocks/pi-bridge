@@ -7,11 +7,9 @@
 //
 // The per-connection work lives in sibling modules:
 //   - connectionTransport — WebSocket adapter + reconnect backoff
-//   - connectionPipeline  — push ingestion, patch coalescing, ADR 09 cache
-//                           write-through/repair
-//   - navigation          — the wire half of boot: route-driven opens, alias
-//                           resolution, initial-sync commit, fallbacks
-//   - sessionBoot         — cache-first local restore, before the wire
+//   - connectionPipeline  — listing and daemon push ingestion
+//   - sessionApp          — the Session component instance, its socket, and the
+//                           route-driven boot policy
 //   - devConsole          — dev-mode console relay
 // ============================================================================
 
@@ -23,19 +21,18 @@ import { parseRoute } from "../lib/routes.ts";
 import type { ConnectionState } from "../state/store.ts";
 import { getStore } from "../state/store.tsx";
 import { type BuildMismatch, detectBuildMismatch } from "./buildMismatch.ts";
-import { setGlobalClient } from "./client.ts";
 import { createConnectionPipeline } from "./connectionPipeline.ts";
 import { backoff, WsTransport } from "./connectionTransport.ts";
 import { hookConsole, unhookConsole } from "./devConsole.ts";
-import {
-	navigationBoot,
-	navigationBootLatest,
-	navigationLauncher,
-	navigationLocalSeed,
-	navigationProject,
-} from "./navigation.ts";
 import { type ApplyPush, createPushGate, PUSH_GATE_LIMIT } from "./pushGate.ts";
-import { restoreLocalSession } from "./sessionBoot.ts";
+import {
+	acquireSessionApp,
+	sessionBootRoute,
+	sessionInterruptPublication,
+	sessionObserve,
+	sessionRestoreRoute,
+	setSessionClient,
+} from "./sessionApp.ts";
 
 // After this many failed reconnect attempts, state shifts to "unreachable".
 const UNREACHABLE_THRESHOLD = 5;
@@ -168,32 +165,9 @@ export function useConnection(): { retry: () => void } {
 				store.getState().resetSessionPages();
 
 				// Route-driven open (ADR 11). The URL is read at boot and after
-				// every reconnect; it is not a second live navigation machine. Each
-				// transition is the navigation reactor's: staging, the open RPC,
-				// the initial-sync commit, and the fallback all run there, so a
-				// reconnect superseding this connection's work is one epoch
-				// comparison inside the reactor instead of a per-await guard here.
-				const route = parseRoute(window.location.pathname);
-				if (route.kind === "session") {
-					const known = (info.projects ?? []).some((p) => p.id === route.projectId);
-					if (known) await navigationBoot({ projectId: route.projectId, stem: route.stem });
-					else await navigationLauncher("boot");
-				} else if (route.kind === "alias") {
-					// ADR 13: resolve the alias once per boot/reconnect — the URL
-					// keeps the alias form while the store holds the resolved
-					// address. The alias's position is its scope: the root form spans
-					// Projects, a Project's `@latest` resolves inside it and lands on
-					// that Project's home when it has no Session.
-					const scoped = route.projectId === null || (info.projects ?? []).some((p) => p.id === route.projectId);
-					if (route.alias === "latest" && scoped) await navigationBootLatest(route.projectId);
-					else await navigationLauncher("boot");
-				} else if (route.kind === "project") {
-					const known = (info.projects ?? []).some((p) => p.id === route.projectId);
-					if (known) await navigationProject(route.projectId, "boot");
-					else await navigationLauncher("boot");
-				} else {
-					await navigationLauncher("boot");
-				}
+				// every reconnect; the application's Session component owns the
+				// transition, so this layer only supplies the reply's Project list.
+				await sessionBootRoute(parseRoute(window.location.pathname), { projects: info.projects ?? [] });
 
 				if (clientRef.current !== client) return;
 
@@ -256,21 +230,28 @@ export function useConnection(): { retry: () => void } {
 				},
 			});
 			clientRef.current = client;
-			setGlobalClient(client);
+			setSessionClient(client);
 
 			// Push routing, frozen at cleanup. Session content goes to the Session
 			// component (which owns its replica, publication, and cache); listing
 			// and daemon frames are applied here. A revision gap in the queue is
 			// unrecoverable on this socket, so the owner replaces the connection
 			// and the new snapshot repairs it.
-			const pipeline = createConnectionPipeline(client, {
-				onResyncNeeded: (reason) => {
-					getStore()
-						.getState()
-						.pushToast("queue-resync", `Out of sync with the daemon (${reason}). Reconnecting.`);
-					ws.close();
+			const pipeline = createConnectionPipeline(
+				client,
+				{
+					observe: sessionObserve,
+					interruptPublication: sessionInterruptPublication,
 				},
-			});
+				{
+					onResyncNeeded: (reason) => {
+						getStore()
+							.getState()
+							.pushToast("queue-resync", `Out of sync with the daemon (${reason}). Reconnecting.`);
+						ws.close();
+					},
+				},
+			);
 			applyPushRef.current = pipeline.onPush;
 			client.onPush = (push) => {
 				if (gate.route(push, pipeline.onPush) !== "overflow") return;
@@ -305,7 +286,7 @@ export function useConnection(): { retry: () => void } {
 			initPendingRef.current = false;
 			gateRef.current = null;
 			applyPushRef.current = null;
-			setGlobalClient(null);
+			setSessionClient(null);
 			clientRef.current?.disconnect();
 			clientRef.current = null;
 			// The console relay targets this connection's client; a reconnect
@@ -371,27 +352,27 @@ export function useConnection(): { retry: () => void } {
 
 	useEffect(() => {
 		disposedRef.current = false;
+		// The Session component is browser state, owned by the mounted app
+		// tree: this effect holds one ownership for the connection's lifetime
+		// and releases it on unmount (the last release closes the instance).
+		const releaseSessionApp = acquireSessionApp();
 		// Cache-first boot: restore the route's session from the local cache
 		// in parallel with the first connect, so the conversation paints before
 		// the wire answers. The restore's race guard keeps the wire
 		// authoritative; with no local truth the address stays unclaimed and
 		// the Launcher's down states show while connecting.
-		const route = parseRoute(window.location.pathname);
-		if (route.kind === "session") {
-			// Value-only restore (ADR 19): the read produces the seed, and the
-			// view actor decides whether it becomes visible.
-			void restoreLocalSession(route.projectId, route.stem).then((seed) => {
-				if (seed !== null) void navigationLocalSeed(seed);
-			});
-		}
+		// Value-only restore: the read produces the seed, and the Session
+		// component decides whether it becomes visible.
+		void sessionRestoreRoute(parseRoute(window.location.pathname));
 		connect();
 		return () => {
 			disposedRef.current = true;
 			if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
 			wsRef.current?.close();
 			clientRef.current?.disconnect();
-			setGlobalClient(null);
+			setSessionClient(null);
 			unhookConsole();
+			releaseSessionApp();
 		};
 	}, [connect]);
 

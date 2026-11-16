@@ -61,6 +61,7 @@ import { promoteCandidate, type SessionCandidate } from "./candidate.ts";
 import type {
 	CachedPrefix,
 	LocalSeed,
+	SessionCommands,
 	SessionController,
 	SessionDeps,
 	SessionObservation,
@@ -1653,6 +1654,29 @@ export function createSessionController(deps: SessionDeps): SessionController {
 
 		snapshot: () => snapshotOf(reactor.snapshot()),
 
+		/** The verbs of the committed attachment. A pending transition means the
+		 * displayed target is provisional — a cache paint at best — and its
+		 * commands would address the attachment this view is leaving. A null
+		 * generation means no initial sync committed the observation yet. */
+		sessionCommands(): SessionCommands | null {
+			if (closed) return null;
+			const state = reactor.snapshot();
+			if (state.pending !== null) return null;
+			if (state.current.view.kind !== "session") return null;
+			if (state.committedGeneration === null) return null;
+			const client = deps.getClient();
+			if (client === null) return null;
+			return {
+				prompt: (text, images, model, thinkingLevel) => client.prompt(text, images, model, thinkingLevel),
+				abort: () => client.abort(),
+				discardSteer: () => client.discardSteer(),
+				compact: (customInstructions) => client.compact(customInstructions),
+				renameSession: (name) => client.renameSession(name),
+				setLabel: (entryId, label) => client.setLabel(entryId, label),
+				navigate: (entryId) => client.navigate(entryId),
+				recoverTurn: () => client.recoverTurn(),
+			};
+		},
 		open(target, options = {}) {
 			return request((reply) => ({
 				kind: "open",

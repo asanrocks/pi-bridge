@@ -20,14 +20,22 @@
 
 import type { BridgeClient, ServerPushMessage } from "../../../../src/core/index.ts";
 import { rememberAddress } from "../persist/addressIndex.ts";
+import type { SessionObservation } from "../session/index.ts";
 import { getStore } from "../state/store.ts";
-import { navigationInterruptPublication, navigationObservation } from "./navigation.ts";
 
 /** What the pipeline may ask of its owner when its own state is no longer
  * trustworthy (a queue revision gap). Repair belongs to the Connection,
  * because only it owns the socket. */
 export interface PipelineOwner {
 	onResyncNeeded(reason: string): void;
+}
+
+/** The Session component seam this pipeline forwards content to. Injected by
+ * the owner (the connection lifecycle), so the pipeline holds no global
+ * reference to the component instance. */
+export interface SessionSink {
+	observe(event: SessionObservation): void;
+	interruptPublication(ended: BridgeClient): void;
 }
 
 export interface ConnectionPipeline {
@@ -38,7 +46,11 @@ export interface ConnectionPipeline {
 	cleanup(): void;
 }
 
-export function createConnectionPipeline(client: BridgeClient, owner?: PipelineOwner): ConnectionPipeline {
+export function createConnectionPipeline(
+	client: BridgeClient,
+	sink: SessionSink,
+	owner?: PipelineOwner,
+): ConnectionPipeline {
 	let disposed = false;
 
 	const onPush = (push: ServerPushMessage) => {
@@ -88,7 +100,7 @@ export function createConnectionPipeline(client: BridgeClient, owner?: PipelineO
 			if (store.getState().daemonInfoRevision === before.daemonInfoRevision) return;
 			const live = new Set(push.projects.map((project) => project.id));
 			const removed = before.projects.filter((project) => !live.has(project.id)).map((project) => project.id);
-			if (removed.length > 0) navigationObservation({ kind: "projects_removed", projectIds: removed });
+			if (removed.length > 0) sink.observe({ kind: "projects_removed", projectIds: removed });
 			return;
 		}
 
@@ -114,7 +126,7 @@ export function createConnectionPipeline(client: BridgeClient, owner?: PipelineO
 		// severed this connection's attachment, so the document on screen can
 		// never progress again.
 		if (push.kind === "session_closed") {
-			navigationObservation({
+			sink.observe({
 				kind: "session_closed",
 				generation: push.generation,
 				projectId: push.projectId,
@@ -127,7 +139,7 @@ export function createConnectionPipeline(client: BridgeClient, owner?: PipelineO
 		// Session component applies the replica, commits the attachment as one
 		// publication, and owns the resulting cache repair/write-through.
 		if (push.kind === "replace") {
-			navigationObservation({
+			sink.observe({
 				kind: "initial_sync",
 				generation: push.generation,
 				ref: push.session,
@@ -137,7 +149,7 @@ export function createConnectionPipeline(client: BridgeClient, owner?: PipelineO
 			return;
 		}
 		if (push.kind === "patch" && push.session) {
-			navigationObservation({
+			sink.observe({
 				kind: "initial_sync",
 				generation: push.generation,
 				ref: push.session,
@@ -151,7 +163,7 @@ export function createConnectionPipeline(client: BridgeClient, owner?: PipelineO
 		// publishes the replica on its schedule. The client already dropped a
 		// frame from another attachment (ADR 19).
 		if (push.kind === "patch") {
-			navigationObservation({ kind: "live_patch", generation: push.generation, ops: push.ops });
+			sink.observe({ kind: "live_patch", generation: push.generation, ops: push.ops });
 		}
 	};
 
@@ -159,7 +171,7 @@ export function createConnectionPipeline(client: BridgeClient, owner?: PipelineO
 		onPush,
 		cleanup() {
 			disposed = true;
-			navigationInterruptPublication(client);
+			sink.interruptPublication(client);
 		},
 	};
 }

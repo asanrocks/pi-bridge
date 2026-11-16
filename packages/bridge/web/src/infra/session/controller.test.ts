@@ -1207,3 +1207,54 @@ describe("session controller: failed pull requests", () => {
 		}
 	});
 });
+
+describe("session controller: commands of the committed attachment", () => {
+	it("has no target while the view is provisional, and addresses the committed attachment afterwards", async () => {
+		const port = recordingPort();
+		const calls: string[] = [];
+		const mirror = {
+			document: emptyDocument(),
+			revision: 0,
+			generation: 1,
+			applyReplace(next: Document) {
+				mirror.document = next;
+				mirror.revision++;
+			},
+		};
+		const client = {
+			mirror,
+			openSession: async () => ({ ok: true, session: REF }),
+			prompt: async () => {
+				calls.push("prompt");
+				return { id: "", ok: true };
+			},
+		} as unknown as BridgeClient;
+		const controller = createSessionController(deps(port, client));
+
+		// No Session is on screen: there is no attachment to address.
+		expect(controller.sessionCommands()).toBeNull();
+
+		const opening = controller.open({ projectId: REF.projectId, stem: REF.stem });
+		// Staged, not committed: the displayed target is a request, and a
+		// command would reach whatever the socket is still attached to.
+		expect(controller.snapshot().pending).not.toBeNull();
+		expect(controller.sessionCommands()).toBeNull();
+
+		mirror.applyReplace(emptyDocument());
+		controller.observe({ kind: "initial_sync", generation: 1, ref: REF, ops: null });
+		await opening;
+
+		// The address-bearing sync committed this attachment and the reply
+		// settled the transition: commands now name it.
+		expect(controller.snapshot().pending).toBeNull();
+		expect(controller.snapshot().sessionId).toBe(REF.sessionId);
+		const commands = controller.sessionCommands();
+		expect(commands).not.toBeNull();
+		await commands?.prompt("hi");
+		expect(calls).toEqual(["prompt"]);
+
+		await controller.close();
+		// Closed: the terminal state admits nothing.
+		expect(controller.sessionCommands()).toBeNull();
+	});
+});

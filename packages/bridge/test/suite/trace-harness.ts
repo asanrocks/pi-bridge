@@ -26,6 +26,7 @@ import { Daemon } from "../../src/host/index.ts";
 import type { SessionRuntimeOptions } from "../../src/host/session-runtime/index.ts";
 import { createConnectionPipeline } from "../../web/src/infra/net/connectionPipeline.ts";
 import { navigationOpen, resetNavigationForTests } from "../../web/src/infra/net/navigation.ts";
+import { sessionInterruptPublication, sessionObserve } from "../../web/src/infra/net/sessionApp.ts";
 import type { FlushScheduler } from "../../web/src/infra/session/index.ts";
 import { getStore } from "../../web/src/infra/state/store.ts";
 import type { Manager } from "./runtime-stub.ts";
@@ -263,7 +264,10 @@ export async function connectClient(
 	// CONNECTING throws).
 	await new Promise<void>((resolveOpen) => ws.once("open", () => resolveOpen()));
 	const scheduler = manualScheduler();
-	const pipeline = createConnectionPipeline(client);
+	const pipeline = createConnectionPipeline(client, {
+		observe: sessionObserve,
+		interruptPublication: sessionInterruptPublication,
+	});
 	client.onPush = pipeline.onPush;
 	resetNavigationForTests({
 		getClient: () => client,

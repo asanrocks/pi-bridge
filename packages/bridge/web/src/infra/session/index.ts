@@ -16,6 +16,7 @@ export type {
 	LocalSeed,
 	PendingSessionTransition,
 	PublishedAddress,
+	SessionCommands,
 	SessionController,
 	SessionDeps,
 	SessionObservation,

@@ -1,7 +1,11 @@
 // ============================================================================
-// useRpc — typed verb wrappers around the singleton BridgeClient.
-// Available immediately via ref pattern (getGlobalClient), no null-on-first-
-// render issue. Toasts on failure.
+// useRpc — the React seam over the typed RPC verbs.
+//
+// Session verbs address the committed attachment through the Session component
+// (`sessionCommands`), so a provisional cache paint or an in-flight transition
+// has no target to write to. Directory, repository, credential, and listing
+// verbs are connection-scoped RPCs and read the current client. Navigation is
+// forwarded to the application's instance. Toasts on failure.
 // ============================================================================
 
 import { useCallback, useMemo } from "react";
@@ -31,14 +35,15 @@ import { projectPath, sessionPath } from "../lib/routes.ts";
 import { rememberAddress } from "../persist/addressIndex.ts";
 import { getStore } from "../state/store.tsx";
 import { selectRenderDiverged } from "../state/ui.ts";
-import { getGlobalClient } from "./client.ts";
 import {
-	navigationCreate,
-	navigationLatest,
-	navigationLauncher,
-	navigationOpen,
-	navigationProject,
-} from "./navigation.ts";
+	getSessionClient,
+	sessionCommands,
+	sessionCreate,
+	sessionLatest,
+	sessionOpen,
+	sessionShowLauncher,
+	sessionShowProject,
+} from "./sessionApp.ts";
 import { projectPageFromReply, SESSION_PAGE_SIZE } from "./sessionList.ts";
 
 // ---------------------------------------------------------------------------
@@ -66,6 +71,15 @@ async function rpc(fn: () => Promise<RpcReply> | undefined, fallback: string): P
 	}
 }
 
+/** The verbs of the committed attachment, or null while the displayed target
+ * is provisional. A command issued then would address the attachment the view
+ * is leaving, so the caller is told to wait for the transition to settle. */
+function committedCommands(): ReturnType<typeof sessionCommands> {
+	const commands = sessionCommands();
+	if (commands === null) rpcErrorToast(new Error("The session is still opening"), "not ready");
+	return commands;
+}
+
 /** Record the address of every returned row so a later cold load can find the
  * cache cursor (ADR 09 keyed by sessionId, ADR 11 addressed by stem). */
 function rememberRows(rows: SessionInfo[] | undefined): void {
@@ -85,14 +99,14 @@ export function useRpc() {
 	 * draft (see useComposerCommit) and the toast must not read as a rejection. */
 	const prompt = useCallback(
 		async (text: string, images?: ImageContent[], model?: ModelRef, thinkingLevel?: string) => {
-			const client = getGlobalClient();
-			if (!client) {
+			const commands = sessionCommands();
+			if (!commands) {
 				rpcErrorToast(new Error("Not connected"), "prompt failed");
 				return undefined;
 			}
 			let reply: RpcReply;
 			try {
-				reply = await client.prompt(text, images, model, thinkingLevel);
+				reply = await commands.prompt(text, images, model, thinkingLevel);
 			} catch (err) {
 				getStore()
 					.getState()
@@ -108,19 +122,19 @@ export function useRpc() {
 		[],
 	);
 
-	const abort = useCallback(() => rpc(() => getGlobalClient()?.abort(), "abort failed"), []);
+	const abort = useCallback(() => rpc(() => committedCommands()?.abort(), "abort failed"), []);
 
-	const discardSteer = useCallback(() => rpc(() => getGlobalClient()?.discardSteer(), "discard steer failed"), []);
+	const discardSteer = useCallback(() => rpc(() => committedCommands()?.discardSteer(), "discard steer failed"), []);
 
 	/** Manual compaction. Unlike the generic wrapper this never toasts: the
 	 * composer owns the outcome, and its rule is that a press is answered by the
 	 * surface that made it. A failure is returned as an `ok: false` reply (pi's
 	 * reason, or the transport's) for an in-place line. */
 	const compact = useCallback(async (customInstructions?: string): Promise<RpcReply | undefined> => {
-		const client = getGlobalClient();
-		if (!client) return undefined;
+		const commands = sessionCommands();
+		if (!commands) return undefined;
 		try {
-			return await client.compact(customInstructions);
+			return await commands.compact(customInstructions);
 		} catch (err) {
 			return {
 				id: "",
@@ -131,30 +145,30 @@ export function useRpc() {
 	}, []);
 
 	const setPinnedModels = useCallback(
-		(models: PinnedModelSelection[]) => rpc(() => getGlobalClient()?.setPinnedModels(models), "pin model failed"),
+		(models: PinnedModelSelection[]) => rpc(() => getSessionClient()?.setPinnedModels(models), "pin model failed"),
 		[],
 	);
 
 	const renameSession = useCallback(async (name: string) => {
 		// The server broadcasts sessions_changed for the Project (ADR 11), so
 		// no client-side refresh is needed.
-		await rpc(() => getGlobalClient()?.renameSession(name), "rename session failed");
+		await rpc(() => committedCommands()?.renameSession(name), "rename session failed");
 	}, []);
 
 	const setLabel = useCallback(
-		(entryId: string, label: string) => rpc(() => getGlobalClient()?.setLabel(entryId, label), "set label failed"),
+		(entryId: string, label: string) => rpc(() => committedCommands()?.setLabel(entryId, label), "set label failed"),
 		[],
 	);
 
 	const navigate = useCallback(
-		(entryId: string | null) => rpc(() => getGlobalClient()?.navigate(entryId), "navigate failed"),
+		(entryId: string | null) => rpc(() => committedCommands()?.navigate(entryId), "navigate failed"),
 		[],
 	);
 
 	/** Recover the broken tail turn (ADR 16). The reply arrives after the
 	 * recovered run settles (this verb is completion-style, unlike `prompt`); the
 	 * client's in-flight treatment is the composer's own isBusy gate. */
-	const recoverTurn = useCallback(() => rpc(() => getGlobalClient()?.recoverTurn(), "recover turn failed"), []);
+	const recoverTurn = useCallback(() => rpc(() => committedCommands()?.recoverTurn(), "recover turn failed"), []);
 
 	/** Resolve-or-activate a session by address and make it the current one.
 	 * The transition — optimistic staging, the candidate switch, the rollback
@@ -163,8 +177,7 @@ export function useRpc() {
 	 * no-op (a newer intent owns the view — nothing failed), so it toasts
 	 * nothing. */
 	const openSession = useCallback(async (projectId: string, stem: string, sessionId?: string) => {
-		if (!getGlobalClient()) return;
-		const result = await navigationOpen({ projectId, stem }, { sessionId });
+		const result = await sessionOpen({ projectId, stem }, { sessionId });
 		if (!result.ok && !result.superseded) {
 			rpcErrorToast(new Error(result.error ?? "open session failed"), "open session failed");
 		}
@@ -173,8 +186,7 @@ export function useRpc() {
 	/** Open a Project's home (compose-only) without a session attached. The
 	 * detach-then-commit transition is the navigation reactor's. */
 	const openProject = useCallback(async (projectId: string) => {
-		if (!getGlobalClient()) return;
-		const result = await navigationProject(projectId);
+		const result = await sessionShowProject(projectId);
 		if (!result.ok) rpcErrorToast(new Error(result.error ?? "detach failed"), "detach failed");
 	}, []);
 
@@ -191,8 +203,7 @@ export function useRpc() {
 			text: string,
 			options?: { images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string },
 		) => {
-			if (!getGlobalClient()) return false;
-			const result = await navigationCreate(projectId, text, options);
+			const result = await sessionCreate(projectId, text, options);
 			if (!result.ok && !result.superseded) {
 				rpcErrorToast(new Error(result.error ?? "new session failed"), "new session failed");
 			}
@@ -207,16 +218,14 @@ export function useRpc() {
 	 * navigation rewrites the URL to the real address; a reload re-resolves
 	 * the alias, possibly onto a newer session. */
 	const openLatest = useCallback(async () => {
-		if (!getGlobalClient()) return;
-		const result = await navigationLatest();
+		const result = await sessionLatest();
 		if (!result.ok) rpcErrorToast(new Error(result.error ?? "open latest failed"), "open latest failed");
 	}, []);
 
 	/** Back to the Launcher: unbind server-side (the commit is the
 	 * navigation reactor's, on a successful detach), then clear local state. */
 	const detach = useCallback(async () => {
-		if (!getGlobalClient()) return;
-		const result = await navigationLauncher();
+		const result = await sessionShowLauncher();
 		if (!result.ok) rpcErrorToast(new Error(result.error ?? "detach failed"), "detach failed");
 	}, []);
 
@@ -227,7 +236,7 @@ export function useRpc() {
 	 * binding is severed and the session is no longer addressable. */
 	const trashSession = useCallback(
 		async (projectId: string, stem: string) => {
-			const reply = await rpc(() => getGlobalClient()?.trashSession(projectId, stem), "trash session failed");
+			const reply = await rpc(() => getSessionClient()?.trashSession(projectId, stem), "trash session failed");
 			if (!reply?.ok) return;
 			const store = getStore();
 			if (store.getState().currentProjectId === projectId && store.getState().currentStem === stem) {
@@ -247,7 +256,7 @@ export function useRpc() {
 				.getState()
 				.queue.find((r) => r.projectId === projectId && r.stem === stem)?.sessionId;
 			const reply = await rpc(
-				() => getGlobalClient()?.setSessionLocation(projectId, stem, location),
+				() => getSessionClient()?.setSessionLocation(projectId, stem, location),
 				"move session failed",
 			);
 			if (!reply?.ok) return;
@@ -273,7 +282,7 @@ export function useRpc() {
 		if (existing && existing.kind !== "error") return;
 		store.getState().beginSessionPage(projectId);
 		const reply = await rpc(
-			() => getGlobalClient()?.listSessions(projectId, SESSION_PAGE_SIZE),
+			() => getSessionClient()?.listSessions(projectId, SESSION_PAGE_SIZE),
 			"load sessions failed",
 		);
 		// Superseded (reconnect reset or a concurrent retry re-began the load):
@@ -292,7 +301,7 @@ export function useRpc() {
 		const page = getStore().getState().sessionPages[projectId];
 		if (!page || page.kind !== "ready") return;
 		const reply = await rpc(
-			() => getGlobalClient()?.listSessions(projectId, SESSION_PAGE_SIZE, page.nextCursor),
+			() => getSessionClient()?.listSessions(projectId, SESSION_PAGE_SIZE, page.nextCursor),
 			"load more sessions failed",
 		);
 		if (reply?.ok) {
@@ -355,7 +364,7 @@ export async function listFilesRpc(
 	projectId: string,
 	prefix: string,
 ): Promise<Array<{ path: string; isDirectory: boolean }>> {
-	const client = getGlobalClient();
+	const client = getSessionClient();
 	if (!client) return [];
 	try {
 		const reply = await client.listFiles(projectId, prefix);
@@ -374,7 +383,7 @@ export async function listFilesRpc(
  * answer rather than an error the user has to dismiss.
  */
 export async function asrCredentialsRpc(): Promise<{ auth: AsrCredential } | { error: string }> {
-	const client = getGlobalClient();
+	const client = getSessionClient();
 	if (!client) return { error: "not connected" };
 	try {
 		const reply = await client.asrCredentials();
@@ -395,7 +404,7 @@ export async function asrCredentialsRpc(): Promise<{ auth: AsrCredential } | { e
  * while the daemon's own request finishes inside its timeout.
  */
 export async function textPolishRpc(text: string): Promise<{ text: string } | { error: string }> {
-	const client = getGlobalClient();
+	const client = getSessionClient();
 	if (!client) return { error: "Text polish needs a daemon connection" };
 	try {
 		const reply = await client.textPolish(text);
@@ -440,7 +449,7 @@ export function useBranchSelect() {
  * graceful "not available" state; no toast, the failure is expected for
  * rebased-away commits. */
 export async function gitShowRpc(commit: string): Promise<{ output: string; truncated: boolean } | null> {
-	const client = getGlobalClient();
+	const client = getSessionClient();
 	if (!client) return null;
 	try {
 		const reply = await client.gitShow(commit);
@@ -457,7 +466,7 @@ export async function gitShowRpc(commit: string): Promise<{ output: string; trun
  * Returns null on any failure — the same graceful contract as gitShowRpc; an
  * unreachable commit is expected after a rebase and has nothing to show. */
 export async function gitBaseRpc(directory: string, commit: string): Promise<string | null> {
-	const client = getGlobalClient();
+	const client = getSessionClient();
 	if (!client) return null;
 	try {
 		const reply = await client.gitBase(directory, commit);
@@ -478,7 +487,7 @@ export async function gitDiffRpc(
 	oldState: GitDiffState,
 	newState: GitDiffState,
 ): Promise<GitDiffReply | null> {
-	const client = getGlobalClient();
+	const client = getSessionClient();
 	if (!client) return null;
 	try {
 		const reply = await client.gitDiff(directory, oldState, newState);
@@ -495,7 +504,7 @@ export async function gitDiffRpc(
  * commit's blob, `"index"` is the staged blob. Returns null on transport
  * failure; `absent` and `binary` come back as values, not failures. */
 export async function readFileRpc(path: string, state?: SnapshotState): Promise<SnapshotFile | null> {
-	const client = getGlobalClient();
+	const client = getSessionClient();
 	if (!client) return null;
 	try {
 		const reply = await client.readFile(path, state);
@@ -511,7 +520,7 @@ export async function readFileRpc(path: string, state?: SnapshotState): Promise<
  * (see ListDirectoryRequest). Returns null on transport failure; a missing
  * directory comes back as an `absent` listing, not a failure. */
 export async function listDirectoryRpc(path: string, state?: SnapshotState): Promise<DirectoryListing | null> {
-	const client = getGlobalClient();
+	const client = getSessionClient();
 	if (!client) return null;
 	try {
 		const reply = await client.listDirectory(path, state);
