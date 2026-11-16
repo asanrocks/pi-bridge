@@ -10,22 +10,35 @@
 // and the caller's error path is where it should surface.
 // ============================================================================
 
-import type { AttachReply, JsonValue, PulledValue, PullReply, RpcReply, SessionRef } from "./types.ts";
+import type {
+	JsonValue,
+	NewSessionReply,
+	OpenSessionReply,
+	PulledValue,
+	PullReply,
+	RpcReply,
+	SessionRef,
+} from "./types.ts";
 
-/** Decode an attachment transition's reply: the address the host attached
- * this Connection to, and — for a creation — the operation id it attributed. */
-export function decodeAttachReply(reply: RpcReply): AttachReply {
-	if (!reply.ok) {
-		return { id: reply.id, ok: false, error: typeof reply.error === "string" ? reply.error : undefined };
-	}
-	const session = decodeSessionRef(reply.session);
+/** Decode an `openSession` reply: the address the host attached this
+ * Connection to. An open is not a creation, so it carries no operation id. */
+export function decodeOpenSessionReply(reply: RpcReply): OpenSessionReply {
+	if (!reply.ok) return refusal(reply);
+	return { id: reply.id, ok: true, session: decodeSessionRef(reply.session) };
+}
+
+/** Decode a `newSession` reply: the address, plus the operation id the host
+ * attributed the creation's initial-sync frame and this reply with. The id is
+ * required — the client's selection owner admits that frame only while the
+ * intent that sent the request still owns the view, and the id is what it
+ * matches on. */
+export function decodeNewSessionReply(reply: RpcReply): NewSessionReply {
+	if (!reply.ok) return refusal(reply);
 	const operationId = reply.operationId;
-	if (operationId !== undefined && typeof operationId !== "string") {
-		throw new Error("attachment reply carried a malformed operation id");
+	if (typeof operationId !== "string" || operationId === "") {
+		throw new Error("creation reply carried no operation id");
 	}
-	return operationId === undefined
-		? { id: reply.id, ok: true, session }
-		: { id: reply.id, ok: true, session, operationId };
+	return { id: reply.id, ok: true, session: decodeSessionRef(reply.session), operationId };
 }
 
 /** Decode a `pull` reply into its values and the attachment generation they
@@ -51,6 +64,11 @@ function decodePulledValue(item: JsonValue, index: number): PulledValue {
 		throw new Error(`pull reply value ${index} names no field`);
 	}
 	return { entryId, fieldPath, value: value ?? null };
+}
+
+/** A transition the host refused: the reason it gave, if it gave one. */
+function refusal(reply: RpcReply): { id: string; ok: false; error?: string } {
+	return { id: reply.id, ok: false, error: typeof reply.error === "string" ? reply.error : undefined };
 }
 
 /** The address a reply names: an attached Session carries one on every

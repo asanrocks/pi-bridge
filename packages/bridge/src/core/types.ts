@@ -1290,12 +1290,20 @@ export interface VerbReply {
 	error?: string;
 }
 
-/** How an attachment transition (`openSession`, `newSession`) ended: the
- * address and durable id the host resolved, or its refusal. A refusal leaves
- * the Connection on the attachment it already held. */
+/** How an attachment transition ended, as the Daemon reports it to the
+ * Connection: the address it attached to, or its refusal. A refusal leaves the
+ * Connection on the attachment it already held. */
 export type AttachOutcome = { ok: true; session: SessionRef } | { ok: false; error?: string };
 
-/** The wire reply of an attachment transition. `operationId` is present only
- * on a creation's: it names the operation whose initial-sync frame the host
- * attributed. */
-export type AttachReply = { id: string; operationId?: string } & AttachOutcome;
+/** The reply of `openSession`: the address this Connection attached to. An
+ * open creates nothing, so it carries no operation id. */
+export type OpenSessionReply = { id: string } & AttachOutcome;
+
+/** The reply of `newSession`: the address, plus the operation id the host
+ * attributed the creation's initial-sync frame and this reply with. Required
+ * — the client's selection owner admits that frame only while the intent that
+ * sent the request still owns the view, and the id is what it matches on. */
+export type NewSessionReply = { id: string } & (
+	| { ok: true; session: SessionRef; operationId: string }
+	| { ok: false; error?: string }
+);

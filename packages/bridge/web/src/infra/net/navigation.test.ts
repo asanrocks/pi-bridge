@@ -21,7 +21,7 @@ import type {
 	SessionInfo,
 	SessionRef,
 } from "../../../../src/core/index.ts";
-import { decodeAttachReply, initFromEntries } from "../../../../src/core/index.ts";
+import { decodeNewSessionReply, decodeOpenSessionReply, initFromEntries } from "../../../../src/core/index.ts";
 import { getStore } from "../state/store.tsx";
 import {
 	currentCacheBase,
@@ -120,14 +120,14 @@ function fakeClient(): FakeClient {
 		openSession: async (projectId: string, stem: string, cursor?: PrefixCursor) => {
 			openCalls.push({ projectId, stem, cursor });
 			const held = fake.openReplies.shift();
-			return decodeAttachReply(
+			return decodeOpenSessionReply(
 				(await held) ?? ({ id: "", ok: true, session: { projectId, sessionId: `id-${stem}`, stem } } as RpcReply),
 			);
 		},
 		newSession: async (projectId: string, text: string, options: { operationId: string }) => {
 			createCalls.push({ projectId, text, operationId: options.operationId });
 			const held = fake.createReplies.shift();
-			return decodeAttachReply(
+			return decodeNewSessionReply(
 				(await held) ??
 					({
 						id: "",
@@ -460,7 +460,9 @@ describe("Navigation", () => {
 		await vi.waitFor(() => expect(fake.createCalls).toHaveLength(1));
 		const op = fake.createCalls[0]!.operationId;
 		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, operationId: op, generation: 1 });
-		reply.open({ ok: true, session: REF_A } as unknown as RpcReply);
+		// A creation's reply always carries its operation id: the decoder
+		// refuses one that does not.
+		reply.open({ ok: true, session: REF_A, operationId: op } as unknown as RpcReply);
 		expect((await created).ok).toBe(true);
 		const s = getStore().getState();
 		expect(s.currentStem).toBe("a");
@@ -497,7 +499,7 @@ describe("Navigation", () => {
 		navigationObservation({ kind: "initial_sync", ref: REF_B, ops: null, generation: 1 });
 		await openedB;
 		expect(getStore().getState().currentStem).toBe("b");
-		reply.open({ ok: true, session: REF_A } as unknown as RpcReply);
+		reply.open({ ok: true, session: REF_A, operationId: fake.createCalls[0]!.operationId } as unknown as RpcReply);
 		expect((await created).ok).toBe(true); // the RPC itself succeeded
 		// Its settlement committed nothing over the newer view.
 		const s = getStore().getState();

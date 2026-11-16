@@ -174,7 +174,8 @@ enter the session's serialized mutation line; turns, aborts, and reads run
 immediately but tracked (see [host runtime](../host/runtime.md)).
 
 A verb whose result a client reads as a value has one reply type, shared by
-the handler that builds it (`satisfies AttachReply`, `satisfies PullReply`) and the client that
+the handler that builds it (`satisfies OpenSessionReply`, `satisfies NewSessionReply`,
+`satisfies PullReply`) and the client that
 consumes it. `BridgeClient` decodes those replies at the socket
 (`core/replies.ts`), so a consumer holds the typed value instead of re-reading
 a generic result bag, and a reply outside its contract fails there rather than
@@ -191,8 +192,8 @@ envelope for verbs whose result is acknowledgement only.
 | `renameSession` | Attached Session | `{ ok: true }`; the name change arrives as a queue row update, and the Project's cached history is invalidated. |
 | `navigate` | Attached Session | `{ ok: true }`; changes `status.leafId` and rebuilds the agent branch context. |
 | `pull` | Attached Session and its observation's demand | `{ ok: true, values: { entryId, fieldPath, value }[], generation }`. Provisional paths become the observation's live demand; committed paths are one-shot. `generation` is the attachment generation current when the request was admitted (see *Attachment generations*), so a reply that lands after a reattach is dropped. |
-| `openSession` | Project plus `stem`; reattaches this Connection | `AttachReply`: `{ ok: true, session: SessionRef }`, the address the Connection attached to. The initial `replace` or cursor patch is pushed before the reply. An optional `PrefixCursor` selects the delta path. |
-| `newSession` | Project; first prompt text and an `operationId` are required | `AttachReply`: `{ ok: true, session: SessionRef, operationId }`. Model/thinking choices are applied and the first prompt is admitted before attach (a `model` pick without a level resolves one as a fresh session on that model — see `ProjectInfo.defaultThinkingLevel`); initial sync carries the in-flight turn and the operation id. Refused admission leaves no empty live Session. A missing `operationId` is refused — an unattributed creation cannot be admitted by a selection owner. |
+| `openSession` | Project plus `stem`; reattaches this Connection | `OpenSessionReply`: `{ ok: true, session: SessionRef }`, the address the Connection attached to; an open creates nothing, so it carries no operation id. The initial `replace` or cursor patch is pushed before the reply. An optional `PrefixCursor` selects the delta path. |
+| `newSession` | Project; first prompt text and an `operationId` are required | `NewSessionReply`: `{ ok: true, session: SessionRef, operationId }` — the id is required, because the client's selection owner matches the creation's initial sync on it. Model/thinking choices are applied and the first prompt is admitted before attach (a `model` pick without a level resolves one as a fresh session on that model — see `ProjectInfo.defaultThinkingLevel`); initial sync carries the in-flight turn and the operation id. Refused admission leaves no empty live Session. A missing `operationId` is refused — an unattributed creation cannot be admitted by a selection owner. |
 | `detach` | This Connection | `{ ok: true }`; releases the attachment and returns the client to Project-level navigation. |
 | `trashSession` | Project plus `stem` | `{ ok: true }` after the live Activation (if any) is disposed and the session file is moved under the reserved trash prefix; the session's location record is dropped. The file survives but is no longer discovered, and its stem is no longer addressable; the queue delta and the Project's history invalidation reach observers. Attached Connections are detached and receive a `session_closed` push. Fails when no durable file exists to move. |
 | `listSessions` | Project plus optional `SessionListCursor` | `{ ok: true, sessions, hasMore, nextCursor? }`; a paginated history query, no Document push. |

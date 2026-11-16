@@ -4,7 +4,7 @@
 // surface as a failure rather than as a bag the caller re-interprets.
 
 import { describe, expect, it } from "vitest";
-import { decodeAttachReply, decodePullReply, type RpcReply } from "../../src/core/index.ts";
+import { decodeNewSessionReply, decodeOpenSessionReply, decodePullReply, type RpcReply } from "../../src/core/index.ts";
 
 function reply(fields: Record<string, unknown>): RpcReply {
 	return { id: "r1", ok: true, ...fields } as RpcReply;
@@ -53,24 +53,15 @@ describe("decodePullReply", () => {
 	});
 });
 
-describe("decodeAttachReply", () => {
+describe("decodeOpenSessionReply", () => {
 	const ref = { projectId: "proj", sessionId: "s1", stem: "a" };
 
 	it("reads the address an open attached to", () => {
-		expect(decodeAttachReply(reply({ session: ref }))).toEqual({ id: "r1", ok: true, session: ref });
-	});
-
-	it("carries a creation's operation id", () => {
-		expect(decodeAttachReply(reply({ session: ref, operationId: "op-1" }))).toEqual({
-			id: "r1",
-			ok: true,
-			session: ref,
-			operationId: "op-1",
-		});
+		expect(decodeOpenSessionReply(reply({ session: ref }))).toEqual({ id: "r1", ok: true, session: ref });
 	});
 
 	it("reads a refusal as the host stated it", () => {
-		expect(decodeAttachReply({ id: "r1", ok: false, error: "no such session" })).toEqual({
+		expect(decodeOpenSessionReply({ id: "r1", ok: false, error: "no such session" })).toEqual({
 			id: "r1",
 			ok: false,
 			error: "no such session",
@@ -78,16 +69,39 @@ describe("decodeAttachReply", () => {
 	});
 
 	it("fails a success with no address", () => {
-		expect(() => decodeAttachReply(reply({ session: null }))).toThrow(/no session/);
+		expect(() => decodeOpenSessionReply(reply({ session: null }))).toThrow(/no session/);
 	});
 
 	it("fails a success with an incomplete address", () => {
-		expect(() => decodeAttachReply(reply({ session: { projectId: "proj", stem: "a" } }))).toThrow(
+		expect(() => decodeOpenSessionReply(reply({ session: { projectId: "proj", stem: "a" } }))).toThrow(
 			/malformed session/,
 		);
 	});
+});
 
-	it("fails a malformed operation id", () => {
-		expect(() => decodeAttachReply(reply({ session: ref, operationId: 7 }))).toThrow(/operation id/);
+describe("decodeNewSessionReply", () => {
+	const ref = { projectId: "proj", sessionId: "s1", stem: "a" };
+
+	it("reads the address and the operation id it attributed", () => {
+		expect(decodeNewSessionReply(reply({ session: ref, operationId: "op-1" }))).toEqual({
+			id: "r1",
+			ok: true,
+			session: ref,
+			operationId: "op-1",
+		});
+	});
+
+	it("requires an operation id: the selection owner matches on it", () => {
+		expect(() => decodeNewSessionReply(reply({ session: ref }))).toThrow(/operation id/);
+		expect(() => decodeNewSessionReply(reply({ session: ref, operationId: "" }))).toThrow(/operation id/);
+		expect(() => decodeNewSessionReply(reply({ session: ref, operationId: 7 }))).toThrow(/operation id/);
+	});
+
+	it("reads a refusal without demanding the operation id", () => {
+		expect(decodeNewSessionReply({ id: "r1", ok: false, error: "refused" })).toEqual({
+			id: "r1",
+			ok: false,
+			error: "refused",
+		});
 	});
 });

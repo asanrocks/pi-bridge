@@ -17,7 +17,14 @@
 // ============================================================================
 
 import type { WebSocket } from "ws";
-import type { AttachReply, ClientMessage, NewSessionRequest, OpenSessionRequest, SessionRef } from "../core/index.ts";
+import type {
+	ClientMessage,
+	NewSessionReply,
+	NewSessionRequest,
+	OpenSessionReply,
+	OpenSessionRequest,
+	SessionRef,
+} from "../core/index.ts";
 import { CompactCodec } from "../core/index.ts";
 import { connectionVerbHandler, type DaemonVerbs, type VerbContext } from "./connection-verbs.ts";
 import { createLifecycleScope } from "./lifecycle-scope.ts";
@@ -299,7 +306,7 @@ export class Connection {
 						if (typeof m.projectId !== "string" || m.projectId === "") throw new Error("Missing `projectId`");
 						if (typeof m.stem !== "string" || m.stem === "") throw new Error("Missing `stem`");
 						const result = await this.daemonVerbs.openSession(m.projectId, m.stem, this, m.cursor ?? null);
-						if (result.ok) this.send({ id, ok: true, session: result.session } satisfies AttachReply);
+						if (result.ok) this.send({ id, ok: true, session: result.session } satisfies OpenSessionReply);
 						else this.sendReply(id, false, result.error);
 					});
 					break;
@@ -343,7 +350,7 @@ export class Connection {
 									ok: true,
 									session: result.session,
 									operationId: m.operationId,
-								} satisfies AttachReply);
+								} satisfies NewSessionReply);
 							} else {
 								this.sendReply(id, false, result.error);
 							}
