@@ -19,6 +19,7 @@ import { join, relative, resolve, sep } from "node:path";
 const packageRoot = resolve(import.meta.dirname, "..", "packages", "bridge");
 const sourceRoot = join(packageRoot, "src");
 const testRoot = join(packageRoot, "test");
+const webRoot = join(packageRoot, "web", "src");
 
 const components = [
 	{
@@ -32,6 +33,12 @@ const components = [
 		directory: join(sourceRoot, "host", "listings"),
 		publicEntries: new Set(["index.ts", "contract.ts"]),
 		testDoors: new Set([join(testRoot, "suite", "session-locations.test.ts")]),
+	},
+	{
+		name: "Browser Session",
+		directory: join(webRoot, "infra", "session"),
+		publicEntries: new Set(["index.ts", "contract.ts"]),
+		testDoors: new Set(),
 	},
 ];
 
@@ -50,7 +57,7 @@ function collect(directory) {
 
 const specifierPattern = /\bfrom\s+["']([^"']+)["']/g;
 const failures = [];
-const sourceFiles = [...collect(sourceRoot), ...collect(testRoot)];
+const sourceFiles = [...collect(sourceRoot), ...collect(testRoot), ...collect(webRoot)];
 
 for (const component of components) {
 	for (const file of sourceFiles) {

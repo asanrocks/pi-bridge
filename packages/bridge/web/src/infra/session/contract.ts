@@ -1,0 +1,269 @@
+// ============================================================================
+// Session component contract — the public surface of browser Session
+// selection.
+//
+// The component owns one browser view's Session selection: which target was
+// requested, which view is displayed, and which attachment is committed. It is
+// built as one instance with explicit dependencies (the wire client, the
+// publication port, the cache read, and the alias lookup) and one lifetime;
+// its reactor state is private and a second instance shares none of it.
+//
+// Three things are deliberately not the same, and the vocabulary says so:
+//
+//   - the **requested target** — what an operation asked to show, carried by
+//     `pending` and never mistaken for a view;
+//   - the **displayed view** — `view`, the last decision published to the port;
+//   - the **committed attachment** — `generation` and `sessionId`, which exist
+//     only once an address-bearing initial sync has landed. Until then a
+//     pending open's content is provisional: a cache paint at best.
+//
+// Command promises mean *the request settled*, not *the view committed*: an
+// open resolves with the RPC's outcome, and a commit is the step's decision
+// (a superseded transition resolves `superseded` and commits nothing).
+//
+// Publication (store, route, cache) is not this contract's job. The component
+// reads and writes published state only through `SessionViewPort`, which the
+// app implements; the store remains the UI's publication until the component
+// owns document publication too.
+// ============================================================================
+
+import type {
+	BridgeClient,
+	CacheEntryRecord,
+	Document,
+	ImageContent,
+	ModelRef,
+	PatchOp,
+	SessionInfo,
+	SessionRef,
+	SessionStatusHint,
+	Status,
+} from "../../../../src/core/index.ts";
+
+// ---------------------------------------------------------------------------
+// View vocabulary
+// ---------------------------------------------------------------------------
+
+/** Where the browser is, as the user sees it. */
+export type SessionView =
+	| { kind: "launcher" }
+	| { kind: "project"; projectId: string }
+	| { kind: "session"; projectId: string; stem: string };
+
+/** The URL a view decision writes. The adapter maps it onto the route
+ * module's own route type; the component does not depend on that module. */
+export type SessionRoute =
+	| { kind: "launcher" }
+	| { kind: "alias"; alias: "latest"; projectId: string | null }
+	| { kind: "project"; projectId: string }
+	| { kind: "session"; projectId: string; stem: string };
+
+/** One Session's public address: the target an operation names. */
+export interface SessionTarget {
+	readonly projectId: string;
+	readonly stem: string;
+}
+
+/** The result a caller awaits: the request's outcome, not the commit
+ * decision. `superseded` means a newer intent owned the view before this one
+ * could send anything — nothing ran and nothing failed. */
+export interface SessionResult {
+	readonly ok: boolean;
+	readonly error?: string;
+	readonly superseded?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot
+// ---------------------------------------------------------------------------
+
+/** The transition in flight, if any. A request, never a displayed fact. */
+export type PendingSessionTransition =
+	| {
+			readonly kind: "open";
+			readonly target: SessionTarget;
+			readonly mode: "navigate" | "boot";
+			/** False while the displayed content for the target is a provisional
+			 * cache paint; true once an address-bearing initial sync committed
+			 * the target's document. */
+			readonly committed: boolean;
+	  }
+	| {
+			readonly kind: "create";
+			readonly projectId: string;
+			/** The creation's identity, carried onto its initial-sync frame and
+			 * reply so both can be attributed to this intent. */
+			readonly operationId: string;
+	  };
+
+/** What a consumer reads. `view` is what the last decision published; `pending`
+ * is what this intent asked for; `sessionId`/`generation` are the committed
+ * attachment and are null before one. */
+export interface SessionSnapshot {
+	readonly view: SessionView;
+	/** The durable session id of the committed observation, if one landed. */
+	readonly sessionId: string | null;
+	/** The attachment generation of the committed observation, if one landed. */
+	readonly generation: number | null;
+	readonly pending: PendingSessionTransition | null;
+}
+
+// ---------------------------------------------------------------------------
+// Observation input
+// ---------------------------------------------------------------------------
+
+/** Typed observation events, delivered by the connection pipeline. The
+ * controller decides whether an event becomes a view; the pipeline decides
+ * nothing. A live patch is not a view event: document publication is the
+ * pipeline's until this component owns it. */
+export type SessionObservation =
+	| {
+			readonly kind: "initial_sync";
+			readonly generation: number;
+			readonly ref: SessionRef;
+			/** Null for a replace; the cursor-aware delta's ops otherwise. */
+			readonly ops: PatchOp[] | null;
+			readonly operationId?: string;
+	  }
+	| {
+			readonly kind: "session_closed";
+			readonly generation: number;
+			readonly projectId: string;
+			readonly stem: string;
+	  }
+	| { readonly kind: "projects_removed"; readonly projectIds: readonly string[] };
+
+/** A cache-first restore's values (see `sessionBoot.ts`): last-known state,
+ * never authoritative. The controller decides whether they become visible. */
+export interface LocalSeed {
+	readonly projectId: string;
+	readonly stem: string;
+	readonly sessionId: string;
+	readonly doc: Document;
+}
+
+/** The cached prefix a prepare effect read for a transition's target. */
+export interface CachedPrefix {
+	readonly sessionId: string;
+	readonly records: CacheEntryRecord[];
+	readonly hint: SessionStatusHint | null;
+}
+
+// ---------------------------------------------------------------------------
+// Publication port
+// ---------------------------------------------------------------------------
+
+/** What the last decision published: the actor's explicit read input. */
+export interface PublishedAddress {
+	readonly projectId: string | null;
+	readonly stem: string | null;
+}
+
+/** The component's complete read/write surface for published state. The app
+ * implements it over the store, the route, and the address index; the
+ * controller never touches those directly. */
+export interface SessionViewPort {
+	// Reads: what the last decision published.
+	renderedAddress(): PublishedAddress;
+	/** The durable session id the store published (null until an
+	 * address-bearing frame landed — the local-seed guard reads it). */
+	renderedSessionId(): string | null;
+	/** True when the rendered document holds no entries. */
+	renderedDocumentEmpty(): boolean;
+	/** The rendered document (the store's copy of the mirror). */
+	renderedDocument(): Document;
+	/** True when a `worker_unavailable` push named this Project and no
+	 * aggregate has served the id since. */
+	projectUnavailable(projectId: string): boolean;
+
+	// Writes: the decisions themselves.
+	/** The alias flag (ADR 13): while set, address-bearing commits keep the
+	 * alias URL instead of writing the resolved address. */
+	setAddressViaAlias(viaAlias: boolean): void;
+	/** Stage an address optimistically (a transition in flight), or a Project
+	 * home when the stem is null. */
+	stageAddress(projectId: string, stem: string | null): void;
+	/** Commit an observation: remember the address, and publish the address,
+	 * the durable session id, the document, and its revision as one write (no
+	 * subscriber sees a new document under an old address or the reverse). */
+	commitObservation(ref: SessionRef, doc: Document, revision: number): void;
+	/** Commit an observation's identity without a document (no mirror). Also
+	 * the navigate rollback's restore. */
+	commitAddress(projectId: string | null, stem: string | null, sessionId: string | null): void;
+	/** Publish the durable session id alone (the address is staged first). */
+	publishSessionId(sessionId: string | null): void;
+	/** Paint a locally restored document: a publication outside the mirror. */
+	paintLocalDocument(doc: Document): void;
+	/** Restore a previously committed view after a failed navigate. */
+	restoreView(view: SessionView, sessionId: string | null, doc?: Document): void;
+	/** Clear the rendered Session, optionally retaining a Project to land on
+	 * its home. */
+	clearSession(retainProjectId?: string): void;
+	/** Write the URL route (the navigation source of truth). */
+	writeRoute(route: SessionRoute): void;
+}
+
+// ---------------------------------------------------------------------------
+// Dependencies and the controller
+// ---------------------------------------------------------------------------
+
+/** Everything the controller may reach outside itself. Values are injected, so
+ * a test runs the component without the store, the socket, or IndexedDB. */
+export interface SessionDeps {
+	/** The browser's wire client, or null while disconnected. */
+	getClient(): BridgeClient | null;
+	port: SessionViewPort;
+	/** The address index's remembered durable id for an address. */
+	lookupSessionId(projectId: string, stem: string): string | undefined;
+	/** Read one session's cached prefix. */
+	loadSession(sessionId: string): Promise<{ records: CacheEntryRecord[]; hint: SessionStatusHint | null }>;
+	/** Resolve the `@latest` alias inside its scope. */
+	resolveLatest(client: BridgeClient, projectId: string | null): Promise<SessionInfo | null>;
+}
+
+/** The creation options a send carries (the stateless client API). */
+export interface CreateOptions {
+	readonly images?: ImageContent[];
+	readonly model?: ModelRef;
+	readonly thinkingLevel?: string;
+}
+
+/** One browser Session-selection owner. Every operation resolves when its
+ * request settles; the view decision is the controller's. */
+export interface SessionController {
+	/** The current selection state. */
+	snapshot(): SessionSnapshot;
+	/** "open" until close begins. */
+	readonly phase: "open" | "closing" | "closed";
+
+	/** Open a Session by address (user navigation). */
+	open(target: SessionTarget, options?: { sessionId?: string }): Promise<SessionResult>;
+	/** Open the route's Session (boot and every reconnect). */
+	boot(target: SessionTarget): Promise<SessionResult>;
+	/** Resolve the `@latest` alias (user action). */
+	latest(aliasProjectId?: string | null): Promise<SessionResult>;
+	/** Resolve the `@latest` alias at boot. */
+	bootLatest(aliasProjectId?: string | null): Promise<SessionResult>;
+	/** Show a Project home. */
+	showProject(projectId: string, mode?: "navigate" | "boot"): Promise<SessionResult>;
+	/** Leave to the Launcher. */
+	showLauncher(mode?: "navigate" | "boot"): Promise<SessionResult>;
+	/** Create a Session by sending its first prompt (the newSession verb). */
+	create(projectId: string, text: string, options?: CreateOptions): Promise<SessionResult>;
+
+	/** Reveal a cache-first local restore, if the wire has not claimed it. */
+	localSeed(seed: LocalSeed): Promise<void>;
+	/** Deliver one observation event. */
+	observe(event: SessionObservation): void;
+
+	/** The document the last cache write for `sessionId` was planned against. */
+	cacheBaseFor(sessionId: string, fallbackStatus: Status): Document;
+	/** Advance the cache base to the document a write-through just persisted. */
+	advanceCacheBase(sessionId: string, doc: Document): void;
+	/** The cache base as it stands (diagnostics and tests). */
+	currentCacheBase(): { sessionId: string; doc: Document } | null;
+
+	/** Stop admission and drain every admitted message and effect. Idempotent;
+	 * a closed controller's operations reject. */
+	close(): Promise<void>;
+}

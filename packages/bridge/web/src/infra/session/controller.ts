@@ -1,0 +1,1384 @@
+// ============================================================================
+// Session controller — the browser's one owner of Session selection.
+//
+// Opening a Session, creating one, resolving the /@latest alias, showing a
+// Project home, and leaving a view are *transitions*, not free-standing RPCs.
+// A transition captures its target when it starts; its continuations use that
+// capture instead of asking "which view is active now", so an older operation
+// can never publish into a newer one's view.
+//
+// The reactor (src/core/reactor.ts) is the mechanism: one serialized mailbox
+// per controller instance. The authority rule is one sentence:
+//
+//   a step may read and write anything; an effect may only observe and
+//   return a message.
+//
+// Effects fetch — the target's cached prefix, the alias target, the open RPC,
+// the detach RPC — and return their outcome as a completion message that
+// settles the caller. Every mutation of the committed view, the candidate,
+// the route, the address, or the cache base happens in a step, where the
+// message's epoch is available.
+//
+// The controller owns *selection*: the committed view, the pending transition
+// and its candidate, creation intents, and the cache base. It does not own
+// document publication (the connection pipeline publishes the mirror's
+// document today) or lazy pulls; `SessionViewPort` is the complete surface it
+// reads and writes, so those mechanics stay with the app adapter.
+//
+// This module is the component's implementation; `contract.ts` is its public
+// surface and `index.ts` its entry. Nothing outside `session/` may import
+// this file (enforced by scripts/check-bridge-boundaries.mjs).
+// ============================================================================
+
+import type {
+	BridgeClient,
+	Document,
+	ImageContent,
+	ModelRef,
+	PatchOp,
+	PrefixCursor,
+	SessionInfo,
+	SessionRef,
+} from "../../../../src/core/index.ts";
+import {
+	computeCursor,
+	createReactor,
+	type Reactor,
+	type ReactorEffect,
+	seedDocument,
+} from "../../../../src/core/index.ts";
+import { promoteCandidate, type SessionCandidate } from "../net/sessionCandidate.ts";
+import type {
+	CachedPrefix,
+	LocalSeed,
+	SessionController,
+	SessionDeps,
+	SessionObservation,
+	SessionResult,
+	SessionSnapshot,
+	SessionView,
+	SessionViewPort,
+} from "./contract.ts";
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+/** The durable prefix a prepare effect read, before it becomes a candidate or
+ * a mirror seed. Message-carried: the seeding step (not the effect) decides. */
+type SessionSeed = CachedPrefix;
+
+interface PendingTransition {
+	/** Identity for completion matching (`prepared`/`openSettled` name it). */
+	id: number;
+	/** Epoch of the intent message that staged this transition. The
+	 * transition may mutate the committed view only while it is still the
+	 * newest intent (`state.intentEpoch === intentEpoch`). */
+	intentEpoch: number;
+	/** Epoch of the `prepared` message that admitted the open RPC; null
+	 * while the prepare effect is still in flight. */
+	openEpoch: number | null;
+	view: SessionView & { kind: "session" };
+	mode: "navigate" | "boot";
+	viaAlias: boolean;
+	/** The last committed view, restored when a navigate-mode open fails. */
+	previous: { view: SessionView; sessionId: string | null };
+	/** Settles the caller when the transition's RPC settles (the effect
+	 * fires it; a cancel that lands first wins, later fires no-op). */
+	reply: Reply | undefined;
+	synced: boolean;
+}
+
+interface ControllerState {
+	/** The committed view and its durable session id (null until the
+	 * initial sync establishes it). */
+	current: { view: SessionView; sessionId: string | null };
+	/** At most one session-opening transition in flight. */
+	pending: PendingTransition | null;
+	/** The candidate document seeded for the pending transition (ADR 09).
+	 * Transition state, written only by steps — seeded by `prepared`,
+	 * consumed by the promoting `sync`, discarded at settlement. */
+	candidate: SessionCandidate | null;
+	/** The most recently superseded or closed target whose late initial sync
+	 * may still arrive; it must not commit over the successor. Server
+	 * ordering means only the latest abandoned target can still deliver. */
+	abandoned: { key: string } | null;
+	/** The current creation intent, if any: the operation id of the newest
+	 * `newSession` transition and the epoch it was admitted under. A
+	 * creation's initial sync carries its operation id, so the sync commits
+	 * only while this intent is still the newest one. */
+	creation: {
+		projectId: string;
+		operationId: string;
+		intentEpoch: number;
+		/** Settles the creation's caller from the completion step. */
+		reply: Reply | undefined;
+	} | null;
+	/** The attachment generation of the committed observation (ADR 19): the
+	 * generation of the initial-sync frame that committed the current view.
+	 * A frame from another generation — an older attachment on this socket —
+	 * never re-asserts the view and a stale close never ends it, even when
+	 * the address is unchanged. Null before the first committed sync (a
+	 * seeded or restored view). */
+	committedGeneration: number | null;
+	/** The epoch of the last applied navigation intent (open, boot, latest,
+	 * bootLatest, project, launcher). The newest intent owns view mutations:
+	 * every commit point compares against it. */
+	intentEpoch: number;
+	/** Transitions cancelled by a terminal close: the caller settled at
+	 * cancel time, and the transition's prepare must not admit an RPC (the
+	 * server runtime it targeted is gone). Pruned when the transition's own
+	 * completion arrives. */
+	cancelled: Set<number>;
+}
+
+type Reply = (result: SessionResult) => void;
+
+const NOT_CONNECTED: SessionResult = { ok: false, error: "not connected" };
+
+/** An RPC reply's error field is JsonValue on the wire; keep the navigation
+ * result's error a string so callers can toast it directly. */
+function errorMessage(value: unknown, fallback: string): string {
+	return typeof value === "string" && value !== "" ? value : fallback;
+}
+
+function errorText(error: unknown, fallback: string): string {
+	return error instanceof Error && error.message !== "" ? error.message : fallback;
+}
+
+type ControllerMessage =
+	// User navigation: sidebar, history, alias button. `mode` distinguishes
+	// the navigate staging (candidate switch, rollback) from the boot
+	// staging (mirror seeding, Project-home fallback); the `@latest` flow
+	// stages with boot semantics after its resolution.
+	| {
+			kind: "open";
+			view: SessionView & { kind: "session" };
+			sessionIdHint?: string;
+			mode?: "navigate" | "boot";
+			reply?: Reply;
+	  }
+	// Route/reconnect-driven open (the URL already names the target).
+	| { kind: "boot"; view: SessionView & { kind: "session" }; reply?: Reply }
+	// Alias resolution (user press / boot-reconnect). The completion of the
+	// lookup effect: it carries the epoch of the intent that started it, so
+	// a resolution that lands after a newer intent commits nothing. The alias's
+	// scope is part of the intent: the root form spans Projects, a Project's
+	// `@latest` resolves inside it.
+	| { kind: "latest"; aliasProjectId: string | null; reply?: Reply }
+	| { kind: "bootLatest"; aliasProjectId: string | null; reply?: Reply }
+	| {
+			kind: "latestResolved";
+			epoch: number;
+			boot: boolean;
+			aliasProjectId: string | null;
+			target: SessionInfo | null;
+			reply?: Reply;
+	  }
+	// Cache-prepare completion: carries the transition it belongs to, the
+	// target it captured at staging, and the cached prefix it read. The step
+	// seeds (or, when superseded, settles the caller and admits nothing —
+	// see the admission gate) and admits the open RPC for the owning
+	// transition only.
+	| {
+			kind: "prepared";
+			transition: number;
+			view: SessionView & { kind: "session" };
+			reply: Reply | undefined;
+			seed: SessionSeed | null;
+	  }
+	// The open RPC's completion.
+	| {
+			kind: "openSettled";
+			transition: number;
+			result: SessionResult;
+			ref?: SessionRef;
+			/** Settles a superseded straggler's caller (its pending slot is gone). */
+			reply?: Reply;
+	  }
+	| { kind: "project"; projectId: string; mode: "navigate" | "boot"; reply?: Reply }
+	| { kind: "projectSettled"; epoch: number; projectId: string; result: SessionResult; reply?: Reply }
+	| { kind: "launcher"; mode: "navigate" | "boot"; reply?: Reply }
+	| { kind: "launcherSettled"; epoch: number; result: SessionResult; reply?: Reply }
+	// A creation intent (the newSession verb): the operation id is minted
+	// here, recorded as the current creation, and carried by the RPC effect.
+	// The server's reply and the transition's initial-sync frame both carry
+	// it back, so both can be attributed to the intent that admitted them.
+	| {
+			kind: "create";
+			projectId: string;
+			text: string;
+			operationId: string;
+			images?: ImageContent[];
+			model?: ModelRef;
+			thinkingLevel?: string;
+			reply?: Reply;
+	  }
+	// The creation RPC's completion.
+	| {
+			kind: "createSettled";
+			operationId: string;
+			result: SessionResult;
+			ref?: SessionRef;
+			reply?: Reply;
+	  }
+	// The host's terminal ownership push for an address, carrying the
+	// attachment generation it severed (ADR 19) — required on every
+	// observation frame.
+	| { kind: "closed"; projectId: string; stem: string; generation: number }
+	// The daemon's routing table lost Projects: a registration withdrew or died.
+	// Their homes and Sessions have nowhere to be, and no attachment describes
+	// the loss (the Daemon severed each attachment through `closed`).
+	| { kind: "projectsRemoved"; projectIds: string[] }
+	// An address-bearing initial-sync frame (replace: ops null; cursor-aware
+	// delta: ops set), delivered by the connection pipeline as a typed
+	// observation event. `operationId` is present when the frame was emitted
+	// by a newSession transition; `generation` names the attachment whose
+	// stream the frame belongs to (ADR 19) and is required on every
+	// observation frame.
+	| {
+			kind: "sync";
+			ref: SessionRef;
+			ops: PatchOp[] | null;
+			operationId?: string;
+			generation: number;
+	  }
+	// A cache-first local restore completed (ADR 09, value-only per ADR 19):
+	// the values the cache read produced. The actor decides whether they
+	// become visible — the restore itself writes nothing.
+	| { kind: "localSeed"; seed: LocalSeed };
+
+// ---------------------------------------------------------------------------
+// Effects — value-only. Each observes and returns a completion message, and
+// settles its caller on every path (a promise resolves once, so a cancel
+// that settled the caller first makes the later fire a no-op). No effect
+// writes store, mirror, candidate, route, or address state.
+// ---------------------------------------------------------------------------
+
+/**
+ * The cache-prepare effect for an opening transition: read the target's
+ * cached prefix (records + status hint). Value-only — the seeding that uses
+ * this data happens in the `prepared` step, where the epoch is available.
+ */
+function prepareEffect(
+	view: SessionView & { kind: "session" },
+	sessionIdHint: string | undefined,
+	transition: number,
+	reply: Reply | undefined,
+	deps: SessionDeps,
+): ReactorEffect<ControllerMessage> {
+	return {
+		run: async () => {
+			try {
+				const sessionId = sessionIdHint ?? deps.lookupSessionId(view.projectId, view.stem);
+				let seed: SessionSeed | null = null;
+				if (sessionId) {
+					try {
+						const { records, hint } = await deps.loadSession(sessionId);
+						seed = { sessionId, records, hint };
+					} catch {
+						seed = null; // cache read failure: plain open, full replace
+					}
+				}
+				return { kind: "prepared", transition, view, reply, seed };
+			} catch (error) {
+				// Effect bug: fail the transition — the step rolls back (or lands
+				// on the Project home) and settles the caller there.
+				return {
+					kind: "openSettled",
+					transition,
+					result: { ok: false, error: errorText(error, "navigation failed") },
+				};
+			}
+		},
+	};
+}
+
+/** The open RPC effect. Value-only: sends the RPC and returns its outcome.
+ * The commit, the rollback, the fallback, and the caller's settlement are all
+ * the step's — a caller therefore never reads published state before the
+ * decision it awaited has been applied. */
+function openRpcEffect(
+	client: BridgeClient,
+	view: SessionView & { kind: "session" },
+	cursor: PrefixCursor | undefined,
+	transition: number,
+	reply: Reply | undefined,
+): ReactorEffect<ControllerMessage> {
+	return {
+		run: async () => {
+			try {
+				const rpc = await client.openSession(view.projectId, view.stem, cursor);
+				if (rpc?.ok) {
+					return { kind: "openSettled", transition, result: { ok: true }, ref: rpc.session, reply };
+				}
+				return {
+					kind: "openSettled",
+					transition,
+					result: { ok: false, error: errorMessage(rpc?.error, "open session failed") },
+					reply,
+				};
+			} catch (error) {
+				return {
+					kind: "openSettled",
+					transition,
+					result: { ok: false, error: errorText(error, "open session failed") },
+					reply,
+				};
+			}
+		},
+	};
+}
+
+/** The creation RPC effect (the newSession verb). Value-only: sends the
+ * RPC carrying the creation's operation id and returns its outcome — the
+ * server stamps the same id onto the transition's initial-sync frame, so
+ * the commit decision in the step can attribute both. */
+function createRpcEffect(
+	client: BridgeClient,
+	message: ControllerMessage & { kind: "create" },
+): ReactorEffect<ControllerMessage> {
+	const { projectId, text, operationId, images, model, thinkingLevel, reply } = message;
+	return {
+		run: async () => {
+			try {
+				const rpc = await client.newSession(projectId, text, { operationId, images, model, thinkingLevel });
+				if (rpc?.ok) {
+					return { kind: "createSettled", operationId, result: { ok: true }, ref: rpc.session, reply };
+				}
+				return {
+					kind: "createSettled",
+					operationId,
+					result: { ok: false, error: errorMessage(rpc?.error, "new session failed") },
+					reply,
+				};
+			} catch (error) {
+				return {
+					kind: "createSettled",
+					operationId,
+					result: { ok: false, error: errorText(error, "new session failed") },
+					reply,
+				};
+			}
+		},
+	};
+}
+
+/** Resolve the `@latest` alias target (ADR 13) inside its scope: the most
+ * recently active live Session in scope, else the most recent durable Session
+ * there. Value-only: the resolution returns as a completion carrying the epoch
+ * of the intent that started it, so a lookup that lands after a newer intent is
+ * ignored by one comparison — it cannot re-enter as a fresh intent. */
+function latestEffect(
+	boot: boolean,
+	aliasProjectId: string | null,
+	epoch: number,
+	reply: Reply | undefined,
+	deps: SessionDeps,
+): ReactorEffect<ControllerMessage> {
+	return {
+		run: async () => {
+			// The resolution is a value: the `latestResolved` step decides what
+			// it means (stage the target, land on the alias's scope, or settle a
+			// silent no-op) and settles the caller there.
+			const client = deps.getClient();
+			if (!client) return { kind: "latestResolved", epoch, boot, aliasProjectId, target: null, reply };
+			try {
+				const row = await deps.resolveLatest(client, aliasProjectId);
+				return { kind: "latestResolved", epoch, boot, aliasProjectId, target: row, reply };
+			} catch {
+				return { kind: "latestResolved", epoch, boot, aliasProjectId, target: null, reply };
+			}
+		},
+	};
+}
+
+/** Release the server-side attachment (the Project-home / Launcher
+ * transitions). Value-only: the outcome settles the caller; the commit
+ * decision is the step's. */
+function detachEffect(epoch: number, reply: Reply | undefined, deps: SessionDeps): ReactorEffect<ControllerMessage> {
+	return {
+		run: async () => {
+			const client = deps.getClient();
+			if (!client) return { kind: "launcherSettled", epoch, result: NOT_CONNECTED, reply };
+			try {
+				const rpc = await client.detach();
+				const result: SessionResult = rpc?.ok
+					? { ok: true }
+					: { ok: false, error: errorMessage(rpc?.error, "detach failed") };
+				return { kind: "launcherSettled", epoch, result, reply };
+			} catch (error) {
+				return {
+					kind: "launcherSettled",
+					epoch,
+					result: { ok: false, error: errorText(error, "detach failed") },
+					reply,
+				};
+			}
+		},
+	};
+}
+
+// ---------------------------------------------------------------------------
+// Step helpers
+// ---------------------------------------------------------------------------
+
+function sessionKey(view: SessionView): string {
+	return view.kind === "session" ? `${view.projectId}/${view.stem}` : "";
+}
+
+/** Commit an address-bearing initial sync as one store write: the address,
+ * the durable session id, the document, and its revision all become visible
+ * together (no subscriber observes a new document under an old address, or
+ * the reverse), the address is remembered, and the route is written unless
+ * the alias view holds it (ADR 13). The document is the mirror's — it holds
+ * the frame the pipeline just applied (promoted, for a delta). */
+function commitObservation(ref: SessionRef, deps: SessionDeps): void {
+	const mirror = deps.getClient()?.mirror;
+	if (mirror !== undefined) {
+		deps.port.commitObservation(ref, mirror.document, mirror.revision);
+	} else {
+		// No client (tests without a mirror): the address pair alone — the
+		// document will be published with the next frame.
+		deps.port.commitAddress(ref.projectId, ref.stem, ref.sessionId);
+	}
+}
+
+/** Restore a committed view after a failed navigate-mode open: the address,
+ * the session id, and the route all describe the view the client actually
+ * holds server-side. `doc` republishes the view's document — the mirror
+ * holds the last committed view's root, so the instant-switch paint's
+ * snapshot must not survive the rollback. */
+function restoreView(
+	previous: { view: SessionView; sessionId: string | null },
+	port: SessionViewPort,
+	doc?: Document,
+): void {
+	port.restoreView(previous.view, previous.sessionId, doc);
+}
+
+/** Land a boot-mode failure on the Project home (ADR 11): the stem no longer
+ * resolves (deleted file, or an unflushed session after a daemon restart),
+ * so the staged address, the identity, and the alias flag all go. */
+function landProjectHome(projectId: string, port: SessionViewPort): { view: SessionView; sessionId: string | null } {
+	port.setAddressViaAlias(false);
+	port.clearSession(projectId);
+	port.writeRoute({ kind: "project", projectId });
+	return { view: { kind: "project", projectId }, sessionId: null };
+}
+
+/** Land on the global Launcher: the address, the session identity, and the
+ * alias flag all go, because no Project is left to retain — the Project home is
+ * exactly the address that stopped existing. */
+function landLauncher(port: SessionViewPort): { view: SessionView; sessionId: string | null } {
+	port.setAddressViaAlias(false);
+	port.clearSession();
+	port.writeRoute({ kind: "launcher" });
+	return { view: { kind: "launcher" }, sessionId: null };
+}
+
+// ---------------------------------------------------------------------------
+// The step
+// ---------------------------------------------------------------------------
+
+/** Stage an opening transition: optimistic address (and, for user actions,
+ * route), supersede the previous pending transition, and admit the
+ * value-only prepare effect. Shared by `open`, `boot`, and a resolved
+ * `/@latest` target. */
+function stageOpen(
+	state: ControllerState,
+	view: SessionView & { kind: "session" },
+	options: {
+		mode: "navigate" | "boot";
+		/** Non-null when the view is reached through an alias: the route keeps
+		 * the alias form and initial-sync frames do not rewrite it (ADR 13).
+		 * Its `projectId` is the scope the URL should carry. */
+		alias: { projectId: string | null } | null;
+		/** User actions publish the URL at staging; a boot's URL already
+		 * names the target. */
+		writesRoute: boolean;
+		sessionIdHint?: string;
+		reply?: Reply;
+	},
+	epoch: number,
+	transitionId: number,
+	deps: SessionDeps,
+): { state: ControllerState; effects: ReactorEffect<ControllerMessage>[] } {
+	const port = deps.port;
+	// A superseded transition never committed; remember its target so its
+	// late initial sync cannot commit over the successor.
+	const abandoned = state.pending ? { key: sessionKey(state.pending.view) } : state.abandoned;
+	const pending: PendingTransition = {
+		id: transitionId,
+		intentEpoch: epoch,
+		openEpoch: null,
+		view,
+		mode: options.mode,
+		viaAlias: options.alias !== null,
+		previous: state.current,
+		reply: options.reply,
+		synced: false,
+	};
+	port.setAddressViaAlias(options.alias !== null);
+	port.stageAddress(view.projectId, view.stem);
+	if (options.writesRoute) {
+		if (options.alias !== null) {
+			port.writeRoute({ kind: "alias", alias: "latest", projectId: options.alias.projectId });
+		} else {
+			port.writeRoute({ kind: "session", projectId: view.projectId, stem: view.stem });
+		}
+	}
+	return {
+		state: { ...state, pending, abandoned, intentEpoch: epoch },
+		effects: [prepareEffect(view, options.sessionIdHint, transitionId, options.reply, deps)],
+	};
+}
+
+/** Settle an opening transition: confirm (defensively committing the ref the
+ * server already pushed), roll back to the previous view, or land on the
+ * Project home — but only while the transition is still the newest intent;
+ * a superseded transition settles its caller and commits nothing. Clears the
+ * pending slot and the candidate either way: the transition is over. */
+function settleOpen(
+	state: ControllerState,
+	pending: PendingTransition,
+	result: SessionResult,
+	ref: SessionRef | undefined,
+	deps: SessionDeps,
+): ControllerState {
+	// Every settlement path (confirm, rollback, Project-home fallback, a
+	// cancelled straggler) settles the caller exactly once, here.
+	pending.reply?.(result);
+	let current = state.current;
+	let abandoned = state.abandoned;
+	if (state.intentEpoch === pending.intentEpoch) {
+		if (result.ok) {
+			// The push precedes the reply, so the sync already committed;
+			// commit defensively only if it somehow did not.
+			if (!pending.synced && ref) commitObservation(ref, deps);
+			current = { view: pending.view, sessionId: ref?.sessionId ?? state.current.sessionId };
+			// This address is live again: a stale abandoned marker for it
+			// must not swallow a later legitimate sync.
+			abandoned = abandoned?.key === sessionKey(pending.view) ? null : abandoned;
+		} else if (pending.mode === "boot") {
+			current = landProjectHome(pending.view.projectId, deps.port);
+		} else {
+			// A navigate failure restores the last committed view: the server
+			// left the previous attachment untouched, so the client must not
+			// claim the new address either. The previous view's document is
+			// repainted from the mirror — it holds the last committed view's
+			// root (candidates promote only at commit), so the instant-switch
+			// paint's snapshot goes with the address change.
+			restoreView(pending.previous, deps.port, deps.getClient()?.mirror.document);
+			current = pending.previous;
+		}
+	}
+	return { ...state, current, pending: null, candidate: null };
+}
+
+function applyMessage(
+	state: ControllerState,
+	message: ControllerMessage,
+	context: { epoch: number; send(message: ControllerMessage): void },
+	deps: SessionDeps,
+	nextTransitionId: () => number,
+	/** Install the pre-promotion document as the cache write base. Owned by the
+	 * controller instance, so the step receives it rather than reaching out. */
+	adoptCacheBase: (sessionId: string, doc: Document) => void,
+): { state: ControllerState; effects?: ReactorEffect<ControllerMessage>[] } {
+	switch (message.kind) {
+		case "open":
+		case "boot": {
+			// `mode` picks the failure fallback and the seeding style:
+			// navigate restores the last committed view and seeds a
+			// candidate; boot seeds the live mirror and lands on the
+			// Project home. Neither is alias-addressed: a resolved alias
+			// target arrives as `latestResolved`, which stages with boot
+			// semantics.
+			const mode: "navigate" | "boot" = message.kind === "open" ? (message.mode ?? "navigate") : "boot";
+			return stageOpen(
+				state,
+				message.view,
+				{
+					mode,
+					alias: null,
+					writesRoute: message.kind === "open",
+					sessionIdHint: message.kind === "open" ? message.sessionIdHint : undefined,
+					reply: message.reply,
+				},
+				context.epoch,
+				nextTransitionId(),
+				deps,
+			);
+		}
+
+		case "prepared": {
+			// Cancelled by a terminal close: the caller settled at cancel time,
+			// and the runtime it targeted is gone — no RPC, no seeding. Prune.
+			if (state.cancelled.delete(message.transition)) return { state };
+			const pending = state.pending;
+			if (pending === null || pending.id !== message.transition || state.intentEpoch !== pending.intentEpoch) {
+				// Admission gate: a superseded transition sends nothing. The server
+				// serializes attachment transitions in arrival order, so a late open
+				// RPC from an abandoned intent could attach the abandoned session
+				// after the successor's command — the connection would end up
+				// attached to a session the UI no longer shows. The caller settles
+				// client-side: nothing ran, nothing failed. No RPC was admitted, so
+				// no settlement will arrive for it — the slot it still holds is
+				// cleared here.
+				const result: SessionResult = { ok: false, error: "superseded", superseded: true };
+				message.reply?.(result);
+				if (pending !== null && pending.id === message.transition) {
+					return { state: { ...state, pending: null, candidate: null } };
+				}
+				return { state };
+			}
+			// The owner's cache read seeds before the RPC leaves: the candidate
+			// (navigate) or the live mirror and store (boot). A superseded
+			// transition's late cache read seeds nothing — the gate above returned.
+			let cursor: PrefixCursor | undefined;
+			if (message.seed !== null) {
+				const seed = message.seed;
+				cursor = computeCursor(seed.records) ?? undefined;
+				if (pending.mode === "navigate") {
+					const doc = seedDocument(seed.records, seed.hint ?? undefined);
+					// Candidate seeding (ADR 09): the delta initial sync
+					// applies to the candidate, not the live mirror.
+					if (cursor !== undefined) {
+						state = {
+							...state,
+							candidate: { sessionId: seed.sessionId, doc },
+						};
+					}
+					// Instant switch: paint the target's cached prefix over the
+					// previous view's document, so the switch reads as immediate —
+					// the loading continuation marks it unconfirmed. Skipped when
+					// the committed view is already this address (a re-navigate
+					// must not downgrade the live authoritative document to a
+					// cache snapshot) or the cache holds nothing.
+					if (sessionKey(state.current.view) !== sessionKey(pending.view) && seed.records.length > 0) {
+						deps.port.paintLocalDocument(doc);
+					}
+				} else {
+					// Boot seeding: the live mirror (and, when the cache has
+					// content, the store) hold the cached prefix before the
+					// initial sync applies. A reconnect reuses the richer
+					// in-memory document over the cache.
+					const sameSession =
+						deps.port.renderedSessionId() === seed.sessionId && !deps.port.renderedDocumentEmpty();
+					const doc = sameSession
+						? deps.port.renderedDocument()
+						: seedDocument(seed.records, seed.hint ?? undefined);
+					deps.getClient()?.mirror.applyReplace(doc);
+					adoptCacheBase(seed.sessionId, doc);
+					if (!sameSession && seed.records.length > 0) {
+						deps.port.paintLocalDocument(doc);
+					}
+				}
+			}
+			const client = deps.getClient();
+			if (!client) {
+				// The connection vanished mid-preparation: settle like a
+				// failed RPC (the caller learns the transition never ran).
+				return { state: settleOpen(state, pending, NOT_CONNECTED, undefined, deps) };
+			}
+			const cursorHint = cursor ?? (message.seed ? (computeCursor(message.seed.records) ?? undefined) : undefined);
+			return {
+				state: { ...state, pending: { ...pending, openEpoch: context.epoch } },
+				effects: [openRpcEffect(client, message.view, cursorHint, message.transition, message.reply)],
+			};
+		}
+
+		case "latest":
+		case "bootLatest": {
+			const boot = message.kind === "bootLatest";
+			return {
+				state: { ...state, intentEpoch: context.epoch },
+				effects: [latestEffect(boot, message.aliasProjectId, context.epoch, message.reply, deps)],
+			};
+		}
+
+		case "latestResolved": {
+			// A resolution that lands after a newer intent commits nothing —
+			// it cannot re-enter as a fresh intent over the successor's view.
+			// The caller still settles: silently, like the old no-target press.
+			if (state.intentEpoch !== message.epoch) {
+				message.reply?.({ ok: true });
+				return { state };
+			}
+			if (!message.target) {
+				if (message.boot) {
+					// Nothing to open: land on what the alias scoped itself to —
+					// its Project home, or the Launcher for the root form.
+					message.reply?.({ ok: true });
+					if (message.aliasProjectId !== null) {
+						return { state: { ...state, current: landProjectHome(message.aliasProjectId, deps.port) } };
+					}
+					deps.port.clearSession();
+					deps.port.writeRoute({ kind: "launcher" });
+					return { state: { ...state, current: { view: { kind: "launcher" }, sessionId: null } } };
+				}
+				// A user press with nothing to open: a silent no-op — but the
+				// caller still settles (an await that never resolves would strand
+				// a gesture, and a boot that never resolves would stall
+				// useConnection's connected handoff).
+				message.reply?.({ ok: true });
+				return { state };
+			}
+			const view = { kind: "session", projectId: message.target.projectId, stem: message.target.stem } as const;
+			return stageOpen(
+				state,
+				view,
+				{
+					mode: "boot",
+					alias: { projectId: message.aliasProjectId },
+					writesRoute: !message.boot,
+					reply: message.reply,
+				},
+				context.epoch,
+				nextTransitionId(),
+				deps,
+			);
+		}
+
+		case "project": {
+			if (message.mode === "boot") {
+				// The URL already names the Project home; nothing to detach.
+				deps.port.stageAddress(message.projectId, null);
+				return {
+					state: {
+						...state,
+						current: { view: { kind: "project", projectId: message.projectId }, sessionId: null },
+						intentEpoch: context.epoch,
+					},
+				};
+			}
+			// A pending open may already have its RPC on the wire (admitted while
+			// it owned the view), so the server can be attached — or about to
+			// attach — to a session the committed view does not name. The staged
+			// intent decides the detach, not the committed view alone: reading
+			// only `current` left the server attached to the pending open's
+			// session while the UI showed the Project home.
+			const wasSession = (state.pending ?? state.current).view.kind === "session";
+			const epoch = context.epoch;
+			const reply = message.reply;
+			const projectId = message.projectId;
+			const effect: ReactorEffect<ControllerMessage> = {
+				run: async () => {
+					const client = deps.getClient();
+					if (!client || !wasSession) {
+						return { kind: "projectSettled", epoch, projectId, result: { ok: true }, reply };
+					}
+					try {
+						const rpc = await client.detach();
+						const result: SessionResult = rpc?.ok
+							? { ok: true }
+							: { ok: false, error: errorMessage(rpc?.error, "detach failed") };
+						return { kind: "projectSettled", epoch, projectId, result, reply };
+					} catch (error) {
+						// A failed detach reports to the caller, but the Project home
+						// commits regardless (the address change is not conditional
+						// on it).
+						return {
+							kind: "projectSettled",
+							epoch,
+							projectId,
+							result: { ok: false, error: errorText(error, "detach failed") },
+							reply,
+						};
+					}
+				},
+			};
+			return { state: { ...state, intentEpoch: context.epoch }, effects: [effect] };
+		}
+
+		case "launcher": {
+			if (message.mode === "boot") {
+				deps.port.clearSession();
+				deps.port.writeRoute({ kind: "launcher" });
+				return {
+					state: {
+						...state,
+						current: { view: { kind: "launcher" }, sessionId: null },
+						intentEpoch: context.epoch,
+					},
+				};
+			}
+			return {
+				state: { ...state, intentEpoch: context.epoch },
+				effects: [detachEffect(context.epoch, message.reply, deps)],
+			};
+		}
+
+		case "openSettled": {
+			const pending = state.pending;
+			// A cancelled transition's stray RPC completion: the caller settled
+			// at cancel time; prune and commit nothing.
+			const cancelled = state.cancelled.delete(message.transition);
+			if (pending === null || pending.id !== message.transition) {
+				// A superseded transition whose RPC was already admitted: it commits
+				// nothing, but its caller still settles with the RPC's outcome.
+				if (!cancelled) message.reply?.(message.result);
+				return { state };
+			}
+			return { state: settleOpen(state, pending, message.result, message.ref, deps) };
+		}
+
+		case "projectSettled": {
+			// The caller settles from the step: its await resumes only after the
+			// view decision (or its supersession) is applied.
+			message.reply?.(message.result);
+			if (state.intentEpoch !== message.epoch) return { state };
+			deps.port.setAddressViaAlias(false);
+			deps.port.stageAddress(message.projectId, null);
+			deps.port.writeRoute({ kind: "project", projectId: message.projectId });
+			return {
+				state: { ...state, current: { view: { kind: "project", projectId: message.projectId }, sessionId: null } },
+			};
+		}
+
+		case "launcherSettled": {
+			message.reply?.(message.result);
+			if (state.intentEpoch !== message.epoch) return { state };
+			if (!message.result.ok) return { state };
+			deps.port.setAddressViaAlias(false);
+			deps.port.clearSession();
+			deps.port.writeRoute({ kind: "launcher" });
+			return { state: { ...state, current: { view: { kind: "launcher" }, sessionId: null } } };
+		}
+
+		case "create": {
+			const client = deps.getClient();
+			if (!client) {
+				message.reply?.(NOT_CONNECTED);
+				return { state };
+			}
+			// A creation is the newest intent: it supersedes a pending open,
+			// which settles without sending (or, its RPC already having left,
+			// commits nothing on settlement). Nothing is staged optimistically
+			// — the address does not exist until the server allocates the
+			// file — but the creation records itself, so its attributed
+			// initial sync can commit the view later.
+			const pending = state.pending;
+			if (pending !== null) {
+				pending.reply?.({ ok: false, error: "superseded", superseded: true });
+			}
+			return {
+				state: {
+					...state,
+					pending: null,
+					candidate: null,
+					creation: {
+						projectId: message.projectId,
+						operationId: message.operationId,
+						intentEpoch: context.epoch,
+						reply: message.reply,
+					},
+					intentEpoch: context.epoch,
+				},
+				effects: [createRpcEffect(client, message)],
+			};
+		}
+
+		case "createSettled": {
+			const creation = state.creation;
+			// A stray completion (a stale or unknown operation): the slot a
+			// newer creation overwrote is not this one's to clear.
+			if (creation === null || creation.operationId !== message.operationId) {
+				message.reply?.(message.result);
+				return { state };
+			}
+			// The caller settles after the commit decision below, so its await
+			// never resumes before the view it awaited is published.
+			creation.reply?.(message.result);
+			let current = state.current;
+			if (state.intentEpoch === creation.intentEpoch && message.result.ok && message.ref) {
+				// The push precedes the reply, so the attributed sync already
+				// committed; commit defensively only if it somehow did not —
+				// and never over an address that was closed meanwhile (the
+				// abandoned marker records it).
+				const key = `${message.ref.projectId}/${message.ref.stem}`;
+				const rendered = deps.port.renderedAddress();
+				if (
+					state.abandoned?.key !== key &&
+					(rendered.projectId !== message.ref.projectId || rendered.stem !== message.ref.stem)
+				) {
+					commitObservation(message.ref, deps);
+				}
+				current = {
+					view: { kind: "session", projectId: message.ref.projectId, stem: message.ref.stem },
+					sessionId: message.ref.sessionId,
+				};
+			}
+			// The creation operation is over either way: its slot frees for
+			// the next creation intent.
+			return { state: { ...state, current, creation: null } };
+		}
+
+		case "closed": {
+			// The host's terminal ownership push: the runtime behind an address
+			// ended, so nothing for that address can commit or roll back a view
+			// anymore. Two paths process it, and only the second is gated:
+			//
+			//   - A pending transition targeting the address is cancelled
+			//     unconditionally. The close may name the attachment that
+			//     transition is still acquiring — the server-side attach and the
+			//     close crossed on the wire — so its generation is one the actor
+			//     has not committed (and may never commit). The runtime is gone;
+			//     the open must not attach to a corpse whatever the close names.
+			//   - The committed view may be ended only when the close names the
+			//     committed attachment (ADR 19): a close from any other
+			//     attachment — same address or not — describes an observation the
+			//     view does not hold. A null committed generation means no
+			//     observation is committed, so nothing is ended.
+			const key = `${message.projectId}/${message.stem}`;
+			let pending = state.pending;
+			let current = state.current;
+			const cancelled = state.cancelled;
+			// A pending transition targeting the closed address is cancelled:
+			// its caller settles here, its prepare admits no RPC (the runtime
+			// it targeted is gone), and its late sync and reply commit nothing.
+			let cancelledTarget = false;
+			if (pending !== null && sessionKey(pending.view) === key) {
+				pending.reply?.({ ok: false, error: "session closed" });
+				cancelled.add(pending.id);
+				pending = null;
+				cancelledTarget = true;
+			}
+			const endsCommitted =
+				state.committedGeneration === message.generation &&
+				current.view.kind === "session" &&
+				sessionKey(current.view) === key;
+			if (!cancelledTarget && !endsCommitted) {
+				// A stale close (or one for an address nothing here holds): it
+				// describes an observation the view does not hold.
+				return { state };
+			}
+			// The closed address must not survive as a rollback target either:
+			// a transition in flight to another address would otherwise
+			// "restore" the dead session on failure.
+			if (
+				pending !== null &&
+				pending.previous.view.kind === "session" &&
+				sessionKey(pending.previous.view) === key
+			) {
+				pending = {
+					...pending,
+					previous: { view: { kind: "project", projectId: message.projectId }, sessionId: null },
+				};
+			}
+			const rendered = deps.port.renderedAddress();
+			if (rendered.projectId === message.projectId && rendered.stem === message.stem) {
+				// The rendered Session's runtime ended: the document can never
+				// progress again, so the address, the session id, and the route all
+				// go. The Project home is the fallback only while the Project is still
+				// routed: a withdrawn Worker took its homes with it, and landing there
+				// would show one whose history no longer exists until the aggregate
+				// removes it a frame later.
+				if (deps.port.projectUnavailable(message.projectId)) {
+					current = landLauncher(deps.port);
+				} else {
+					deps.port.clearSession(message.projectId);
+					deps.port.writeRoute({ kind: "project", projectId: message.projectId });
+					current = { view: { kind: "project", projectId: message.projectId }, sessionId: null };
+				}
+			}
+			return { state: { ...state, pending, current, cancelled, abandoned: { key } } };
+		}
+
+		case "projectsRemoved": {
+			// A Worker withdrew, so the Daemon routes none of its Projects: their
+			// homes and Sessions stopped existing. Unlike a terminal close — which
+			// retains the Project to land on its home — there is no address to land
+			// on, so the committed view falls back to the launcher. A pending
+			// transition to one of those Projects is cancelled the way a closed
+			// target cancels one: its runtime went with the Worker, so its prepare
+			// must admit no RPC, and its late sync and reply commit nothing.
+			const gone = new Set(message.projectIds);
+			let pending = state.pending;
+			let cancelledTarget = false;
+			if (pending !== null && gone.has(pending.view.projectId)) {
+				pending.reply?.({ ok: false, error: "project removed" });
+				state.cancelled.add(pending.id);
+				pending = null;
+				cancelledTarget = true;
+			}
+			// A rollback target that stopped existing must not be restored when
+			// the in-flight transition fails.
+			if (
+				pending !== null &&
+				pending.previous.view.kind !== "launcher" &&
+				gone.has(pending.previous.view.projectId)
+			) {
+				pending = { ...pending, previous: { view: { kind: "launcher" }, sessionId: null } };
+			}
+			const endsCommitted = state.current.view.kind !== "launcher" && gone.has(state.current.view.projectId);
+			if (!cancelledTarget && !endsCommitted) {
+				return pending === state.pending ? { state } : { state: { ...state, pending } };
+			}
+			// A cancelled transition had staged its target's address and route, so
+			// the store names an address no view holds. Republish the committed one
+			// — a cancelled prepare never promoted a candidate, so the mirror still
+			// holds its root — or the launcher when the committed view is the one
+			// that went away.
+			let current = state.current;
+			if (endsCommitted) {
+				current = landLauncher(deps.port);
+			} else if (cancelledTarget) {
+				deps.port.restoreView(current.view, current.sessionId, deps.getClient()?.mirror.document);
+			}
+			return {
+				state: {
+					...state,
+					pending,
+					current,
+					committedGeneration: endsCommitted ? null : state.committedGeneration,
+				},
+			};
+		}
+
+		case "sync": {
+			const ref = message.ref;
+			const pending = state.pending;
+			if (pending !== null) {
+				const matches = pending.view.projectId === ref.projectId && pending.view.stem === ref.stem;
+				if (!matches) {
+					// A superseded transition's initial sync: the server
+					// serialized both opens, and this one lost. It commits
+					// nothing; the successor's sync follows on the wire.
+					return { state };
+				}
+				if (state.intentEpoch !== pending.intentEpoch) {
+					// A newer intent owns the view; the pending transition's
+					// sync commits nothing.
+					return { state };
+				}
+				if (message.ops !== null) {
+					// Promote the candidate the prepare seeded: the mirror's own
+					// application of this delta ran against the old-session
+					// base and is discarded (ADR 09).
+					const promoted =
+						state.candidate !== null ? promoteCandidate(state.candidate, ref.sessionId, message.ops) : null;
+					if (promoted) {
+						deps.getClient()?.mirror.applyReplace(promoted.doc);
+						adoptCacheBase(ref.sessionId, promoted.before);
+					}
+				}
+				commitObservation(ref, deps);
+				return {
+					state: {
+						...state,
+						current: { view: pending.view, sessionId: ref.sessionId },
+						pending: { ...pending, synced: true },
+						candidate: null,
+						committedGeneration: message.generation,
+					},
+				};
+			}
+			// No pending transition: a creation's initial sync (attributed), or a
+			// re-assert of the already-rendered address. Both are admission-gated,
+			// not exclusion-guarded: an unattributed frame may only re-assert (a
+			// new address has no identity to prove its intent, so it commits
+			// nothing), and an attributed frame commits only while its creation
+			// is still the newest intent. A superseded or closed target's late
+			// sync therefore cannot commit over the successor — unless it
+			// re-asserts the already-rendered address, which is idempotent by
+			// definition and never a takeover.
+			const key = `${ref.projectId}/${ref.stem}`;
+			const reasserts = state.current.view.kind === "session" && sessionKey(state.current.view) === key;
+			if (message.operationId !== undefined) {
+				const creation = state.creation;
+				if (
+					creation === null ||
+					creation.operationId !== message.operationId ||
+					state.intentEpoch !== creation.intentEpoch ||
+					state.abandoned?.key === key
+				) {
+					// A superseded or cancelled creation (or one whose address was
+					// closed while it was in flight): its sync selects nothing.
+					return { state };
+				}
+				commitObservation(ref, deps);
+				return {
+					state: {
+						...state,
+						current: {
+							view: { kind: "session", projectId: ref.projectId, stem: ref.stem },
+							sessionId: ref.sessionId,
+						},
+						committedGeneration: message.generation,
+						abandoned: state.abandoned?.key === key ? null : state.abandoned,
+					},
+				};
+			}
+			if (!reasserts) {
+				// Unattributed and not a re-assert: it names a view nothing
+				// admitted. (The abandoned marker's check is subsumed — a
+				// non-reasserting frame never commits.)
+				return { state };
+			}
+			// A re-assert must come from the committed attachment: the generation
+			// names the attachment the frame belongs to, so a mismatch — or a null
+			// committed generation, meaning no observation is committed — is a
+			// frame the view does not hold (ADR 19).
+			if (state.committedGeneration !== message.generation) {
+				return { state };
+			}
+			commitObservation(ref, deps);
+			return {
+				state: {
+					...state,
+					current: {
+						view: { kind: "session", projectId: ref.projectId, stem: ref.stem },
+						sessionId: ref.sessionId,
+					},
+					committedGeneration: message.generation,
+					abandoned: state.abandoned?.key === key ? null : state.abandoned,
+				},
+			};
+		}
+
+		case "localSeed": {
+			// A cache-first restore's values arrived (ADR 09); the actor decides
+			// whether they become visible (ADR 19). The guard reads the port's
+			// own publications on purpose: navigation maintains exactly the
+			// invariants it reads — the address is staged before the RPC
+			// resolves, and the durable session id lands only with an
+			// address-bearing initial sync — so a stale cache read can never
+			// overwrite wire data.
+			const { projectId, stem, sessionId, doc } = message.seed;
+			const rendered = deps.port.renderedAddress();
+			const unclaimed = rendered.projectId === null && rendered.stem === null;
+			const matchesEmpty =
+				rendered.projectId === projectId && rendered.stem === stem && deps.port.renderedDocumentEmpty();
+			// A published session id means an address-bearing frame already landed
+			// — even for an empty session — so the wire is authoritative.
+			if ((!unclaimed && !matchesEmpty) || deps.port.renderedSessionId() !== null) return { state };
+			// Address first, then the id (the pipeline's ordering rule):
+			// staging unbinds a stale id on an address change, so the pair must
+			// land in this order.
+			deps.port.stageAddress(projectId, stem);
+			deps.port.publishSessionId(sessionId);
+			// A local paint is a publication outside the mirror: the store's own
+			// revision counter advances, exactly like the restore path it replaces.
+			deps.port.paintLocalDocument(doc);
+			return { state };
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// The controller
+// ---------------------------------------------------------------------------
+
+/** Creation operation ids are unique for the process, not per instance: an
+ * initial-sync frame attributed to a creation must never match a newer
+ * controller's creation after this component is replaced (a test reset, a page
+ * that rebuilds its connection). A counter is not ownership state. */
+let nextOperationId = 1;
+
+/** A fresh state per instance: the cancelled set is the one mutable value, so
+ * it must not be shared between two controllers. */
+function initialState(): ControllerState {
+	return {
+		current: { view: { kind: "launcher" }, sessionId: null },
+		pending: null,
+		candidate: null,
+		abandoned: null,
+		creation: null,
+		committedGeneration: null,
+		intentEpoch: 0,
+		cancelled: new Set<number>(),
+	};
+}
+
+/** The requested target, when one is in flight. A superseded creation keeps
+ * its slot until its own completion; the newer open wins the snapshot, which
+ * is the same rule the step applies to commits. */
+function pendingOf(state: ControllerState): SessionSnapshot["pending"] {
+	if (state.pending !== null) {
+		return {
+			kind: "open",
+			target: { projectId: state.pending.view.projectId, stem: state.pending.view.stem },
+			mode: state.pending.mode,
+			committed: state.pending.synced,
+		};
+	}
+	if (state.creation !== null) {
+		return {
+			kind: "create",
+			projectId: state.creation.projectId,
+			operationId: state.creation.operationId,
+		};
+	}
+	return null;
+}
+
+function snapshotOf(state: ControllerState): SessionSnapshot {
+	return {
+		view: state.current.view,
+		sessionId: state.current.sessionId,
+		generation: state.committedGeneration,
+		pending: pendingOf(state),
+	};
+}
+
+/** Build one controller. All state — the reactor, transition ids, the
+ * candidate, creation slots, the committed generation, and the cache base —
+ * belongs to this instance and is discarded by `close`. */
+export function createSessionController(deps: SessionDeps): SessionController {
+	let nextTransitionId = 1;
+	// The last cache-written document per session (ADR 09). Both halves of
+	// selection seed it (boot seeding and candidate promotion), and the
+	// connection pipeline advances it on every write-through.
+	const cacheBase: { value: { sessionId: string; doc: Document } | null } = { value: null };
+
+	/** Send one intent and resolve when its request settles. The step settles
+	 * the caller through the reply; a refused admission (a closed controller)
+	 * settles here instead, so every operation resolves exactly once and a
+	 * caller never observes an unhandled rejection. */
+	function request(build: (reply: Reply) => ControllerMessage): Promise<SessionResult> {
+		return new Promise<SessionResult>((resolve) => {
+			reactor.send(build(resolve)).catch(() => {
+				resolve({ ok: false, error: "navigation closed" });
+			});
+		});
+	}
+
+	const reactor: Reactor<ControllerState, ControllerMessage> = createReactor<ControllerState, ControllerMessage>({
+		initial: initialState(),
+		step: (state, message, context) =>
+			applyMessage(
+				state,
+				message,
+				context,
+				deps,
+				() => nextTransitionId++,
+				(sessionId, doc) => {
+					cacheBase.value = { sessionId, doc };
+				},
+			),
+		onUnhandledEffectError: (error) => {
+			console.error("session controller effect failed", error);
+		},
+	});
+
+	return {
+		get phase() {
+			return reactor.phase;
+		},
+
+		snapshot: () => snapshotOf(reactor.snapshot()),
+
+		open(target, options = {}) {
+			return request((reply) => ({
+				kind: "open",
+				view: { kind: "session", projectId: target.projectId, stem: target.stem },
+				sessionIdHint: options.sessionId,
+				reply,
+			}));
+		},
+
+		boot(target) {
+			return request((reply) => ({
+				kind: "boot",
+				view: { kind: "session", projectId: target.projectId, stem: target.stem },
+				reply,
+			}));
+		},
+
+		latest(aliasProjectId = null) {
+			return request((reply) => ({ kind: "latest", aliasProjectId, reply }));
+		},
+
+		bootLatest(aliasProjectId = null) {
+			return request((reply) => ({ kind: "bootLatest", aliasProjectId, reply }));
+		},
+
+		showProject(projectId, mode = "navigate") {
+			if (mode === "boot") {
+				// Commits synchronously in the step; the send resolves once applied.
+				return reactor.send({ kind: "project", projectId, mode }).then(
+					() => ({ ok: true }) as SessionResult,
+					() => ({ ok: false, error: "navigation closed" }),
+				);
+			}
+			return request((reply) => ({ kind: "project", projectId, mode, reply }));
+		},
+
+		showLauncher(mode = "navigate") {
+			if (mode === "boot") {
+				// Commits synchronously in the step; the send resolves once applied.
+				return reactor.send({ kind: "launcher", mode }).then(
+					() => ({ ok: true }) as SessionResult,
+					() => ({ ok: false, error: "navigation closed" }),
+				);
+			}
+			return request((reply) => ({ kind: "launcher", mode, reply }));
+		},
+
+		create(projectId, text, options) {
+			return request((reply) => ({
+				kind: "create",
+				projectId,
+				text,
+				operationId: `create-${nextOperationId++}`,
+				images: options?.images,
+				model: options?.model,
+				thinkingLevel: options?.thinkingLevel,
+				reply,
+			}));
+		},
+
+		localSeed(seed) {
+			// A closed controller drops the seed: the values describe a view
+			// nothing owns anymore, and the caller fire-and-forgets.
+			return reactor.send({ kind: "localSeed", seed }).catch(() => {});
+		},
+
+		observe(event) {
+			// A closed controller refuses the delivery; a frame arriving after
+			// close describes a view nothing owns anymore.
+			const message = observationMessage(event);
+			if (message === null) return;
+			void reactor.send(message).catch(() => {});
+		},
+
+		cacheBaseFor(sessionId, fallbackStatus) {
+			// The fallback is status-only: a session with no base yet has nothing
+			// committed to plan a delta against.
+			return cacheBase.value !== null && cacheBase.value.sessionId === sessionId
+				? cacheBase.value.doc
+				: { status: fallbackStatus, entries: {} };
+		},
+
+		advanceCacheBase(sessionId, doc) {
+			cacheBase.value = { sessionId, doc };
+		},
+
+		currentCacheBase() {
+			return cacheBase.value;
+		},
+
+		close: () => reactor.close(),
+	};
+}
+
+/** The reactor message one observation becomes. Displayed selection is the
+ * only thing an observation may move here; document publication and lazy
+ * demand are not this component's yet. */
+function observationMessage(event: SessionObservation): ControllerMessage {
+	if (event.kind === "initial_sync") {
+		return {
+			kind: "sync",
+			ref: event.ref,
+			ops: event.ops,
+			operationId: event.operationId,
+			generation: event.generation,
+		};
+	}
+	if (event.kind === "session_closed") {
+		return { kind: "closed", projectId: event.projectId, stem: event.stem, generation: event.generation };
+	}
+	return { kind: "projectsRemoved", projectIds: [...event.projectIds] };
+}
