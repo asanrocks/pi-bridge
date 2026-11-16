@@ -5,7 +5,7 @@
 // on that address (the worker does that itself when no client is visible) or
 // messages the client that is already open, which must then navigate through
 // the same open intent a click in the switcher uses — never by writing the
-// route, which the navigation actor owns (ADR 19).
+// route, which the browser Session component owns (ADR 19).
 //
 // The message payload is a trust boundary: it arrives from a non-React event
 // with no type, so its shape is checked before it names an address.

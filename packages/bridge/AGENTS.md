@@ -29,9 +29,17 @@ Then read the docs for the area being changed:
   Importing any other file in it is an error:
   `scripts/check-bridge-boundaries.mjs` (part of the root `npm run check`)
   enforces the rule for production code and tests, and each component's
-  sanctioned test door is listed there. Inside a component, state belongs to
+  sanctioned test door is listed there. A component also declares its
+  outside world: its files may import only the dependencies listed in
+  `scripts/check-bridge-boundaries.mjs`. Inside a component, state belongs to
   the instance: no module-level mutable state, and dependencies enter through
   the contract's injected seams.
+- The browser Session component owns selection, the replica, lazy demand, and
+  cache consequences. `web/src/infra/net/sessionApp.ts` is its only production
+  wiring: it holds the current socket, owns the application instance (released
+  by the last React owner), and implements the boot policy. Session verbs go
+  through `sessionCommands` and exist only for the committed attachment;
+  directory, repository, and credential verbs are connection-scoped RPCs.
 - New browser-safe modules must be exported from `src/index.ts` and exercised
   in the root `scripts/browser-smoke-entry.ts` so tree-shaking cannot hide them.
   The curated smoke gate resolves exports from `dist/`; changed exports need

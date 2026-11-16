@@ -132,7 +132,7 @@ export function getEntryCache(): Promise<EntryCacheStore> {
 }
 
 // ---------------------------------------------------------------------------
-// Switch preparation (ADR 09) is the navigation reactor's: its prepare
+// Switch preparation (ADR 09) is the Session controller's: its prepare
 // effect reads records through `loadSession`, and the step that receives
 // them stages the candidate document as transition state. There is no
 // seeding side effect here.

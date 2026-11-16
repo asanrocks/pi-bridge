@@ -395,7 +395,9 @@ These are the load-bearing rules for changes across layers:
     state goes through the view port (`SessionViewPort`, implemented by
     `web/src/infra/net/viewPort.ts`) — the typed seam that is the
     controller's complete input/output surface — so the store, the route, and
-    the address index are one adapter's mechanics (ADR 19).
+    the address index are one adapter's mechanics (ADR 19). Session verbs
+    exist only for the committed attachment: a pending transition, a
+    provisional cache paint, and a missing initial sync all have none.
 16. **The cache is disposable derived state.** Server validation and
     authoritative initial sync determine correctness, not IndexedDB contents.
 17. **Async work is admitted by a named owner.** Every asynchronous

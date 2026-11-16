@@ -83,9 +83,10 @@ function current(): SessionController {
 	return controller;
 }
 
-/** The application's Session controller. */
+/** The application's Session controller as it stands (diagnostics and tests:
+ * after a drain it reports `closed`; operations recreate through `current()`). */
 export function getSessionController(): SessionController {
-	return current();
+	return controller;
 }
 
 /** The verbs of the committed attachment, or null while the displayed target
@@ -104,19 +105,23 @@ export function sessionCommands(): ReturnType<SessionController["sessionCommands
 let owners = 0;
 
 /** Acquire the application instance for a React lifetime. The returned
- * release closes it when the last owner is gone; the close is deferred one
- * microtask so StrictMode's unmount/remount in the same task keeps the
+ * release closes it when the last owner is gone and resolves once the drain
+ * finished (or immediately while another owner remains); the close is deferred
+ * one microtask so StrictMode's unmount/remount in the same task keeps the
  * selection it just released. */
-export function acquireSessionApp(): () => void {
+export function acquireSessionApp(): () => Promise<void> {
+	// Acquisition starts a lifetime: a previous owner's drain may have closed
+	// the instance, and the remount expects one it can use.
+	current();
 	owners += 1;
 	let released = false;
 	return () => {
-		if (released) return;
+		if (released) return Promise.resolve();
 		released = true;
 		owners -= 1;
-		if (owners > 0) return;
-		queueMicrotask(() => {
-			if (owners === 0) void disposeSessionApp();
+		if (owners > 0) return Promise.resolve();
+		return Promise.resolve().then(async () => {
+			if (owners === 0) await disposeSessionApp();
 		});
 	};
 }

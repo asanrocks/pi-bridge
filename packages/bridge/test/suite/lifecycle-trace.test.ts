@@ -17,7 +17,7 @@
 
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
-import { navigationBoot } from "../../web/src/infra/net/navigation.ts";
+import { sessionBoot } from "../../web/src/infra/net/sessionApp.ts";
 import { getStore } from "../../web/src/infra/state/store.ts";
 import {
 	assertMirrorProjectsCanonical,
@@ -207,7 +207,7 @@ describe("lifecycle trace", () => {
 				projectId === ref.projectId && stem === ref.stem ? ref.sessionId : undefined,
 		});
 		clients.push(second);
-		const booted = navigationBoot({ projectId: d.projectId, stem: "trace-a" });
+		const booted = sessionBoot({ projectId: d.projectId, stem: "trace-a" });
 		await waitFor(() => getStore().getState().currentStem === "trace-a", "the reconnect to commit");
 		await booted;
 

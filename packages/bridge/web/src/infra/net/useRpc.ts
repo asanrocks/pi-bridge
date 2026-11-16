@@ -172,7 +172,7 @@ export function useRpc() {
 
 	/** Resolve-or-activate a session by address and make it the current one.
 	 * The transition — optimistic staging, the candidate switch, the rollback
-	 * on failure — is the navigation reactor's; this wrapper reports the
+	 * on failure — is the Session component's; this wrapper reports the
 	 * outcome the way the rpc helper did. A superseded transition is a silent
 	 * no-op (a newer intent owns the view — nothing failed), so it toasts
 	 * nothing. */
@@ -184,7 +184,7 @@ export function useRpc() {
 	}, []);
 
 	/** Open a Project's home (compose-only) without a session attached. The
-	 * detach-then-commit transition is the navigation reactor's. */
+	 * detach-then-commit transition is the Session component's. */
 	const openProject = useCallback(async (projectId: string) => {
 		const result = await sessionShowProject(projectId);
 		if (!result.ok) rpcErrorToast(new Error(result.error ?? "detach failed"), "detach failed");
@@ -195,7 +195,7 @@ export function useRpc() {
 	 * server-side before the attach (ADR 12 slice) — the initial sync the
 	 * client navigates into carries the in-flight turn, and the transition
 	 * (including the operation id that attributes its initial sync) is the
-	 * navigation reactor's. Returns true on success so the caller can clear
+	 * Session component's. Returns true on success so the caller can clear
 	 * (or keep) its draft. */
 	const newSession = useCallback(
 		async (
@@ -222,8 +222,8 @@ export function useRpc() {
 		if (!result.ok) rpcErrorToast(new Error(result.error ?? "open latest failed"), "open latest failed");
 	}, []);
 
-	/** Back to the Launcher: unbind server-side (the commit is the
-	 * navigation reactor's, on a successful detach), then clear local state. */
+	/** Back to the Launcher: unbind server-side (the commit is the Session
+	 * component's, on a successful detach), then clear local state. */
 	const detach = useCallback(async () => {
 		const result = await sessionShowLauncher();
 		if (!result.ok) rpcErrorToast(new Error(result.error ?? "detach failed"), "detach failed");

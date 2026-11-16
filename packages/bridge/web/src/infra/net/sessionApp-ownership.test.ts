@@ -1,5 +1,5 @@
-// Ownership gates in navigation: only the owning intent may admit a command or
-// commit a view. A superseded open sends no RPC (so a slow cache read cannot
+// Ownership gates in the browser Session component: only the owning intent may
+// admit a command or commit a view. A superseded open sends no RPC (so a slow cache read cannot
 // reorder the wire), a no-target alias settles its caller, the Project-home
 // transition reads the staged intent instead of the committed one, and a
 // newSession initial sync needs an operation id before it can select: an
@@ -17,12 +17,12 @@ import type {
 import { initFromEntries } from "../../../../src/core/index.ts";
 import { getStore } from "../state/store.tsx";
 import {
-	navigationLatest,
-	navigationObservation,
-	navigationOpen,
-	navigationProject,
-	resetNavigationForTests,
-} from "./navigation.ts";
+	resetSessionAppForTests,
+	sessionLatest,
+	sessionObserve,
+	sessionOpen,
+	sessionShowProject,
+} from "./sessionApp.ts";
 
 function emptyDocument(): Document {
 	return initFromEntries([]);
@@ -131,15 +131,15 @@ describe("command emission follows intent order", () => {
 		const fake = recordingClient();
 		const slow = gate<{ records: CacheEntryRecord[]; hint: null }>();
 		fake.setLoad("id-a", () => slow.promise);
-		resetNavigationForTests({
+		resetSessionAppForTests({
 			getClient: () => fake.client,
 			lookupSessionId: (_projectId, stem) => `id-${stem}`,
 			entryCache: cacheStoreFor((sessionId) => fake.loadSession(sessionId)),
 		});
 
 		// A is opened first and superseded by B before its cache read lands.
-		const openA = navigationOpen({ projectId: "proj", stem: "a" });
-		const openB = navigationOpen({ projectId: "proj", stem: "b" });
+		const openA = sessionOpen({ projectId: "proj", stem: "a" });
+		const openB = sessionOpen({ projectId: "proj", stem: "b" });
 		await vi.waitFor(() => expect(fake.calls).toEqual(["open:b"]));
 		slow.open({ records: recordsFor("id-a"), hint: null });
 		await Promise.all([openA, openB]);
@@ -153,8 +153,8 @@ describe("command emission follows intent order", () => {
 describe("caller settlement", () => {
 	it("/@latest with no target settles its caller", async () => {
 		const fake = recordingClient();
-		resetNavigationForTests({ getClient: () => fake.client, resolveLatest: async () => null });
-		const result = await Promise.race([navigationLatest(), delay(100).then(() => "hung" as const)]);
+		resetSessionAppForTests({ getClient: () => fake.client, resolveLatest: async () => null });
+		const result = await Promise.race([sessionLatest(), delay(100).then(() => "hung" as const)]);
 		expect(result).not.toBe("hung");
 	});
 });
@@ -164,14 +164,14 @@ describe("view commits require an owner", () => {
 		const fake = recordingClient();
 		const slow = gate<{ records: CacheEntryRecord[]; hint: null }>();
 		fake.setLoad("id-a", () => slow.promise);
-		resetNavigationForTests({
+		resetSessionAppForTests({
 			getClient: () => fake.client,
 			lookupSessionId: () => "id-a",
 			entryCache: cacheStoreFor((sessionId) => fake.loadSession(sessionId)),
 		});
 
-		const opening = navigationOpen({ projectId: "proj", stem: "a" });
-		const home = navigationProject("proj");
+		const opening = sessionOpen({ projectId: "proj", stem: "a" });
+		const home = sessionShowProject("proj");
 		await home;
 		slow.open({ records: recordsFor("id-a"), hint: null });
 		await Promise.all([opening, home]);
@@ -183,13 +183,13 @@ describe("view commits require an owner", () => {
 
 	it("an unattributed newSession sync cannot override a newer Project home", async () => {
 		const fake = recordingClient();
-		resetNavigationForTests({ getClient: () => fake.client });
-		await navigationProject("proj", "boot");
-		await navigationProject("proj");
+		resetSessionAppForTests({ getClient: () => fake.client });
+		await sessionShowProject("proj", "boot");
+		await sessionShowProject("proj");
 
 		// A newSession initial sync has no transition identity: it must not
 		// commit over the newer intent that owns the view.
-		navigationObservation({
+		sessionObserve({
 			kind: "initial_sync",
 			generation: 1,
 			ref: { projectId: "proj", sessionId: "id-a", stem: "a" },

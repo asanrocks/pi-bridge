@@ -4,8 +4,8 @@
 // cache before and independent of the wire, and this module reads that local
 // truth — value-only (ADR 19): it returns the seed (the address, the durable
 // session id, and the quiesced seeded document) and writes nothing. The view
-// actor decides whether the values become visible: `navigationLocalSeed`
-// carries them to the navigation reactor, whose step applies the race guard
+// component decides whether the values become visible: `sessionLocalSeed`
+// carries them to the Session controller, whose step applies the race guard
 // (the wire may have claimed the view while the cache read was in flight)
 // and paints.
 //

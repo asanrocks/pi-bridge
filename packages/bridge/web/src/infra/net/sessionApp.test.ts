@@ -1,10 +1,10 @@
-// Navigation — the one owner of browser Session selection. These tests pin
-// the transition machinery the old scattered flow could only guarantee by
-// guards: optimistic staging, initial-sync commit, failure rollback, boot
-// fallback, superseded transitions, alias handling, candidate promotion, and
-// the terminal session_closed landing.
+// sessionApp — the application's wiring of the browser Session component.
+// These tests pin the transition machinery the old scattered flow could only
+// guarantee by guards: optimistic staging, initial-sync commit, failure
+// rollback, boot fallback, superseded transitions, alias handling, candidate
+// promotion, and the terminal session_closed landing.
 //
-// The authority rule these tests hold navigation to: a step may read and
+// The authority rule these tests hold the controller to: a step may read and
 // write anything; an effect may only observe and return a message. The
 // supersede regressions pin the races that rule exists for — a stale alias
 // resolution, a superseded boot's cache seed, a reverse-order cache read —
@@ -23,19 +23,21 @@ import type {
 	SessionRef,
 } from "../../../../src/core/index.ts";
 import { decodeNewSessionReply, decodeOpenSessionReply, initFromEntries } from "../../../../src/core/index.ts";
+import type { SessionResult } from "../session/index.ts";
 import { getStore } from "../state/store.tsx";
 import {
-	currentCacheBase,
-	type NavigationResult,
-	navigationBoot,
-	navigationBootLatest,
-	navigationCreate,
-	navigationLatest,
-	navigationObservation,
-	navigationOpen,
-	navigationProject,
-	resetNavigationForTests,
-} from "./navigation.ts";
+	acquireSessionApp,
+	getSessionController,
+	resetSessionAppForTests,
+	sessionBoot,
+	sessionBootLatest,
+	sessionCacheBase,
+	sessionCreate,
+	sessionLatest,
+	sessionObserve,
+	sessionOpen,
+	sessionShowProject,
+} from "./sessionApp.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -207,15 +209,15 @@ const DELTA_OP: PatchOp = { op: "add", path: "/status/isStreaming", value: false
 describe("Navigation", () => {
 	it("commits the view on the address-bearing initial sync", async () => {
 		const fake = fakeClient();
-		resetNavigationForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ getClient: () => fake.client });
 
-		const opened = navigationOpen({ projectId: "proj", stem: "a" });
+		const opened = sessionOpen({ projectId: "proj", stem: "a" });
 		// Optimistic staging: the address and the route name the target before
 		// the RPC resolves.
 		expect(getStore().getState().currentStem).toBe("a");
 		expect(routeWritten()).toBe("/proj/a");
 
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		const result = await opened;
 		expect(result.ok).toBe(true);
 		const s = getStore().getState();
@@ -226,18 +228,18 @@ describe("Navigation", () => {
 
 	it("rolls back to the last committed view when a navigate open fails", async () => {
 		const fake = fakeClient();
-		resetNavigationForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ getClient: () => fake.client });
 		// Commit a view to restore: open A, sync A, settle A.
 		const okA = gate<RpcReply>();
 		fake.openReplies.push(okA.promise);
-		const first = navigationOpen({ projectId: "proj", stem: "a" });
+		const first = sessionOpen({ projectId: "proj", stem: "a" });
 		okA.open({ ok: true, session: REF_A } as unknown as RpcReply);
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		await first;
 
 		const fail = gate<RpcReply>();
 		fake.openReplies.push(fail.promise);
-		const opened = navigationOpen({ projectId: "proj", stem: "b" });
+		const opened = sessionOpen({ projectId: "proj", stem: "b" });
 		fail.open({ id: "x", ok: false, error: "no such session" } as unknown as RpcReply);
 
 		const result = await opened;
@@ -253,16 +255,16 @@ describe("Navigation", () => {
 	it("an open superseded before its prepare completes sends no RPC and settles superseded", async () => {
 		const fake = fakeClient();
 		const loadA = gate<{ records: CacheEntryRecord[]; hint: null }>();
-		resetNavigationForTests({
+		resetSessionAppForTests({
 			getClient: () => fake.client,
 			lookupSessionId: (_projectId, stem) => `id-${stem}`,
 			entryCache: cacheStoreFor(async (sessionId) =>
 				sessionId === "id-a" ? loadA.promise : { records: [], hint: null },
 			),
 		});
-		const openedA = navigationOpen({ projectId: "proj", stem: "a" });
-		const openedB = navigationOpen({ projectId: "proj", stem: "b" });
-		navigationObservation({ kind: "initial_sync", ref: REF_B, ops: null, generation: 1 });
+		const openedA = sessionOpen({ projectId: "proj", stem: "a" });
+		const openedB = sessionOpen({ projectId: "proj", stem: "b" });
+		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: null, generation: 1 });
 		expect((await openedB).ok).toBe(true);
 		// A's cache read lands after B committed: no RPC was admitted, nothing
 		// was seeded, and the caller learns the transition never ran —
@@ -276,29 +278,29 @@ describe("Navigation", () => {
 
 	it("an open superseded after its RPC was admitted commits nothing", async () => {
 		const fake = fakeClient();
-		resetNavigationForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ getClient: () => fake.client });
 
 		// A's prepare completes while it owns the view, so its RPC is admitted
 		// (already-admitted commands run to completion server-side).
 		const openA = gate<RpcReply>();
 		fake.openReplies.push(openA.promise);
-		const openedA = navigationOpen({ projectId: "proj", stem: "a" });
+		const openedA = sessionOpen({ projectId: "proj", stem: "a" });
 		await vi.waitFor(() => expect(fake.openCalls.length).toBe(1));
 
 		// B supersedes A before A settles.
 		const openB = gate<RpcReply>();
 		fake.openReplies.push(openB.promise);
-		const openedB = navigationOpen({ projectId: "proj", stem: "b" });
+		const openedB = sessionOpen({ projectId: "proj", stem: "b" });
 
 		// The server serialized both transitions: A's initial sync arrives first
 		// and must commit nothing.
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		expect(getStore().getState().activeSessionId).toBeNull();
 
 		// A's reply fails; a naive rollback would have restored the launcher
 		// while B was still in flight.
 		openA.open({ id: "x", ok: false, error: "gone" } as unknown as RpcReply);
-		navigationObservation({ kind: "initial_sync", ref: REF_B, ops: null, generation: 1 });
+		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: null, generation: 1 });
 		openB.open({ ok: true, session: REF_B } as unknown as RpcReply);
 
 		const result = await openedB;
@@ -311,7 +313,7 @@ describe("Navigation", () => {
 
 	it("a boot failure lands on the Project home", async () => {
 		const fake = fakeClient();
-		resetNavigationForTests({
+		resetSessionAppForTests({
 			getClient: () => fake.client,
 			lookupSessionId: () => "id-a",
 			entryCache: cacheStoreFor(async () => ({ records: recordsFor("id-a"), hint: null })),
@@ -319,7 +321,7 @@ describe("Navigation", () => {
 		const fail = gate<RpcReply>();
 		fake.openReplies.push(fail.promise);
 
-		const booted = navigationBoot({ projectId: "proj", stem: "a" });
+		const booted = sessionBoot({ projectId: "proj", stem: "a" });
 		// The boot seeds the mirror and the store from the cache before the
 		// RPC resolves.
 		await vi.waitFor(() => expect(fake.applyReplaces.length).toBe(1));
@@ -336,23 +338,23 @@ describe("Navigation", () => {
 
 	it("seeds the mirror and the store from the cache on boot", async () => {
 		const fake = fakeClient();
-		resetNavigationForTests({
+		resetSessionAppForTests({
 			getClient: () => fake.client,
 			lookupSessionId: () => "id-a",
 			entryCache: cacheStoreFor(async () => ({ records: recordsFor("id-a"), hint: null })),
 		});
-		const booted = navigationBoot({ projectId: "proj", stem: "a" });
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
+		const booted = sessionBoot({ projectId: "proj", stem: "a" });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		expect((await booted).ok).toBe(true);
 		// The cache seed painted the store before the wire answered.
 		expect(Object.keys(getStore().getState().document.entries)).toEqual(["e0"]);
-		expect(currentCacheBase()?.sessionId).toBe("id-a");
+		expect(sessionCacheBase()?.sessionId).toBe("id-a");
 	});
 
 	it("promotes the candidate on a matching initial-sync delta", async () => {
 		const fake = fakeClient();
 		const cursor: PrefixCursor = { sessionId: "id-b", lastKnownId: "e0", entryCount: 1 };
-		resetNavigationForTests({
+		resetSessionAppForTests({
 			getClient: () => fake.client,
 			lookupSessionId: () => "id-b",
 			entryCache: cacheStoreFor(async () => ({ records: recordsFor("id-b"), hint: null })),
@@ -362,21 +364,21 @@ describe("Navigation", () => {
 		// so the sync is processed while the candidate is still pending.
 		const replyGate = gate<RpcReply>();
 		fake.openReplies.push(replyGate.promise);
-		const opened = navigationOpen({ projectId: "proj", stem: "b" }, { sessionId: "id-b" });
+		const opened = sessionOpen({ projectId: "proj", stem: "b" }, { sessionId: "id-b" });
 		await vi.waitFor(() => expect(fake.openCalls.length).toBe(1));
 		expect(fake.openCalls[0]!.cursor).toEqual(cursor);
-		navigationObservation({ kind: "initial_sync", ref: REF_B, ops: [DELTA_OP], generation: 1 });
+		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: [DELTA_OP], generation: 1 });
 		replyGate.open({ id: "x", ok: true, session: REF_B } as unknown as RpcReply);
 		expect((await opened).ok).toBe(true);
 		// The promoted candidate document replaced the mirror, and the cache
 		// base is the pre-promotion seed.
 		expect(fake.applyReplaces.length).toBe(1);
-		expect(currentCacheBase()?.sessionId).toBe("id-b");
+		expect(sessionCacheBase()?.sessionId).toBe("id-b");
 	});
 
 	it("paints the target's cached prefix on a navigate (the instant switch)", async () => {
 		const fake = fakeClient();
-		resetNavigationForTests({
+		resetSessionAppForTests({
 			getClient: () => fake.client,
 			lookupSessionId: (_projectId, stem) => `id-${stem}`,
 			// Only the target has a cached prefix — the committed view being
@@ -386,14 +388,14 @@ describe("Navigation", () => {
 			),
 		});
 		// A committed view to switch from.
-		const openedA = navigationOpen({ projectId: "proj", stem: "a" });
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
+		const openedA = sessionOpen({ projectId: "proj", stem: "a" });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		await openedA;
 
 		// Gate the reply so the seeded paint is observable before the commit.
 		const replyGate = gate<RpcReply>();
 		fake.openReplies.push(replyGate.promise);
-		const openedB = navigationOpen({ projectId: "proj", stem: "b" }, { sessionId: "id-b" });
+		const openedB = sessionOpen({ projectId: "proj", stem: "b" }, { sessionId: "id-b" });
 		await vi.waitFor(() => expect(fake.openCalls.length).toBe(2));
 		// The cache paint replaced the previous session's document before the
 		// wire answered: the switch reads as immediate, marked seeded.
@@ -401,7 +403,7 @@ describe("Navigation", () => {
 		expect(Object.keys(mid.document.entries)).toEqual(["e0"]);
 		expect(mid.docAuthority).toBe("seeded");
 
-		navigationObservation({ kind: "initial_sync", ref: REF_B, ops: [DELTA_OP], generation: 1 });
+		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: [DELTA_OP], generation: 1 });
 		replyGate.open({ id: "x", ok: true, session: REF_B } as unknown as RpcReply);
 		expect((await openedB).ok).toBe(true);
 		const s = getStore().getState();
@@ -411,19 +413,19 @@ describe("Navigation", () => {
 
 	it("a failed navigate repaints the previous view's document", async () => {
 		const fake = fakeClient();
-		resetNavigationForTests({
+		resetSessionAppForTests({
 			getClient: () => fake.client,
 			lookupSessionId: (_projectId, stem) => `id-${stem}`,
 			entryCache: cacheStoreFor(async (sessionId) => ({ records: recordsFor(sessionId), hint: null })),
 		});
-		const openedA = navigationOpen({ projectId: "proj", stem: "a" });
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
+		const openedA = sessionOpen({ projectId: "proj", stem: "a" });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		await openedA;
 		const docA = getStore().getState().document;
 
 		const fail = gate<RpcReply>();
 		fake.openReplies.push(fail.promise);
-		const openedB = navigationOpen({ projectId: "proj", stem: "b" }, { sessionId: "id-b" });
+		const openedB = sessionOpen({ projectId: "proj", stem: "b" }, { sessionId: "id-b" });
 		// The instant-switch paint landed (the store shows the target's seed).
 		await vi.waitFor(() => {
 			expect(Object.keys(getStore().getState().document.entries)).toEqual(["e0"]);
@@ -443,17 +445,17 @@ describe("Navigation", () => {
 
 	it("a re-navigate onto the committed view does not downgrade the live document", async () => {
 		const fake = fakeClient();
-		resetNavigationForTests({
+		resetSessionAppForTests({
 			getClient: () => fake.client,
 			lookupSessionId: () => "id-a",
 			entryCache: cacheStoreFor(async () => ({ records: recordsFor("id-a"), hint: null })),
 		});
-		const openedA = navigationOpen({ projectId: "proj", stem: "a" });
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
+		const openedA = sessionOpen({ projectId: "proj", stem: "a" });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		await openedA;
 		const docA = getStore().getState().document;
 
-		const openedAgain = navigationOpen({ projectId: "proj", stem: "a" }, { sessionId: "id-a" });
+		const openedAgain = sessionOpen({ projectId: "proj", stem: "a" }, { sessionId: "id-a" });
 		await vi.waitFor(() => expect(fake.openCalls.length).toBe(2));
 		// No paint: the committed view's authoritative document stays — a
 		// cache snapshot must not replace it.
@@ -461,7 +463,7 @@ describe("Navigation", () => {
 		expect(mid.document).toBe(docA);
 		expect(mid.docAuthority).toBe("authoritative");
 
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		expect((await openedAgain).ok).toBe(true);
 		expect(getStore().getState().document).toBe(docA);
 	});
@@ -470,13 +472,13 @@ describe("Navigation", () => {
 		const fake = fakeClient();
 		const reply = gate<RpcReply>();
 		fake.createReplies.push(reply.promise);
-		resetNavigationForTests({ getClient: () => fake.client });
-		const created = navigationCreate("proj", "first prompt");
+		resetSessionAppForTests({ getClient: () => fake.client });
+		const created = sessionCreate("proj", "first prompt");
 		// The operation id crossed on the request; the server pushes the
 		// attributed initial sync before the reply, like the wire does.
 		await vi.waitFor(() => expect(fake.createCalls).toHaveLength(1));
 		const op = fake.createCalls[0]!.operationId;
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, operationId: op, generation: 1 });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, operationId: op, generation: 1 });
 		// A creation's reply always carries its operation id: the decoder
 		// refuses one that does not.
 		reply.open({ ok: true, session: REF_A, operationId: op } as unknown as RpcReply);
@@ -488,11 +490,11 @@ describe("Navigation", () => {
 
 	it("a creation sync with a stale operation id commits nothing", async () => {
 		const fake = fakeClient();
-		resetNavigationForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ getClient: () => fake.client });
 		// Commit the Project home, then let a creation's attributed sync arrive
 		// for an operation that is no longer the current creation intent.
-		await navigationProject("proj", "boot");
-		navigationObservation({
+		await sessionShowProject("proj", "boot");
+		sessionObserve({
 			kind: "initial_sync",
 			ref: REF_A,
 			ops: null,
@@ -508,12 +510,12 @@ describe("Navigation", () => {
 		const fake = fakeClient();
 		const reply = gate<RpcReply>();
 		fake.createReplies.push(reply.promise);
-		resetNavigationForTests({ getClient: () => fake.client });
-		const created = navigationCreate("proj", "first prompt");
+		resetSessionAppForTests({ getClient: () => fake.client });
+		const created = sessionCreate("proj", "first prompt");
 		await vi.waitFor(() => expect(fake.createCalls).toHaveLength(1));
 		// A newer intent replaces the view before the creation's reply lands.
-		const openedB = navigationOpen({ projectId: "proj", stem: "b" });
-		navigationObservation({ kind: "initial_sync", ref: REF_B, ops: null, generation: 1 });
+		const openedB = sessionOpen({ projectId: "proj", stem: "b" });
+		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: null, generation: 1 });
 		await openedB;
 		expect(getStore().getState().currentStem).toBe("b");
 		reply.open({ ok: true, session: REF_A, operationId: fake.createCalls[0]!.operationId } as unknown as RpcReply);
@@ -527,13 +529,13 @@ describe("Navigation", () => {
 	it("a creation supersedes a pending open: no RPC, nothing commits", async () => {
 		const fake = fakeClient();
 		const loadA = gate<{ records: CacheEntryRecord[]; hint: null }>();
-		resetNavigationForTests({
+		resetSessionAppForTests({
 			getClient: () => fake.client,
 			lookupSessionId: () => "id-a",
 			entryCache: cacheStoreFor(() => loadA.promise),
 		});
-		const openedA = navigationOpen({ projectId: "proj", stem: "a" });
-		const created = navigationCreate("proj", "first prompt");
+		const openedA = sessionOpen({ projectId: "proj", stem: "a" });
+		const created = sessionCreate("proj", "first prompt");
 		// A's cache read lands after the creation superseded it: no open RPC.
 		loadA.open({ records: recordsFor("id-a"), hint: null });
 		const superseded = await openedA;
@@ -544,14 +546,14 @@ describe("Navigation", () => {
 
 	it("an abandoned target's late sync commits nothing", async () => {
 		const fake = fakeClient();
-		resetNavigationForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ getClient: () => fake.client });
 		const openA = gate<RpcReply>();
 		const openB = gate<RpcReply>();
 		fake.openReplies.push(openA.promise, openB.promise);
-		const openedA = navigationOpen({ projectId: "proj", stem: "a" });
+		const openedA = sessionOpen({ projectId: "proj", stem: "a" });
 		// A's RPC is admitted before B supersedes it.
 		await vi.waitFor(() => expect(fake.openCalls.length).toBe(1));
-		const openedB = navigationOpen({ projectId: "proj", stem: "b" });
+		const openedB = sessionOpen({ projectId: "proj", stem: "b" });
 		openA.open({ ok: true, session: REF_A } as unknown as RpcReply);
 		openB.open({ ok: true, session: REF_B } as unknown as RpcReply);
 		// Let both settlements apply: B committed (defensively, from its
@@ -561,7 +563,7 @@ describe("Navigation", () => {
 		expect(getStore().getState().currentStem).toBe("b");
 		expect(getStore().getState().activeSessionId).toBe("id-b");
 		// A's late sync must not commit over the committed B view.
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		const s = getStore().getState();
 		expect(s.currentStem).toBe("b");
 		expect(s.activeSessionId).toBe("id-b");
@@ -569,16 +571,16 @@ describe("Navigation", () => {
 
 	it("resolves the /@latest alias and keeps the alias URL", async () => {
 		const fake = fakeClient();
-		resetNavigationForTests({
+		resetSessionAppForTests({
 			getClient: () => fake.client,
 			resolveLatest: async () => ({ projectId: "proj", stem: "a", sessionId: "id-a" }) as unknown as SessionInfo,
 		});
-		const opened = navigationLatest();
+		const opened = sessionLatest();
 		// The alias route is written at staging; the alias flag suppresses
 		// route writes on the sync commit.
 		await vi.waitFor(() => expect(routeWritten()).toBe("/@latest"));
 		expect(getStore().getState().addressViaAlias).toBe(true);
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		expect((await opened).ok).toBe(true);
 		const calls = replaceState.mock.calls.filter((c) => c[2] === "/proj/a");
 		expect(calls).toHaveLength(0);
@@ -588,14 +590,14 @@ describe("Navigation", () => {
 	it("a Project-scoped alias resolves inside that Project and keeps its URL", async () => {
 		const fake = fakeClient();
 		const resolveLatest = vi.fn(async () => ({ projectId: "proj", stem: "a", sessionId: "id-a" }) as SessionInfo);
-		resetNavigationForTests({ getClient: () => fake.client, resolveLatest });
-		const booted = navigationBootLatest("proj");
+		resetSessionAppForTests({ getClient: () => fake.client, resolveLatest });
+		const booted = sessionBootLatest("proj");
 		await vi.waitFor(() => expect(fake.openCalls.length).toBe(1));
 		// The scope reached the resolver, and the resolved address is not written
 		// back: the URL keeps the alias form.
 		expect(resolveLatest).toHaveBeenCalledWith(fake.client, "proj");
 		expect(fake.openCalls[0]).toMatchObject({ projectId: "proj", stem: "a" });
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		expect((await booted).ok).toBe(true);
 		expect(replaceState.mock.calls.filter((c) => c[2] === "/proj/a")).toHaveLength(0);
 		expect(getStore().getState().addressViaAlias).toBe(true);
@@ -603,21 +605,21 @@ describe("Navigation", () => {
 
 	it("a Project-scoped alias press writes the scoped URL", async () => {
 		const fake = fakeClient();
-		resetNavigationForTests({
+		resetSessionAppForTests({
 			getClient: () => fake.client,
 			resolveLatest: async () => ({ projectId: "proj", stem: "a", sessionId: "id-a" }) as SessionInfo,
 		});
-		const opened = navigationLatest("proj");
+		const opened = sessionLatest("proj");
 		await vi.waitFor(() => expect(routeWritten()).toBe("/proj/@latest"));
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		expect((await opened).ok).toBe(true);
 		expect(getStore().getState().addressViaAlias).toBe(true);
 	});
 
 	it("a Project-scoped alias with nothing to open lands on that Project home", async () => {
 		const fake = fakeClient();
-		resetNavigationForTests({ getClient: () => fake.client, resolveLatest: async () => null });
-		const booted = navigationBootLatest("proj");
+		resetSessionAppForTests({ getClient: () => fake.client, resolveLatest: async () => null });
+		const booted = sessionBootLatest("proj");
 		expect((await booted).ok).toBe(true);
 		const s = getStore().getState();
 		expect(s.currentProjectId).toBe("proj");
@@ -630,14 +632,14 @@ describe("Navigation", () => {
 		// F2: the lookup re-entered as a fresh intent overrode the successor.
 		const fake = fakeClient();
 		const resolve = gate<SessionInfo | null>();
-		resetNavigationForTests({
+		resetSessionAppForTests({
 			getClient: () => fake.client,
 			resolveLatest: () => resolve.promise,
 		});
-		const latest = navigationLatest();
+		const latest = sessionLatest();
 		// A newer intent commits B while the lookup is in flight.
-		const openedB = navigationOpen({ projectId: "proj", stem: "b" });
-		navigationObservation({ kind: "initial_sync", ref: REF_B, ops: null, generation: 1 });
+		const openedB = sessionOpen({ projectId: "proj", stem: "b" });
+		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: null, generation: 1 });
 		await openedB;
 		expect(getStore().getState().currentStem).toBe("b");
 
@@ -657,14 +659,14 @@ describe("Navigation", () => {
 		// F2b: a stale "nothing to open" answer cleared the committed view.
 		const fake = fakeClient();
 		const resolve = gate<SessionInfo | null>();
-		resetNavigationForTests({
+		resetSessionAppForTests({
 			getClient: () => fake.client,
 			resolveLatest: () => resolve.promise,
 		});
-		const bootLatest = navigationBootLatest();
+		const bootLatest = sessionBootLatest();
 		// A newer intent commits C while the lookup is in flight.
-		const openedC = navigationOpen({ projectId: "proj", stem: "c" });
-		navigationObservation({ kind: "initial_sync", ref: REF_C, ops: null, generation: 1 });
+		const openedC = sessionOpen({ projectId: "proj", stem: "c" });
+		sessionObserve({ kind: "initial_sync", ref: REF_C, ops: null, generation: 1 });
 		await openedC;
 		expect(getStore().getState().currentStem).toBe("c");
 
@@ -682,7 +684,7 @@ describe("Navigation", () => {
 		// candidate — the successor's delta then failed to promote.
 		const fake = fakeClient();
 		const loadA = gate<{ records: CacheEntryRecord[]; hint: null }>();
-		resetNavigationForTests({
+		resetSessionAppForTests({
 			getClient: () => fake.client,
 			lookupSessionId: (_projectId, stem) => `id-${stem}`,
 			entryCache: cacheStoreFor(async (sessionId) =>
@@ -693,8 +695,8 @@ describe("Navigation", () => {
 		// immediate): B seeds its candidate and sends its RPC first.
 		const replyB = gate<RpcReply>();
 		fake.openReplies.push(replyB.promise);
-		void navigationOpen({ projectId: "proj", stem: "a" });
-		const openedB = navigationOpen({ projectId: "proj", stem: "b" });
+		void sessionOpen({ projectId: "proj", stem: "a" });
+		const openedB = sessionOpen({ projectId: "proj", stem: "b" });
 		await vi.waitFor(() => expect(fake.openCalls.length).toBe(1));
 
 		// A's cache read resolves AFTER B seeded — the superseded transition
@@ -704,10 +706,10 @@ describe("Navigation", () => {
 
 		// B's delta initial sync still promotes its own candidate; its reply
 		// settles afterwards (the server pushes the sync first).
-		navigationObservation({ kind: "initial_sync", ref: REF_B, ops: [DELTA_OP], generation: 1 });
+		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: [DELTA_OP], generation: 1 });
 		replyB.open({ id: "x", ok: true, session: REF_B } as unknown as RpcReply);
 		await openedB;
-		expect(currentCacheBase()?.sessionId).toBe("id-b");
+		expect(sessionCacheBase()?.sessionId).toBe("id-b");
 		expect(fake.applyReplaces.length).toBe(1);
 	});
 
@@ -717,17 +719,17 @@ describe("Navigation", () => {
 		// session's cache into the committed view.
 		const fake = fakeClient();
 		const loadA = gate<{ records: CacheEntryRecord[]; hint: null }>();
-		resetNavigationForTests({
+		resetSessionAppForTests({
 			getClient: () => fake.client,
 			lookupSessionId: (_projectId, stem) => `id-${stem}`,
 			entryCache: cacheStoreFor(async (sessionId) =>
 				sessionId === "id-a" ? loadA.promise : { records: [], hint: null },
 			),
 		});
-		const bootedA = navigationBoot({ projectId: "proj", stem: "a" });
+		const bootedA = sessionBoot({ projectId: "proj", stem: "a" });
 		// Supersede with an open to B that commits.
-		const openedB = navigationOpen({ projectId: "proj", stem: "b" });
-		navigationObservation({ kind: "initial_sync", ref: REF_B, ops: null, generation: 1 });
+		const openedB = sessionOpen({ projectId: "proj", stem: "b" });
+		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: null, generation: 1 });
 		await openedB;
 		expect(getStore().getState().currentStem).toBe("b");
 
@@ -745,16 +747,16 @@ describe("Navigation", () => {
 		// G7: every effect path settles the caller — an unexpected throw
 		// becomes a failed transition, not a permanently pending RPC.
 		const fake = fakeClient();
-		resetNavigationForTests({
+		resetSessionAppForTests({
 			getClient: () => fake.client,
 			lookupSessionId: () => {
 				throw new Error("index bug");
 			},
 		});
-		const opened: Promise<NavigationResult> = navigationOpen({ projectId: "proj", stem: "a" });
+		const opened: Promise<SessionResult> = sessionOpen({ projectId: "proj", stem: "a" });
 		const result = await Promise.race([
 			opened,
-			new Promise<NavigationResult>((_, reject) => setTimeout(() => reject(new Error("hung")), 300)),
+			new Promise<SessionResult>((_, reject) => setTimeout(() => reject(new Error("hung")), 300)),
 		]);
 		expect(result.ok).toBe(false);
 		// The failure rolled back to the (empty) committed view.
@@ -763,18 +765,18 @@ describe("Navigation", () => {
 
 	it("session_closed lands on the Project home only for the rendered Session", async () => {
 		const fake = fakeClient();
-		resetNavigationForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ getClient: () => fake.client });
 		// Commit a view for A (generation 1), as a real attach would.
-		const opened = navigationOpen({ projectId: "proj", stem: "a" });
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
+		const opened = sessionOpen({ projectId: "proj", stem: "a" });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		await opened;
 		expect(getStore().getState().currentStem).toBe("a");
 
 		// A close of some other address ends nothing here.
-		navigationObservation({ kind: "session_closed", projectId: "proj", stem: "other", generation: 1 });
+		sessionObserve({ kind: "session_closed", projectId: "proj", stem: "other", generation: 1 });
 		expect(getStore().getState().currentStem).toBe("a");
 
-		navigationObservation({ kind: "session_closed", projectId: "proj", stem: "a", generation: 1 });
+		sessionObserve({ kind: "session_closed", projectId: "proj", stem: "a", generation: 1 });
 		const s = getStore().getState();
 		expect(s.currentProjectId).toBe("proj");
 		expect(s.currentStem).toBeNull();
@@ -784,9 +786,9 @@ describe("Navigation", () => {
 
 	it("a close caused by a withdrawn Worker lands on the launcher, not the Project home", async () => {
 		const fake = fakeClient();
-		resetNavigationForTests({ getClient: () => fake.client });
-		const opened = navigationOpen({ projectId: "proj", stem: "a" });
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
+		resetSessionAppForTests({ getClient: () => fake.client });
+		const opened = sessionOpen({ projectId: "proj", stem: "a" });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		await opened;
 
 		// The registration went away first (the pipeline records the push), so the
@@ -796,7 +798,7 @@ describe("Navigation", () => {
 		// The route the browser holds is the session the close ends, so the
 		// launcher write is a real change (not a no-op against `/`).
 		installWindow("/proj/a");
-		navigationObservation({ kind: "session_closed", projectId: "proj", stem: "a", generation: 1 });
+		sessionObserve({ kind: "session_closed", projectId: "proj", stem: "a", generation: 1 });
 		await tick();
 
 		const s = getStore().getState();
@@ -807,9 +809,9 @@ describe("Navigation", () => {
 
 	it("a removed Project cancels a pending transition and republishes the committed view", async () => {
 		const fake = fakeClient();
-		resetNavigationForTests({ getClient: () => fake.client });
-		const committed = navigationOpen({ projectId: "proj", stem: "a" });
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
+		resetSessionAppForTests({ getClient: () => fake.client });
+		const committed = sessionOpen({ projectId: "proj", stem: "a" });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		await committed;
 
 		// A navigate to a Project that vanishes while its open is in flight: the
@@ -817,11 +819,11 @@ describe("Navigation", () => {
 		// still unanswered.
 		const pendingReply = gate<RpcReply>();
 		fake.openReplies.push(pendingReply.promise);
-		const opening = navigationOpen({ projectId: "gone", stem: "x" });
+		const opening = sessionOpen({ projectId: "gone", stem: "x" });
 		expect(getStore().getState().currentProjectId).toBe("gone");
 		expect(routeWritten()).toBe("/gone/x");
 
-		navigationObservation({ kind: "projects_removed", projectIds: ["gone"] });
+		sessionObserve({ kind: "projects_removed", projectIds: ["gone"] });
 		const result = await opening;
 		expect(result.ok).toBe(false);
 		await tick();
@@ -838,9 +840,9 @@ describe("Navigation", () => {
 
 	it("a removed Project leaves the launcher when the committed view was removed too", async () => {
 		const fake = fakeClient();
-		resetNavigationForTests({ getClient: () => fake.client });
-		const committed = navigationOpen({ projectId: "proj", stem: "a" });
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
+		resetSessionAppForTests({ getClient: () => fake.client });
+		const committed = sessionOpen({ projectId: "proj", stem: "a" });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		await committed;
 
 		// A pending navigate inside the same Project, then the removal: both the
@@ -848,10 +850,10 @@ describe("Navigation", () => {
 		// to republish — the launcher is the only address that exists.
 		const pendingReply = gate<RpcReply>();
 		fake.openReplies.push(pendingReply.promise);
-		const opening = navigationOpen({ projectId: "proj", stem: "b" });
+		const opening = sessionOpen({ projectId: "proj", stem: "b" });
 		installWindow("/proj/b");
 
-		navigationObservation({ kind: "projects_removed", projectIds: ["proj"] });
+		sessionObserve({ kind: "projects_removed", projectIds: ["proj"] });
 		const result = await opening;
 		expect(result.ok).toBe(false);
 		await tick();
@@ -865,10 +867,10 @@ describe("Navigation", () => {
 
 	it("an unattributed re-assert from an older attachment never commits (ADR 19)", async () => {
 		const fake = fakeClient();
-		resetNavigationForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ getClient: () => fake.client });
 		// Commit a view through a generation-2 sync (a reattach on this socket).
-		const opened = navigationOpen({ projectId: "proj", stem: "a" });
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 2 });
+		const opened = sessionOpen({ projectId: "proj", stem: "a" });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 2 });
 		await opened;
 		expect(getStore().getState().currentStem).toBe("a");
 
@@ -877,32 +879,32 @@ describe("Navigation", () => {
 		// superseded attachment (generation 1) names the same address —
 		// same-address staleness is exactly what the generation decides.
 		resetStore({ currentProjectId: "proj", currentStem: null, activeSessionId: null });
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		await tick();
 		expect(getStore().getState().currentStem).toBeNull();
 
 		// The committed attachment's frame still re-asserts.
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 2 });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 2 });
 		await tick();
 		expect(getStore().getState().currentStem).toBe("a");
 	});
 
 	it("a stale-generation session_closed is ignored (ADR 19)", async () => {
 		const fake = fakeClient();
-		resetNavigationForTests({ getClient: () => fake.client });
-		const opened = navigationOpen({ projectId: "proj", stem: "a" });
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 2 });
+		resetSessionAppForTests({ getClient: () => fake.client });
+		const opened = sessionOpen({ projectId: "proj", stem: "a" });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 2 });
 		await opened;
 		expect(getStore().getState().currentStem).toBe("a");
 
 		// The close of an older attachment — even naming the rendered address —
 		// never ends the committed view.
-		navigationObservation({ kind: "session_closed", projectId: "proj", stem: "a", generation: 1 });
+		sessionObserve({ kind: "session_closed", projectId: "proj", stem: "a", generation: 1 });
 		await tick();
 		expect(getStore().getState().currentStem).toBe("a");
 
 		// The committed attachment's close lands.
-		navigationObservation({ kind: "session_closed", projectId: "proj", stem: "a", generation: 2 });
+		sessionObserve({ kind: "session_closed", projectId: "proj", stem: "a", generation: 2 });
 		await tick();
 		expect(getStore().getState().currentStem).toBeNull();
 	});
@@ -914,15 +916,15 @@ describe("Navigation", () => {
 		// the optimistically staged address.
 		const fake = fakeClient();
 		const load = gate<{ records: CacheEntryRecord[]; hint: null }>();
-		resetNavigationForTests({
+		resetSessionAppForTests({
 			getClient: () => fake.client,
 			lookupSessionId: () => "id-a",
 			entryCache: cacheStoreFor(() => load.promise),
 		});
-		const opened = navigationOpen({ projectId: "proj", stem: "a" });
+		const opened = sessionOpen({ projectId: "proj", stem: "a" });
 		expect(getStore().getState().currentStem).toBe("a"); // staged
 
-		navigationObservation({ kind: "session_closed", projectId: "proj", stem: "a", generation: 1 });
+		sessionObserve({ kind: "session_closed", projectId: "proj", stem: "a", generation: 1 });
 		const result = await opened;
 		expect(result.ok).toBe(false);
 		expect(result.error).toBe("session closed");
@@ -940,7 +942,7 @@ describe("Navigation", () => {
 		load.open({ records: recordsFor("id-a"), hint: null });
 		await tick();
 		expect(fake.openCalls).toHaveLength(0);
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		expect(getStore().getState().currentStem).toBeNull();
 	});
 
@@ -948,20 +950,20 @@ describe("Navigation", () => {
 		// F3's visible failure: a transition in flight to C while its rollback
 		// target B was closed could "restore" the dead session on failure.
 		const fake = fakeClient();
-		resetNavigationForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ getClient: () => fake.client });
 		// Commit B: open, sync, settle.
 		const okB = gate<RpcReply>();
 		fake.openReplies.push(okB.promise);
-		const first = navigationOpen({ projectId: "proj", stem: "b" });
+		const first = sessionOpen({ projectId: "proj", stem: "b" });
 		okB.open({ ok: true, session: REF_B } as unknown as RpcReply);
-		navigationObservation({ kind: "initial_sync", ref: REF_B, ops: null, generation: 1 });
+		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: null, generation: 1 });
 		await first;
 
 		// Open C (fails later); B dies while C is in flight.
 		const failC = gate<RpcReply>();
 		fake.openReplies.push(failC.promise);
-		const openedC = navigationOpen({ projectId: "proj", stem: "c" });
-		navigationObservation({ kind: "session_closed", projectId: "proj", stem: "b", generation: 1 });
+		const openedC = sessionOpen({ projectId: "proj", stem: "c" });
+		sessionObserve({ kind: "session_closed", projectId: "proj", stem: "b", generation: 1 });
 		failC.open({ id: "x", ok: false, error: "no such session" } as unknown as RpcReply);
 
 		const result = await openedC;
@@ -977,20 +979,42 @@ describe("Navigation", () => {
 
 	it("Project home (navigate) commits after the detach and is not conditional on it", async () => {
 		const fake = fakeClient();
-		resetNavigationForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ getClient: () => fake.client });
 		// Commit a session view to leave: open A, sync, settle.
 		const okA = gate<RpcReply>();
 		fake.openReplies.push(okA.promise);
-		const first = navigationOpen({ projectId: "proj", stem: "a" });
+		const first = sessionOpen({ projectId: "proj", stem: "a" });
 		okA.open({ ok: true, session: REF_A } as unknown as RpcReply);
-		navigationObservation({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
+		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		await first;
 
-		const result = await navigationProject("proj");
+		const result = await sessionShowProject("proj");
 		expect(result.ok).toBe(true);
 		const s = getStore().getState();
 		expect(s.currentStem).toBeNull();
 		expect(s.activeSessionId).toBeNull();
 		expect(routeWritten()).toBe("/proj");
+	});
+});
+
+describe("sessionApp ownership", () => {
+	it("closes the instance with the last owner and recreates it on the next acquisition", async () => {
+		await resetSessionAppForTests({ getClient: () => null });
+		expect(getSessionController().phase).toBe("open");
+
+		const releaseA = acquireSessionApp();
+		const releaseB = acquireSessionApp();
+		await releaseA();
+		// Another owner remains: the selection survives.
+		expect(getSessionController().phase).toBe("open");
+
+		await releaseB();
+		// The last owner drained the instance.
+		expect(getSessionController().phase).toBe("closed");
+
+		// A remount creates a fresh lifetime instead of a permanently closed one.
+		const releaseC = acquireSessionApp();
+		expect(getSessionController().phase).toBe("open");
+		await releaseC();
 	});
 });

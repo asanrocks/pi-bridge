@@ -327,6 +327,10 @@ sections for the web card, and feeds the action summary/header (`patch: <file>
 ### Connection lifecycle
 
 `useConnection` creates one `WebSocket` and one `BridgeClient` per connection.
+The socket holder and the application's Session component instance live in
+`sessionApp.ts`; `useConnection` writes the client on open and clears it on
+close, holds one React ownership of the component for its lifetime, and asks it
+to resolve the route at boot and after every reconnect.
 The state machine is:
 
 ```text
@@ -426,8 +430,8 @@ pages are dropped from `sessionPages`, so the next unfold refetches them from
 the first page; history replies and pagination never write the queue.
 A `daemon_info_changed` push does not touch the Document: it replaces the
 store's Projects, catalogue, and pinned scope in one write, drops the cached
-pages and queue rows of a Project that left it, and lets the navigation
-reactor decide whether the rendered view survives. A `worker_unavailable`
+pages and queue rows of a Project that left it, and lets the Session component
+decide whether the rendered view survives. A `worker_unavailable`
 push (sent first, when a registration withdraws) records the lost Projects and
 why, so the Launcher can name them and a close caused by the loss lands on the
 launcher rather than a Project home the next frame removes; the record clears
@@ -457,7 +461,7 @@ runs only under the committed session id, so a frame the controller ignored
 entire session cache, including deleting stale suffix records, and establishes
 the new cache base.
 
-### Navigation
+### Session selection
 
 `web/src/infra/session/` is the browser Session component (ADR 19): the one
 owner of browser Session selection. Opening a Session, showing a Project home,
@@ -519,11 +523,16 @@ and the address index are one adapter's mechanics behind it
 controller's steps never touch them directly, so the local-seed race guard and
 the close/rollback decisions read one owner's publication — their own.
 
-`navigation.ts` is the app's wiring of the component: it builds the production
-dependencies (the socket singleton, the store-backed port, the address index,
-the IndexedDB cache, the alias resolver), owns the one application instance,
-and forwards the existing `navigation*` calls while call sites migrate. One
-authority rule governs the component:
+`sessionApp.ts` is the app's wiring of the component: it holds the current
+socket and the production dependencies (the store-backed port, the address
+index, the IndexedDB cache, the alias resolver), owns the application
+instance, and implements the boot policy (`sessionBootRoute`) and the local
+restore. React reaches it through `useConnection` (ownership and boot) and
+`useRpc` (selection operations and the committed attachment's commands).
+`sessionCommands()` returns the verbs only while the displayed Session is the
+committed attachment — no pending transition, no provisional cache paint, no
+missing initial sync — so a command can never address the Session the view is
+leaving. One authority rule governs the component:
 
 > A step may read and write anything; an effect may only observe and return
 > a message.
@@ -660,8 +669,8 @@ the service worker:
 `web/public/sw.js` focuses the open client and posts the address, and
 `infra/net/useServiceWorkerSessionOpen.ts` turns that message into the same
 `openSession` intent a click in the switcher sends — the worker never writes a
-route, and the navigation actor remains the single owner of browser Session
-selection. With no client open, the worker opens the address's own route
+route, and the browser Session component remains the single owner of browser
+Session selection. With no client open, the worker opens the address's own route
 directly.
 
 `devConsole.ts` hooks browser `console.log`, `console.warn`, and

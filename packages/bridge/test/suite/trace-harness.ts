@@ -25,8 +25,12 @@ import {
 import { Daemon } from "../../src/host/index.ts";
 import type { SessionRuntimeOptions } from "../../src/host/session-runtime/index.ts";
 import { createConnectionPipeline } from "../../web/src/infra/net/connectionPipeline.ts";
-import { navigationOpen, resetNavigationForTests } from "../../web/src/infra/net/navigation.ts";
-import { sessionInterruptPublication, sessionObserve } from "../../web/src/infra/net/sessionApp.ts";
+import {
+	resetSessionAppForTests,
+	sessionInterruptPublication,
+	sessionObserve,
+	sessionOpen,
+} from "../../web/src/infra/net/sessionApp.ts";
 import type { FlushScheduler } from "../../web/src/infra/session/index.ts";
 import { getStore } from "../../web/src/infra/state/store.ts";
 import type { Manager } from "./runtime-stub.ts";
@@ -269,7 +273,7 @@ export async function connectClient(
 		interruptPublication: sessionInterruptPublication,
 	});
 	client.onPush = pipeline.onPush;
-	resetNavigationForTests({
+	resetSessionAppForTests({
 		getClient: () => client,
 		scheduler: scheduler.scheduler,
 		...(opts?.lookupSessionId ? { lookupSessionId: opts.lookupSessionId } : {}),
@@ -345,7 +349,7 @@ export function assertMirrorProjectsCanonical(canonical: Document, mirror: Docum
 }
 
 export async function openAndCommit(projectId: string, stem: string): Promise<SessionRef> {
-	const opened = navigationOpen({ projectId, stem });
+	const opened = sessionOpen({ projectId, stem });
 	await waitFor(() => getStore().getState().currentStem === stem, `commit of ${stem}`);
 	const result = await opened;
 	expect(result.ok, result.error ?? "open failed").toBe(true);

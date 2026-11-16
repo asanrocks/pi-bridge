@@ -46,7 +46,6 @@ import type {
 	SessionInfo,
 	SessionRef,
 	SessionStatusHint,
-	Status,
 } from "../../../../src/core/index.ts";
 
 // ---------------------------------------------------------------------------
@@ -329,11 +328,9 @@ export interface SessionController {
 	 * fetcher; callers never issue a pull themselves. */
 	demandPulls(items: readonly PullRequestItem[]): void;
 
-	/** The document the last cache write for `sessionId` was planned against. */
-	cacheBaseFor(sessionId: string, fallbackStatus: Status): Document;
-	/** Advance the cache base to the document a write-through just persisted. */
-	advanceCacheBase(sessionId: string, doc: Document): void;
-	/** The cache base as it stands (diagnostics and tests). */
+	/** The cache base as it stands (diagnostics and tests). Persistence
+	 * consequences are the component's; no caller reads or advances the base
+	 * to plan a write. */
 	currentCacheBase(): { sessionId: string; doc: Document } | null;
 
 	/** Stop admission and drain every admitted message and effect. Idempotent;

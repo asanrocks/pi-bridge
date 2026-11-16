@@ -8,8 +8,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Document, SessionRef } from "../../../../src/core/index.ts";
 import { initFromEntries } from "../../../../src/core/index.ts";
+import type { SessionViewPort } from "../session/index.ts";
 import { getStore } from "../state/store.tsx";
-import { createNavigationViewPort, type NavigationViewPort } from "./viewPort.ts";
+import { createNavigationViewPort } from "./viewPort.ts";
 
 const REF: SessionRef = { projectId: "proj", sessionId: "s1", stem: "a" };
 
@@ -103,7 +104,7 @@ describe("viewPort", () => {
 	});
 
 	it("a clear retains the Project it lands on, and drops the session state", () => {
-		const port: NavigationViewPort = createNavigationViewPort();
+		const port: SessionViewPort = createNavigationViewPort();
 		port.commitAddress(REF.projectId, REF.stem, REF.sessionId);
 
 		port.clearSession("proj");

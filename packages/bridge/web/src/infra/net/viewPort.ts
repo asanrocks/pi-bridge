@@ -4,9 +4,6 @@ import { rememberAddress } from "../persist/addressIndex.ts";
 import type { SessionRoute, SessionViewPort } from "../session/index.ts";
 import { getStore } from "../state/store.ts";
 
-/** The old name for the component's port, kept while call sites migrate. */
-export type NavigationViewPort = SessionViewPort;
-
 /** The URL route the port writes is the route module's own type; the
  * component only knows `SessionRoute`, so this adapter maps one to the other. */
 function routeOf(route: SessionRoute): Route {
@@ -14,7 +11,7 @@ function routeOf(route: SessionRoute): Route {
 }
 
 /** The production port: the store, the route, and the address index. */
-export function createNavigationViewPort(): NavigationViewPort {
+export function createNavigationViewPort(): SessionViewPort {
 	return {
 		renderedAddress() {
 			const s = getStore().getState();

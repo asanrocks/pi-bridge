@@ -510,13 +510,19 @@ describe("session controller: instance isolation", () => {
 		await Promise.all([createdA, createdB]);
 	});
 
-	it("two controllers keep independent cache bases", () => {
-		const a = createSessionController(deps(recordingPort(), fakeClient().client));
+	it("two controllers keep independent cache bases", async () => {
+		const clientA = fakeClient();
+		const a = createSessionController(deps(recordingPort(), clientA.client));
 		const b = createSessionController(deps(recordingPort(), fakeClient().client));
-		const doc = emptyDocument();
 
-		a.advanceCacheBase("id-a", doc);
-		expect(a.currentCacheBase()).toEqual({ sessionId: "id-a", doc });
+		// The committing publication installs A's base (the write-through input);
+		// the other instance's stays null.
+		const opening = a.open({ projectId: REF.projectId, stem: REF.stem });
+		clientA.mirror.applyReplace(emptyDocument());
+		a.observe({ kind: "initial_sync", generation: 1, ref: REF, ops: null });
+		await opening;
+
+		expect(a.currentCacheBase()?.sessionId).toBe(REF.sessionId);
 		expect(b.currentCacheBase()).toBeNull();
 	});
 });

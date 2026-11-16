@@ -1775,18 +1775,6 @@ export function createSessionController(deps: SessionDeps): SessionController {
 			schedulePullDrain();
 		},
 
-		cacheBaseFor(sessionId, fallbackStatus) {
-			// The fallback is status-only: a session with no base yet has nothing
-			// committed to plan a delta against.
-			return cacheBase.value !== null && cacheBase.value.sessionId === sessionId
-				? cacheBase.value.doc
-				: { status: fallbackStatus, entries: {} };
-		},
-
-		advanceCacheBase(sessionId, doc) {
-			cacheBase.value = { sessionId, doc };
-		},
-
 		currentCacheBase() {
 			return cacheBase.value;
 		},

@@ -372,7 +372,7 @@ export function useConnection(): { retry: () => void } {
 			clientRef.current?.disconnect();
 			setSessionClient(null);
 			unhookConsole();
-			releaseSessionApp();
+			void releaseSessionApp();
 		};
 	}, [connect]);
 
