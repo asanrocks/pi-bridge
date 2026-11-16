@@ -23,9 +23,10 @@ import {
 	type SessionLocation,
 	type SessionRef,
 } from "../core/index.ts";
+import { clampPreview } from "./preview.ts";
 import { containedSessionFile, isTrashedStem, type ProjectConfig, resolveStemPath } from "./projects.ts";
-import { type ActorMetadata, clampPreview } from "./session-actor.ts";
 import type { Placement } from "./session-locations.ts";
+import type { SessionMetadata } from "./session-runtime/index.ts";
 
 import type { SessionPage } from "./worker-contract.ts";
 
@@ -33,7 +34,7 @@ import type { SessionPage } from "./worker-contract.ts";
  * the actor's typed listing facts. The catalog never sees a Manager. */
 export interface CatalogLiveEntry {
 	readonly ref: SessionRef;
-	readonly metadata: ActorMetadata;
+	readonly metadata: SessionMetadata;
 }
 
 interface FileMeta {

@@ -4,7 +4,7 @@ import type { BridgeTransport, Document, SessionRef } from "../../src/core/index
 import { BridgeClient, MAX_IMAGE_BASE64_LENGTH, MAX_IMAGES_PER_MESSAGE } from "../../src/core/index.ts";
 import { Connection } from "../../src/host/connection.ts";
 import type { DaemonVerbs } from "../../src/host/connection-verbs.ts";
-import type { ConnectionHandle, Manager } from "../../src/host/manager.ts";
+import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
 import { buildStamp } from "../../src/version.ts";
 import {
 	attachTestManager,

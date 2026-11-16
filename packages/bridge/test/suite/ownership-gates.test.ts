@@ -8,7 +8,8 @@
 import { describe, expect, it } from "vitest";
 import type { Document, SessionRef } from "../../src/core/index.ts";
 import { ActivationRegistry } from "../../src/host/activation-registry.ts";
-import type { ConnectionHandle, Manager } from "../../src/host/manager.ts";
+import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
+import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 
 const REF: SessionRef = { projectId: "p", sessionId: "s", stem: "a" };
 
@@ -63,7 +64,7 @@ function gatedManager(onDispose: () => Promise<void>): Manager {
 function makeRegistry(manager: Manager): ActivationRegistry {
 	return new ActivationRegistry({
 		incarnation: "test",
-		createManager: async () => manager,
+		createRuntime: async () => runtimeBuilderFromManager(manager),
 		idleGcMs: 60_000,
 		unflushedIdleGcMs: 60_000,
 		onSettled: () => {},
@@ -91,7 +92,7 @@ function blockedRegistry(): {
 describe("terminal joins", () => {
 	it("a second collect joins the disposal already in flight", async () => {
 		const { registry, manager, started, finish } = blockedRegistry();
-		const record = await registry.register(manager, REF);
+		const record = await registry.register(runtimeBuilderFromManager(manager), REF);
 		const first = registry.collect(record);
 		await started;
 
@@ -112,7 +113,7 @@ describe("terminal joins", () => {
 
 	it("a second shutdown joins the drain already in flight", async () => {
 		const { registry, manager, started, finish } = blockedRegistry();
-		await registry.register(manager, REF);
+		await registry.register(runtimeBuilderFromManager(manager), REF);
 		const first = registry.dispose();
 		await started;
 

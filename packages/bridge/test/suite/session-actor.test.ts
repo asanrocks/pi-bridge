@@ -13,8 +13,8 @@
 
 import { describe, expect, it } from "vitest";
 import type { Document, SessionRef } from "../../src/core/index.ts";
-import type { ConnectionHandle, Manager } from "../../src/host/manager.ts";
-import { createSessionActor, type SessionActor } from "../../src/host/session-actor.ts";
+import { createSessionActor, type SessionActor } from "../../src/host/session-runtime/actor.ts";
+import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
 
 const REF: SessionRef = { projectId: "p", sessionId: "s1", stem: "stem" };
 const AUTHORIZATION = { incarnation: "inc", generation: 1 };

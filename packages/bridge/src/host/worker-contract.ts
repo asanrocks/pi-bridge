@@ -32,9 +32,9 @@
 import type {
 	DirectoryListing,
 	Document,
+	FieldValue,
 	GitDiffFileStat,
 	ImageContent,
-	JsonValue,
 	ModelInfo,
 	ModelRef,
 	PatchOp,
@@ -121,13 +121,10 @@ export type WorkerObservationSink = (frame: WorkerObservationFrame) => void;
 
 /** One lazy value read for an observation, plus whether the entry it came
  * from is still live (unsealed): a live value keeps streaming, so later
- * patches on that path stay part of the observation's demand. */
-export interface WorkerPulledValue {
-	readonly entryId: string;
-	readonly fieldPath: string;
-	readonly value: JsonValue;
-	readonly live: boolean;
-}
+ * patches on that path stay part of the observation's demand. The shape is the
+ * runtime contract's `FieldValue`; the alias keeps this contract's callers
+ * reading the Worker's vocabulary. */
+export type WorkerPulledValue = FieldValue;
 
 /** One observation's lifetime. Releasing is idempotent and releases nothing
  * else: sibling observations keep delivering and the Session keeps serving

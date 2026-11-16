@@ -13,12 +13,13 @@ import type { WebSocket } from "ws";
 import type { Document, Patch, SessionRef } from "../../src/core/index.ts";
 import { Connection } from "../../src/host/connection.ts";
 import type { DaemonVerbs } from "../../src/host/connection-verbs.ts";
-import type { ConnectionHandle, Manager } from "../../src/host/manager.ts";
 import type { ProjectConfig } from "../../src/host/projects.ts";
 import { bindWorkerCommands } from "../../src/host/session-commands.ts";
-import { createLocalWorker, type LocalManagerFactory, type LocalWorker } from "../../src/host/worker-local.ts";
+import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
+import { createLocalWorker, type LocalRuntimeFactory, type LocalWorker } from "../../src/host/worker-local.ts";
 import { buildStamp } from "../../src/version.ts";
 import { collectFrames, createWsPair, waitForFrame, waitForOpen } from "./conn-helpers.ts";
+import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -122,16 +123,16 @@ function makeWorker(): StubBundle {
 	mkdirSync(sessionDir, { recursive: true });
 	const project: ProjectConfig = { id: "proj", cwd: root, sessionDir };
 	const managers: StubManager[] = [];
-	const factory: LocalManagerFactory = async (opts) => {
+	const factory: LocalRuntimeFactory = async (opts) => {
 		const manager = stubManager(opts?.sessionPath);
 		managers.push(manager);
-		return manager;
+		return runtimeBuilderFromManager(manager);
 	};
 	const worker = createLocalWorker({
 		projects: [project],
 		agentDir: root,
 		modelRuntime: {} as ModelRuntime,
-		managerFactory: factory,
+		runtimeFactory: factory,
 		idleGcMs: 60_000,
 		unflushedIdleGcMs: 60_000,
 		requestedThinkingLevel: () => "off",
@@ -443,7 +444,7 @@ describe("LocalWorker (contract)", () => {
 			release = resolve;
 		});
 		const managers: StubManager[] = [];
-		const factory: LocalManagerFactory = async (opts) => {
+		const factory: LocalRuntimeFactory = async (opts) => {
 			const tm = stubManager(opts?.sessionPath);
 			const original = tm.dispose.bind(tm);
 			tm.dispose = async () => {
@@ -451,13 +452,13 @@ describe("LocalWorker (contract)", () => {
 				await original();
 			};
 			managers.push(tm);
-			return tm;
+			return runtimeBuilderFromManager(tm);
 		};
 		const worker = createLocalWorker({
 			projects: [project],
 			agentDir: root,
 			modelRuntime: {} as ModelRuntime,
-			managerFactory: factory,
+			runtimeFactory: factory,
 			idleGcMs: 60_000,
 			unflushedIdleGcMs: 60_000,
 			requestedThinkingLevel: () => "off",

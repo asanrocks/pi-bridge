@@ -35,18 +35,11 @@
 // a no-op there), so every write here degrades to nothing.
 // ============================================================================
 
-/** The words a title may use for a Session's live phase. The Manager reports
- * these (see its `activity()`), derived from pi's event stream. */
-export type SessionPhase = "idle" | "wait" | "think" | "stream" | "tool" | "compact" | "retry";
-
-/** One Session's contribution to the title. */
-export interface SessionActivity {
-	readonly phase: SessionPhase;
-	/** The executing tool's name while `phase === "tool"`. */
-	readonly tool: string | null;
-	/** Idle, but the tail needs recovery (ADR 16) — an actionable state, not idleness. */
-	readonly recoverable: boolean;
-}
+import type { SessionActivity, SessionPhase } from "./session-runtime/contract.ts";
+/** The words a title may use for a Session's live phase, and one Session's
+ * contribution to the title: the runtime component owns both. Re-exported here
+ * because the title formatter is the host reader that composes them. */
+export type { SessionActivity, SessionPhase };
 
 /**
  * The facts a title word must not contradict: the last word the event stream

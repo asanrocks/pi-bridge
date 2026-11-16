@@ -9,7 +9,7 @@ import { AuthStorage, ModelRuntime, SessionManager, SettingsManager } from "@ear
 import type { Document, Patch, PatchOp } from "../../src/core/index.ts";
 import { DocumentMirror, snapshotForWire } from "../../src/core/index.ts";
 import type { GitRunner } from "../../src/host/git-stamp-extension.ts";
-import { createManager, type Manager } from "../../src/host/index.ts";
+import { createManager, type Manager } from "../../src/host/session-runtime/manager.ts";
 
 export interface BridgeHarnessOptions {
 	/** Absolute path to a coding-agent fixture. */

@@ -5,9 +5,9 @@ import WebSocket, { WebSocketServer } from "ws";
 import { filterPatchForSocket, type PrefixCursor, type SessionInfo, type SessionRef } from "../../src/core/index.ts";
 import type { Connection } from "../../src/host/connection.ts";
 import type { DaemonVerbs } from "../../src/host/connection-verbs.ts";
-import type { Manager } from "../../src/host/manager.ts";
-import { createSessionActor } from "../../src/host/session-actor.ts";
 import { bindSessionCommands } from "../../src/host/session-commands.ts";
+import { createSessionActor } from "../../src/host/session-runtime/actor.ts";
+import type { Manager } from "../../src/host/session-runtime/manager.ts";
 import type { WorkerObservation } from "../../src/host/worker-contract.ts";
 import { buildStamp } from "../../src/version.ts";
 

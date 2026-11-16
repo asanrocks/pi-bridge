@@ -23,7 +23,8 @@ import type {
 } from "../../src/core/index.ts";
 import { isEntrySealed } from "../../src/core/index.ts";
 import { Connection } from "../../src/host/connection.ts";
-import { type ConnectionHandle, Daemon, type DaemonOptions, type Manager } from "../../src/host/index.ts";
+import { Daemon, type DaemonOptions } from "../../src/host/index.ts";
+import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
 import {
 	attachTestManager,
 	collectFrames,

@@ -3,21 +3,20 @@
 // demand, and the release that ends it.
 //
 // An observation is two things held together: a counted capability on an
-// Activation's actor (the liveness signal that keeps the Activation alive) and
-// a handle on that actor's patch stream. Installing one is the only way to
+// Activation's runtime (the liveness signal that keeps the Activation alive)
+// and a handle on that runtime's patch stream. Installing one is the only way to
 // obtain either, and release is the only way to drop them, so nothing else in
 // the Worker holds an observation and no observation outlives its record.
 //
 // The table is deliberately the one owner of the terminal frame too: a
 // collected Activation's observations receive `closed` before their handles
-// are released, in that order, because the actor has already flushed its final
+// are released, in that order, because the runtime has already flushed its final
 // patches and a reader must learn the stream ended after reading them.
 // ============================================================================
 
 import { filterPatchForSocket, type PrefixCursor, type PullRequestItem } from "../core/index.ts";
 import type { ActivationRecord } from "./activation-registry.ts";
-import type { ConnectionHandle } from "./manager.ts";
-import type { ObservationCapability, SessionCapability } from "./session-actor.ts";
+import type { RuntimeCapability, RuntimeObservation, SessionObserver } from "./session-runtime/index.ts";
 import type {
 	ObservationId,
 	SessionTarget,
@@ -34,8 +33,8 @@ interface ObservationEntry {
 	record: ActivationRecord;
 	target: SessionTarget;
 	sink: WorkerObservationSink;
-	capability: SessionCapability | null;
-	observation: ObservationCapability | null;
+	capability: RuntimeCapability | null;
+	observation: RuntimeObservation | null;
 	/** This observation's lazy demand: the paths it pulled while live. Live
 	 * patches are filtered against it here, so a Connection never receives
 	 * withheld content it did not ask for (and a remote Worker never ships it).
@@ -57,7 +56,7 @@ export interface ObservationTable {
 	 * observation without its baseline. */
 	install(input: InstallObservation): WorkerObservation;
 	/** End every observation of one record: the terminal frame first (the
-	 * actor's close already flushed its final patches), then the releases. */
+	 * runtime's close already flushed its final patches), then the releases. */
 	endFor(record: ActivationRecord): void;
 	/** End every observation without a terminal frame: the Worker is going
 	 * away, so its sinks already fail on their next delivery. */
@@ -97,10 +96,10 @@ export function createObservationTable(): ObservationTable {
 			try {
 				entry.sink(frame);
 			} catch {
-				// A throwing sink is a caller bug; it must not corrupt the actor.
+				// A throwing sink is a caller bug; it must not corrupt the runtime.
 			}
 		};
-		const handle: ConnectionHandle = {
+		const handle: SessionObserver = {
 			onPatch: (patch) => {
 				// Filter at the observation, not at the socket: demand belongs to
 				// the stream that declared it, so two observations of one Session
@@ -125,7 +124,7 @@ export function createObservationTable(): ObservationTable {
 		// The capability is the Activation's liveness pin: it must not outlive an
 		// install that failed to produce an observation, or the Activation would
 		// never idle out.
-		const capability = record.actor.capability();
+		const capability = record.runtime.capability();
 		try {
 			entry.capability = capability;
 			entry.observation = capability.observe(handle, cursor);

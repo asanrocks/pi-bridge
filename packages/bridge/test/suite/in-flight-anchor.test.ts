@@ -8,7 +8,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/compat
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
-import type { ConnectionHandle } from "../../src/host/index.ts";
+import type { SessionObserver } from "../../src/host/session-runtime/index.ts";
 import type { BridgeHarness } from "./harness.ts";
 import { createBridgeHarness } from "./harness.ts";
 
@@ -107,7 +107,7 @@ describe("in-flight tool anchor", () => {
 		const { h, toolCallId } = await runningTool();
 		await new Promise((r) => setTimeout(r, 30));
 		let frame: unknown;
-		const handle: ConnectionHandle = {
+		const handle: SessionObserver = {
 			onInitialSync: (f) => {
 				frame = f;
 			},

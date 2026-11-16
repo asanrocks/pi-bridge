@@ -21,8 +21,8 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ActivationRecord } from "../../src/host/activation-registry.ts";
-import { createManager } from "../../src/host/manager.ts";
 import { type ProjectConfig, resolveStemPath } from "../../src/host/projects.ts";
+import { createSessionRuntime } from "../../src/host/session-runtime/index.ts";
 import {
 	createLocalWorker,
 	type LocalWorker,
@@ -106,8 +106,8 @@ async function createWorkerAt(root: string, responses: FauxResponses): Promise<W
 		idleGcMs: 60_000,
 		unflushedIdleGcMs: 60_000,
 		requestedThinkingLevel: () => "off",
-		managerFactory: (options) =>
-			createManager({
+		runtimeFactory: (options) =>
+			createSessionRuntime({
 				...options,
 				settingsManager,
 				model: model as never,
@@ -261,7 +261,7 @@ describe("agent control integration", () => {
 		const childStem = child.ref.stem;
 		// Let the parent's turn finish: the child's FINAL_ANSWER is steered into it,
 		// so disposing here would kill the turn the second Worker must not depend on.
-		await waitFor(() => first.worker.liveRecords().every((record) => record.actor.activity().phase === "idle"));
+		await waitFor(() => first.worker.liveRecords().every((record) => record.runtime.activity().phase === "idle"));
 		await first.worker.dispose();
 
 		// A new Worker has no agent tree: records were runtime state. The parent asks
@@ -325,7 +325,7 @@ describe("agent control integration", () => {
 		// The first turn leaves a flushed branch for the fork to copy; a spawn during
 		// a Session's very first turn would have nothing on disk to inherit.
 		await worker.createSession(project.id, { text: "warm up", sink: () => {} });
-		await waitFor(() => worker.liveRecords()[0].actor.activity().phase === "idle");
+		await waitFor(() => worker.liveRecords()[0].runtime.activity().phase === "idle");
 		const parentStem = worker.liveRecords()[0].ref.stem;
 		const observed = await worker.observeSession({ projectId: project.id, stem: parentStem }, { sink: () => {} });
 		await worker.prompt(observed.target, "delegate", undefined, undefined);

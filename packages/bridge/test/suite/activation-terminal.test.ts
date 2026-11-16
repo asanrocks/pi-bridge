@@ -10,8 +10,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Document, SessionRef } from "../../src/core/index.ts";
 import { ActivationRegistry } from "../../src/host/activation-registry.ts";
-import type { ConnectionHandle, Manager } from "../../src/host/manager.ts";
 import type { ProjectConfig } from "../../src/host/projects.ts";
+import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
+import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 
 function stubManager(sessionId: string): Manager & { disposeCalls(): number } {
 	const state = { disposed: 0 };
@@ -61,11 +62,12 @@ describe("Activation terminal state", () => {
 	function makeRegistry(factory?: () => Promise<Manager>): ActivationRegistry {
 		return new ActivationRegistry({
 			incarnation: "test",
-			createManager:
-				factory ??
-				(async () => {
-					throw new Error("factory unused by these tests");
-				}),
+			createRuntime:
+				factory === undefined
+					? async () => {
+							throw new Error("factory unused by these tests");
+						}
+					: async () => runtimeBuilderFromManager(await factory()),
 			idleGcMs: 60_000,
 			unflushedIdleGcMs: 60_000,
 			onSettled: () => {},
@@ -79,13 +81,13 @@ describe("Activation terminal state", () => {
 		const registry = makeRegistry(async () => m3);
 		const ref: SessionRef = { projectId: "p", sessionId: "S", stem: "a" };
 		const m1 = stubManager("S");
-		const r1 = await registry.register(m1, ref);
+		const r1 = await registry.register(runtimeBuilderFromManager(m1), ref);
 		await registry.collect(r1);
 		expect(m1.disposeCalls()).toBe(1);
 
 		// The address re-registers (a new activation for the same session).
 		const m2 = stubManager("S");
-		const r2 = await registry.register(m2, ref);
+		const r2 = await registry.register(runtimeBuilderFromManager(m2), ref);
 		expect(registry.byAddressLive("p", "a")).toBe(r2);
 
 		// The stale handle reaches collect again: a no-op — the newer
@@ -112,8 +114,8 @@ describe("Activation terminal state", () => {
 		const registry = makeRegistry();
 		const ref: SessionRef = { projectId: "p", sessionId: "S", stem: "a" };
 		const m1 = stubManager("S");
-		const r1 = await registry.register(m1, ref);
-		const admission = r1.admission;
+		const r1 = await registry.register(runtimeBuilderFromManager(m1), ref);
+		const admission = r1.runtime.commands();
 		await registry.collect(r1);
 		// The registration-scoped admission is the one path to the runtime;
 		// once the actor closed it rejects instead of reaching a disposed
@@ -126,7 +128,7 @@ describe("Activation terminal state", () => {
 		const registry = makeRegistry();
 		const ref: SessionRef = { projectId: "p", sessionId: "S", stem: "a" };
 		const m1 = stubManager("S");
-		const r1 = await registry.register(m1, ref);
+		const r1 = await registry.register(runtimeBuilderFromManager(m1), ref);
 		await Promise.all([registry.collect(r1), registry.collect(r1), registry.collect(r1)]);
 		expect(m1.disposeCalls()).toBe(1);
 		await registry.dispose();

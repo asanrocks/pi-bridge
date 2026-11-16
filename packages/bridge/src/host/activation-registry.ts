@@ -1,8 +1,8 @@
 // ============================================================================
-// Activation registry — the index and reservation layer around the Session
-// actors.
+// Activation registry — the index and reservation layer around Session
+// runtimes.
 //
-// A Session actor owns its runtime's lifetime: admission, observations,
+// A Session runtime owns its execution's lifetime: admission, observations,
 // terminal teardown, and the idle-collection decision (its live
 // capabilities, its streaming state, and the policy delays). The registry
 // owns what is addressed rather than run: the Activation records, the
@@ -16,58 +16,49 @@
 //
 // describes the *address*: creation for one address is shared (concurrent
 // opens join the same promise), collection holds the address reserved until
-// the actor's close and the cleanup both complete (a concurrent open waits
-// and retries rather than creating a second Manager for a session whose
+// the runtime's close and the cleanup both complete (a concurrent open waits
+// and retries rather than creating a second runtime for a session whose
 // first is still shutting down), and the durable session id can be claimed
 // by only one (Project, stem) address.
 //
 // The registry does not serve assets, scan session files, or broadcast: the
-// daemon supplies hooks for the pushes and the Manager factory.
+// daemon supplies hooks for the pushes and the runtime factory.
 // ============================================================================
 
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { SessionRef } from "../core/index.ts";
-import type { Manager, Settlement } from "./manager.ts";
 import type { ProjectConfig } from "./projects.ts";
-import { createSessionActor, type SessionActor, type SessionAdmission } from "./session-actor.ts";
+import type {
+	ActivationAuthorization,
+	SessionRuntime,
+	SessionRuntimeBuilder,
+	Settlement,
+} from "./session-runtime/index.ts";
 
 /** Address key: (projectId, stem) — the client-facing address of a Session. */
 export function addressKey(projectId: string, stem: string): string {
 	return `${projectId}\0${stem}`;
 }
 
-/** The registration's authorization identity: this registry's incarnation
- * (one daemon run) plus the registration's generation within it. Work
- * composed against a registration names this pair, so a replaced
- * registration never inherits its predecessor's commands, delivery, or
- * attachments. In this in-process link a new generation is always a new
- * Manager and a new attachment. */
-export interface ActivationAuthorization {
-	readonly incarnation: string;
-	readonly generation: number;
-}
+export type { ActivationAuthorization };
 
-/** One live Activation: a Manager, its attached Connections, and its claims. */
+/** One live Activation: a Session runtime, its attached clients, and its
+ * claims. */
 export interface ActivationRecord {
 	id: string;
 	ref: SessionRef;
-	/** This registration's authorization identity (see above). */
+	/** This registration's authorization identity. */
 	authorization: ActivationAuthorization;
-	/** The one owner of this Session's runtime lifetime: admission,
+	/** The one owner of this Session's runtime lifetime: command admission,
 	 * observation registration, and terminal disposal all go through it. The
-	 * record holds it; listing reads go through `actor.metadata()`, never the
-	 * runtime itself. */
-	actor: SessionActor;
-	/** The registration-scoped admission the Worker admits target-addressed
-	 * commands through. It owns no observation and no client liveness, so it
-	 * cannot keep the Activation alive; it rejects once the actor began
-	 * closing. */
-	admission: SessionAdmission;
-	/** In-flight registration disposal (the actor's close plus this
+	 * record holds the public runtime handle; listing reads go through
+	 * `runtime.metadata()`, never the pi runtime itself. */
+	runtime: SessionRuntime;
+	/** In-flight registration disposal (the runtime's close plus this
 	 * registry's index cleanup); null once it completes. Transient
-	 * bookkeeping, never a state: the actor's phase is the terminal fact, and
-	 * this promise is the join every later `collect` caller and every
+	 * bookkeeping, never a state: the runtime's phase is the terminal fact,
+	 * and this promise is the join every later `collect` caller and every
 	 * reservation awaits — cleared only when the disposal completed, so the
 	 * join window is exactly its lifetime. */
 	collecting: Promise<void> | null;
@@ -77,8 +68,9 @@ export interface ActivationRegistryOptions {
 	/** This registry's incarnation: the identity a registration's generation
 	 * is scoped to (one daemon run for the in-process link). */
 	incarnation: string;
-	/** Create the Manager for a session file. Throws when creation fails. */
-	createManager: (project: ProjectConfig, stem: string, abs: string) => Promise<Manager>;
+	/** Build the runtime for a session file, unbound. Throws when creation
+	 * fails. The registry resolves the address and binds the registration. */
+	createRuntime: (project: ProjectConfig, stem: string, abs: string) => Promise<SessionRuntimeBuilder>;
 	/** Idle GC delay for a durable or empty session. */
 	idleGcMs: number;
 	/** Idle GC delay for an entry-bearing unflushed session, whose disposal
@@ -93,9 +85,13 @@ export interface ActivationRegistryOptions {
 	onActivityChange?: () => void;
 	/** An Activation was registered or finished collecting. */
 	onRegistryChange: () => void;
+	/** One Activation finished registering, before it serves anything. The
+	 * Worker uses this to reinstate per-Session state that outlives a runtime
+	 * (an agent's collaboration brief). */
+	onRegistered?: (record: ActivationRecord) => void;
 	/** An Activation's indexes are gone: its address and durable-id claims are
 	 * released. The Worker ends the observations it installed on the record
-	 * here — after the actor's close delivered the teardown's final patches,
+	 * here — after the runtime's close delivered the teardown's final patches,
 	 * and before `collect` resolves, so a close reply implies the client was
 	 * told the runtime is gone. */
 	onCollected?: (record: ActivationRecord) => void;
@@ -104,7 +100,7 @@ export interface ActivationRegistryOptions {
 export class ActivationRegistry {
 	/** Live and collecting activations by daemon-local id. */
 	private records = new Map<string, ActivationRecord>();
-	/** Manager-owning operations in flight that no address key covers yet
+	/** Runtime-owning operations in flight that no address key covers yet
 	 * (fresh-session creation); the shutdown drain awaits them. */
 	private creations = new Set<Promise<unknown>>();
 	/** Activation id by (projectId, stem) address. */
@@ -146,7 +142,7 @@ export class ActivationRegistry {
 		const id = this.byAddress.get(addressKey(projectId, stem));
 		if (id === undefined) return undefined;
 		const record = this.records.get(id);
-		return record !== undefined && record.actor.phase === "live" ? record : undefined;
+		return record !== undefined && record.runtime.phase === "live" ? record : undefined;
 	}
 
 	/** The Activation for an address, including one mid-collection. */
@@ -159,7 +155,7 @@ export class ActivationRegistry {
 	live(): ActivationRecord[] {
 		const out: ActivationRecord[] = [];
 		for (const record of this.records.values()) {
-			if (record.actor.phase === "live") out.push(record);
+			if (record.runtime.phase === "live") out.push(record);
 		}
 		return out;
 	}
@@ -184,7 +180,7 @@ export class ActivationRegistry {
 				// The actor's phase is the liveness fact. The capability the
 				// following attach mints cancels the actor's idle timer (and the
 				// fire-time re-check covers the window).
-				if (record && record.actor.phase === "live") return record;
+				if (record && record.runtime.phase === "live") return record;
 				if (record?.collecting) {
 					await record.collecting;
 					continue;
@@ -209,7 +205,7 @@ export class ActivationRegistry {
 	 *
 	 * Address-mutating operations (close, archive) must see pending creation:
 	 * acting on the registered state alone could report "not active" — or
-	 * move the session file — while a Manager for that address is still being
+	 * move the session file — while a runtime for that address is still being
 	 * constructed, and the completing creation would then register or attach
 	 * against an address whose lifetime had already been decided.
 	 */
@@ -236,50 +232,47 @@ export class ActivationRegistry {
 	async open(project: ProjectConfig, stem: string, abs: string): Promise<ActivationRecord> {
 		for (;;) {
 			const record = await this.reserve(project, stem, abs);
-			if (record.actor.phase === "live") return record;
+			if (record.runtime.phase === "live") return record;
 		}
 	}
 
 	private async create(project: ProjectConfig, stem: string, abs: string): Promise<ActivationRecord> {
 		if (!existsSync(abs)) throw new Error(`No such session: ${stem}`);
-		const manager = await this.options.createManager(project, stem, abs);
-		const sessionId = manager.liveSessionId;
+		const builder = await this.options.createRuntime(project, stem, abs);
+		const sessionId = builder.sessionId;
 		const owner = this.sessionOwnerById.get(sessionId);
 		if (owner && (owner.projectId !== project.id || owner.stem !== stem)) {
-			await manager.dispose();
+			await builder.discard();
 			throw new Error(`Session id is already addressed as ${owner.projectId}/${owner.stem}`);
 		}
-		return this.register(manager, { projectId: project.id, sessionId, stem });
+		return this.register(builder, { projectId: project.id, sessionId, stem });
 	}
 
-	/** Register an already-created Manager under its address.
+	/** Register a built runtime under its address.
 	 *
-	 * Owns the Manager from the moment it is called: if shutdown has begun, it
-	 * disposes the Manager and refuses — an Activation registered after the
+	 * Owns the runtime from the moment it is called: if shutdown has begun, it
+	 * discards the builder and refuses — an Activation registered after the
 	 * drain's snapshot would be owned by nobody. The disposal is awaited, not
 	 * fire-and-forget: the caller is a tracked creation (reserve's pending
 	 * promise, or a `runCreation` operation), and the drain awaits those, so
-	 * the Manager is gone before the drain can return.
+	 * the runtime is gone before the drain can return.
 	 */
-	async register(manager: Manager, ref: SessionRef): Promise<ActivationRecord> {
+	async register(builder: SessionRuntimeBuilder, ref: SessionRef): Promise<ActivationRecord> {
 		if (this.disposed) {
-			await manager.dispose();
+			await builder.discard();
 			throw new Error("daemon is shutting down");
 		}
 		const authorization: ActivationAuthorization = {
 			incarnation: this.options.incarnation,
 			generation: ++this.generations,
 		};
-		// The actor owns the idle decision (its live capabilities and streaming
+		// The runtime owns the idle decision (its live capabilities and streaming
 		// state, with the registry's policy delays) and observes its own
-		// runtime's settlement and streaming transitions, relaying the daemon's
+		// execution's settlement and streaming transitions, relaying the daemon's
 		// broadcast hooks; the registry owns the collection choreography once
-		// the actor says it is idle.
+		// the runtime says it is idle.
 		let record: ActivationRecord | undefined;
-		const actor = createSessionActor({
-			manager,
-			ref,
-			authorization,
+		const runtime = builder.bind(ref, authorization, {
 			idleGcMs: this.options.idleGcMs,
 			unflushedIdleGcMs: this.options.unflushedIdleGcMs,
 			onIdle: () => {
@@ -293,8 +286,7 @@ export class ActivationRegistry {
 			id: randomUUID(),
 			ref,
 			authorization,
-			actor,
-			admission: actor.admission(),
+			runtime,
 			collecting: null,
 		};
 		const registered = record;
@@ -307,18 +299,19 @@ export class ActivationRegistry {
 		});
 
 		this.options.onRegistryChange();
+		this.options.onRegistered?.(registered);
 		return registered;
 	}
 
 	// ── Creation tracking ────────────────────────────────────────────────
 
 	/**
-	 * Run one Manager-owning operation under shutdown tracking. Fresh-session
-	 * creation builds a Manager whose address is not known until the Manager
+	 * Run one runtime-owning operation under shutdown tracking. Fresh-session
+	 * creation builds a runtime whose address is not known until the runtime
 	 * has allocated its file, so it cannot sit in the per-address pending map
 	 * the drain already covers — but it must not outlive the drain either. The
 	 * drain awaits the operation, and the operation owns its cleanup: a
-	 * registration refused because shutdown began disposes the Manager it
+	 * registration refused because shutdown began discards the runtime it
 	 * produced inside the tracked promise.
 	 */
 	async runCreation<T>(op: () => Promise<T>): Promise<T> {
@@ -361,7 +354,7 @@ export class ActivationRegistry {
 		// collection, a caller holding a replaced registration) is refused
 		// instead of re-entering disposal, so it can neither double-dispose the
 		// runtime nor release a newer registration's claims.
-		if (record.actor.phase !== "live") return;
+		if (record.runtime.phase !== "live") return;
 		// disposeRecord invokes the actor's close synchronously before its
 		// first await, so the phase flips to `closing` before any caller can
 		// interleave — the terminal fact is set without a separate flag.
@@ -381,7 +374,7 @@ export class ActivationRegistry {
 		// rejects admission synchronously, drains the mutation line, disposes
 		// the runtime exactly once, awaits the tracked work, and releases every
 		// observation.
-		await record.actor.close();
+		await record.runtime.close();
 		this.records.delete(record.id);
 		const key = addressKey(record.ref.projectId, record.ref.stem);
 		if (this.byAddress.get(key) === record.id) this.byAddress.delete(key);
@@ -394,7 +387,7 @@ export class ActivationRegistry {
 			this.sessionOwnerById.delete(record.ref.sessionId);
 		}
 		// The addresses are gone; the Worker ends the observations it installed
-		// on this registration here. The actor's close already delivered the
+		// on this registration here. The runtime's close already delivered the
 		// teardown's final patches (its observers were still installed) and
 		// released the handles, so this is the terminal `closed` notification a
 		// client needs to stop waiting for a runtime that no longer exists —
@@ -407,9 +400,9 @@ export class ActivationRegistry {
 	 *
 	 * The terminal flag is set and every index is cleared in one synchronous
 	 * block, so no admission can interleave with the snapshot: a record is
-	 * either in it (and its Manager is disposed here, or by a collection the
+	 * either in it (and its runtime is disposed here, or by a collection the
 	 * drain awaits), or it is refused. Creation promises already in flight are
-	 * awaited — their register call refuses and disposes the Manager it
+	 * awaited — their register call refuses and discards the runtime it
 	 * produced — so a factory that completes after shutdown can neither
 	 * register an Activation nor leak one.
 	 */
@@ -443,7 +436,7 @@ export class ActivationRegistry {
 			// final patches), and the Worker ends their observations after it,
 			// exactly as a collection does — no stream outlives the drain.
 			for (const record of closing) {
-				await record.actor.close();
+				await record.runtime.close();
 				this.options.onCollected?.(record);
 			}
 		})();

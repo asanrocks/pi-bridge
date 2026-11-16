@@ -7,7 +7,7 @@ import { AuthStorage, ModelRuntime, SessionManager, SettingsManager } from "@ear
 import { afterEach, describe, expect, it } from "vitest";
 import type { Patch, PatchOp } from "../../src/core/index.ts";
 import type { LabelEntry } from "../../src/core/types.ts";
-import { createManager, type Manager } from "../../src/host/index.ts";
+import { createManager, type Manager } from "../../src/host/session-runtime/manager.ts";
 
 const FIXTURE_URL = new URL("../../../coding-agent/test/fixtures/before-compaction.jsonl", import.meta.url);
 

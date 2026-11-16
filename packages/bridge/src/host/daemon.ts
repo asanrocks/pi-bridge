@@ -21,7 +21,6 @@ import type { DaemonVerbs } from "./connection-verbs.ts";
 import { type DaemonSocket, startDaemonSocket } from "./daemon-socket.ts";
 import embeddedAssets from "./embedded-assets.ts";
 import { TrafficLogger } from "./logger.ts";
-import type { createManager, Manager } from "./manager.ts";
 import { setDaemonTitle } from "./process-title.ts";
 import { buildProjects } from "./projects.ts";
 import { bindWorkerCommands } from "./session-commands.ts";
@@ -35,6 +34,7 @@ import type {
 	WorkerObservationSink,
 } from "./worker-contract.ts";
 import { adoptWorkerHost, createWorkerHost, type WorkerHost, type WorkerHostMode } from "./worker-host.ts";
+import type { LocalRuntimeFactory } from "./worker-local.ts";
 import { WORKER_REJECTED_CLOSE_CODE } from "./worker-protocol.ts";
 
 const MIME_TYPES: Record<string, string> = {
@@ -80,8 +80,8 @@ export interface DaemonOptions {
 	 * registrations, which is what a test or an embedder that supplies
 	 * `workerModes` wants. */
 	registrationSocketPath?: string;
-	/** Injectable Manager factory (in-process Worker only). Test seam. */
-	managerFactory?: (opts: Parameters<typeof createManager>[0]) => Promise<Manager>;
+	/** Injectable runtime factory (in-process Worker only). Test seam. */
+	runtimeFactory?: LocalRuntimeFactory;
 	/** Injectable embedded web assets (default: the bundle-time module).
 	 * Test seam for the embedded (single-file) serving path. */
 	embeddedAssets?: Record<string, string>;
@@ -271,7 +271,7 @@ export class Daemon {
 					agentDir: this.agentDir,
 					reservedProjectIds: this.staticRoots,
 					...(options.modelRuntime !== undefined ? { modelRuntime: options.modelRuntime } : {}),
-					...(options.managerFactory !== undefined ? { managerFactory: options.managerFactory } : {}),
+					...(options.runtimeFactory !== undefined ? { runtimeFactory: options.runtimeFactory } : {}),
 					...(options.idleGcMs !== undefined ? { idleGcMs: options.idleGcMs } : {}),
 					...(options.unflushedIdleGcMs !== undefined ? { unflushedIdleGcMs: options.unflushedIdleGcMs } : {}),
 					onEvent: (event) => {

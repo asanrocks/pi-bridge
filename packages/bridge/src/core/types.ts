@@ -750,6 +750,14 @@ export interface PulledValue extends PullRequestItem {
 	value: JsonValue;
 }
 
+/** One resolved lazy value and whether its entry is still live (unsealed).
+ * A live value keeps streaming, so later patches on its path stay part of the
+ * reading observation's demand; a sealed value is one-shot. */
+export interface FieldValue extends PullRequestItem {
+	value: JsonValue;
+	live: boolean;
+}
+
 export interface ListFilesRequest {
 	verb: "listFiles";
 	prefix: string;

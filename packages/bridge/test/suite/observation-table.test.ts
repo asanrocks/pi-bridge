@@ -14,19 +14,19 @@ import type {
 	SessionRef,
 } from "../../src/core/index.ts";
 import type { ActivationRecord } from "../../src/host/activation-registry.ts";
-import type { ConnectionHandle } from "../../src/host/manager.ts";
 import { createObservationTable } from "../../src/host/observation-table.ts";
-import type { SessionCapability } from "../../src/host/session-actor.ts";
+import type { SessionCapability } from "../../src/host/session-runtime/actor.ts";
+import type { ConnectionHandle } from "../../src/host/session-runtime/manager.ts";
 import type { SessionTarget, WorkerObservationFrame } from "../../src/host/worker-contract.ts";
 
 const REF: SessionRef = { projectId: "proj", sessionId: "s1", stem: "a" };
 
-/** A record whose actor hands out one scripted capability. The table reads
- * only `ref` (for the terminal frame's address) and `actor.capability()`, so
+/** A record whose runtime hands out one scripted capability. The table reads
+ * only `ref` (for the terminal frame's address) and `runtime.capability()`, so
  * the rest of the record is the test's stand-in. */
 function recordOf(capability: SessionCapability): ActivationRecord {
-	const actor = { capability: () => capability } as unknown as ActivationRecord["actor"];
-	return { id: "rec-1", ref: REF, actor } as unknown as ActivationRecord;
+	const runtime = { capability: () => capability } as unknown as ActivationRecord["runtime"];
+	return { id: "rec-1", ref: REF, runtime } as unknown as ActivationRecord;
 }
 
 function targetOf(): SessionTarget {

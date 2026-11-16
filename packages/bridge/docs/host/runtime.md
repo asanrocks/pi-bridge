@@ -447,17 +447,45 @@ startup scanning and when opening a Session. The storage path and the header
 id are intentionally separate: a file can be addressed by its stem while its
 header supplies the durable cache identity.
 
-## Manager
+## Session runtime
 
-`createManager` builds one pi runtime and one canonical Document. It accepts
-injected runtime, settings, SessionManager, model, custom tools, and `cwd`
-dependencies. The daemon passes `sessionPath` when resuming a durable Session;
-without it, pi allocates a fresh, initially unflushed Session. The factory
-boundary is also the test seam.
+`src/host/session-runtime/` is one component: it owns everything that executes
+for one Session. Its public surface is `session-runtime/index.ts` (the runtime
+handle and factory) and `session-runtime/contract.ts` (the types);
+`manager.ts`, `actor.ts`, and `create.ts` are implementation details. A
+source-level check (`scripts/check-bridge-session-runtime-boundary.mjs`, part
+of `npm run check`) rejects an import of an internal file from outside the
+component, so the rule is enforced rather than described.
 
-A Manager is never rebound to another Session. Its runtime, Document,
-The durable session id, cwd, session file, and creation timestamp all remain those of
-the Session selected when it was created. This one-to-one rule prevents one
+The component exposes:
+
+- `createSessionRuntime(options)` builds the pi runtime and returns a
+  `SessionRuntimeBuilder`: the session id, file, cwd, and creation timestamp
+  the Worker needs to resolve an address, `applySelection` for the pre-session
+  model/thinking choices, `bind(ref, authorization, hooks)` to start the
+  runtime's lifetime, and `discard()` for a creation that never binds.
+- `SessionRuntime` (bound) exposes listing `metadata()`, `activity()`,
+  `commands()`, `capability()`, lifecycle subscriptions
+  (`onSettled`/`onCompacted`/`onInput`, `inputSequence`), `armIdle()`, and a
+  joinable `close()`.
+- `RuntimeCommands` is the command surface every caller gets: turns and aborts
+  run immediately and are tracked, mutations serialize, and every command is
+  refused once `close` began. It has no generic "run this against the runtime"
+  callback.
+- `RuntimeCapability` adds client liveness and independently releasable
+  observations (`observe`, `pull`, `release`). The pi runtime and the
+  canonical Document never cross the boundary.
+
+The addressing layer (`activation-registry.ts`) resolves the address, reserves
+it, mints the registration identity, and calls `bind`; the Worker derives the
+stem from `builder.sessionFile` and its other collaborators
+(`worker-local.ts`, `session-commands.ts`, `observation-table.ts`) hold the
+runtime handle, never a Manager. `createManager` and `createSessionActor`
+remain internal seams for the component's own tests.
+
+A runtime is never rebound to another Session. Its Document, cwd, session
+file, creation timestamp, and durable session id all remain those of the
+Session selected when it was created. This one-to-one rule prevents one
 Connection or a group of Connections from changing the Session served by an
 existing Activation.
 
@@ -581,38 +609,34 @@ switches to another Session. Git-stamp writing is enabled by default and can
 be disabled with `gitStamps: false`, primarily for tests. The complete stamp
 contract is in [git-stamps.md](git-stamps.md).
 
-## The Session actor
+## Runtime admission and lifetime
 
-`src/host/session-actor.ts` is the one owner of one Session's runtime
+Inside the component, `actor.ts` is the one owner of one Session's runtime
 lifetime: the Manager and its canonical Document, command admission,
 observation registration, and terminal teardown, behind one phase state
-machine (`creating → live → closing → closed`). Clients reach the runtime
-only through a `SessionCapability` the actor issued — the registration
-identity, the two admission classes, observation registration, and a
-joinable release — and every observation is its own independently
-releasable `ObservationCapability`. The Manager stays private to the actor:
-the daemon's listing reads go through `metadata()` (the typed facts derived
-from the canonical Document), and raw Manager access belongs to the creation
-paths only — the factory, the stem derivation, and the pre-attach choices in
-the local Worker's fresh-session choreography. That pre-registration window
-is the one sanctioned raw access: the runtime has no owner to admit work
-through until the actor exists. The actor is created around a built runtime,
-so its phase begins `live`; `creating` names that window.
+machine (`creating → live → closing → closed`). Callers see that machinery
+only through the contract: a `RuntimeCapability` is the client liveness pin
+with independently releasable observations, and `RuntimeCommands` is the
+registration-scoped surface. The Manager stays private: listing reads go
+through `metadata()` (the typed facts derived from the canonical Document),
+and the pre-registration window belongs to `create.ts` — the runtime has no
+owner to admit work through until `bind` exists. The actor is created around
+a built runtime, so its phase begins `live`; `creating` names that window.
 
 Work arrives in two admission classes, and the classes exist because the
 bridge must not add a competing turn lifecycle (architecture invariant 5:
 pi's event loop is serial and the bridge observes it):
 
-- **Mutations** (`compact`, `renameSession`, `setLabel`, `navigate`) are
-  serialized among themselves — one at a time, in admission order — so
+- **Mutations** (`compact`, `renameSession`, `setLabel`, `navigate`,
+  `setModel`, `setThinkingLevel`) are serialized among themselves — one at a time, in admission order — so
   concurrent commands from different Connections get a deterministic order.
   `compact` is the long one (a summary request): it holds the line for its
   duration, which is what keeps a navigate or a second compaction from
   interleaving with the boundary. It cannot deadlock behind streaming because
   it refuses while a turn is in flight (pi's manual compaction aborts the run
   first), and a Stop is immediate work, so cancellation never queues.
-- **Immediate work** (turns — `prompt`, `recoverTurn` — plus `abort`, and
-  reads — `pull`, `gitShow`'s cwd) runs without queueing: a Stop must reach a
+- **Immediate work** (turns — `prompt`, `recoverTurn` — plus `abort`,
+  context delivery, and reads — `pull`, `gitShow`'s cwd) runs without queueing: a Stop must reach a
   streaming turn rather than wait behind it, and a read that queued behind a
   turn would stall the live pulls the client issues while content streams.
   Immediate work is tracked, so the terminal drain accounts for it.
@@ -624,8 +648,10 @@ against it), every tracked operation is awaited, and every live observation
 is released after the drain — they owned delivery of the teardown's final
 patches, so nothing registered through a capability outlives the actor's
 tear-down. Registry collection and daemon shutdown both close through it,
-so a Manager is disposed exactly once regardless of which path terminates
-it.
+so a runtime is disposed exactly once regardless of which path terminates
+it. Persistence of a runtime's state across collection (an agent's
+collaboration brief) is reinstated by the registry's `onRegistered` hook
+before the runtime serves anything.
 
 ## Connection
 
@@ -694,7 +720,7 @@ model verb), `abort`, `discardSteer`, `compact`,
 `renameSession`, `setLabel`, `navigate`, and `recoverTurn`. They require an
 attachment and are issued through the target-bound commands — the two
 admission classes (immediate commands, serialized mutations) are the
-Session actor's. Each handler captures the target at handler entry,
+runtime's. Each handler captures the target at handler entry,
 before any await, so a transition
 that completes while the command runs cannot retarget it: the command
 executes against, and reports on, the session attached when the request
@@ -738,11 +764,12 @@ The daemon can also use `push` on a Connection for registry broadcasts.
 ## Activation Registry
 
 `src/host/activation-registry.ts` is the index and reservation layer around
-the Session actors, behind the local Worker (the Daemon never touches it
+Session runtimes, behind the local Worker (the Daemon never touches it
 directly). The runtime lifetime of each Activation — admission,
 observations, terminal teardown, and the idle-collection decision — belongs
-to its Session actor (`src/host/session-actor.ts`); the registry owns what
-is addressed rather than run:
+to its Session runtime (`src/host/session-runtime/`); the registry owns what
+is addressed rather than run, and calls the factory, `bind`, and `close`
+through the component's public entry:
 
 ```text
 absent -> creating -> live -> collecting -> absent
@@ -820,18 +847,18 @@ Activation, while each Connection has at most one attachment. Attaching a
 Connection releases its former daemon attachment first, so a Connection move
 cannot leave two registry references behind. If a socket closes while an open
 or new-session operation is still in flight, the daemon does not attach the
-disposed Connection and arms the actor's idle timer for the orphaned
+disposed Connection and arms the runtime's idle timer for the orphaned
 Activation.
 
 ## Activation Collection
 
-The idle decision belongs to the Session actor: a live observation's capability is an
+The idle decision belongs to the Session runtime: a live observation's capability is an
 attached client and keeps it alive, the fire-time check defers while the
 runtime streams or compacts, and a durable Session, or an empty unflushed
 Session, waits `idleGcMs` (default five minutes) while an unflushed Session
 that already has entries waits `unflushedIdleGcMs` (default thirty minutes,
 because disposing it can drop entries that have not reached disk). These
-delays are daemon policy, passed to the actor through the registry, and are
+delays are daemon policy, passed to the runtime through the registry, and are
 injectable for tests, not client configuration.
 
 When the actor reports idle, the registry runs the collection choreography

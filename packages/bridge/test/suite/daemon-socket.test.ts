@@ -302,8 +302,8 @@ describe("dial-in Worker registration", () => {
 			allow: [fixture.allow],
 			agentDir: root,
 			endpoint: `unix:${socketPath}`,
-			managerFactory: async () => {
-				throw new Error("no Manager is needed for listing");
+			runtimeFactory: async () => {
+				throw new Error("no runtime is needed for listing");
 			},
 			modelRuntime: stubModelRuntime(),
 		});
@@ -357,7 +357,7 @@ describe("dial-in Worker registration", () => {
 			allow: [fixture.allow],
 			agentDir: root,
 			endpoint: `unix:${socketPath}`,
-			managerFactory: async () => {
+			runtimeFactory: async () => {
 				throw new Error("no Manager is needed for registration");
 			},
 			modelRuntime: stubModelRuntime(),
@@ -399,7 +399,7 @@ describe("dial-in Worker registration", () => {
 			allow: [fixture.allow],
 			agentDir: root,
 			endpoint: `unix:${socketPath}`,
-			managerFactory: async () => {
+			runtimeFactory: async () => {
 				throw new Error("no Manager is needed for listing");
 			},
 			modelRuntime: stubModelRuntime(),
@@ -435,7 +435,7 @@ describe("dial-in Worker registration", () => {
 			allow: [fixture.allow],
 			agentDir: root,
 			endpoint: `unix:${socketPath}`,
-			managerFactory: async () => {
+			runtimeFactory: async () => {
 				throw new Error("no Manager is needed for listing");
 			},
 			modelRuntime: stubModelRuntime(),
@@ -465,7 +465,7 @@ describe("dial-in Worker registration", () => {
 			allow: [one.allow],
 			agentDir: root,
 			endpoint: `unix:${socketPath}`,
-			managerFactory: async () => {
+			runtimeFactory: async () => {
 				throw new Error("no Manager is needed for listing");
 			},
 			modelRuntime: stubModelRuntime(),
@@ -478,7 +478,7 @@ describe("dial-in Worker registration", () => {
 			allow: [two.allow],
 			agentDir: root,
 			endpoint: `unix:${socketPath}`,
-			managerFactory: async () => {
+			runtimeFactory: async () => {
 				throw new Error("no Manager is needed for listing");
 			},
 			modelRuntime: stubModelRuntime(),

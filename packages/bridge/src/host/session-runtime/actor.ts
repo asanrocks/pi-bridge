@@ -58,6 +58,7 @@ import { existsSync } from "node:fs";
 import type {
 	Content,
 	Document,
+	FieldValue,
 	ImageContent,
 	JsonValue,
 	ModelRef,
@@ -65,13 +66,20 @@ import type {
 	PullRequestItem,
 	SessionActivityInfo,
 	SessionRef,
-} from "../core/index.ts";
-import { isEntrySealed, resolveFieldPath } from "../core/index.ts";
-import type { ActivationAuthorization } from "./activation-registry.ts";
-import { createLifecycleScope } from "./lifecycle-scope.ts";
-import type { ConnectionHandle, Manager, Settlement } from "./manager.ts";
-import type { SessionActivity } from "./process-title.ts";
-import type { WorkerPulledValue } from "./worker-contract.ts";
+} from "../../core/index.ts";
+import { isEntrySealed, resolveFieldPath } from "../../core/index.ts";
+import { createLifecycleScope } from "../lifecycle-scope.ts";
+import { clampPreview } from "../preview.ts";
+import type {
+	ActivationAuthorization,
+	ContextMail,
+	SessionActivity,
+	SessionLifecyclePhase,
+	SessionMetadata,
+	SessionObserver,
+	Settlement,
+} from "./contract.ts";
+import type { Manager } from "./manager.ts";
 
 /** Idle-collection policy defaults (ADR 11): a durable or empty session is
  * collected after five idle minutes; an entry-bearing unflushed session only
@@ -89,41 +97,19 @@ export const DEFAULT_UNFLUSHED_IDLE_GC_MS = 30 * 60_000;
  * never pays). */
 const TEXT_REFRESH_MS = 5_000;
 
-/** Listing facts the daemon derives from a live Session (ADR 19): the
- * identity the file-scan path needs plus the preview fields computed from
- * the canonical Document. This is the actor's only read surface — the
- * daemon never reaches the runtime itself. */
-export interface ActorMetadata {
-	readonly sessionFile: string;
-	readonly createdAt: string;
-	readonly name?: string;
-	readonly messageCount?: number;
-	readonly firstMessageText?: string;
-	readonly lastMessageText?: string;
-	/** The running row's status text: the agent's own words (see
-	 * `SessionInfo.lastAgentText`). */
-	readonly lastAgentText?: string;
-	readonly lastActivityAt?: string;
-	/** The human's and the agent's last message instants (see
-	 * `SessionInfo.lastUserActivity`/`lastAgentActivity`): the row's run clock
-	 * and its recency clock. */
-	readonly lastUserActivity?: string;
-	readonly lastAgentActivity?: string;
-	/** The execution's current activity, on a running Session (ADR 23). Its
-	 * presence is the row's running fact. */
-	readonly activity?: SessionActivityInfo;
-}
+/** Listing facts derived from the canonical Document (see `SessionMetadata`). */
+export type ActorMetadata = SessionMetadata;
 
 /** The phase of one Session actor's lifetime. The registry's address
  * reservation covers `creating`; the actor owns the rest, and `closed` is
  * the joinable drain every later caller observes. */
-export type ActorPhase = "creating" | "live" | "closing" | "closed";
+export type ActorPhase = SessionLifecyclePhase;
 
 /** One observer of one Session's Document: the handle shape the runtime
  * already delivers through — the initial-sync frame at registration, live
  * patches after. The Connection implements this today; the browser's mirror
  * sits behind it. */
-export type SessionObserver = ConnectionHandle;
+export type { SessionObserver };
 
 /** One registered observation of one Session. Releasing it removes that
  * observer and nothing else — commands stay admitted and sibling
@@ -138,7 +124,7 @@ export interface ObservationCapability {
  * the entry it came from is still live (unsealed) — a live value keeps
  * streaming, so later patches on that path must keep flowing to the
  * pulling client. */
-export type PulledValue = WorkerPulledValue;
+export type PulledValue = FieldValue;
 
 /** The registration-scoped admission surface of one Activation: the typed
  * session verbs, lazy reads, and the generic `command`/`mutate` seam for
@@ -167,8 +153,16 @@ export interface SessionAdmission {
 	navigate(entryId: string | null): Promise<void>;
 	/** Recover the broken tail turn (ADR 16); the action reports the repair. */
 	recoverTurn(): Promise<"retry" | "continue">;
+	/** Apply a model selection to pi's session (a serialized mutation). */
+	setModel(provider: string, modelId: string): Promise<void>;
+	/** Apply a thinking level (a serialized mutation). */
+	setThinkingLevel(level: string): Promise<void>;
+	/** Queue a context fragment without starting a turn (immediate, tracked). */
+	sendContextMessage(customType: string, content: string, mail?: ContextMail): Promise<void>;
+	/** Start a turn with the fragment, or steer the running one. */
+	startWithContextMessage(customType: string, content: string, mail?: ContextMail): Promise<void>;
 	/** Read lazy values at field paths (the pull verb). */
-	pull(requests: PullRequestItem[]): Promise<PulledValue[]>;
+	pull(requests: readonly PullRequestItem[]): Promise<PulledValue[]>;
 	// ── Admission for everything else (reads, tests) ─────────────────
 	command<T>(operation: (session: Manager) => Promise<T>): Promise<T>;
 	mutate<T>(operation: (session: Manager) => Promise<T>): Promise<T>;
@@ -413,6 +407,12 @@ export function createSessionActor(options: SessionActorOptions): SessionActor {
 			setLabel: (entryId, label) => mutateOp((session) => session.setLabel(entryId, label)),
 			navigate: (entryId) => mutateOp((session) => session.navigate(entryId)),
 			recoverTurn: () => commandOp((session) => session.recoverTurn()),
+			setModel: (provider, modelId) => mutateOp((session) => session.setModel(provider, modelId)),
+			setThinkingLevel: (level) => mutateOp((session) => session.setThinkingLevel(level)),
+			sendContextMessage: (customType, content, mail) =>
+				commandOp((session) => session.sendContextMessage(customType, content, mail)),
+			startWithContextMessage: (customType, content, mail) =>
+				commandOp((session) => session.startWithContextMessage(customType, content, mail)),
 			pull: (requests) =>
 				commandOp((session) => {
 					const out: PulledValue[] = [];
@@ -552,55 +552,7 @@ export function createSessionActor(options: SessionActorOptions): SessionActor {
 	};
 }
 
-// ── Listing summary (the daemon's preview derivation, owned here) ───────
-
-const PREVIEW_MAX = 120;
-/** The stripper runs on a bounded prefix: the preview keeps 120 characters, so
- * nothing past this can be visible, and a lazy span with a backreference over a
- * pathological single-line message would scan the whole thing. */
-const PREVIEW_SOURCE_MAX = PREVIEW_MAX * 4;
-
-/** A fence line and a horizontal rule carry no words: the code they guard and
- * the text around them do. */
-const MARKUP_LINE = /^[ \t]*(?:(?:```|~~~)[^\n]*|([-*_])[ \t]*(?:[ \t]*\1){2,}[ \t]*)$/gm;
-/** A blockquote's marker is a prefix of its own: the line may hold nothing else. */
-const QUOTE_PREFIX = /^[ \t]*(?:>[ \t]*)+/gm;
-/** Line-start structure: headings, bullets, task boxes, ordered items. */
-const LINE_PREFIX = /^[ \t]*(?:#{1,6}[ \t]+|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d{1,9}[.)][ \t]+)/gm;
-/** Paired delimiters around a non-space run: bold, italic, strike, code. The
- * opening one must start a word and the closing one must end it, so
- * `snake_case` and `a*b` keep their markers — they are not markup there. */
-const PAIRED = /(^|[\s(])(\*\*\*|\*\*|\*|___|__|_|~~|`+)(?=\S)([^\n]*?\S)\2(?=[\s).,;:!?]|$)/gm;
-/** A tag, never a stray angle bracket: "a < b > c" is prose. */
-const HTML_TAG = /<\/?[a-zA-Z][^>\n]*>/g;
-
-/** Display text for a one-line preview: a label, not a renderer. Links and
- * images keep their label, code keeps its content, emphasis loses its
- * delimiters, and line-start structure vanishes. Deliberately small and
- * syntactic — a preview that mangles an identifier or an arithmetic asterisk
- * is worse than one that leaves a marker behind. */
-function stripMarkdown(text: string): string {
-	return (
-		text
-			.replace(MARKUP_LINE, " ")
-			.replace(QUOTE_PREFIX, "")
-			.replace(LINE_PREFIX, "")
-			.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-			.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-			.replace(PAIRED, "$1$3")
-			.replace(HTML_TAG, " ")
-			// Table cells are separated by pipes; a space keeps them apart as words.
-			.replace(/\|/g, " ")
-	);
-}
-
-/** Clamp text to one preview line of plain display text. Exported for the
- * daemon's durable-file parser, which clamps the same way. */
-export function clampPreview(text: string): string {
-	const single = stripMarkdown(text.slice(0, PREVIEW_SOURCE_MAX)).replace(/\s+/g, " ").trim();
-	if (single.length <= PREVIEW_MAX) return single;
-	return `${single.slice(0, PREVIEW_MAX - 1)}…`;
-}
+// ── Listing summary (the daemon's preview derivation) ──────────────────
 
 /** Launcher-facing summary derived from a live Document (an unflushed or
  * active Session): the first user text, the most recent user/assistant

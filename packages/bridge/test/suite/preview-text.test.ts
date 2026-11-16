@@ -4,7 +4,7 @@
 // left behind is cheaper than a mangled identifier or arithmetic asterisk.
 
 import { describe, expect, it } from "vitest";
-import { clampPreview } from "../../src/host/session-actor.ts";
+import { clampPreview } from "../../src/host/preview.ts";
 
 describe("clampPreview", () => {
 	it("collapses to one line and caps at 120 characters", () => {

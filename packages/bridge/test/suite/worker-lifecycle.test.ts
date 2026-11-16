@@ -23,7 +23,7 @@ import type {
 	WorkerRegistration,
 	WorkerService,
 } from "../../src/host/worker-contract.ts";
-import type { LocalManagerFactory } from "../../src/host/worker-local.ts";
+import type { LocalRuntimeFactory } from "../../src/host/worker-local.ts";
 import { startLocalWorker } from "../../src/host/worker-local.ts";
 import { createWorkerSocketServer } from "../../src/host/worker-server.ts";
 
@@ -311,14 +311,14 @@ describe("worker offline mode", () => {
 			process.env.PI_SKIP_VERSION_CHECK = saved.skip;
 		});
 
-		const factory: LocalManagerFactory = async () => {
+		const factory: LocalRuntimeFactory = async () => {
 			throw new Error("no manager is created here");
 		};
 		const worker = await startLocalWorker({
 			projects: [project],
 			agentDir: root,
 			modelRuntime: { getAvailableSnapshot: () => [], getProvider: () => undefined } as unknown as ModelRuntime,
-			managerFactory: factory,
+			runtimeFactory: factory,
 			skipStorageLock: true,
 			idleGcMs: 60_000,
 			unflushedIdleGcMs: 60_000,

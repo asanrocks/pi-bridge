@@ -16,11 +16,10 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { WebSocket } from "ws";
 import { openWorkerSocket } from "./daemon-socket.ts";
-import { createManager } from "./manager.ts";
 import { buildProjects } from "./projects.ts";
-import { DEFAULT_IDLE_GC_MS, DEFAULT_UNFLUSHED_IDLE_GC_MS } from "./session-actor.ts";
+import { createSessionRuntime, DEFAULT_IDLE_GC_MS, DEFAULT_UNFLUSHED_IDLE_GC_MS } from "./session-runtime/index.ts";
 import type { WorkerInfo } from "./worker-contract.ts";
-import { type LocalManagerFactory, type LocalWorker, startLocalWorker } from "./worker-local.ts";
+import { type LocalRuntimeFactory, type LocalWorker, startLocalWorker } from "./worker-local.ts";
 import { WORKER_REJECTED_CLOSE_CODE } from "./worker-protocol.ts";
 import { createWorkerSocketServer, serveWorkerConnection, type WorkerSocketServer } from "./worker-server.ts";
 
@@ -51,7 +50,7 @@ export async function runWorkerProcess(options: WorkerProcessOptions): Promise<W
 	const worker = await startLocalWorker({
 		projects,
 		agentDir,
-		managerFactory: createManager,
+		runtimeFactory: createSessionRuntime,
 		idleGcMs: options.idleGcMs ?? DEFAULT_IDLE_GC_MS,
 		unflushedIdleGcMs: options.unflushedIdleGcMs ?? DEFAULT_UNFLUSHED_IDLE_GC_MS,
 	});
@@ -92,8 +91,8 @@ export interface WorkerClientOptions {
 	readonly retryMaxMs?: number;
 	readonly onLinkLost?: (error: Error) => void;
 	readonly onLinkUp?: (info: WorkerInfo) => void;
-	/** Injectable Manager factory and model runtime (test seam). */
-	readonly managerFactory?: LocalManagerFactory;
+	/** Injectable runtime factory and model runtime (test seam). */
+	readonly runtimeFactory?: LocalRuntimeFactory;
 	readonly modelRuntime?: ModelRuntime;
 }
 
@@ -132,7 +131,7 @@ export async function runWorkerClient(options: WorkerClientOptions): Promise<Wor
 	const worker = await startLocalWorker({
 		projects,
 		agentDir,
-		managerFactory: options.managerFactory ?? createManager,
+		runtimeFactory: options.runtimeFactory ?? createSessionRuntime,
 		idleGcMs: options.idleGcMs ?? DEFAULT_IDLE_GC_MS,
 		unflushedIdleGcMs: options.unflushedIdleGcMs ?? DEFAULT_UNFLUSHED_IDLE_GC_MS,
 		...(options.modelRuntime !== undefined ? { modelRuntime: options.modelRuntime } : {}),

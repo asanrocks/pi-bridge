@@ -116,9 +116,13 @@ cache/sync policy. The ViewModel is also pure and maps the active Document
 branch into turns, actions, git observations, sibling navigation, and pull
 requests. Neither layer knows about WebSockets, the DOM, or the filesystem.
 
-**Host.** The Manager subscribes to pi, applies live events, and installs
-persisted entries from pi's entry list through one refresh boundary; it sends
-patches to its listeners. A Connection owns one WebSocket, one attachment, and
+**Host.** One Session runtime component
+(`src/host/session-runtime/`) owns everything that executes for a Session: the
+pi runtime, the Manager's canonical Document, command admission, observations,
+lifecycle notifications, and disposal. Its public entry exposes a builder and
+a runtime handle; the Manager itself is private. The Manager subscribes to pi,
+applies live events, and installs persisted entries from pi's entry list
+through one refresh boundary; it sends patches to its listeners. A Connection owns one WebSocket, one attachment, and
 the RPC demux; it sends initial sync before later live patches and stamps every
 observation frame with the attachment generation. Lazy demand and the filtering
 it implies belong to the observation (the Worker), so a Connection holds no
@@ -345,7 +349,7 @@ These are the load-bearing rules for changes across layers:
 6. **A Manager serves exactly one Session.** An Activation is never rebound;
    Project/stem resolution and activation reservations enforce exclusivity.
    A Connection reaches a Session only through a target-bound command surface,
-   and the Session actor owns the work admitted against that registration:
+   and the Session runtime owns the work admitted against that registration:
    mutations serialize in admission order, turns/aborts/reads run immediately
    but tracked, and its terminal `close` is the one disposal path —
    collection and shutdown both go through it.
@@ -383,7 +387,7 @@ These are the load-bearing rules for changes across layers:
 16. **The cache is disposable derived state.** Server validation and
     authoritative initial sync determine correctness, not IndexedDB contents.
 17. **Async work is admitted by a named owner.** Every asynchronous
-    transition belongs to a LifecycleScope, a reactor, or the Session actor;
+    transition belongs to a LifecycleScope, a reactor, or the Session runtime;
     a superseded or terminal owner ignores late completions instead of each
     call site re-checking "is this still current?", admits no new externally
     visible work once superseded (a stale completion is dropped, and a not-
@@ -404,7 +408,7 @@ guarded against.
 | Owner | Admits | Supersede rule | Terminal |
 | --- | --- | --- | --- |
 | Reactor (`core/reactor.ts`) | Navigation transitions, alias resolution, creation transitions | Admission is gated by intent ownership: a superseded transition sends nothing and settles its caller; a completion carries the admitting message's epoch and the step compares; a creation's initial sync carries its operation id and commits only while its creation is the newest intent | `close()` — drains messages, effects, completions |
-| Session actor (`host/session-actor.ts`) | Session commands, observations, and the idle-collection decision against one registration | Commands capture the target; admission rejects once `close` began; a live capability is an attached observation and cancels idle collection | `close()` — disposes the runtime exactly once, drains tracked work, releases every observation |
+| Session runtime (`host/session-runtime/`) | Session commands, observations, and the idle-collection decision against one registration; the Manager and actor are private to the component | Commands capture the target; admission rejects once `close` began; a live capability is an attached observation and cancels idle collection | `close()` — disposes the runtime exactly once, drains tracked work, releases every observation |
 | `LifecycleScope` (Connection transitions) | `openSession`/`newSession`/`detach` per socket | Arrival order; a disposed Connection refuses admission | `dispose()` — the awaited drain |
 | `LifecycleScope` (settings mutations) | Worker-global `enabledModels` writes | Arrival order | Worker `dispose()` awaits `close()` |
 | Worker client (`host/worker-client.ts`) | Requests, observation frames, and Worker events over one socket | A link that misses its heartbeat deadline is lost; a late reply finds no pending entry and is dropped; `unavailable` and a socket failure take the same terminal path, settling pending requests and ending observations with a `closed` frame | `dispose()` — shutdown request, heartbeat stopped, pending requests rejected, observations ended |

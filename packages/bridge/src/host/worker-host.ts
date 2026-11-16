@@ -16,9 +16,8 @@ import { type ChildProcess, spawn } from "node:child_process";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { WebSocket } from "ws";
 import type { BuildMismatch } from "../core/index.ts";
-import { createManager } from "./manager.ts";
 import type { ProjectConfig } from "./projects.ts";
-import { DEFAULT_IDLE_GC_MS, DEFAULT_UNFLUSHED_IDLE_GC_MS } from "./session-actor.ts";
+import { createSessionRuntime, DEFAULT_IDLE_GC_MS, DEFAULT_UNFLUSHED_IDLE_GC_MS } from "./session-runtime/index.ts";
 import {
 	adoptWorkerConnection,
 	connectWorker,
@@ -27,7 +26,7 @@ import {
 	WorkerRegistrationError,
 } from "./worker-client.ts";
 import type { WorkerEvent, WorkerInfo, WorkerService } from "./worker-contract.ts";
-import type { LocalManagerFactory } from "./worker-local.ts";
+import type { LocalRuntimeFactory } from "./worker-local.ts";
 import { startLocalWorker } from "./worker-local.ts";
 
 export type WorkerHostMode =
@@ -53,7 +52,7 @@ export interface WorkerHostOptions {
 	/** Names the serving surface owns; a Project may not claim one. */
 	readonly reservedProjectIds: Iterable<string>;
 	readonly modelRuntime?: ModelRuntime;
-	readonly managerFactory?: LocalManagerFactory;
+	readonly runtimeFactory?: LocalRuntimeFactory;
 	readonly idleGcMs?: number;
 	readonly unflushedIdleGcMs?: number;
 	readonly onEvent: (event: WorkerEvent) => void;
@@ -138,7 +137,7 @@ export async function createWorkerHost(options: WorkerHostOptions): Promise<Work
 		const worker = await startLocalWorker({
 			projects: options.mode.projects,
 			agentDir: options.agentDir,
-			managerFactory: options.managerFactory ?? createManager,
+			runtimeFactory: options.runtimeFactory ?? createSessionRuntime,
 			idleGcMs: options.idleGcMs ?? DEFAULT_IDLE_GC_MS,
 			unflushedIdleGcMs: options.unflushedIdleGcMs ?? DEFAULT_UNFLUSHED_IDLE_GC_MS,
 			...(options.modelRuntime !== undefined ? { modelRuntime: options.modelRuntime } : {}),

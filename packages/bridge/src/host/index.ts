@@ -22,8 +22,6 @@ export {
 } from "./daemon-socket.ts";
 export type { DiscoverySteps, ProbeResult, StartupRole } from "./discovery.ts";
 export { isSocketTaken, resolveStartupRole } from "./discovery.ts";
-export type { ConnectionHandle, CreateManagerOptions, Manager, Settlement } from "./manager.ts";
-export { createManager } from "./manager.ts";
 export type {
 	DaemonTitleState,
 	SessionActivity,
@@ -32,23 +30,28 @@ export type {
 	WorkerTitleState,
 } from "./process-title.ts";
 export { bootstrapProcessTitle, setDaemonTitle, setWorkerTitle } from "./process-title.ts";
-export type {
-	ActorMetadata,
-	ActorPhase,
-	ObservationCapability,
-	SessionActor,
-	SessionActorOptions,
-	SessionAdmission,
-	SessionCapability,
-	SessionObserver,
-} from "./session-actor.ts";
-export { createSessionActor } from "./session-actor.ts";
 export type { CatalogLiveEntry, SessionCatalog } from "./session-catalog.ts";
 export { assertNoSessionIdConflicts, createSessionCatalog } from "./session-catalog.ts";
 export type { SessionCommandSurface, SessionCommands } from "./session-commands.ts";
 export { bindSessionCommands, bindWorkerCommands } from "./session-commands.ts";
 export type { AdmissionToken, Placement, SessionLocations } from "./session-locations.ts";
 export { createSessionLocations } from "./session-locations.ts";
+export type {
+	ActivationAuthorization,
+	ContextMail,
+	RuntimeCapability,
+	RuntimeCommands,
+	RuntimeObservation,
+	SessionLifecyclePhase,
+	SessionMetadata,
+	SessionObserver,
+	SessionRuntime,
+	SessionRuntimeBuilder,
+	SessionRuntimeHooks,
+	SessionRuntimeOptions,
+	Settlement,
+} from "./session-runtime/index.ts";
+export { createSessionRuntime } from "./session-runtime/index.ts";
 export type {
 	AcquireStorageLockOptions,
 	StorageLock,
@@ -80,7 +83,7 @@ export type {
 } from "./worker-contract.ts";
 export type { WorkerHost, WorkerHostMode, WorkerHostOptions } from "./worker-host.ts";
 export { adoptWorkerHost, createWorkerHost } from "./worker-host.ts";
-export type { LocalManagerFactory, LocalWorker, LocalWorkerOptions } from "./worker-local.ts";
+export type { LocalRuntimeFactory, LocalWorker, LocalWorkerOptions } from "./worker-local.ts";
 export { createLocalWorker, enterOfflineMode, startLocalWorker } from "./worker-local.ts";
 export type {
 	WorkerClientOptions,

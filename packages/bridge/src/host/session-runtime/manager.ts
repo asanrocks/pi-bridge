@@ -24,7 +24,6 @@ import {
 	type Document,
 	GIT_STAMP_CUSTOM_TYPE,
 	type ImageContent,
-	type InitialSyncFrame,
 	initFromEntries,
 	type JsonValue,
 	type ModelRef,
@@ -35,11 +34,12 @@ import {
 	type SessionOutcome,
 	type SessionRef,
 	setAtPath,
-} from "../core/index.ts";
-import { buildInterruptedToolsRelay } from "../core/recovery.ts";
-import type { AgentControlService } from "./agent-control.ts";
-import { createGitStampExtensionWithTrigger, type GitStampDeps, type GitStampTrigger } from "./git-stamp-extension.ts";
-import { resolveActivity, type SessionActivity, type SessionPhase } from "./process-title.ts";
+} from "../../core/index.ts";
+import { buildInterruptedToolsRelay } from "../../core/recovery.ts";
+import type { AgentControlService } from "../agent-control.ts";
+import { createGitStampExtensionWithTrigger, type GitStampDeps, type GitStampTrigger } from "../git-stamp-extension.ts";
+import { resolveActivity } from "../process-title.ts";
+import type { ContextMail, SessionActivity, SessionObserver, SessionPhase, Settlement } from "./contract.ts";
 
 // ============================================================================
 // Helpers
@@ -123,33 +123,10 @@ export interface CreateManagerOptions {
  * attach. There is no rebind: an activation serves exactly one session for its
  * lifetime (ADR 11).
  */
-export interface ConnectionHandle {
-	onPatch(patch: Patch): void;
-	onInitialSync(frame: InitialSyncFrame): void;
-}
-
-/** Which settle a Manager reports: the end of one pi turn (an assistant step,
- * with the tool results it produced) or of the whole execution. One tagged
- * value rather than a boolean, because each listener acts on one of the two.
- *
- * Only the execution carries an outcome: pi reports the stop reason on the
- * turn's message and repeats only the abort flag on `agent_settled`, so the
- * run's own end is where "finished", "stopped", and "failed" become one
- * fact. A turn boundary never has one — the run continues past it. */
-export type Settlement =
-	| { readonly boundary: "turn" }
-	| { readonly boundary: "execution"; readonly outcome: SessionOutcome };
+export type ConnectionHandle = SessionObserver;
 
 /** The message a `turn_end` carries. */
 type TurnMessage = Extract<AgentSessionEvent, { type: "turn_end" }>["message"];
-
-/** Presentation of a context fragment: whether the transcript shows it, and the
- * structured provenance the view project from. Absent for policy briefs, which
- * the model reads and the human does not see. */
-export interface ContextMail {
-	readonly display: boolean;
-	readonly details?: unknown;
-}
 
 /** pi's stop reason as the outcome vocabulary: an aborted or failed assistant
  * message ends the run that way; anything else finished it. */

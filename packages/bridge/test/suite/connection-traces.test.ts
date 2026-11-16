@@ -14,13 +14,14 @@ import type { WebSocket } from "ws";
 import type { Document, SessionRef } from "../../src/core/index.ts";
 import { Connection } from "../../src/host/connection.ts";
 import type { DaemonVerbs } from "../../src/host/connection-verbs.ts";
-import type { ConnectionHandle, Manager } from "../../src/host/manager.ts";
 import type { ProjectConfig } from "../../src/host/projects.ts";
 import { bindWorkerCommands } from "../../src/host/session-commands.ts";
+import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
 import type { ObservedSession, WorkerObservationSink } from "../../src/host/worker-contract.ts";
-import { createLocalWorker, type LocalManagerFactory, type LocalWorker } from "../../src/host/worker-local.ts";
+import { createLocalWorker, type LocalRuntimeFactory, type LocalWorker } from "../../src/host/worker-local.ts";
 import { buildStamp } from "../../src/version.ts";
 import { collectFrames, createWsPair, waitForFrame, waitForOpen } from "./conn-helpers.ts";
+import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -139,25 +140,25 @@ function makeBundle(): Bundle {
 	const managers = new Map<string, TraceManager>();
 	const sessionsChanged: string[] = [];
 	let freshCount = 0;
-	const factory: LocalManagerFactory = async (opts) => {
+	const factory: LocalRuntimeFactory = async (opts) => {
 		const resumed = opts?.sessionPath;
 		if (resumed) {
 			const stem = basename(resumed, ".jsonl");
 			const tm = traceManager(stem);
 			managers.set(stem, tm);
-			return tm.manager;
+			return runtimeBuilderFromManager(tm.manager);
 		}
 		freshCount += 1;
 		const stem = `new-${freshCount}`;
 		const tm = traceManager(stem, join(sessionDir, `${stem}.jsonl`));
 		managers.set(stem, tm);
-		return tm.manager;
+		return runtimeBuilderFromManager(tm.manager);
 	};
 	const worker = createLocalWorker({
 		projects: [project],
 		agentDir: root,
 		modelRuntime: {} as ModelRuntime,
-		managerFactory: factory,
+		runtimeFactory: factory,
 		idleGcMs: 60_000,
 		unflushedIdleGcMs: 60_000,
 		requestedThinkingLevel: () => "off",

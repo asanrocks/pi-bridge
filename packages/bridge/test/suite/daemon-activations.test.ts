@@ -1,5 +1,5 @@
 // Daemon activation integration tests (ADR 11) — drives the Project/activation
-// registry through the injectable managerFactory seam over a real WS client.
+// registry through the injectable runtime factory seam over a real WS client.
 // The faux Managers are stubs (not running pi): this covers daemon routing,
 // activation sharing, detach-before-attach, idle GC, session queries, and the
 // address/identity rules, not pi itself.
@@ -14,13 +14,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import type { Document, Patch, RpcReply, SessionRef } from "../../src/core/index.ts";
 import { MAX_PINNED_MODELS } from "../../src/core/index.ts";
-import {
-	type ConnectionHandle,
-	Daemon,
-	type DaemonOptions,
-	type Manager,
-	type Settlement,
-} from "../../src/host/index.ts";
+import { Daemon, type DaemonOptions, type Settlement } from "../../src/host/index.ts";
+import type { SessionRuntimeOptions } from "../../src/host/session-runtime/index.ts";
+import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
+import { runtimeFactoryOf } from "./runtime-stub.ts";
 
 // ---------------------------------------------------------------------------
 // Stub Manager
@@ -276,9 +273,9 @@ async function makeFauxRuntime(): Promise<ModelRuntime> {
 	return modelRuntime;
 }
 
-/** Factory that records stubs by session id, mirroring the daemon's injected
- * manager factory seam (`CreateManagerOptions`). */
-function stubMediator(): NonNullable<DaemonOptions["managerFactory"]> {
+/** A Manager-returning factory that records stubs by session id; the runtime
+ * factory adapter installs each one through the real binding path. */
+function stubMediator(): (opts: SessionRuntimeOptions) => Promise<Manager> {
 	return async (opts) => {
 		const stub = makeStubManager(opts ?? {});
 		stubs.set(stub.sessionId, stub);
@@ -832,7 +829,7 @@ describe("daemon: session scan containment", () => {
 		mkdirSync(dir, { recursive: true });
 		symlinkSync(join(root, "outside", "secret.jsonl"), join(dir, "leak.jsonl"));
 
-		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const { port } = await startDaemon({ agentDir, allow: [a], runtimeFactory: runtimeFactoryOf(stubMediator()) });
 		const projectId = basename(a).toLowerCase();
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
@@ -853,7 +850,7 @@ describe("daemon: session scan containment", () => {
 		const dir = sessionDirFor(a, agentDir);
 		symlinkSync(join(root, "outside", "secret.jsonl"), join(dir, "leak.jsonl"));
 
-		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const { port } = await startDaemon({ agentDir, allow: [a], runtimeFactory: runtimeFactoryOf(stubMediator()) });
 		const projectId = basename(a).toLowerCase();
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
@@ -870,7 +867,7 @@ describe("daemon: session scan containment", () => {
 describe("daemon: session activation", () => {
 	it("newSession attaches, lists as active/unflushed, and is addressable", async () => {
 		const { agentDir, a } = makeProjectRoots();
-		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const { port } = await startDaemon({ agentDir, allow: [a], runtimeFactory: runtimeFactoryOf(stubMediator()) });
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
 		const projectId = basename(a).toLowerCase();
@@ -917,12 +914,12 @@ describe("daemon: session activation", () => {
 				],
 			},
 		};
-		const factory: NonNullable<DaemonOptions["managerFactory"]> = async (opts) => {
+		const factory: (opts: SessionRuntimeOptions) => Promise<Manager> = async (opts) => {
 			const stub = makeStubManager({ ...opts, entries, sessionId: "sess-live-preview" });
 			stubs.set(stub.sessionId, stub);
 			return stub.manager;
 		};
-		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: factory });
+		const { port } = await startDaemon({ agentDir, allow: [a], runtimeFactory: runtimeFactoryOf(factory) });
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
 		const projectId = basename(a).toLowerCase();
@@ -983,12 +980,12 @@ describe("daemon: session activation", () => {
 				],
 			},
 		};
-		const factory: NonNullable<DaemonOptions["managerFactory"]> = async (opts) => {
+		const factory: (opts: SessionRuntimeOptions) => Promise<Manager> = async (opts) => {
 			const stub = makeStubManager({ ...opts, entries, sessionId: "sess-live-thinking" });
 			stubs.set(stub.sessionId, stub);
 			return stub.manager;
 		};
-		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: factory });
+		const { port } = await startDaemon({ agentDir, allow: [a], runtimeFactory: runtimeFactoryOf(factory) });
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
 		const projectId = basename(a).toLowerCase();
@@ -1011,10 +1008,10 @@ describe("daemon: session activation", () => {
 		const { port } = await startDaemon({
 			agentDir,
 			allow: [a],
-			managerFactory: async (opts) => {
+			runtimeFactory: runtimeFactoryOf(async (opts) => {
 				factoryCalls++;
 				return makeStubManager(opts ?? {}).manager;
-			},
+			}),
 		});
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
@@ -1046,11 +1043,11 @@ describe("daemon: session activation", () => {
 		const { port } = await startDaemon({
 			agentDir,
 			allow: [a],
-			managerFactory: async (opts) => {
+			runtimeFactory: runtimeFactoryOf(async (opts) => {
 				const stub = makeStubManager(opts ?? {});
 				stubRef.current = stub;
 				return stub.manager;
-			},
+			}),
 		});
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
@@ -1078,11 +1075,11 @@ describe("daemon: session activation", () => {
 		const { port } = await startDaemon({
 			agentDir,
 			allow: [a],
-			managerFactory: async (opts) => {
+			runtimeFactory: runtimeFactoryOf(async (opts) => {
 				const stub = makeStubManager(opts ?? {});
 				stubRef.current = stub;
 				return stub.manager;
-			},
+			}),
 		});
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
@@ -1118,11 +1115,13 @@ describe("daemon: session activation", () => {
 		const { port, daemon } = await startDaemon({
 			agentDir,
 			allow: [a],
-			managerFactory: async (opts) =>
-				makeStubManager({
-					...(opts ?? {}),
-					setModelError: new Error("Model not found: p/m"),
-				}).manager,
+			runtimeFactory: runtimeFactoryOf(
+				async (opts) =>
+					makeStubManager({
+						...(opts ?? {}),
+						setModelError: new Error("Model not found: p/m"),
+					}).manager,
+			),
 		});
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
@@ -1150,11 +1149,13 @@ describe("daemon: session activation", () => {
 		const { port, daemon } = await startDaemon({
 			agentDir,
 			allow: [a],
-			managerFactory: async (opts) =>
-				makeStubManager({
-					...(opts ?? {}),
-					admitError: refuseAdmission ? new Error("no model selected") : undefined,
-				}).manager,
+			runtimeFactory: runtimeFactoryOf(
+				async (opts) =>
+					makeStubManager({
+						...(opts ?? {}),
+						admitError: refuseAdmission ? new Error("no model selected") : undefined,
+					}).manager,
+			),
 		});
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
@@ -1184,7 +1185,11 @@ describe("daemon: session activation", () => {
 
 	it("rejects newSession without text", async () => {
 		const { agentDir, a } = makeProjectRoots();
-		const { port, daemon } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const { port, daemon } = await startDaemon({
+			agentDir,
+			allow: [a],
+			runtimeFactory: runtimeFactoryOf(stubMediator()),
+		});
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
 		const projectId = basename(a).toLowerCase();
@@ -1225,12 +1230,12 @@ describe("daemon: session activation", () => {
 		const { port } = await startDaemon({
 			agentDir,
 			allow: [a],
-			managerFactory: async (opts) => {
+			runtimeFactory: runtimeFactoryOf(async (opts) => {
 				factoryCalls++;
 				const stub = makeStubManager(opts ?? {});
 				stubRef.current = stub;
 				return stub.manager;
-			},
+			}),
 		});
 		const projectId = basename(a).toLowerCase();
 		const stem = writeSessionFile(a, agentDir, "durable-1");
@@ -1278,7 +1283,7 @@ describe("daemon: session activation", () => {
 
 	it("rejects unknown projects, unknown stems, and escaping stems", async () => {
 		const { agentDir, a } = makeProjectRoots();
-		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const { port } = await startDaemon({ agentDir, allow: [a], runtimeFactory: runtimeFactoryOf(stubMediator()) });
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
 		const projectId = basename(a).toLowerCase();
@@ -1302,11 +1307,11 @@ describe("daemon: session activation", () => {
 		const { port } = await startDaemon({
 			agentDir,
 			allow: [a],
-			managerFactory: async (opts) => {
+			runtimeFactory: runtimeFactoryOf(async (opts) => {
 				const stub = makeStubManager(opts ?? {});
 				stubRef.current = stub;
 				return stub.manager;
-			},
+			}),
 		});
 		const projectId = basename(a).toLowerCase();
 		const stem = writeSessionFile(a, agentDir, "keep-1");
@@ -1353,7 +1358,9 @@ describe("daemon: session activation", () => {
 			// Both files' headers claim `dup-id`; the stub mirrors that so the
 			// daemon's single-owner check is exercised (the stub does not read
 			// the file header itself).
-			managerFactory: async (opts) => makeStubManager({ ...(opts ?? {}), sessionId: "dup-id" }).manager,
+			runtimeFactory: runtimeFactoryOf(
+				async (opts) => makeStubManager({ ...(opts ?? {}), sessionId: "dup-id" }).manager,
+			),
 		});
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
@@ -1382,13 +1389,13 @@ describe("daemon: session activation", () => {
 		const { port, daemon } = await startDaemon({
 			agentDir,
 			allow: [a],
-			managerFactory: async (opts) => {
+			runtimeFactory: runtimeFactoryOf(async (opts) => {
 				factoryCalls++;
 				await factoryGate;
 				const stub = makeStubManager(opts ?? {});
 				stubRef.current = stub;
 				return stub.manager;
-			},
+			}),
 		});
 		const projectId = basename(a).toLowerCase();
 		const stem = writeSessionFile(a, agentDir, "durable-shutdown");
@@ -1430,7 +1437,7 @@ describe("daemon: session activation", () => {
 		const { port, daemon } = await startDaemon({
 			agentDir,
 			allow: [a],
-			managerFactory: async (opts) => {
+			runtimeFactory: runtimeFactoryOf(async (opts) => {
 				await factoryGate;
 				const stub = makeStubManager(opts ?? {});
 				stubRef.current = stub;
@@ -1445,7 +1452,7 @@ describe("daemon: session activation", () => {
 						await original.dispose();
 					},
 				} as Manager;
-			},
+			}),
 		});
 		const projectId = basename(a).toLowerCase();
 
@@ -1476,7 +1483,7 @@ describe("daemon: session activation", () => {
 		const { port, daemon } = await startDaemon({
 			agentDir,
 			allow: [a],
-			managerFactory: async (opts) => {
+			runtimeFactory: runtimeFactoryOf(async (opts) => {
 				const stub = makeStubManager(opts ?? {});
 				const original = stub.manager;
 				const counting = {
@@ -1488,7 +1495,7 @@ describe("daemon: session activation", () => {
 				} as Manager;
 				stubs.set(stub.sessionId, stub);
 				return counting;
-			},
+			}),
 		});
 		const projectId = basename(a).toLowerCase();
 		const stem1 = writeSessionFile(a, agentDir, "drain-1");
@@ -1524,10 +1531,10 @@ describe("daemon: idle GC", () => {
 			allow: [a],
 			idleGcMs: 40,
 			unflushedIdleGcMs: 40,
-			managerFactory: async (opts) => {
+			runtimeFactory: runtimeFactoryOf(async (opts) => {
 				factoryCalls++;
 				return makeStubManager(opts ?? {}).manager;
-			},
+			}),
 		});
 		const projectId = basename(a).toLowerCase();
 		const stem = writeSessionFile(a, agentDir, "gc-1");
@@ -1563,12 +1570,12 @@ describe("daemon: idle GC", () => {
 			allow: [a],
 			idleGcMs: 40,
 			unflushedIdleGcMs: 40,
-			managerFactory: async (opts) => {
+			runtimeFactory: runtimeFactoryOf(async (opts) => {
 				factoryCalls++;
 				const stub = makeStubManager(opts ?? {});
 				stubRef.current = stub;
 				return stub.manager;
-			},
+			}),
 		});
 		const projectId = basename(a).toLowerCase();
 		const stem = writeSessionFile(a, agentDir, "gc-2");
@@ -1607,7 +1614,7 @@ describe("daemon: idle GC", () => {
 			allow: [a],
 			idleGcMs: 20,
 			unflushedIdleGcMs: 20,
-			managerFactory: async (opts) => {
+			runtimeFactory: runtimeFactoryOf(async (opts) => {
 				factoryCalls++;
 				const stub = makeStubManager(opts ?? {});
 				const originalDispose = stub.manager.dispose.bind(stub.manager);
@@ -1617,7 +1624,7 @@ describe("daemon: idle GC", () => {
 					await originalDispose();
 				};
 				return stub.manager;
-			},
+			}),
 		});
 		const projectId = basename(a).toLowerCase();
 		const stem = writeSessionFile(a, agentDir, "gc-race");
@@ -1654,20 +1661,22 @@ describe("daemon: idle GC", () => {
 			unflushedIdleGcMs: 300,
 			// Entry-bearing document: the stub session file is never written, so
 			// the activation holds non-durable entries only the long cap protects.
-			managerFactory: async (opts) =>
-				makeStubManager({
-					...(opts ?? {}),
-					entries: {
-						m1: {
-							id: "m1",
-							parentId: null,
-							timestamp: "2026-01-01T00:00:00Z",
-							kind: "message",
-							role: "user",
-							content: [],
+			runtimeFactory: runtimeFactoryOf(
+				async (opts) =>
+					makeStubManager({
+						...(opts ?? {}),
+						entries: {
+							m1: {
+								id: "m1",
+								parentId: null,
+								timestamp: "2026-01-01T00:00:00Z",
+								kind: "message",
+								role: "user",
+								content: [],
+							},
 						},
-					},
-				}).manager,
+					}).manager,
+			),
 		});
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
@@ -1704,11 +1713,11 @@ describe("daemon: idle GC", () => {
 			allow: [a],
 			idleGcMs: 40,
 			unflushedIdleGcMs: 40,
-			managerFactory: async (opts) => {
+			runtimeFactory: runtimeFactoryOf(async (opts) => {
 				const stub = makeStubManager(opts ?? {});
 				stubRef.current = stub;
 				return stub.manager;
-			},
+			}),
 		});
 		const projectId = basename(a).toLowerCase();
 		const stem = writeSessionFile(a, agentDir, "gc-stream");
@@ -1767,11 +1776,11 @@ describe("daemon: idle GC", () => {
 			allow: [a],
 			idleGcMs: 40,
 			unflushedIdleGcMs: 40,
-			managerFactory: async (opts) => {
+			runtimeFactory: runtimeFactoryOf(async (opts) => {
 				signalFactory();
 				await factoryGate;
 				return makeStubManager(opts ?? {}).manager;
-			},
+			}),
 		});
 		const projectId = basename(a).toLowerCase();
 		const stem = writeSessionFile(a, agentDir, "gc-dead");
@@ -1808,12 +1817,12 @@ describe("daemon: setSessionLocation(archive)", () => {
 		const { port } = await startDaemon({
 			agentDir,
 			allow: [a],
-			managerFactory: async (opts) => {
+			runtimeFactory: runtimeFactoryOf(async (opts) => {
 				factoryCalls++;
 				const stub = makeStubManager(opts ?? {});
 				stubs.set(stub.sessionId, stub);
 				return stub.manager;
-			},
+			}),
 		});
 		const projectId = basename(a).toLowerCase();
 		const stem = writeSessionFile(a, agentDir, "kill-1");
@@ -1855,7 +1864,7 @@ describe("daemon: setSessionLocation(archive)", () => {
 
 	it("rejects unknown projects and stems with no session at all; a dormant file closes", async () => {
 		const { agentDir, a } = makeProjectRoots();
-		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const { port } = await startDaemon({ agentDir, allow: [a], runtimeFactory: runtimeFactoryOf(stubMediator()) });
 		const projectId = basename(a).toLowerCase();
 		const dormantStem = writeSessionFile(a, agentDir, "kill-2");
 
@@ -1889,7 +1898,7 @@ describe("daemon: setSessionLocation(archive)", () => {
 
 	it("severs attached connections without stalling the registry", async () => {
 		const { agentDir, a } = makeProjectRoots();
-		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const { port } = await startDaemon({ agentDir, allow: [a], runtimeFactory: runtimeFactoryOf(stubMediator()) });
 		const projectId = basename(a).toLowerCase();
 		const stem1 = writeSessionFile(a, agentDir, "kill-3");
 		const stem2 = writeSessionFile(a, agentDir, "kill-4");
@@ -1930,7 +1939,7 @@ describe("daemon: setSessionLocation(archive)", () => {
 
 	it("detaches attached connections and pushes session_closed before the archive reply", async () => {
 		const { agentDir, a } = makeProjectRoots();
-		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const { port } = await startDaemon({ agentDir, allow: [a], runtimeFactory: runtimeFactoryOf(stubMediator()) });
 		const projectId = basename(a).toLowerCase();
 		const stem = writeSessionFile(a, agentDir, "kill-notify");
 
@@ -1985,12 +1994,12 @@ describe("daemon: setSessionLocation(archive)", () => {
 		const { port } = await startDaemon({
 			agentDir,
 			allow: [a],
-			managerFactory: async (opts) => {
+			runtimeFactory: runtimeFactoryOf(async (opts) => {
 				await factoryGate;
 				const stub = makeStubManager(opts ?? {});
 				created.push(stub);
 				return stub.manager;
-			},
+			}),
 		});
 		const projectId = basename(a).toLowerCase();
 		const stem = writeSessionFile(a, agentDir, "kill-pending");
@@ -2035,7 +2044,7 @@ describe("daemon: setSessionLocation(archive)", () => {
 		const { port } = await startDaemon({
 			agentDir,
 			allow: [a],
-			managerFactory: async (opts) => {
+			runtimeFactory: runtimeFactoryOf(async (opts) => {
 				factoryCalls++;
 				const stub = makeStubManager(opts ?? {});
 				created.push(stub);
@@ -2051,7 +2060,7 @@ describe("daemon: setSessionLocation(archive)", () => {
 					},
 				} as Manager;
 				return gated;
-			},
+			}),
 		});
 		const projectId = basename(a).toLowerCase();
 		const stem = writeSessionFile(a, agentDir, "kill-race");
@@ -2088,7 +2097,7 @@ describe("daemon: setSessionLocation(archive)", () => {
 describe("daemon: trashSession", () => {
 	it("trashes a dormant session: the file moves under the reserved prefix and leaves discovery", async () => {
 		const { agentDir, a } = makeProjectRoots();
-		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const { port } = await startDaemon({ agentDir, allow: [a], runtimeFactory: runtimeFactoryOf(stubMediator()) });
 		const projectId = basename(a).toLowerCase();
 		const stem = writeSessionFile(a, agentDir, "arch-1");
 		const dir = sessionDirFor(a, agentDir);
@@ -2130,7 +2139,7 @@ describe("daemon: trashSession", () => {
 
 	it("closes a live session before moving its file, even mid-stream", async () => {
 		const { agentDir, a } = makeProjectRoots();
-		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const { port } = await startDaemon({ agentDir, allow: [a], runtimeFactory: runtimeFactoryOf(stubMediator()) });
 		const projectId = basename(a).toLowerCase();
 		const stem = writeSessionFile(a, agentDir, "arch-2");
 		const dir = sessionDirFor(a, agentDir);
@@ -2156,7 +2165,7 @@ describe("daemon: trashSession", () => {
 
 	it("pushes session_closed to a connection attached to the trashed session", async () => {
 		const { agentDir, a } = makeProjectRoots();
-		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const { port } = await startDaemon({ agentDir, allow: [a], runtimeFactory: runtimeFactoryOf(stubMediator()) });
 		const projectId = basename(a).toLowerCase();
 		const stem = writeSessionFile(a, agentDir, "arch-notify");
 
@@ -2191,7 +2200,7 @@ describe("daemon: trashSession", () => {
 
 	it("stops an unflushed session and reports that there was no file to trash", async () => {
 		const { agentDir, a } = makeProjectRoots();
-		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const { port } = await startDaemon({ agentDir, allow: [a], runtimeFactory: runtimeFactoryOf(stubMediator()) });
 		const projectId = basename(a).toLowerCase();
 
 		const ws = await openClient(port);
@@ -2231,12 +2240,12 @@ describe("daemon: trashSession", () => {
 		const { port } = await startDaemon({
 			agentDir,
 			allow: [a],
-			managerFactory: async (opts) => {
+			runtimeFactory: runtimeFactoryOf(async (opts) => {
 				await factoryGate;
 				const stub = makeStubManager(opts ?? {});
 				created.push(stub);
 				return stub.manager;
-			},
+			}),
 		});
 		const projectId = basename(a).toLowerCase();
 		const stem = writeSessionFile(a, agentDir, "arch-pending");
@@ -2278,7 +2287,7 @@ describe("daemon: trashSession", () => {
 		mkdirSync(join(dir, ".trash"), { recursive: true });
 		writeSessionAt(join(dir, ".trash", "2026-01-01T00-00-00-000Z_arch-copy.jsonl"), "arch-dup", a);
 
-		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const { port } = await startDaemon({ agentDir, allow: [a], runtimeFactory: runtimeFactoryOf(stubMediator()) });
 		const projectId = basename(a).toLowerCase();
 		const ws = await openClient(port);
 		const frames = collectFrames(ws);
@@ -2292,7 +2301,7 @@ describe("daemon: trashSession", () => {
 
 	it("rejects the reserved trash stem and unknown projects", async () => {
 		const { agentDir, a } = makeProjectRoots();
-		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const { port } = await startDaemon({ agentDir, allow: [a], runtimeFactory: runtimeFactoryOf(stubMediator()) });
 		const projectId = basename(a).toLowerCase();
 		const stem = writeSessionFile(a, agentDir, "arch-3");
 
@@ -2319,7 +2328,7 @@ describe("daemon: trashSession", () => {
 describe("daemon: session listing", () => {
 	it("paginates by the compound cursor and reports the unflushed active session", async () => {
 		const { agentDir, a } = makeProjectRoots();
-		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const { port } = await startDaemon({ agentDir, allow: [a], runtimeFactory: runtimeFactoryOf(stubMediator()) });
 		const projectId = basename(a).toLowerCase();
 
 		// Two durable files with distinct mtimes.
@@ -2446,7 +2455,7 @@ describe("daemon: session listing", () => {
 
 	it("paginates equal-mtime files by the stem tiebreak without skipping or repeating", async () => {
 		const { agentDir, a } = makeProjectRoots();
-		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const { port } = await startDaemon({ agentDir, allow: [a], runtimeFactory: runtimeFactoryOf(stubMediator()) });
 		const projectId = basename(a).toLowerCase();
 		const dir = sessionDirFor(a, agentDir);
 		const stemA = writeSessionFile(a, agentDir, "eq-a-id", "eq-a");
@@ -2481,7 +2490,7 @@ describe("daemon: session listing", () => {
 
 	it("broadcasts a history notice for the Project and a queue delta for admitted work", async () => {
 		const { agentDir, a } = makeProjectRoots();
-		const { port } = await startDaemon({ agentDir, allow: [a], managerFactory: stubMediator() });
+		const { port } = await startDaemon({ agentDir, allow: [a], runtimeFactory: runtimeFactoryOf(stubMediator()) });
 		const projectId = basename(a).toLowerCase();
 		const stem = writeSessionFile(a, agentDir, "chg-1");
 
@@ -2527,7 +2536,7 @@ describe("daemon: queue publication (ADR 24)", () => {
 		const { port } = await startDaemon({
 			agentDir,
 			allow: [a],
-			managerFactory: stubMediator(),
+			runtimeFactory: runtimeFactoryOf(stubMediator()),
 			queuePublishIntervalMs: 400,
 		});
 		const projectId = basename(a).toLowerCase();
@@ -2599,7 +2608,7 @@ describe("daemon: queue publication (ADR 24)", () => {
 		const { port } = await startDaemon({
 			agentDir,
 			allow: [a],
-			managerFactory: stubMediator(),
+			runtimeFactory: runtimeFactoryOf(stubMediator()),
 			// A minute of cooldown: only the user-gesture floor can publish here.
 			queuePublishIntervalMs: 60_000,
 		});
@@ -2643,7 +2652,7 @@ describe("daemon: queue publication (ADR 24)", () => {
 		const { port } = await startDaemon({
 			agentDir,
 			allow: [a],
-			managerFactory: stubMediator(),
+			runtimeFactory: runtimeFactoryOf(stubMediator()),
 			queuePublishIntervalMs: 60_000,
 		});
 		const projectId = basename(a).toLowerCase();
@@ -2690,7 +2699,12 @@ describe("daemon: http static serving", () => {
 		mkdirSync(join(root, "webx"), { recursive: true });
 		writeFileSync(join(root, "webx", "secret.txt"), "secret");
 
-		const { port } = await startDaemon({ agentDir, allow: [a], webRoot, managerFactory: stubMediator() });
+		const { port } = await startDaemon({
+			agentDir,
+			allow: [a],
+			webRoot,
+			runtimeFactory: runtimeFactoryOf(stubMediator()),
+		});
 
 		const rejected = await rawHttpRequest(port, "/assets/../../webx/secret.txt");
 		expect(rejected.status).toBe(403);

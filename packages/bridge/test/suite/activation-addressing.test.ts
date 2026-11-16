@@ -14,8 +14,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Document } from "../../src/core/index.ts";
 import { type ActivationRecord, ActivationRegistry } from "../../src/host/activation-registry.ts";
-import type { ConnectionHandle, Manager } from "../../src/host/manager.ts";
 import type { ProjectConfig } from "../../src/host/projects.ts";
+import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
+import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -133,7 +134,7 @@ function makeHarness(): Harness {
 	let factoryHold: Promise<void> | null = null;
 	const registry = new ActivationRegistry({
 		incarnation: "test",
-		createManager: async (_project, stem, abs) => {
+		createRuntime: async (_project, stem, abs) => {
 			if (factoryHold !== null) {
 				const hold = factoryHold;
 				factoryHold = null;
@@ -142,7 +143,7 @@ function makeHarness(): Harness {
 			const stub = next ?? gatedStub(stem, abs);
 			next = null;
 			managers.push(stub);
-			return stub.manager;
+			return runtimeBuilderFromManager(stub.manager);
 		},
 		idleGcMs: 60_000,
 		unflushedIdleGcMs: 60_000,

@@ -102,6 +102,7 @@ export type {
 	Document,
 	Entry,
 	EntryBase,
+	FieldValue,
 	GetDaemonInfoReply,
 	GetDaemonInfoRequest,
 	GitBaseReply,

@@ -13,9 +13,11 @@ import { basename, join } from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import type { SessionOutcome, SessionRef } from "../../src/core/index.ts";
-import type { ConnectionHandle, Manager, Settlement } from "../../src/host/manager.ts";
 import type { ProjectConfig } from "../../src/host/projects.ts";
-import { createLocalWorker, type LocalManagerFactory, type LocalWorker } from "../../src/host/worker-local.ts";
+import type { Settlement } from "../../src/host/session-runtime/index.ts";
+import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
+import { createLocalWorker, type LocalRuntimeFactory, type LocalWorker } from "../../src/host/worker-local.ts";
+import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -181,16 +183,16 @@ function makeFixture(): Fixture {
 	mkdirSync(sessionDir, { recursive: true });
 	const project: ProjectConfig = { id: "proj", cwd: root, sessionDir };
 	const managers: FakeManager[] = [];
-	const factory: LocalManagerFactory = async (opts) => {
+	const factory: LocalRuntimeFactory = async (opts) => {
 		const manager = fakeManager(opts?.sessionPath);
 		managers.push(manager);
-		return manager;
+		return runtimeBuilderFromManager(manager);
 	};
 	const worker = createLocalWorker({
 		projects: [project],
 		agentDir: join(root, "agent"),
 		modelRuntime: {} as ModelRuntime,
-		managerFactory: factory,
+		runtimeFactory: factory,
 		idleGcMs: 60_000,
 		unflushedIdleGcMs: 60_000,
 		requestedThinkingLevel: () => "off",
@@ -600,17 +602,17 @@ describe("session-location wiring: restart recovery", () => {
 
 		const build = () => {
 			const managers: FakeManager[] = [];
-			const factory: LocalManagerFactory = async (opts) => {
+			const factory: LocalRuntimeFactory = async (opts) => {
 				const manager = fakeManager(opts?.sessionPath);
 				managers.push(manager);
-				return manager;
+				return runtimeBuilderFromManager(manager);
 			};
 			return {
 				worker: createLocalWorker({
 					projects: [project],
 					agentDir: join(root, "agent"),
 					modelRuntime: {} as ModelRuntime,
-					managerFactory: factory,
+					runtimeFactory: factory,
 					idleGcMs: 60_000,
 					unflushedIdleGcMs: 60_000,
 					requestedThinkingLevel: () => "off",

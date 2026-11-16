@@ -22,11 +22,14 @@ import {
 	initFromEntries,
 	isEntrySealed,
 } from "../../src/core/index.ts";
-import type { Manager } from "../../src/host/index.ts";
-import { createManager, Daemon } from "../../src/host/index.ts";
+import { Daemon } from "../../src/host/index.ts";
+import type { SessionRuntimeOptions } from "../../src/host/session-runtime/index.ts";
+import type { Manager } from "../../src/host/session-runtime/manager.ts";
+import { createManager } from "../../src/host/session-runtime/manager.ts";
 import { createConnectionPipeline, type FlushScheduler } from "../../web/src/infra/net/connectionPipeline.ts";
 import { navigationOpen, resetNavigationForTests } from "../../web/src/infra/net/navigation.ts";
 import { getStore } from "../../web/src/infra/state/store.ts";
+import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 
 const FIXTURE = new URL("../fixtures/before-compaction.jsonl", import.meta.url).pathname;
 
@@ -71,7 +74,7 @@ export interface TraceDaemon {
 
 export async function startTraceDaemon(
 	stems: string[],
-	opts?: { tokensPerSecond?: number; customTools?: NonNullable<Parameters<typeof createManager>[0]>["customTools"] },
+	opts?: { tokensPerSecond?: number; customTools?: SessionRuntimeOptions["customTools"] },
 ): Promise<TraceDaemon> {
 	const root = join(tmpdir(), `pi-bridge-trace-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 	const agentDir = join(root, "agent");
@@ -112,9 +115,18 @@ export async function startTraceDaemon(
 	const managers = new Map<string, Manager>();
 	const hostPatchLog: Array<{ stem: string; ops: Array<{ op: string; path: string }> }> = [];
 	const disposals = new Map<string, number>();
-	const managerFactory = async (factoryOpts: Parameters<typeof createManager>[0]) => {
+	const runtimeFactory = async (factoryOpts: SessionRuntimeOptions) => {
 		const manager = await createManager({
 			...factoryOpts,
+			agentControl:
+				factoryOpts.agentControl === undefined
+					? undefined
+					: {
+							service: factoryOpts.agentControl,
+							parent: () => {
+								throw new Error("agent control is not wired in the trace harness");
+							},
+						},
 			modelRuntime,
 			model,
 			settingsManager: SettingsManager.inMemory({ compaction: { enabled: false } } as Record<string, unknown>),
@@ -138,14 +150,14 @@ export async function startTraceDaemon(
 				await inner();
 			};
 		}
-		return manager;
+		return runtimeBuilderFromManager(manager);
 	};
 
 	const daemon = new Daemon();
 	await daemon.start({
 		agentDir,
 		allow: [projectCwd],
-		managerFactory,
+		runtimeFactory,
 		modelRuntime,
 		port: 0,
 		idleGcMs: 60_000,

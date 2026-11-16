@@ -13,14 +13,15 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import type { Document, Patch } from "../../src/core/index.ts";
-import type { ConnectionHandle, Manager } from "../../src/host/manager.ts";
 import type { ProjectConfig } from "../../src/host/projects.ts";
+import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
 import { connectWorker } from "../../src/host/worker-client.ts";
 import type { WorkerObservationFrame } from "../../src/host/worker-contract.ts";
-import type { LocalManagerFactory, LocalWorker } from "../../src/host/worker-local.ts";
+import type { LocalRuntimeFactory, LocalWorker } from "../../src/host/worker-local.ts";
 import { createLocalWorker } from "../../src/host/worker-local.ts";
 import { createWorkerSocketServer, serveWorkerConnection } from "../../src/host/worker-server.ts";
 import { buildStamp } from "../../src/version.ts";
+import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -125,16 +126,16 @@ async function makeServedWorker(): Promise<Fixture> {
 	mkdirSync(sessionDir, { recursive: true });
 	const project: ProjectConfig = { id: "proj", cwd: root, sessionDir };
 	const managers: StubManager[] = [];
-	const factory: LocalManagerFactory = async (opts) => {
+	const factory: LocalRuntimeFactory = async (opts) => {
 		const manager = stubManager(opts?.sessionPath);
 		managers.push(manager);
-		return manager;
+		return runtimeBuilderFromManager(manager);
 	};
 	const worker = createLocalWorker({
 		projects: [project],
 		agentDir: root,
 		modelRuntime: stubModelRuntime(),
-		managerFactory: factory,
+		runtimeFactory: factory,
 		idleGcMs: 60_000,
 		unflushedIdleGcMs: 60_000,
 		requestedThinkingLevel: () => "off",

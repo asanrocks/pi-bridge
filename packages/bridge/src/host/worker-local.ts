@@ -2,21 +2,21 @@
 // Local Worker — the in-process implementation of the Worker service contract.
 //
 // It is the execution half of the host: Project configuration, Session
-// storage, the Activation registry, pi runtimes, and the Session actors. The
+// storage, the Activation registry, pi runtimes, and the Session runtimes. The
 // Daemon half (browser Connections, HTTP, delivery) reaches it only through
 // `WorkerService`, so the process boundary is a deployment choice: a remote
 // implementation would speak the same values over a socket.
 //
 // An **observation** is one Document sync of one target. Installing one mints
-// an actor capability (the counted liveness signal that keeps the Activation
-// alive) and an observation handle over the Manager's patch stream; releasing
+// a runtime capability (the counted liveness signal that keeps the Activation
+// alive) and an observation handle over the runtime's patch stream; releasing
 // it removes that handle and the capability, and nothing else. The registry
 // owns addressing; the worker owns the observation table and ends an
 // Activation's observations when its indexes are gone.
 //
 // Commands are target-addressed: `admissionFor` resolves the target's address
 // to the record still holding that activation generation and durable session
-// id, and admits through the record's registration-scoped admission. A target
+// id, and admits through the record's registration-scoped commands. A target
 // whose Activation was replaced is refused — never retargeted at the
 // successor — which is what lets a remote link trust its own late work.
 // ============================================================================
@@ -68,7 +68,6 @@ import {
 } from "./agent-control.ts";
 import { POLICY_CUSTOM_TYPE, subAgentPolicy } from "./agent-policy.ts";
 import { createLifecycleScope } from "./lifecycle-scope.ts";
-import type { createManager, Manager } from "./manager.ts";
 import { resolveVisibleModelKeys } from "./model-visibility.ts";
 import { createObservationTable } from "./observation-table.ts";
 import { setWorkerTitle } from "./process-title.ts";
@@ -84,7 +83,6 @@ import {
 	trashStemFile,
 } from "./projects.ts";
 import { listDirectory, listFiles, readFileAtSnapshot, resolveGitBase, runGitDiff, runGitShow } from "./repository.ts";
-import { DEFAULT_IDLE_GC_MS, DEFAULT_UNFLUSHED_IDLE_GC_MS, type SessionAdmission } from "./session-actor.ts";
 import {
 	assertNoSessionIdConflicts,
 	type CatalogLiveEntry,
@@ -92,6 +90,14 @@ import {
 	scanDurableSessionIds,
 } from "./session-catalog.ts";
 import { createSessionLocations, type SessionLocations } from "./session-locations.ts";
+import {
+	DEFAULT_IDLE_GC_MS,
+	DEFAULT_UNFLUSHED_IDLE_GC_MS,
+	type RuntimeCommands,
+	type SessionRuntime,
+	type SessionRuntimeBuilder,
+	type SessionRuntimeOptions,
+} from "./session-runtime/index.ts";
 import { readBridgeSettings } from "./settings.ts";
 import { acquireStorageLock, type StorageLock } from "./storage-lock.ts";
 import type {
@@ -133,7 +139,9 @@ export function lastAssistantTextBefore(
 	return undefined;
 }
 
-export type LocalManagerFactory = (opts: Parameters<typeof createManager>[0]) => Promise<Manager>;
+/** How the Worker builds a Session runtime, unbound. The default is the
+ * component's factory; tests inject one to control the pi runtime. */
+export type LocalRuntimeFactory = (opts: SessionRuntimeOptions) => Promise<SessionRuntimeBuilder>;
 
 /** The file stem a canonical task path names, read from any Session in the same
  * tree: a child is stored at `<spawner stem>/<task name>`, so the tree hangs off
@@ -153,8 +161,8 @@ export interface LocalWorkerOptions {
 	projects: ProjectConfig[];
 	agentDir: string;
 	modelRuntime: ModelRuntime;
-	managerFactory: LocalManagerFactory;
-	/** Idle-collection delays (ADR 11 policy; defaults from the actor). */
+	runtimeFactory: LocalRuntimeFactory;
+	/** Idle-collection delays (ADR 11 policy; defaults from the runtime). */
 	idleGcMs?: number;
 	unflushedIdleGcMs?: number;
 	/** Per-Project settings, created from `agentDir` when absent (test seam). */
@@ -215,7 +223,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 	};
 
 	const liveEntries = (): CatalogLiveEntry[] =>
-		registry.live().map((record) => ({ ref: record.ref, metadata: record.actor.metadata() }));
+		registry.live().map((record) => ({ ref: record.ref, metadata: record.runtime.metadata() }));
 
 	// A pre-rename `.archive/` namespace becomes `.trash/` before anything reads
 	// storage: "archive" now names a location, and the directory that held
@@ -370,12 +378,11 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 	};
 
 	/** Every live runtime, for agent control's context fragments. The link is by
-	 * `liveSessionId` rather than by record: a Session's id is minted by its file,
-	 * so it can differ from the one a record captured at registration, and the
+	 * `sessionId` rather than by record: a Session's id is minted by its file, so
+	 * it can differ from the one a record captured at registration, and the
 	 * spawner's id is whatever the runtime reports when a child is created. */
-	const liveManagers = new Set<Manager>();
-	const managerFor = (sessionId: string): Manager | undefined => {
-		for (const manager of liveManagers) if (manager.liveSessionId === sessionId) return manager;
+	const runtimeFor = (sessionId: string): SessionRuntime | undefined => {
+		for (const record of registry.live()) if (record.runtime.sessionId === sessionId) return record.runtime;
 		return undefined;
 	};
 
@@ -389,44 +396,34 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 	 * a summary can replace the history it lived in; re-sending it after the
 	 * compaction keeps Codex's role instructions in front of the model. */
 	const policyBriefings = new Map<string, string>();
-	const watchedManagers = new WeakSet<Manager>();
+	const watchedRuntimes = new WeakSet<SessionRuntime>();
 
 	/** Keep a Session's brief across compaction. One subscription per runtime: a
-	 * resumed Session gets a new Manager, and the briefing map outlives it. */
-	const rearmPolicy = (manager: Manager, content: string): void => {
-		policyBriefings.set(manager.liveSessionId, content);
-		if (watchedManagers.has(manager)) return;
-		watchedManagers.add(manager);
-		manager.onCompacted(() => {
-			const briefing = policyBriefings.get(manager.liveSessionId);
+	 * resumed Session gets a new runtime, and the briefing map outlives it. */
+	const rearmPolicy = (runtime: SessionRuntime, content: string): void => {
+		policyBriefings.set(runtime.sessionId, content);
+		if (watchedRuntimes.has(runtime)) return;
+		watchedRuntimes.add(runtime);
+		runtime.onCompacted(() => {
+			const briefing = policyBriefings.get(runtime.sessionId);
 			if (briefing === undefined) return;
-			void manager.sendContextMessage(POLICY_CUSTOM_TYPE, briefing).catch(() => {});
+			void runtime
+				.commands()
+				.sendContextMessage(POLICY_CUSTOM_TYPE, briefing)
+				.catch(() => {});
 		});
 	};
 
 	const registry = new ActivationRegistry({
 		incarnation,
-		createManager: async (project, stem, abs) => {
-			let manager: Manager | undefined;
-			const created = await options.managerFactory({
+		createRuntime: async (project, _stem, abs) =>
+			options.runtimeFactory({
 				cwd: project.cwd,
 				agentDir: options.agentDir,
 				modelRuntime: options.modelRuntime,
 				sessionPath: abs,
-				agentControl: {
-					service: control,
-					parent: () => {
-						if (manager === undefined) throw new Error("Session is not registered yet");
-						return { projectId: project.id, stem, sessionId: manager.liveSessionId };
-					},
-				},
-			});
-			manager = created;
-			liveManagers.add(created);
-			const briefing = policyBriefings.get(created.liveSessionId);
-			if (briefing !== undefined) rearmPolicy(created, briefing);
-			return created;
-		},
+				agentControl: control,
+			}),
 		idleGcMs,
 		unflushedIdleGcMs,
 		onSettled: (ref, settlement) => {
@@ -455,19 +452,18 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		},
 		onActivityChange: () => {
 			// The runtime changed phase (a tool started, text began streaming):
-			// the queue's activity line moved. The Manager dedupes these to phase
+			// the queue's activity line moved. The runtime dedupes these to phase
 			// transitions, so this cannot fire per token.
 			refreshQueue("live", "runtime");
 			refreshTitle();
 		},
-		onCollected: (record) => {
-			// The registration's id is the durable one by the time it is collected,
-			// so it is the key that still matches the runtime.
-			for (const manager of liveManagers) {
-				if (manager.liveSessionId === record.ref.sessionId) liveManagers.delete(manager);
-			}
-			observations.endFor(record);
+		onRegistered: (record) => {
+			// A resumed Session's brief outlives the runtime it was given to, so a
+			// new registration re-arms it here, before the first turn.
+			const briefing = policyBriefings.get(record.ref.sessionId);
+			if (briefing !== undefined) rearmPolicy(record.runtime, briefing);
 		},
+		onCollected: (record) => observations.endFor(record),
 	});
 
 	/**
@@ -481,7 +477,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		if (disposed) return;
 		setWorkerTitle({
 			projects: [...projects.keys()],
-			sessions: registry.live().map((record) => record.actor.activity()),
+			sessions: registry.live().map((record) => record.runtime.activity()),
 			link,
 		});
 	}
@@ -515,9 +511,9 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 	/** The last assistant text a Session produced *itself*, used for a completion
 	 * event. Read from the durable branch rather than tracked live: a settled child
 	 * may have been compacted, and its file is the result the user would see. */
-	const lastAssistantText = (manager: Manager, boundaryId?: string): string | undefined => {
+	const lastAssistantText = (sessionFile: string, boundaryId?: string): string | undefined => {
 		try {
-			return lastAssistantTextBefore(SessionManager.open(manager.sessionFile).getBranch(), boundaryId);
+			return lastAssistantTextBefore(SessionManager.open(sessionFile).getBranch(), boundaryId);
 		} catch {
 			// An unflushed or unreadable file has no result to report.
 			return undefined;
@@ -550,8 +546,8 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 	/** One controlled Session's operations over an activation. Spawn and resume
 	 * both end here, so a reloaded child answers exactly like a spawned one: the
 	 * capability pins the runtime, settlements are observed once, and every
-	 * operation goes through the registration's admission rather than through a
-	 * Manager the caller may not own. */
+	 * operation goes through the registration's commands rather than through a
+	 * runtime the caller may not own. */
 	const bindControlledAgent = (
 		record: ActivationRecord,
 		identity: {
@@ -563,29 +559,18 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		},
 		options: { readonly model?: string; readonly boundary?: string } = {},
 	): ControlledAgent => {
-		const capability = record.actor.capability();
+		const runtime = record.runtime;
+		const capability = runtime.capability();
 		const listeners = new Set<(outcome: SessionOutcome) => void>();
 		let lastOutcome: SessionOutcome | undefined;
-		let unsubscribe: (() => void) | undefined;
 		let closed = false;
-		// The admission runs its operation synchronously, so the settlement
-		// subscription is in place before this returns even though the promise
-		// settles later.
-		void record.admission
-			.command((session) =>
-				Promise.resolve(
-					session.onSettled((settlement) => {
-						if (settlement.boundary !== "execution") return;
-						lastOutcome = settlement.outcome;
-						for (const listener of [...listeners]) listener(settlement.outcome);
-					}),
-				),
-			)
-			.then((off) => {
-				if (closed) off();
-				else unsubscribe = off;
-			})
-			.catch(() => {});
+		// The subscription is installed synchronously, so a settlement that lands
+		// before this returns still reaches every listener.
+		const unsubscribe = runtime.onSettled((settlement) => {
+			if (settlement.boundary !== "execution") return;
+			lastOutcome = settlement.outcome;
+			for (const listener of [...listeners]) listener(settlement.outcome);
+		});
 		return {
 			id: record.ref.sessionId,
 			ref: record.ref,
@@ -595,25 +580,22 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			path: identity.path,
 			ancestry: [...identity.ancestry],
 			...(options.model === undefined ? {} : { model: options.model }),
-			isBusy: () => record.actor.activity().phase !== "idle",
-			prompt: (message) => record.admission.prompt(message),
+			isBusy: () => runtime.activity().phase !== "idle",
+			prompt: (message) => runtime.commands().prompt(message),
 			// Codex's `TriggerTurn` for agent mail: the same envelope `send_message`
 			// queues, but the recipient starts work if it is idle. It lands as an agent
 			// message, so the transcript never claims the human wrote it.
 			startTask: (content, details) =>
-				record.admission.command((session) =>
-					session.startWithContextMessage(AGENT_MESSAGE_CUSTOM_TYPE, content, { display: true, details }),
-				),
-			interrupt: () => record.admission.abort(),
+				runtime.commands().startWithContextMessage(AGENT_MESSAGE_CUSTOM_TYPE, content, { display: true, details }),
+			interrupt: () => runtime.commands().abort(),
 			close: async () => {
 				if (closed) return;
 				closed = true;
-				unsubscribe?.();
+				unsubscribe();
 				await capability.release();
 				await registry.collect(record);
 			},
-			lastMessage: () =>
-				record.admission.command((session) => Promise.resolve(lastAssistantText(session, options.boundary))),
+			lastMessage: () => Promise.resolve(lastAssistantText(record.runtime.sessionFile, options.boundary)),
 			onSettled: (listener) => {
 				if (lastOutcome !== undefined) {
 					listener(lastOutcome);
@@ -625,7 +607,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		};
 	};
 
-	/** Create one controlled Session. The whole Manager-owning phase is tracked
+	/** Create one controlled Session. The whole runtime-owning phase is tracked
 	 * as a registry creation, so shutdown drains any factory still running. */
 	async function spawnControlledAgent(
 		context: AgentSpawnContext,
@@ -650,30 +632,22 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		// `all` is `none` — the failure Codex cannot produce, avoided.
 		const forkParent = request.forkTurns === "all" && existsSync(parentSessionPath);
 		return registry.runCreation(async () => {
-			let ref: SessionRef | undefined;
 			let record: ActivationRecord | undefined;
 			let agent: ControlledAgent | undefined;
-			const agentControl = {
-				service: control,
-				parent: (): SessionRef => {
-					if (ref === undefined) throw new Error("agent Session is not registered yet");
-					return ref;
-				},
-			};
-			let manager: Manager;
+			let builder: SessionRuntimeBuilder;
 			try {
 				const sessionManager = forkParent
 					? SessionManager.forkFrom(parentSessionPath, project.cwd, childDir)
 					: SessionManager.create(project.cwd, childDir);
 				if (forkParent) {
 					// A fork allocates its own leaf and writes it immediately, so the fork is
-					// moved onto the claim before the Manager opens it: the history it carries
+					// moved onto the claim before the runtime opens it: the history it carries
 					// is the parent's, the address stays the task name.
 					const forked = sessionManager.getSessionFile();
 					if (forked === undefined) throw new Error("forked Session has no file");
 					renameSync(forked, childPath);
 				}
-				manager = await options.managerFactory({
+				builder = await options.runtimeFactory({
 					cwd: project.cwd,
 					agentDir: options.agentDir,
 					modelRuntime: options.modelRuntime,
@@ -681,7 +655,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 					// `setSessionFile` fills the claim — writing the header, or reloading what
 					// the fork already wrote — instead of allocating a generated leaf.
 					sessionPath: childPath,
-					agentControl,
+					agentControl: control,
 				});
 			} catch (error) {
 				// Nothing was registered, so the claim goes with the failure and a retry can
@@ -694,30 +668,29 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			// reports the turn's text; the boundary is how a file scan can agree.
 			let forkBoundary: string | undefined;
 			if (forkParent) {
-				const inherited = SessionManager.open(manager.sessionFile).getBranch();
+				const inherited = SessionManager.open(builder.sessionFile).getBranch();
 				forkBoundary = inherited[inherited.length - 1]?.id;
 			}
 			try {
-				const stem = stemFromSessionPath(project.sessionDir, manager.sessionFile);
+				const stem = stemFromSessionPath(project.sessionDir, builder.sessionFile);
 				if (registry.byAddressAny(project.id, stem) !== undefined) {
 					throw new Error(`Session already active: ${stem}`);
 				}
-				record = await registry.register(manager, {
+				record = await registry.register(builder, {
 					projectId: project.id,
-					sessionId: manager.liveSessionId,
+					sessionId: builder.sessionId,
 					stem,
 				});
-				ref = record.ref;
-				liveManagers.add(manager);
+				const runtime = record.runtime;
 				// The row's title is the canonical task name. Without it a child is titled
 				// by its first message, which is the protocol envelope.
-				await manager.renameSession(request.taskName);
+				await runtime.commands().renameSession(request.taskName);
 				if (request.model !== undefined) {
 					const model = splitModelRef(request.model);
-					await manager.setModel(model.provider, model.modelId);
+					await runtime.commands().setModel(model.provider, model.modelId);
 				}
 				if (request.reasoningEffort !== undefined) {
-					await manager.setThinkingLevel(request.reasoningEffort);
+					await runtime.commands().setThinkingLevel(request.reasoningEffort);
 				}
 				// A spawn is agent-initiated work, so it writes no queue place: Inbox and
 				// Later are the user's attention list, and only a user's own prompt may put
@@ -733,8 +706,8 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 				// inherited-history boundary, because the copied branch is context, not
 				// the child's own task.
 				const childPolicy = subAgentPolicy(MAX_CONCURRENT_TURNS, forkParent);
-				await manager.sendContextMessage(POLICY_CUSTOM_TYPE, childPolicy);
-				rearmPolicy(manager, childPolicy);
+				await runtime.commands().sendContextMessage(POLICY_CUSTOM_TYPE, childPolicy);
+				rearmPolicy(runtime, childPolicy);
 				// The child's first input is Codex's NEW_TASK envelope: it names the
 				// recipient — the child's own canonical path — and the sender, which is
 				// how a subagent learns who and where it is.
@@ -742,7 +715,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			} catch (error) {
 				if (agent !== undefined) await agent.close();
 				else if (record !== undefined) await registry.collect(record);
-				else await manager.dispose();
+				else await builder.discard();
 				throw error;
 			}
 			if (agent === undefined) throw new Error("agent Session was not registered");
@@ -752,12 +725,12 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 
 	/** Load the Session an address names, for a fragment whose recipient has no
 	 * runtime. Returns `undefined` when the file no longer exists. */
-	const loadForDelivery = async (address: AgentAddress): Promise<Manager | undefined> => {
+	const loadForDelivery = async (address: AgentAddress): Promise<SessionRuntime | undefined> => {
 		const project = requireProject(address.projectId);
 		const abs = resolveStemPath(project.sessionDir, address.stem);
 		if (!existsSync(abs)) return undefined;
 		const record = await registry.open(project, address.stem, abs);
-		return managerFor(record.ref.sessionId);
+		return runtimeFor(record.ref.sessionId);
 	};
 
 	const control: AgentControlService = createAgentControl({
@@ -788,30 +761,30 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		// A fragment is Codex's mailbox drain: it lands in the Session's context at
 		// its next request and never starts work on the recipient's behalf.
 		deliver: async (agentId, fragment, address) => {
-			const manager = managerFor(agentId) ?? (address === undefined ? undefined : await loadForDelivery(address));
-			if (manager === undefined) throw new Error(`agent with id ${agentId} not found`);
+			const runtime = runtimeFor(agentId) ?? (address === undefined ? undefined : await loadForDelivery(address));
+			if (runtime === undefined) throw new Error(`agent with id ${agentId} not found`);
 			// Only agent mail is transcript content; the collaboration brief is policy
 			// the model reads and the human does not see.
 			const mail =
 				fragment.kind === "agent_message" ? { display: true, details: fragment.details } : { display: false };
-			await manager.sendContextMessage(fragment.customType, fragment.content, mail);
-			if (fragment.kind === "policy") rearmPolicy(manager, fragment.content);
+			await runtime.commands().sendContextMessage(fragment.customType, fragment.content, mail);
+			if (fragment.kind === "policy") rearmPolicy(runtime, fragment.content);
 		},
 		// A collected Session has no turn left to steer, so it cannot wake a wait.
-		watchInput: (agentId, listener) => managerFor(agentId)?.onInput(listener) ?? (() => {}),
+		watchInput: (agentId, listener) => runtimeFor(agentId)?.onInput(listener) ?? (() => {}),
 		// The snapshot a wait compares against after installing its listener: input
 		// admitted in between is still counted, so the wake cannot be lost.
-		inputSequence: (agentId) => managerFor(agentId)?.inputSequence() ?? 0,
+		inputSequence: (agentId) => runtimeFor(agentId)?.inputSequence() ?? 0,
 		// The tree root is a Session like any other but holds no control capability,
 		// so its status comes from the runtime and the last execution outcome, not
 		// from a record: a transcript read cannot tell an interrupted root from a
 		// completed one.
 		probe: async (agentId): Promise<AgentStatus | undefined> => {
-			const manager = managerFor(agentId);
+			const runtime = runtimeFor(agentId);
 			const outcome = lastOutcomes.get(agentId);
-			if (manager === undefined) return outcome === undefined ? undefined : settledStatus(outcome, undefined);
-			if (manager.activity().phase !== "idle") return "running";
-			const message = lastAssistantText(manager);
+			if (runtime === undefined) return outcome === undefined ? undefined : settledStatus(outcome, undefined);
+			if (runtime.activity().phase !== "idle") return "running";
+			const message = lastAssistantText(runtime.sessionFile);
 			return outcome === undefined
 				? message === undefined
 					? "pending_init"
@@ -827,7 +800,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		projectId: record.ref.projectId,
 		stem: record.ref.stem,
 		sessionId: record.ref.sessionId,
-		cwd: record.admission.cwd,
+		cwd: record.runtime.cwd,
 		worker: registration,
 		activation: record.authorization.generation,
 	});
@@ -836,7 +809,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 	 * from a replaced registration, a replaced Activation, or another Session
 	 * at the same address is refused: work composed against an identity that
 	 * ended must not reach its successor. */
-	const admissionFor = (target: SessionTarget): SessionAdmission => {
+	const admissionFor = (target: SessionTarget): RuntimeCommands => {
 		if (target.worker.incarnation !== registration.incarnation || target.worker.id !== registration.id) {
 			throw new Error("stale session target: replaced registration");
 		}
@@ -849,7 +822,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		if (record.authorization.generation !== target.activation) {
 			throw new Error("stale session target: replaced activation");
 		}
-		return record.admission;
+		return record.runtime.commands();
 	};
 
 	/** A session exists at this stem: a live activation (any phase — the
@@ -884,42 +857,34 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			if (disposed) throw new Error("worker is shutting down");
 			const project = requireProject(projectId);
 			const { text, images, model, thinkingLevel, sink } = sessionOptions;
-			// The whole Manager-owning phase — creation, registration, and the
+			// The whole runtime-owning phase — creation, registration, and the
 			// pre-attach choices — runs as one registry-tracked creation, so a
-			// factory that completes after shutdown began is disposed inside the
+			// factory that completes after shutdown began is discarded inside the
 			// operation the shutdown drain awaits.
 			const record = await registry.runCreation(async () => {
-				let createdRef: SessionRef | undefined;
-				const manager = await options.managerFactory({
+				const builder = await options.runtimeFactory({
 					cwd: project.cwd,
 					agentDir: options.agentDir,
 					modelRuntime: options.modelRuntime,
-					agentControl: {
-						service: control,
-						parent: () => {
-							if (createdRef === undefined) throw new Error("Session is not registered yet");
-							return createdRef;
-						},
-					},
+					agentControl: control,
 				});
 				let stem: string;
 				try {
-					stem = stemFromSessionPath(project.sessionDir, manager.sessionFile);
+					stem = stemFromSessionPath(project.sessionDir, builder.sessionFile);
 				} catch (err) {
-					await manager.dispose();
+					await builder.discard();
 					throw err;
 				}
 				if (registry.byAddressAny(project.id, stem) !== undefined) {
-					await manager.dispose();
+					await builder.discard();
 					throw new Error(`Session already active: ${stem}`);
 				}
-				const record = await registry.register(manager, {
+				const record = await registry.register(builder, {
 					projectId: project.id,
-					sessionId: manager.liveSessionId,
+					sessionId: builder.sessionId,
 					stem,
 				});
-				createdRef = record.ref;
-				liveManagers.add(manager);
+				const runtime = record.runtime;
 				// Pre-session choices from the Project home (ADR 12 slice): apply the
 				// picked model and thinking level, then admit the first prompt (with
 				// its attachments) before the observation — the initial sync carries
@@ -927,22 +892,25 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 				// while the user types. A refused admission or unknown model disposes
 				// the fresh activation.
 				try {
-					if (model) {
-						await manager.setModel(model.provider, model.modelId);
-						if (thinkingLevel === undefined) {
-							await manager.setThinkingLevel(
-								requestedThinkingLevelOf(project.id, model.provider, model.modelId),
-							);
-						}
-					}
-					if (thinkingLevel) await manager.setThinkingLevel(thinkingLevel);
+					// The level a picked model resolves to is the Project's settings
+					// decision; the runtime applies both choices before the turn.
+					const fallbackThinkingLevel =
+						model && thinkingLevel === undefined
+							? requestedThinkingLevelOf(project.id, model.provider, model.modelId)
+							: undefined;
+					await builder.applySelection({
+						...(model === undefined ? {} : { model }),
+						...(thinkingLevel === undefined && fallbackThinkingLevel === undefined
+							? {}
+							: { thinkingLevel: thinkingLevel ?? fallbackThinkingLevel }),
+					});
 					// The first prompt places the Session like any other message —
 					// in Inbox — and a refused preflight restores the placement it
 					// replaced.
 					const admission = locations.promote(project.id, record.ref.stem);
 					refreshQueue("full", "user");
 					try {
-						await manager.promptAdmitted(text, images);
+						await runtime.commands().prompt(text, images);
 					} catch (err) {
 						locations.restore(project.id, record.ref.stem, admission);
 						refreshQueue("full", "user");
@@ -1228,7 +1196,7 @@ export function enterOfflineMode(): void {
  * A caller that already holds a runtime (tests, an embedding host) keeps
  * passing it and skips creation.
  *
- * Exclusion is acquired here, before any Manager can exist: a directory already
+ * Exclusion is acquired here, before any runtime can exist: a directory already
  * served by a live owner fails the start rather than being written
  * unsynchronized. */
 export async function startLocalWorker(

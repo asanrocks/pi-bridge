@@ -13,10 +13,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import type { Document } from "../../src/core/index.ts";
 import { Daemon } from "../../src/host/daemon.ts";
-import type { ConnectionHandle, Manager } from "../../src/host/manager.ts";
 import { buildProjects, type ProjectConfig } from "../../src/host/projects.ts";
+import type { ConnectionHandle, Manager } from "../../src/host/session-runtime/manager.ts";
 import { createLocalWorker, type LocalWorker } from "../../src/host/worker-local.ts";
 import { createWorkerSocketServer } from "../../src/host/worker-server.ts";
+import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -138,10 +139,10 @@ async function serveWorker(projectId = "worker-proj"): Promise<Fixture> {
 		projects: [project],
 		agentDir: root,
 		modelRuntime: stubModelRuntime(),
-		managerFactory: async (opts) => {
+		runtimeFactory: async (opts) => {
 			const manager = stubManager(opts?.sessionPath);
 			managers.push(manager);
-			return manager;
+			return runtimeBuilderFromManager(manager);
 		},
 		idleGcMs: 60_000,
 		unflushedIdleGcMs: 60_000,
