@@ -8,6 +8,7 @@
 
 import { CompactCodec } from "./compact-codec.ts";
 import { applyPatch, getAtPath, setAtPath } from "./document.ts";
+import { entryIdOf } from "./document-path.ts";
 import type {
 	Document,
 	GitDiffState,
@@ -40,10 +41,6 @@ export interface PullResponseItem {
 	fieldPath: string;
 	value: JsonValue;
 }
-
-/** An op that addresses a whole entry (`/entries/<id>`), not a field in it. */
-const ENTRY_ROOT_PREFIX = "/entries/";
-const isEntryRootPath = (path: string): boolean => /^\/entries\/[^/]+$/.test(path);
 
 /** The push kinds on the wire (`ServerPushMessage`): an object frame with no
  * `id` and a kind outside this set is a protocol violation — the daemon and
@@ -112,13 +109,9 @@ export class DocumentMirror {
 	 */
 	applyPatch(ops: PatchOp[]): void {
 		for (const op of ops) {
-			if (
-				(op.op === "add" || op.op === "replace") &&
-				isEntryRootPath(op.path) &&
-				this.document.entries[op.path.slice(ENTRY_ROOT_PREFIX.length)] !== undefined
-			) {
-				this.revision++;
-			}
+			if (op.op !== "add" && op.op !== "replace") continue;
+			const entryId = entryIdOf(op.path);
+			if (entryId !== null && this.document.entries[entryId] !== undefined) this.revision++;
 		}
 		this.document = applyPatch(this.document, ops);
 	}

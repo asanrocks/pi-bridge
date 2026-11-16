@@ -15,6 +15,14 @@ import type {
 	SessionMessageEntry,
 } from "@earendil-works/pi-coding-agent";
 import {
+	entryIdOf,
+	entryPath,
+	isContentBlockPath,
+	isLazyFieldPath,
+	isSubscribedPath,
+	splitPath,
+} from "./document-path.ts";
+import {
 	type BashExecutionEntry,
 	type CompactionEntry,
 	type Content,
@@ -22,7 +30,6 @@ import {
 	type Document,
 	type Entry,
 	isEntrySealed,
-	isLazyFieldPath,
 	type JsonValue,
 	type ModelRef,
 	type Patch,
@@ -634,7 +641,7 @@ function applyOp(root: Document, op: PatchOp): Document {
 }
 
 export function getAtPath(obj: unknown, path: string): unknown {
-	const keys = parsePath(path);
+	const keys = splitPath(path);
 	let cur = obj;
 	for (const key of keys) {
 		if (cur === null || cur === undefined) return undefined;
@@ -648,7 +655,7 @@ export function getAtPath(obj: unknown, path: string): unknown {
  * everything not on the path.
  */
 export function setAtPath(root: Document, path: string, value: unknown): Document {
-	const keys = parsePath(path);
+	const keys = splitPath(path);
 	if (keys.length === 0) return value as Document;
 	const result = cloneSet(root, keys, value) as Document;
 	// Invariant (ADR 08 §4): a path-based set must produce a new root.
@@ -695,7 +702,7 @@ function autoCreate(keys: string[]): unknown {
 
 /** Return a new root with the key at `path` removed. */
 function removeAtPath(root: Document, path: string): Document {
-	const keys = parsePath(path);
+	const keys = splitPath(path);
 	if (keys.length === 0) return root;
 	return cloneRemove(root, keys) as Document;
 }
@@ -762,12 +769,6 @@ function appendAtPath(root: Document, path: string, value: string): Document {
 		return setAtPath(root, path, existing + value);
 	}
 	return setAtPath(root, path, value);
-}
-
-function parsePath(path: string): string[] {
-	if (path === "" || path === "/") return [];
-	const segments = path.startsWith("/") ? path.slice(1) : path;
-	return segments.split("/").map((s) => s.replace(/~1/g, "/").replace(/~0/g, "~"));
 }
 
 // ============================================================================
@@ -843,30 +844,14 @@ export function filterPatchForSocket(ops: PatchOp[], subscriptions: Set<string>)
 	return result;
 }
 
-/** Exact or ancestor subscription match. */
-function isSubscribedPath(path: string, subscriptions: Set<string>): boolean {
-	if (subscriptions.has(path)) return true;
-	// Walk up parent paths: /entries/<id>/content/0/text → check
-	//   /entries/<id>/content/0, /entries/<id>/content, /entries/<id>
-	let parent = path;
-	while (parent.includes("/")) {
-		parent = parent.replace(/\/[^/]+$/, "");
-		if (subscriptions.has(parent)) return true;
-	}
-	return false;
-}
-
-const ENTRY_ROOT_RE = /^\/entries\/[^/]+$/;
-const CONTENT_BLOCK_RE = /^\/entries\/[^/]+\/content\/\d+$/;
-
 /**
  * Strip lazy subfields embedded in a parent-path op value, honoring
  * subscriptions. Returns the original reference when nothing changes —
  * never mutates the input.
  */
 function sanitizeOpValue(path: string, value: AnyRecord, subscriptions: Set<string>): AnyRecord {
-	if (ENTRY_ROOT_RE.test(path)) return sanitizeEntryValue(path, value, subscriptions);
-	if (CONTENT_BLOCK_RE.test(path)) return sanitizeBlockValue(path, value, subscriptions);
+	if (entryIdOf(path) !== null) return sanitizeEntryValue(path, value, subscriptions);
+	if (isContentBlockPath(path)) return sanitizeBlockValue(path, value, subscriptions);
 	return value;
 }
 
@@ -946,13 +931,13 @@ export function applyEvent(doc: Document, event: SessionLifecycleEvent): Patch |
 			if (msg.role === "user") {
 				ops.push({
 					op: "add",
-					path: `/entries/${id}`,
+					path: entryPath(id),
 					value: userMessageSkeleton(id, doc.status.leafId, msg as unknown as AnyRecord),
 				});
 			} else if (msg.role === "assistant") {
 				ops.push({
 					op: "add",
-					path: `/entries/${id}`,
+					path: entryPath(id),
 					value: assistantMessageSkeleton(id, doc.status.leafId, msg as unknown as AnyRecord),
 				});
 				ops.push({ op: "replace", path: "/status/leafId", value: id });
@@ -964,7 +949,7 @@ export function applyEvent(doc: Document, event: SessionLifecycleEvent): Patch |
 			if (event.entryId === undefined) break;
 			const ame = event.assistantMessageEvent;
 			const entryId = event.entryId;
-			const prefix = `/entries/${entryId}`;
+			const prefix = entryPath(entryId);
 
 			switch (ame.type) {
 				case "text_start":
@@ -1073,7 +1058,7 @@ export function applyEvent(doc: Document, event: SessionLifecycleEvent): Patch |
 			if (msg.role === "assistant") {
 				if (event.entryId === undefined) break;
 				const am = msg as unknown as AnyRecord;
-				const prefix = `/entries/${event.entryId}`;
+				const prefix = entryPath(event.entryId);
 				ops.push({ op: "replace", path: `${prefix}/api`, value: am.api as string });
 				ops.push({ op: "replace", path: `${prefix}/provider`, value: am.provider as string });
 				ops.push({ op: "replace", path: `${prefix}/model`, value: am.model as string });
@@ -1104,7 +1089,7 @@ export function applyEvent(doc: Document, event: SessionLifecycleEvent): Patch |
 			const id = event.entryId;
 			ops.push({
 				op: "add",
-				path: `/entries/${id}`,
+				path: entryPath(id),
 				value: toolResultSkeleton(id, doc.status.leafId, event.toolCallId, event.toolName),
 			});
 			break;
@@ -1114,7 +1099,7 @@ export function applyEvent(doc: Document, event: SessionLifecycleEvent): Patch |
 			if (event.parentToolCallId !== undefined) break;
 			if (event.entryId === undefined) break;
 			const id = event.entryId;
-			const prefix = `/entries/${id}`;
+			const prefix = entryPath(id);
 			if (event.partialResult?.content !== undefined) {
 				// The bounded encoding first: a progressively growing single-text
 				// body appends only its suffix, so the wire cost of a streamed tool
@@ -1137,7 +1122,7 @@ export function applyEvent(doc: Document, event: SessionLifecycleEvent): Patch |
 			if (event.parentToolCallId !== undefined) break;
 			if (event.entryId === undefined) break;
 			const id = event.entryId;
-			const prefix = `/entries/${id}`;
+			const prefix = entryPath(id);
 			if (event.result?.content !== undefined) {
 				const content = Array.isArray(event.result.content)
 					? (event.result.content as unknown[]).map(toContent)
@@ -1355,7 +1340,7 @@ function streamedToolContentOp(doc: Document, id: string, content: unknown): Pat
 	if (existing === "" ? next !== "" : !next.startsWith(existing)) return null;
 	return {
 		op: "append",
-		path: `/entries/${id}/content/0/text`,
+		path: entryPath(id, "content", 0, "text"),
 		value: next.slice(existing.length),
 		lazy: true,
 	};
@@ -1392,34 +1377,4 @@ function toolCallBlockToJson(tc: {
 		arguments: tc.arguments as unknown as JsonValue,
 		thoughtSignature: tc.thoughtSignature ?? null,
 	} as unknown as JsonValue;
-}
-
-// ============================================================================
-// resolveFieldPath — resolve a field-path within an entry (used by daemon)
-// ============================================================================
-
-/**
- * Resolve a JSON-path field from an entry object.
- * Handles paths like `/entries/<id>/content/3/text` by stripping the entry prefix.
- */
-export function resolveFieldPath(entry: Record<string, unknown>, fieldPath: string): unknown {
-	const parts = fieldPath.split("/");
-	if (parts.length < 4) return undefined;
-	const innerPath = parts.slice(3);
-
-	let cur: unknown = entry;
-	for (const key of innerPath) {
-		if (cur === null || cur === undefined) return undefined;
-		if (Array.isArray(cur)) {
-			const idx = Number(key);
-			if (Number.isNaN(idx) || idx < 0 || idx >= cur.length) return undefined;
-			cur = cur[idx];
-		} else if (typeof cur === "object") {
-			cur = (cur as Record<string, unknown>)[key];
-		} else {
-			return undefined;
-		}
-	}
-
-	return cur;
 }

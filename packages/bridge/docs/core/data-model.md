@@ -201,6 +201,11 @@ its document effects arrive through pushes.
 
 ## Lazy values
 
+Paths are built and parsed only by `core/document-path.ts`: `entryPath(id, …)`
+composes `/entries/<id>` and its fields, `splitPath` parses, and entry ids are
+escaped (`~` → `~0`, `/` → `~1`, per JSON Pointer) so an opaque id survives the
+round trip. Nothing else pastes an id into a path.
+
 Laziness is a wire projection and delivery policy, not a property of the
 canonical document. `snapshotForWire` strips these fields from every entry:
 

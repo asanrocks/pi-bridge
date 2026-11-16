@@ -13,6 +13,7 @@
 import type { AgentMessageKind } from "../core/agent-contract.ts";
 import { isAgentTool, parseAgentMessageDetails } from "../core/agent-contract.ts";
 import type { PullRequestItem } from "../core/client.ts";
+import { entryPath } from "../core/document-path.ts";
 import {
 	GIT_STAMP_CUSTOM_TYPE,
 	type GitIdentity,
@@ -2841,14 +2842,14 @@ export function actionPulls(action: ActionVM, expanded: boolean): PullRequestIte
 		return [
 			{
 				entryId: action.entryId,
-				fieldPath: `/entries/${action.entryId}/content/${action.blockIndex}/thinking`,
+				fieldPath: entryPath(action.entryId, "content", action.blockIndex, "thinking"),
 			},
 		];
 	}
 	const pending: PullRequestItem[] = [
 		{
 			entryId: action.entryId,
-			fieldPath: `/entries/${action.entryId}/content/${action.blockIndex}/arguments`,
+			fieldPath: entryPath(action.entryId, "content", action.blockIndex, "arguments"),
 		},
 	];
 	if (expanded && action.result) {
@@ -2860,8 +2861,8 @@ export function actionPulls(action: ActionVM, expanded: boolean): PullRequestIte
 /** Tool result lazy field paths. */
 export function resultPullPaths(resultId: string): PullRequestItem[] {
 	return [
-		{ entryId: resultId, fieldPath: `/entries/${resultId}/content` },
-		{ entryId: resultId, fieldPath: `/entries/${resultId}/details` },
+		{ entryId: resultId, fieldPath: entryPath(resultId, "content") },
+		{ entryId: resultId, fieldPath: entryPath(resultId, "details") },
 	];
 }
 

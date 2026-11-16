@@ -29,6 +29,7 @@ import {
 	type SessionLifecycleEvent,
 	setAtPath,
 } from "./document.ts";
+import { entryPath } from "./document-path.ts";
 import type { Document, Entry, JsonValue, Patch, PatchOp } from "./types.ts";
 import { isEntrySealed } from "./types.ts";
 
@@ -159,7 +160,7 @@ export function createEntryProjection(holder: { document: Document }): EntryProj
 			// Replace wholesale: the persisted entry is authoritative for its
 			// content, metadata, and position, and a live form may differ in all
 			// three.
-			ops.push({ op: "add", path: `/entries/${entry.id}`, value: entry as unknown as JsonValue });
+			ops.push({ op: "add", path: entryPath(entry.id), value: entry as unknown as JsonValue });
 		}
 		// The suffix ends at the snapshot's own next position: it is the length
 		// of the whole list, so a reader that clamped or lied about `from` still
@@ -172,7 +173,7 @@ export function createEntryProjection(holder: { document: Document }): EntryProj
 			for (const id of Object.keys(after)) {
 				if (authoritative.has(id) || live.has(id)) continue;
 				delete after[id];
-				ops.push({ op: "remove", path: `/entries/${id}` });
+				ops.push({ op: "remove", path: entryPath(id) });
 			}
 		}
 
@@ -235,7 +236,7 @@ export function createEntryProjection(holder: { document: Document }): EntryProj
 
 		const entryId = (event as { entryId?: string }).entryId;
 		const created = patch.ops.some(
-			(op) => op.op === "add" && entryId !== undefined && op.path === `/entries/${entryId}`,
+			(op) => op.op === "add" && entryId !== undefined && op.path === entryPath(entryId),
 		);
 		if (created && entryId !== undefined) live.add(entryId);
 
@@ -264,7 +265,7 @@ export function createEntryProjection(holder: { document: Document }): EntryProj
 			live.delete(id);
 			if (after[id] === undefined) continue;
 			delete after[id];
-			ops.push({ op: "remove", path: `/entries/${id}` });
+			ops.push({ op: "remove", path: entryPath(id) });
 		}
 		if (ops.length === 0) return null;
 

@@ -14,6 +14,7 @@
 
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { projectEntry, stripLazyFields } from "./document.ts";
+import { entryPath } from "./document-path.ts";
 import type { Document, Entry, InitialSyncFrame, JsonValue, PatchOp, PrefixCursor, SessionRef } from "./types.ts";
 import { isEntrySealed } from "./types.ts";
 
@@ -96,12 +97,12 @@ export function buildInitialSync(
 	for (const committed of collectCommitted(doc, piEntries)) {
 		committedIds.add(committed.id);
 		if (committed.ord >= cursor.entryCount) {
-			ops.push({ op: "add", path: `/entries/${committed.id}`, value: committed.value as unknown as JsonValue });
+			ops.push({ op: "add", path: entryPath(committed.id), value: committed.value as unknown as JsonValue });
 		}
 	}
 	for (const [id, value] of collectProvisional(doc)) {
 		if (committedIds.has(id)) continue;
-		ops.push({ op: "add", path: `/entries/${id}`, value: value as unknown as JsonValue });
+		ops.push({ op: "add", path: entryPath(id), value: value as unknown as JsonValue });
 	}
 	ops.push({ op: "replace", path: "/status", value: doc.status as unknown as JsonValue });
 	return { kind: "patch", session, ops };

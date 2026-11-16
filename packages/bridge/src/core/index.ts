@@ -36,10 +36,19 @@ export {
 	getAtPath,
 	initFromEntries,
 	projectEntry,
-	resolveFieldPath,
 	setAtPath,
 	snapshotForWire,
 } from "./document.ts";
+export {
+	entryIdOf,
+	entryPath,
+	isContentBlockPath,
+	isLazyFieldPath,
+	isSubscribedPath,
+	LAZY_FIELD_PATTERNS,
+	resolveFieldPath,
+	splitPath,
+} from "./document-path.ts";
 export type { GitIdentity, GitStampAnchor, GitStampData, GitStampDataV1, GitStampDataV2 } from "./git-stamp.ts";
 export {
 	GIT_STAMP_CUSTOM_TYPE,
@@ -179,8 +188,6 @@ export type {
 } from "./types.ts";
 export {
 	isEntrySealed,
-	isLazyFieldPath,
-	LAZY_FIELD_PATTERNS,
 	MAX_COMPACT_INSTRUCTIONS,
 	MAX_IMAGE_BASE64_LENGTH,
 	MAX_IMAGES_PER_MESSAGE,

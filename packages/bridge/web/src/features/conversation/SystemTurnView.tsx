@@ -5,6 +5,7 @@
 // click; unknown dumps the raw source entry for an unclassifiable one.
 
 import { memo, useCallback, useState } from "react";
+import { entryPath } from "../../../../src/core/index.ts";
 import type { SystemTurn } from "../../../../src/viewmodel/index.ts";
 import { formatWhen, formatWhenFull } from "../../infra/lib/time.ts";
 import { useNow } from "../../infra/lib/useNow.ts";
@@ -68,7 +69,7 @@ const SystemPromptCard = memo(function SystemPromptCard({ turn, isDimmed }: { tu
 	// The section text is lazy (LAZY_FIELD_PATTERNS): declare the pull while
 	// expanded; the VM re-projects once it lands.
 	if (expanded) {
-		enqueuePulls([{ entryId: turn.entryId, fieldPath: `/entries/${turn.entryId}/sections` }]);
+		enqueuePulls([{ entryId: turn.entryId, fieldPath: entryPath(turn.entryId, "sections") }]);
 	}
 	const text = promptText(turn.detail);
 	const now = useNow();

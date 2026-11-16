@@ -133,6 +133,7 @@ export {
 	DEV_BUILD,
 	DocumentMirror,
 	entryForCache,
+	entryPath,
 	filterPatchForSocket,
 	GIT_STAMP_CUSTOM_TYPE,
 	getAtPath,
