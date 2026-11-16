@@ -210,13 +210,12 @@ export interface UiSlice {
 	/** Manually toggled during streaming — streaming state no longer drives them. */
 	frozenActionGroups: Set<string>;
 	frozenActions: Set<string>;
-	/** fieldPaths with in-flight pulls (dedup). */
-	loadingPaths: Set<string>;
 	/**
-	 * Bumped after every pull ingest and (delayed) after pull failures
-	 * (ADR 09). Pull-requesting components subscribe to it so a bump
-	 * re-renders them: fresh summaries after ingest, re-registered pulls
-	 * after failure.
+	 * Bumped by the browser Session component after every pull ingest and
+	 * (delayed) after pull failures (ADR 09). Pull-requesting components
+	 * subscribe to it so a bump re-renders them: fresh summaries after ingest,
+	 * re-registered pulls after failure. In-flight bookkeeping belongs to the
+	 * component, not the store.
 	 */
 	pullTick: number;
 
@@ -316,7 +315,6 @@ export interface UiSlice {
 	toggleCardWrap: () => void;
 	/** Toggle markdown rendering for .md file content in cards. */
 	toggleCardMarkdown: () => void;
-	setLoadingPaths: (paths: Set<string>) => void;
 	bumpPullTick: () => void;
 }
 
@@ -333,7 +331,6 @@ export const createUiSlice: StateCreator<ClientStore, [], [], UiSlice> = (set, g
 	cardMarkdown: true,
 	frozenActionGroups: new Set(),
 	frozenActions: new Set(),
-	loadingPaths: new Set(),
 	pullTick: 0,
 
 	scrollToEntryId: null,
@@ -479,8 +476,6 @@ export const createUiSlice: StateCreator<ClientStore, [], [], UiSlice> = (set, g
 	toggleUncapDetails: (key) => set((s) => ({ uncappedDetails: setToggle(s.uncappedDetails, key) })),
 	toggleCardWrap: () => set((s) => ({ cardWrap: !s.cardWrap })),
 	toggleCardMarkdown: () => set((s) => ({ cardMarkdown: !s.cardMarkdown })),
-
-	setLoadingPaths: (loadingPaths) => set({ loadingPaths }),
 
 	bumpPullTick: () => set((s) => ({ pullTick: s.pullTick + 1 })),
 });

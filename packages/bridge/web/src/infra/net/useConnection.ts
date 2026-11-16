@@ -34,8 +34,6 @@ import {
 	navigationLocalSeed,
 	navigationProject,
 } from "./navigation.ts";
-import { cancelPullRetry, flushPullQueue } from "./pullLoop.ts";
-import { setDrainer } from "./pullQueue.ts";
 import { type ApplyPush, createPushGate, PUSH_GATE_LIMIT } from "./pushGate.ts";
 import { restoreLocalSession } from "./sessionBoot.ts";
 
@@ -373,9 +371,6 @@ export function useConnection(): { retry: () => void } {
 
 	useEffect(() => {
 		disposedRef.current = false;
-		setDrainer(() => {
-			void flushPullQueue();
-		});
 		// Cache-first boot: restore the route's session from the local cache
 		// in parallel with the first connect, so the conversation paints before
 		// the wire answers. The restore's race guard keeps the wire
@@ -392,9 +387,7 @@ export function useConnection(): { retry: () => void } {
 		connect();
 		return () => {
 			disposedRef.current = true;
-			setDrainer(null);
 			if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
-			cancelPullRetry();
 			wsRef.current?.close();
 			clientRef.current?.disconnect();
 			setGlobalClient(null);

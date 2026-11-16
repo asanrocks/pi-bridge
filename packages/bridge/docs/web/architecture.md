@@ -128,8 +128,8 @@ The protocol slice contains:
 
 `clearCurrentSession` is the one teardown operation for leaving a Session. It
 clears the Document, `activeSessionId`, address, session-scoped expansion and
-freeze state, pull state, draft state, the rendered-leaf override, and both
-fullscreen browser. It can
+freeze state, draft state, the rendered-leaf override, and both fullscreen
+browser. It can
 retain a Project id to land on that Project's home. Detach, a Project switch,
 and a failed open use this boundary rather than partially clearing fields.
 
@@ -161,14 +161,14 @@ streaming and pending-steer state, which is the deliberate cross-slice seam.
 
 The UI slice contains ephemeral view state: `focusedTurnId`, action and detail
 expansion sets, `cardWrap` and `cardMarkdown`, frozen action-group and action
-sets, `loadingPaths`, `pullTick`, the rendered-leaf override, history, the
-browser target and the last file each Project browsed (`lastFile`, keyed by
-Project cwd — the browser is chrome, so the two chrome entry points resume it),
-and toast notifications. Expansion keys use
+sets, `pullTick`, the rendered-leaf override, history, the browser target and
+the last file each Project browsed (`lastFile`, keyed by Project cwd — the
+browser is chrome, so the two chrome entry points resume it), and toast
+notifications. Expansion keys use
 the first action's entry and block index; action keys use the entry and block
 index. Manual toggles add keys to the corresponding frozen set, preventing
 streaming auto-expansion from overriding user intent. Sealing keeps an entry's
-id, so expansion, frozen, loading-path, and focus keys need no migration.
+id, so expansion, frozen, and focus keys need no migration.
 
 `renderLeafId` is the rendered-leaf override behind read-only branch peeking.
 `null` follows the live leaf; a non-null value pins the projection to a
@@ -777,20 +777,21 @@ most recently active live Session there from the global snapshot, else the most
 recent durable Session there (the Project's first `listSessions` row, or each
 Project's for the root form), which the open then activates.
 
-### Lazy pull loop
+### Lazy pulls
 
-Rendered actions enqueue `PullRequestItem` values into `pullQueue.ts` during
-render. The queue schedules a microtask, and `useConnection` installs
-`flushPullQueue` as its drainer. Components never call the `pull` verb
- directly. `pullLoop.ts` deduplicates requests with `planPull`, excludes fields
-already loaded or in `loadingPaths`, sends one batch, ingests values into the
-BridgeClient mirror, and publishes the new root.
+Rendered actions call `enqueuePulls` (`pullQueue.ts`, a forwarder) during
+render; the browser Session component's `demandPulls` owns what happens next.
+There is no store-side outbox and no drainer for `useConnection` to install:
+the component batches declarations into one microtask, deduplicates them
+against the replica and the paths it already has in flight (`planPull`), sends
+one pull, ingests the values into the mirror, and publishes the new root.
+Components never call the `pull` verb directly.
 
 A successful non-null value resets the retry delay to one second and bumps
-`pullTick`. Null values and failures evict paths from `loadingPaths` and
-schedule a retry-driven bump with a one-second doubling delay capped at 30
-seconds. Reconnect replace pushes also bump `pullTick`, so visible lazy fields
-register again against the repaired mirror.
+`pullTick` through the port. Null values and failures schedule a retry-driven
+bump with a one-second doubling delay capped at 30 seconds; the component owns
+that timer and clears it on close. Reconnect replace pushes also bump
+`pullTick`, so visible lazy fields register again against the repaired mirror.
 
 A reply is admitted only while it still describes the current view. A
 reconnect replaces the global client, so a reply arriving on the old socket

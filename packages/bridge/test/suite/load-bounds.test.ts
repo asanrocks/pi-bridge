@@ -12,7 +12,6 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { setGlobalClient } from "../../web/src/infra/net/client.ts";
-import { flushPullQueue } from "../../web/src/infra/net/pullLoop.ts";
 import { enqueuePulls } from "../../web/src/infra/net/pullQueue.ts";
 import { getStore } from "../../web/src/infra/state/store.ts";
 import {
@@ -103,7 +102,14 @@ describe("streamed tool payload bounds", () => {
 			(e) => (e as { kind: string; toolName?: string }).toolName === "accumulating-echo",
 		)!.id;
 		enqueuePulls([{ entryId: toolResultId, fieldPath: `/entries/${toolResultId}/content` }]);
-		await flushPullQueue();
+		// The component batches the declaration into one pull; wait for the
+		// values to reach the mirror (the declaration itself is synchronous).
+		await waitFor(() => {
+			const entry = tc.client.mirror.document.entries[toolResultId] as
+				| { content: Array<{ text?: string | null }> | null }
+				| undefined;
+			return entry?.content?.[0]?.text != null;
+		}, "the pulled streaming body to land");
 
 		const reply = await prompt;
 		expect(reply.ok).toBe(true);

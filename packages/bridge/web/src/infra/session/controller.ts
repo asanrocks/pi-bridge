@@ -40,6 +40,7 @@ import type {
 	ModelRef,
 	PatchOp,
 	PrefixCursor,
+	PullRequestItem,
 	SessionInfo,
 	SessionRef,
 } from "../../../../src/core/index.ts";
@@ -47,7 +48,10 @@ import {
 	cacheRecordsOfDocument,
 	computeCursor,
 	createReactor,
+	getAtPath,
+	isEntrySealed,
 	planCacheWrites,
+	planPull,
 	type Reactor,
 	type ReactorEffect,
 	seedDocument,
@@ -1207,6 +1211,11 @@ function applyMessage(
  * frames, so a scheduled frame flush would never run while hidden. */
 const HIDDEN_FLUSH_MS = 1_000;
 
+/** Pull retry backoff: a one-second base, doubling, capped. A failed or
+ * not-yet-filled read retries through the render cadence, never in a loop. */
+const PULL_RETRY_BASE_MS = 1_000;
+const PULL_RETRY_CAP_MS = 30_000;
+
 /** Creation operation ids are unique for the process, not per instance: an
  * initial-sync frame attributed to a creation must never match a newer
  * controller's creation after this component is replaced (a test reset, a page
@@ -1475,6 +1484,109 @@ export function createSessionController(deps: SessionDeps): SessionController {
 		deps.port.publishPullActivity();
 	};
 
+	// ── Lazy demand ──────────────────────────────────────────────────────
+	//
+	// The component is the sole fetcher: rendered actions declare the fields
+	// they need, and the component batches one pull, tracks what is in flight,
+	// admits a reply only for the read it issued, and retries through the
+	// render cadence. There is no store-side outbox or drainer to coordinate.
+
+	let pendingDemand: PullRequestItem[] = [];
+	let demandScheduled = false;
+	/** Field paths with a pull in flight (or acknowledged as loading): a
+	 * second declaration of the same path waits for the first. */
+	const loadingPaths = new Set<string>();
+	let pullRetryDelay = PULL_RETRY_BASE_MS;
+	let pullRetryTimer: ReturnType<typeof setTimeout> | null = null;
+
+	/** Retry by invalidating the projection after a capped delay: visible
+	 * actions re-declare their demand on the next render, exactly like the
+	 * reconnect path, so no request list survives in a timer. */
+	const schedulePullRetry = (): void => {
+		if (closed || pullRetryTimer !== null) return;
+		const delay = pullRetryDelay;
+		pullRetryDelay = Math.min(pullRetryDelay * 2, PULL_RETRY_CAP_MS);
+		pullRetryTimer = setTimeout(() => {
+			pullRetryTimer = null;
+			if (!closed) deps.port.publishPullActivity();
+		}, delay);
+	};
+
+	/** One batch, one microtask after the last declaration: concurrent renders
+	 * accumulate instead of each sending a request. */
+	const schedulePullDrain = (): void => {
+		if (demandScheduled || closed) return;
+		demandScheduled = true;
+		queueMicrotask(() => {
+			demandScheduled = false;
+			void drainPulls();
+		});
+	};
+
+	const drainPulls = async (): Promise<void> => {
+		const pending = pendingDemand;
+		pendingDemand = [];
+		const client = deps.getClient();
+		if (closed || client === null || pending.length === 0) return;
+
+		const needed = planPull(pending, client.mirror, loadingPaths);
+		if (needed.length === 0) return;
+
+		// The lifecycle form each entry had when the request left. A reply is a
+		// read of that moment: a seal replaces the streamed entry under the same
+		// id, and a live patch may already have filled the field.
+		const sealedAtIssue = new Map<string, boolean>();
+		for (const item of needed) {
+			const entry = client.mirror.document.entries[item.entryId];
+			if (entry !== undefined) sealedAtIssue.set(item.entryId, isEntrySealed(entry));
+		}
+		const paths = needed.map((item) => item.fieldPath);
+		for (const path of paths) loadingPaths.add(path);
+
+		try {
+			const reply = await client.pull(needed);
+
+			// Stale-client guard: a reconnect replaces the client, so neither
+			// this reply nor the dead mirror may publish.
+			if (closed || deps.getClient() !== client) return;
+			const mirror = client.mirror;
+			// Stale-attachment guard (ADR 19): a reattach advanced the mirror's
+			// generation, so the values describe an observation the view no
+			// longer holds.
+			if (mirror.generation === null || reply.generation !== mirror.generation) return;
+
+			const current = reply.values.filter((value) => {
+				const entry = mirror.document.entries[value.entryId];
+				// A session switch replaced the mirror; writing the old entry
+				// would auto-create it inside the successor.
+				if (entry === undefined) return false;
+				// A seal replaced the entry with persisted content.
+				if (sealedAtIssue.get(value.entryId) !== isEntrySealed(entry)) return false;
+				// Only a still-unfetched field may be filled: a live patch may
+				// already have delivered newer content.
+				const held = getAtPath(mirror.document, value.fieldPath);
+				return held === null || held === undefined;
+			});
+			if (current.length > 0) {
+				mirror.ingestPullResponse(current);
+				deps.port.publishDocument(mirror.document, mirror.revision);
+			}
+			// A null value means the field is not filled yet on an in-flight
+			// entry: the deltas or the seal will push it. Retry rides the
+			// backoff, never the render cadence.
+			if (current.some((value) => value.value !== null)) {
+				pullRetryDelay = PULL_RETRY_BASE_MS;
+				deps.port.publishPullActivity();
+			} else {
+				schedulePullRetry();
+			}
+		} catch {
+			schedulePullRetry();
+		} finally {
+			for (const path of paths) loadingPaths.delete(path);
+		}
+	};
+
 	/** Send one intent and resolve when its request settles. The step settles
 	 * the caller through the reply; a refused admission (a closed controller)
 	 * settles here instead, so every operation resolves exactly once and a
@@ -1600,6 +1712,12 @@ export function createSessionController(deps: SessionDeps): SessionController {
 
 		interruptPublication,
 
+		demandPulls(items) {
+			if (closed || items.length === 0) return;
+			pendingDemand.push(...items);
+			schedulePullDrain();
+		},
+
 		cacheBaseFor(sessionId, fallbackStatus) {
 			// The fallback is status-only: a session with no base yet has nothing
 			// committed to plan a delta against.
@@ -1625,6 +1743,12 @@ export function createSessionController(deps: SessionDeps): SessionController {
 			offVisibilityChange?.();
 			offVisibilityChange = null;
 			interruptPublication();
+			if (pullRetryTimer !== null) {
+				clearTimeout(pullRetryTimer);
+				pullRetryTimer = null;
+			}
+			pendingDemand = [];
+			loadingPaths.clear();
 			return reactor.close();
 		},
 	};

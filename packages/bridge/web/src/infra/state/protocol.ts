@@ -377,7 +377,6 @@ function clearedSessionState() {
 		uncappedDetails: new Set<string>(),
 		frozenActionGroups: new Set<string>(),
 		frozenActions: new Set<string>(),
-		loadingPaths: new Set<string>(),
 		draft: { kind: "idle" } as ComposerDraft,
 		selectionPick: null,
 		composerExpanded: false,

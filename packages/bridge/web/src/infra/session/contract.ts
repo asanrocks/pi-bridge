@@ -41,6 +41,7 @@ import type {
 	ImageContent,
 	ModelRef,
 	PatchOp,
+	PullRequestItem,
 	SessionInfo,
 	SessionRef,
 	SessionStatusHint,
@@ -300,6 +301,10 @@ export interface SessionController {
 	 * omitted). A socket that ended must not publish through its successor's
 	 * connection, and must not clear the successor's own buffer. */
 	interruptPublication(client?: BridgeClient): void;
+	/** Declare lazy content the rendered view needs. The component batches,
+	 * deduplicates against the replica and in-flight reads, and is the only
+	 * fetcher; callers never issue a pull themselves. */
+	demandPulls(items: readonly PullRequestItem[]): void;
 
 	/** The document the last cache write for `sessionId` was planned against. */
 	cacheBaseFor(sessionId: string, fallbackStatus: Status): Document;

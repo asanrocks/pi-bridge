@@ -14,7 +14,7 @@
 // new code. The facade disappears once every caller holds the instance.
 // ============================================================================
 
-import type { BridgeClient } from "../../../../src/core/index.ts";
+import type { BridgeClient, PullRequestItem } from "../../../../src/core/index.ts";
 import { lookupSessionId } from "../persist/addressIndex.ts";
 import { getEntryCache } from "../persist/entryCache.ts";
 import type {
@@ -117,4 +117,10 @@ export function navigationObservation(event: SessionObservation): void {
  * publish through the successor (or to clear the successor's own buffer). */
 export function navigationInterruptPublication(client?: BridgeClient): void {
 	controller.interruptPublication(client);
+}
+
+/** Declare lazy content the rendered view needs; the component is the only
+ * fetcher. */
+export function navigationDemandPulls(items: readonly PullRequestItem[]): void {
+	controller.demandPulls(items);
 }

@@ -8,16 +8,19 @@
 // one process are one test each: nothing is module-global.
 // ============================================================================
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type {
 	BridgeClient,
+	BridgeTransport,
 	CacheEntryRecord,
 	Document,
 	EntryCacheStore,
+	JsonValue,
+	PullRequestItem,
 	RpcReply,
 	SessionRef,
 } from "../../../../src/core/index.ts";
-import { initFromEntries } from "../../../../src/core/index.ts";
+import { initFromEntries, BridgeClient as RealBridgeClient } from "../../../../src/core/index.ts";
 import {
 	createSessionController,
 	type FlushScheduler,
@@ -796,5 +799,282 @@ describe("session controller: publication belongs to its socket", () => {
 		controller.interruptPublication(first.client);
 		expect(port.writes).toContain("publish@5");
 		expect(port.renderedDocument()).toBe(successor);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Lazy pulls — the component is the sole fetcher.
+// ---------------------------------------------------------------------------
+
+/** A transport that holds every pull instead of answering, so the test decides
+ * when the reply arrives. */
+class DeferredTransport implements BridgeTransport {
+	onMessage: ((data: string) => void) | null = null;
+	private pendingPulls: Array<{ id: string; requests: PullRequestItem[] }> = [];
+
+	send(data: string): void {
+		const frame = JSON.parse(data) as Record<string, unknown>;
+		if (frame.verb === "pull") {
+			this.pendingPulls.push({ id: frame.id as string, requests: frame.requests as PullRequestItem[] });
+		}
+	}
+
+	get held(): number {
+		return this.pendingPulls.length;
+	}
+
+	get requests(): PullRequestItem[][] {
+		return this.pendingPulls.map((pull) => pull.requests);
+	}
+
+	reply(values: Array<{ entryId: string; fieldPath: string; value: unknown }>, generation: unknown = 1): void {
+		const held = this.pendingPulls.splice(0, this.pendingPulls.length);
+		for (const pull of held) this.onMessage?.(JSON.stringify({ id: pull.id, ok: true, values, generation }));
+	}
+}
+
+const THINKING_PATH = (id: string) => `/entries/${id}/content/0/thinking`;
+
+function thinkingDocument(entryId: string): Document {
+	return {
+		status: emptyDocument().status,
+		entries: {
+			[entryId]: {
+				kind: "message",
+				id: entryId,
+				parentId: null,
+				timestamp: "2026-01-01T00:00:00Z",
+				role: "assistant",
+				content: [{ type: "thinking", thinking: null }],
+			},
+		},
+	};
+}
+
+function sealedThinkingEntry(entryId: string, thinking: string): Document["entries"][string] {
+	return {
+		kind: "message",
+		id: entryId,
+		parentId: null,
+		timestamp: "2026-01-01T00:00:01Z",
+		role: "assistant",
+		isSealed: true,
+		ord: 0,
+		content: [{ type: "thinking", thinking }],
+	} as Document["entries"][string];
+}
+
+function thinkingOf(doc: Document, entryId: string): string | null | undefined {
+	const entry = doc.entries[entryId];
+	if (entry === undefined || entry.kind !== "message") return undefined;
+	const block = entry.content[0];
+	return block !== undefined && block.type === "thinking" ? block.thinking : undefined;
+}
+
+function pullClient(): { client: BridgeClient; transport: DeferredTransport; mirror: BridgeClient["mirror"] } {
+	const transport = new DeferredTransport();
+	const client = new RealBridgeClient(transport);
+	return { client, transport, mirror: client.mirror };
+}
+
+/** One microtask flush: the drain is scheduled with `queueMicrotask`. */
+function microtask(): Promise<void> {
+	return new Promise((resolve) => queueMicrotask(resolve));
+}
+
+describe("session controller: lazy pulls", () => {
+	it("batches declarations into one pull and publishes the ingested values once", async () => {
+		const port = recordingPort();
+		const { client, transport, mirror } = pullClient();
+		mirror.setGeneration(1);
+		mirror.applyReplace(thinkingDocument("a1"));
+		const controller = createSessionController(deps(port, client));
+
+		controller.demandPulls([{ entryId: "a1", fieldPath: THINKING_PATH("a1") }]);
+		controller.demandPulls([{ entryId: "a1", fieldPath: THINKING_PATH("a1") }]);
+		await microtask();
+		// Two declarations before the drain are one request; the duplicate is
+		// filtered by planPull.
+		expect(transport.requests).toHaveLength(1);
+		expect(transport.requests[0]).toHaveLength(1);
+
+		// A declaration of an in-flight path sends nothing new.
+		controller.demandPulls([{ entryId: "a1", fieldPath: THINKING_PATH("a1") }]);
+		await microtask();
+		expect(transport.requests).toHaveLength(1);
+
+		const writesBefore = port.writes.length;
+		transport.reply([{ entryId: "a1", fieldPath: THINKING_PATH("a1"), value: "the thought" }]);
+		await tick();
+
+		expect(thinkingOf(mirror.document, "a1")).toBe("the thought");
+		expect(port.writes.slice(writesBefore)).toContain(`publish@${mirror.revision}`);
+		expect(port.writes.slice(writesBefore)).toContain("pull-activity");
+		await controller.close();
+	});
+
+	it("drops a reply from a client a reconnect replaced", async () => {
+		const port = recordingPort();
+		const first = pullClient();
+		const second = pullClient();
+		first.mirror.setGeneration(1);
+		first.mirror.applyReplace(thinkingDocument("a1"));
+		second.mirror.setGeneration(1);
+		const successor = thinkingDocument("b1");
+		second.mirror.applyReplace(successor);
+		let current: BridgeClient = first.client;
+		const controller = createSessionController({ ...deps(port, null), getClient: () => current });
+
+		controller.demandPulls([{ entryId: "a1", fieldPath: THINKING_PATH("a1") }]);
+		await microtask();
+		current = second.client;
+		const writesBefore = port.writes.length;
+		first.transport.reply([{ entryId: "a1", fieldPath: THINKING_PATH("a1"), value: "stale" }]);
+		await tick();
+
+		expect(first.mirror.document.entries.a1).toBeDefined();
+		expect(thinkingOf(first.mirror.document, "a1")).toBeNull();
+		expect(port.writes.length).toBe(writesBefore);
+		expect(port.renderedDocument()).not.toBe(successor);
+		await controller.close();
+	});
+
+	it("does not fabricate replaced entries in the successor mirror", async () => {
+		const port = recordingPort();
+		const { client, transport, mirror } = pullClient();
+		mirror.setGeneration(1);
+		mirror.applyReplace(thinkingDocument("a1"));
+		const controller = createSessionController(deps(port, client));
+
+		controller.demandPulls([{ entryId: "a1", fieldPath: THINKING_PATH("a1") }]);
+		await microtask();
+		// The session switches while the pull is in flight: the mirror is
+		// replaced wholesale, so a1 is gone.
+		mirror.applyReplace(thinkingDocument("b1"));
+		transport.reply([{ entryId: "a1", fieldPath: THINKING_PATH("a1"), value: "stale" }]);
+		await tick();
+
+		// Writing it would auto-create the path and fabricate a1 in the
+		// successor document.
+		expect(mirror.document.entries.a1).toBeUndefined();
+		expect(mirror.document.entries.b1).toBeDefined();
+		await controller.close();
+	});
+
+	it("drops a reply for an entry that sealed while the pull was in flight", async () => {
+		const port = recordingPort();
+		const { client, transport, mirror } = pullClient();
+		mirror.setGeneration(1);
+		mirror.applyReplace(thinkingDocument("a1"));
+		const controller = createSessionController(deps(port, client));
+
+		controller.demandPulls([{ entryId: "a1", fieldPath: THINKING_PATH("a1") }]);
+		await microtask();
+		mirror.applyPatch([
+			{ op: "replace", path: "/entries/a1", value: sealedThinkingEntry("a1", "persisted") as unknown as JsonValue },
+		]);
+		transport.reply([{ entryId: "a1", fieldPath: THINKING_PATH("a1"), value: "streamed before the seal" }]);
+		await tick();
+
+		expect(thinkingOf(mirror.document, "a1")).toBe("persisted");
+		await controller.close();
+	});
+
+	it("does not overwrite a field a later patch already filled", async () => {
+		const port = recordingPort();
+		const { client, transport, mirror } = pullClient();
+		mirror.setGeneration(1);
+		mirror.applyReplace(thinkingDocument("a1"));
+		const controller = createSessionController(deps(port, client));
+
+		controller.demandPulls([{ entryId: "a1", fieldPath: THINKING_PATH("a1") }]);
+		await microtask();
+		mirror.applyPatch([{ op: "replace", path: THINKING_PATH("a1"), value: "newer" }]);
+		transport.reply([{ entryId: "a1", fieldPath: THINKING_PATH("a1"), value: "older" }]);
+		await tick();
+
+		expect(thinkingOf(mirror.document, "a1")).toBe("newer");
+		await controller.close();
+	});
+
+	it("drops a reply whose generation the mirror advanced past", async () => {
+		const port = recordingPort();
+		const { client, transport, mirror } = pullClient();
+		mirror.setGeneration(1);
+		mirror.applyReplace(thinkingDocument("a1"));
+		const controller = createSessionController(deps(port, client));
+
+		// The socket reattached while the pull was in flight.
+		mirror.setGeneration(2);
+		controller.demandPulls([{ entryId: "a1", fieldPath: THINKING_PATH("a1") }]);
+		await microtask();
+		transport.reply([{ entryId: "a1", fieldPath: THINKING_PATH("a1"), value: "stale" }], 1);
+		await tick();
+
+		expect(thinkingOf(mirror.document, "a1")).toBeNull();
+		await controller.close();
+	});
+
+	it("writes nothing from a reply that violates its contract", async () => {
+		const port = recordingPort();
+		const { client, transport, mirror } = pullClient();
+		mirror.setGeneration(1);
+		mirror.applyReplace(thinkingDocument("a1"));
+		const controller = createSessionController(deps(port, client));
+
+		controller.demandPulls([{ entryId: "a1", fieldPath: THINKING_PATH("a1") }]);
+		await microtask();
+		transport.reply([{ entryId: "a1", fieldPath: THINKING_PATH("a1"), value: "unreachable" }], "one");
+		await tick();
+
+		expect(thinkingOf(mirror.document, "a1")).toBeNull();
+		await controller.close();
+	});
+
+	it("retries a not-yet-filled read through the render cadence, and close cancels the retry", async () => {
+		vi.useFakeTimers();
+		try {
+			const port = recordingPort();
+			const { client, transport, mirror } = pullClient();
+			mirror.setGeneration(1);
+			mirror.applyReplace(thinkingDocument("a1"));
+			const controller = createSessionController(deps(port, client));
+
+			controller.demandPulls([{ entryId: "a1", fieldPath: THINKING_PATH("a1") }]);
+			await vi.advanceTimersByTimeAsync(0);
+			transport.reply([{ entryId: "a1", fieldPath: THINKING_PATH("a1"), value: null }]);
+			await vi.advanceTimersByTimeAsync(0);
+			const before = port.writes.filter((w) => w === "pull-activity").length;
+
+			// The null reply schedules the one-second backoff; the bump makes
+			// visible actions declare their demand again.
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(port.writes.filter((w) => w === "pull-activity").length).toBe(before + 1);
+
+			// Closing owns the timer: a scheduled retry never fires.
+			controller.demandPulls([{ entryId: "a1", fieldPath: THINKING_PATH("a1") }]);
+			await vi.advanceTimersByTimeAsync(0);
+			transport.reply([{ entryId: "a1", fieldPath: THINKING_PATH("a1"), value: null }]);
+			await vi.advanceTimersByTimeAsync(0);
+			const beforeClose = port.writes.filter((w) => w === "pull-activity").length;
+			await controller.close();
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(port.writes.filter((w) => w === "pull-activity").length).toBe(beforeClose);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("a closed controller accepts no new demand", async () => {
+		const port = recordingPort();
+		const { client, transport, mirror } = pullClient();
+		mirror.setGeneration(1);
+		mirror.applyReplace(thinkingDocument("a1"));
+		const controller = createSessionController(deps(port, client));
+		await controller.close();
+
+		controller.demandPulls([{ entryId: "a1", fieldPath: THINKING_PATH("a1") }]);
+		await microtask();
+		expect(transport.held).toBe(0);
 	});
 });

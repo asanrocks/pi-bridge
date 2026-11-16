@@ -1,15 +1,15 @@
 /**
- * Pull queue + planPull unit tests (ADR 09).
- * Tests the pure batching step (planPull) and per-action pull derivation
- * (actionPulls), plus the microtask-scheduled drainer lifecycle.
+ * planPull + actionPulls unit tests (ADR 09).
+ * The pure batching step, and the per-action derivation of the paths a rendered
+ * action needs. The component that drains them (the browser Session component)
+ * is tested through its own contract.
  */
 
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { DocumentMirror, type PullRequestItem, planPull } from "../../src/core/index.ts";
 import type { Document } from "../../src/core/types.ts";
 import type { ThinkActionVM, ToolActionVM } from "../../src/viewmodel/index.ts";
 import { actionPulls } from "../../src/viewmodel/index.ts";
-import { drainPullQueue, enqueuePulls, setDrainer } from "../../web/src/infra/net/pullQueue.ts";
 
 // ── planPull (pure batching step) ──────────────────────────────────────────
 
@@ -162,62 +162,5 @@ describe("actionPulls", () => {
 	it("tool action without result needs arguments even when expanded", () => {
 		const h = toolAction();
 		expect(actionPulls(h, true)).toEqual([{ entryId: "a1", fieldPath: "/entries/a1/content/1/arguments" }]);
-	});
-});
-
-// ── Pull queue (scheduling) ──────────────────────────────────────────────
-
-describe("pull queue", () => {
-	afterEach(() => {
-		setDrainer(null);
-		drainPullQueue(); // clear leftover
-	});
-
-	it("enqueuePulls appends items and schedules drain via microtask", async () => {
-		const drained: PullRequestItem[][] = [];
-		setDrainer(() => {
-			drained.push(drainPullQueue());
-		});
-
-		enqueuePulls([{ entryId: "a1", fieldPath: "/entries/a1/content/0/arguments" }]);
-		enqueuePulls([{ entryId: "a1", fieldPath: "/entries/a1/content/1/arguments" }]);
-
-		// Drain scheduled but not yet executed (microtask)
-		expect(drained).toHaveLength(0);
-
-		// Await microtask
-		await new Promise<void>((r) => queueMicrotask(r));
-
-		expect(drained).toHaveLength(1);
-		expect(drained[0]).toHaveLength(2);
-	});
-
-	it("drainPullQueue clears the outbox", () => {
-		setDrainer(() => {});
-		enqueuePulls([{ entryId: "a1", fieldPath: "/entries/a1/content/0/thinking" }]);
-		const items = drainPullQueue();
-		expect(items).toHaveLength(1);
-		expect(drainPullQueue()).toHaveLength(0);
-	});
-
-	it("drain is a no-op when no drainer is registered", async () => {
-		enqueuePulls([{ entryId: "a1", fieldPath: "/entries/a1/content/0/thinking" }]);
-		await new Promise<void>((r) => queueMicrotask(r));
-		// Items remain in outbox (no drainer to consume them)
-		expect(drainPullQueue()).toHaveLength(1);
-	});
-
-	it("two renders before microtask fire accumulate (dedup handled by planPull)", () => {
-		const drained: PullRequestItem[][] = [];
-		setDrainer(() => {
-			drained.push(drainPullQueue());
-		});
-
-		// Same fieldPath appended twice across two "renders"
-		enqueuePulls([{ entryId: "a1", fieldPath: "/entries/a1/content/0/arguments" }]);
-		enqueuePulls([{ entryId: "a1", fieldPath: "/entries/a1/content/0/arguments" }]);
-
-		// Still only one drain scheduled (second call skipped scheduling)
-		expect(drained).toHaveLength(0);
 	});
 });

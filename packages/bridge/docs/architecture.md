@@ -290,9 +290,9 @@ falls back to replace.
 
 ### Lazy pulls
 
-The web ViewModel declares pending lazy paths while rendering. One pull-loop
-drainer deduplicates them against the mirror and in-flight requests, sends one
-batch, and ingests the values. Pulling an unsealed field also makes that path
+The web ViewModel declares pending lazy paths while rendering. The browser
+Session component's pull drainer deduplicates them against the mirror and its
+in-flight requests, sends one batch, and ingests the values. Pulling an unsealed field also makes that path
 the observation's live demand; pulling a committed field is one-shot. The
 Worker filters live patches per observation demand and sanitizes lazy fields
 embedded inside parent add/replace values, so filtered replay and fresh wire
@@ -372,8 +372,9 @@ These are the load-bearing rules for changes across layers:
     the active Session and cache identity.
 11. **Reconnect replaces authority, then repulls.** No operation history is
     retained across a WebSocket; visible lazy values are requested again.
-12. **The pull loop is the sole fetcher.** Components declare pending paths;
-    no component calls the pull RPC directly.
+12. **The browser Session component is the sole fetcher.** Rendered views
+    declare lazy paths; the component batches, deduplicates, and issues the
+    pull RPC. No other code calls it.
 13. **Filtered delivery converges.** Lazy filtering sanitizes parent values as
     well as leaf operations, so filtered replay matches a fresh projection. The
     filter is the observation's: its demand is the only subscription set, and an
@@ -428,9 +429,8 @@ guarded against.
 | `LifecycleScope` (git-stamp observations) | Serialized stamp observations per bind | Observation order | `GitStampExtensionBundle.end()` — called by `Manager.dispose()` *before* the runtime is disposed, so every drained observation appends to a live runtime |
 | ActivationRegistry | Creation reservations, the address and durable-session-id indexes, and the collection choreography | Address-keyed reservations; the actor's phase is terminal per registration | `collect()`/`dispose()` — joinable: a second caller awaits the in-flight disposal / the memoized drain |
 | Manager teardown | Runtime disposal, observation-scope drain | — | `dispose()` — idempotent and joinable; the observation scope drains before the runtime goes |
-| Browser Session component (`web/src/infra/session/`) | Navigation transitions, replica ingestion, live publication, and cache write-through | Steps apply in mailbox order; buffered live operations are dropped by an initial-sync barrier and by `close`; cache writes gate on the committed session id and on the instance's lifetime | `close()` — stops publication synchronously, drops the schedule, drains admitted work |
+| Browser Session component (`web/src/infra/session/`) | Navigation transitions, replica ingestion, live publication, cache write-through, and lazy-demand pulls | Steps apply in mailbox order; buffered live operations are dropped by an initial-sync barrier and by `close`; cache writes gate on the committed session id and on the instance's lifetime | `close()` — stops publication synchronously, drops the schedule, drains admitted work |
 | Connection pipeline | Push routing; listing and daemon frame application | `disposed` freezes writes; a queue revision gap replaces the socket | `cleanup()` — frozen; drops the Session component's pending publication for that socket |
-| Pull loop | Lazy-value pulls | Reply admitted only for unchanged seal state and unfetched fields | `cancelPullRetry()` at teardown; reconnect replaces the client |
 | Worker service (`host/worker-contract.ts`) | Observations and target-addressed commands across the Daemon → Worker boundary | Address-keyed reservations; a command names its target's activation and is refused once it ended; an observation is released independently | `dispose()` — stop admission, drain observations and admitted work, dispose every runtime |
 | Agent control (`host/agent-control.ts`) | Spawned-agent records, per-agent mailbox activity counters, one `wait_agent` timer per waiting tool call, and the residency high-water; the agent tree itself is read from Session stems, not stored | A settlement is pushed to the spawner's mailbox and resolves waiters; a record whose runtime was unloaded is loaded from its address when addressed; the storage layout is the tree, so a spawn's directory decides its parent and its name is claimed by creating the file exclusively | Timer cleared when the wait resolves (mailbox activity, steered input, or the deadline); settled runtimes past the high-water are unloaded with their status kept; the Worker's runtime disposal ends every agent. The path/stem mapping is the Worker's (`stemForAgentPath`, reached through `AgentControlDeps.addressOf`); the tool names and mail payload are `core/agent-contract.ts` |
 
@@ -451,7 +451,7 @@ Tests preserve the same boundaries used in production.
   parallel tools, aborts, silent entries, navigation, Project activation,
   and collection. This catches event ordering and seal interleavings that
   isolated reducers cannot.
-- Web store, route, candidate-mirror, pull-loop, and cache tests remain
+- Web store, route, candidate-mirror, pull, and cache tests remain
   browser-independent where possible. The web TypeScript gate and the curated
   browser-smoke bundle protect the core/ViewModel boundary.
 - The cross-layer lifecycle trace (`test/suite/lifecycle-trace.test.ts`)

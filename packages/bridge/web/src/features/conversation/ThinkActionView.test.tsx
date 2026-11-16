@@ -22,6 +22,23 @@ vi.mock("../../infra/state/store.tsx", () => ({
 	useStore: (selector: (s: unknown) => unknown) => selector(harness.state),
 }));
 
+// The components declare lazy demand through `pullQueue`, which forwards to the
+// Session component. Record the declarations here: the component's batching and
+// fetch are tested through its own contract.
+const pullCalls = vi.hoisted(() => ({
+	calls: [] as Array<Array<{ entryId: string; fieldPath: string }>>,
+}));
+
+vi.mock("../../infra/net/pullQueue.ts", () => ({
+	enqueuePulls: (items: Array<{ entryId: string; fieldPath: string }>) => {
+		pullCalls.calls.push(items);
+	},
+}));
+
+function takePulls(): Array<{ entryId: string; fieldPath: string }> {
+	return pullCalls.calls.splice(0).flat();
+}
+
 vi.mock("../viewer/AppMarkdown.tsx", () => ({
 	AppMarkdown: ({ text, className }: { text: string; className?: string }) => {
 		harness.previews.push({ text, className });
@@ -29,7 +46,6 @@ vi.mock("../viewer/AppMarkdown.tsx", () => ({
 	},
 }));
 
-const { drainPullQueue } = await import("../../infra/net/pullQueue.ts");
 const { ThinkActionView } = await import("./ThinkActionView.tsx");
 
 /** One message entry holding a single thinking block, plus the store fields
@@ -56,7 +72,7 @@ function render(opts: { redacted?: boolean } = {}): string {
 }
 
 beforeEach(() => {
-	drainPullQueue();
+	takePulls();
 });
 
 describe("ThinkActionView — collapsed preview", () => {
@@ -104,14 +120,14 @@ describe("ThinkActionView — collapsed preview", () => {
 	test("registers the thinking pull only while the lazy field is null", () => {
 		setState(null);
 		render();
-		expect(drainPullQueue()).toEqual([{ entryId: "a1", fieldPath: "/entries/a1/content/0/thinking" }]);
+		expect(takePulls()).toEqual([{ entryId: "a1", fieldPath: "/entries/a1/content/0/thinking" }]);
 
 		setState("first line");
 		render();
-		expect(drainPullQueue()).toEqual([]);
+		expect(takePulls()).toEqual([]);
 
 		setState(null);
 		render({ redacted: true });
-		expect(drainPullQueue()).toEqual([]);
+		expect(takePulls()).toEqual([]);
 	});
 });

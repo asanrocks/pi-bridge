@@ -73,7 +73,6 @@ describe("createClientStore", () => {
 		expect(state.expandedActions).toEqual(new Set());
 		expect(state.frozenActionGroups).toEqual(new Set());
 		expect(state.frozenActions).toEqual(new Set());
-		expect(state.loadingPaths).toEqual(new Set());
 		expect(state.models).toEqual([]);
 		expect(state.thinkingLevels).toEqual([]);
 		expect(state.cardWrap).toBe(true);
@@ -183,7 +182,6 @@ describe("createClientStore", () => {
 		expect(state.currentProjectId).toBeNull();
 		expect(state.projects).toEqual([{ id: "a", cwd: "/a", defaultModel: null, defaultThinkingLevel: null }]);
 		expect(state.expandedActionGroups).toEqual(new Set());
-		expect(state.loadingPaths).toEqual(new Set());
 	});
 
 	it("applyDaemonInfo carries the catalogue and the pinned scope", () => {
@@ -297,16 +295,6 @@ describe("createClientStore", () => {
 		store.getState().toggleAction("e1:b0");
 		expect(store.getState().expandedActions).toEqual(new Set());
 		expect(store.getState().frozenActions).toEqual(new Set(["e1:b0"]));
-	});
-
-	it("setLoadingPaths replaces loading set", () => {
-		const store = createClientStore();
-
-		store.getState().setLoadingPaths(new Set(["/entries/e1/content/0/text"]));
-		expect(store.getState().loadingPaths).toEqual(new Set(["/entries/e1/content/0/text"]));
-
-		store.getState().setLoadingPaths(new Set());
-		expect(store.getState().loadingPaths).toEqual(new Set());
 	});
 });
 

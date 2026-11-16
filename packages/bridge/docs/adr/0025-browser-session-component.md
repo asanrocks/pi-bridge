@@ -1,8 +1,8 @@
 # ADR 0025: The browser Session component
 
-**Status:** Proposed. Phases 1 and 2 (contract, instance, navigation
-ownership, and the replica/publication/cache responsibilities) are implemented;
-lazy pulls, the production wiring, and the facade removal are not. This record
+**Status:** Proposed. Phases 1-3 (contract, instance, navigation ownership,
+replica/publication/cache, and lazy pulls) are implemented; the production
+wiring and the facade removal are not. This record
 is the adoption checklist; while it is Proposed it does not define current
 behavior — [web architecture](../web/architecture.md) does.
 
@@ -36,8 +36,9 @@ plans cache write-through and repair from the document it published. The
 connection pipeline is now a router that decides nothing about Session
 content.
 
-Phase 3. Lazy-pull demand, in-flight bookkeeping, and retries move behind the
-same boundary; `pullQueue.ts` becomes a forwarder to the component.
+Phase 3 (done). Lazy-pull demand, in-flight bookkeeping, and retries moved
+behind the same boundary; `pullQueue.ts` is a forwarder to the component, and
+the store holds no loading set.
 
 Phase 4. The owner of the WebSocket lifecycle (`useConnection`) creates the
 controller with its dependencies and closes it on unmount and on replacement;

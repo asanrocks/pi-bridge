@@ -22,11 +22,27 @@ vi.mock("../../infra/state/store.tsx", () => ({
 	useStore: (selector: (s: unknown) => unknown) => selector(harness.state),
 }));
 
+// The components declare lazy demand through `pullQueue`, which forwards to the
+// Session component. Record the declarations here: the component's batching and
+// fetch are tested through its own contract.
+const pullCalls = vi.hoisted(() => ({
+	calls: [] as Array<Array<{ entryId: string; fieldPath: string }>>,
+}));
+
+vi.mock("../../infra/net/pullQueue.ts", () => ({
+	enqueuePulls: (items: Array<{ entryId: string; fieldPath: string }>) => {
+		pullCalls.calls.push(items);
+	},
+}));
+
+function takePulls(): Array<{ entryId: string; fieldPath: string }> {
+	return pullCalls.calls.splice(0).flat();
+}
+
 vi.mock("../viewer/AppMarkdown.tsx", () => ({
 	AppMarkdown: ({ text }: { text: string }) => createElement("span", null, text),
 }));
 
-const { drainPullQueue } = await import("../../infra/net/pullQueue.ts");
 const { ActionGroupView } = await import("./ActionGroupView.tsx");
 
 const GROUP_KEY = "a1:b0";
@@ -121,7 +137,7 @@ function renderWithReply(opts: { groupExpanded?: boolean } = {}): string {
 }
 
 beforeEach(() => {
-	drainPullQueue();
+	takePulls();
 });
 
 describe("ActionGroupView — sticky ladder contract", () => {
