@@ -10,7 +10,23 @@
 // and the caller's error path is where it should surface.
 // ============================================================================
 
-import type { JsonValue, PulledValue, PullReply, RpcReply } from "./types.ts";
+import type { AttachReply, JsonValue, PulledValue, PullReply, RpcReply, SessionRef } from "./types.ts";
+
+/** Decode an attachment transition's reply: the address the host attached
+ * this Connection to, and — for a creation — the operation id it attributed. */
+export function decodeAttachReply(reply: RpcReply): AttachReply {
+	if (!reply.ok) {
+		return { id: reply.id, ok: false, error: typeof reply.error === "string" ? reply.error : undefined };
+	}
+	const session = decodeSessionRef(reply.session);
+	const operationId = reply.operationId;
+	if (operationId !== undefined && typeof operationId !== "string") {
+		throw new Error("attachment reply carried a malformed operation id");
+	}
+	return operationId === undefined
+		? { id: reply.id, ok: true, session }
+		: { id: reply.id, ok: true, session, operationId };
+}
 
 /** Decode a `pull` reply into its values and the attachment generation they
  * describe. */
@@ -35,4 +51,17 @@ function decodePulledValue(item: JsonValue, index: number): PulledValue {
 		throw new Error(`pull reply value ${index} names no field`);
 	}
 	return { entryId, fieldPath, value: value ?? null };
+}
+
+/** The address a reply names: an attached Session carries one on every
+ * successful transition, so a reply without a well-formed ref is a bug. */
+function decodeSessionRef(value: JsonValue): SessionRef {
+	if (value === null || typeof value !== "object" || Array.isArray(value)) {
+		throw new Error("attachment reply carried no session");
+	}
+	const { projectId, sessionId, stem } = value;
+	if (typeof projectId !== "string" || typeof sessionId !== "string" || typeof stem !== "string") {
+		throw new Error("attachment reply carried a malformed session");
+	}
+	return { projectId, sessionId, stem };
 }

@@ -4,7 +4,7 @@
 // surface as a failure rather than as a bag the caller re-interprets.
 
 import { describe, expect, it } from "vitest";
-import { decodePullReply, type RpcReply } from "../../src/core/index.ts";
+import { decodeAttachReply, decodePullReply, type RpcReply } from "../../src/core/index.ts";
 
 function reply(fields: Record<string, unknown>): RpcReply {
 	return { id: "r1", ok: true, ...fields } as RpcReply;
@@ -50,5 +50,44 @@ describe("decodePullReply", () => {
 		expect(() => decodePullReply({ id: "r1", ok: false, error: "no session attached" })).toThrow(
 			"no session attached",
 		);
+	});
+});
+
+describe("decodeAttachReply", () => {
+	const ref = { projectId: "proj", sessionId: "s1", stem: "a" };
+
+	it("reads the address an open attached to", () => {
+		expect(decodeAttachReply(reply({ session: ref }))).toEqual({ id: "r1", ok: true, session: ref });
+	});
+
+	it("carries a creation's operation id", () => {
+		expect(decodeAttachReply(reply({ session: ref, operationId: "op-1" }))).toEqual({
+			id: "r1",
+			ok: true,
+			session: ref,
+			operationId: "op-1",
+		});
+	});
+
+	it("reads a refusal as the host stated it", () => {
+		expect(decodeAttachReply({ id: "r1", ok: false, error: "no such session" })).toEqual({
+			id: "r1",
+			ok: false,
+			error: "no such session",
+		});
+	});
+
+	it("fails a success with no address", () => {
+		expect(() => decodeAttachReply(reply({ session: null }))).toThrow(/no session/);
+	});
+
+	it("fails a success with an incomplete address", () => {
+		expect(() => decodeAttachReply(reply({ session: { projectId: "proj", stem: "a" } }))).toThrow(
+			/malformed session/,
+		);
+	});
+
+	it("fails a malformed operation id", () => {
+		expect(() => decodeAttachReply(reply({ session: ref, operationId: 7 }))).toThrow(/operation id/);
 	});
 });

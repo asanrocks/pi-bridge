@@ -19,6 +19,7 @@
 import type {
 	AsrCredential,
 	AsrCredentialsReply,
+	AttachOutcome,
 	ClientMessage,
 	CompactRequest,
 	DaemonInfo,
@@ -45,7 +46,6 @@ import type {
 	SessionInfo,
 	SessionListCursor,
 	SessionLocation,
-	SessionRef,
 	SetLabelRequest,
 	SetPinnedModelsRequest,
 	SetSessionLocationRequest,
@@ -110,7 +110,7 @@ export interface DaemonVerbs {
 		stem: string,
 		conn: Connection,
 		cursor?: PrefixCursor | null,
-	) => Promise<{ ok: boolean; error?: string; session?: SessionRef }>;
+	) => Promise<AttachOutcome>;
 	/** Create a new unflushed session in a Project and attach this Connection.
 	 * The first prompt's `text` is required and admitted server-side before
 	 * the attach (ADR 12 slice); a refused admission disposes the fresh
@@ -122,7 +122,7 @@ export interface DaemonVerbs {
 		conn: Connection,
 		text: string,
 		options?: { images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string },
-	) => Promise<{ ok: boolean; error?: string; session?: SessionRef }>;
+	) => Promise<AttachOutcome>;
 	/** Release this Connection's attachment (activation stays alive for GC). */
 	detach: (conn: Connection) => void;
 	/** End the session's runtime, then move its file into the reserved trash

@@ -9,6 +9,8 @@ export type {
 	AgentSettlementOutcome,
 	AgentToolName,
 	AppendOp,
+	AttachOutcome,
+	AttachReply,
 	BranchSummaryEntry,
 	BridgeTransport,
 	BuildStamp,

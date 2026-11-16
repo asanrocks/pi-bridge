@@ -399,12 +399,7 @@ function openRpcEffect(
 				if (rpc?.ok) {
 					const result: NavigationResult = { ok: true };
 					reply?.(result);
-					return {
-						kind: "openSettled",
-						transition,
-						result,
-						ref: (rpc as unknown as { session?: SessionRef }).session,
-					};
+					return { kind: "openSettled", transition, result, ref: rpc.session };
 				}
 				const result: NavigationResult = { ok: false, error: errorMessage(rpc?.error, "open session failed") };
 				reply?.(result);
@@ -434,12 +429,7 @@ function createRpcEffect(
 				if (rpc?.ok) {
 					const result: NavigationResult = { ok: true };
 					reply?.(result);
-					return {
-						kind: "createSettled",
-						operationId,
-						result,
-						ref: (rpc as unknown as { session?: SessionRef }).session,
-					};
+					return { kind: "createSettled", operationId, result, ref: rpc.session };
 				}
 				const result: NavigationResult = { ok: false, error: errorMessage(rpc?.error, "new session failed") };
 				reply?.(result);

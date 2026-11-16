@@ -9,8 +9,9 @@
 import { CompactCodec } from "./compact-codec.ts";
 import { applyPatch, getAtPath, setAtPath } from "./document.ts";
 import { entryIdOf } from "./document-path.ts";
-import { decodePullReply } from "./replies.ts";
+import { decodeAttachReply, decodePullReply } from "./replies.ts";
 import type {
+	AttachReply,
 	Document,
 	GitDiffState,
 	ImageContent,
@@ -298,11 +299,14 @@ export class BridgeClient {
 		return this.call({ verb: "recoverTurn" });
 	}
 
-	/** Resolve-or-activate a session by address (ADR 11). */
-	openSession(projectId: string, stem: string, cursor?: PrefixCursor): Promise<RpcReply> {
-		return this.call(
+	/** Resolve-or-activate a session by address (ADR 11). The reply names the
+	 * address this Connection attached to; the initial sync was pushed before
+	 * it. */
+	async openSession(projectId: string, stem: string, cursor?: PrefixCursor): Promise<AttachReply> {
+		const reply = await this.call(
 			cursor ? { verb: "openSession", projectId, stem, cursor } : { verb: "openSession", projectId, stem },
 		);
+		return decodeAttachReply(reply);
 	}
 
 	/** Create a new unflushed session in a Project (ADR 11). The first
@@ -312,7 +316,7 @@ export class BridgeClient {
 	 * the creation's identity: the host stamps it onto the transition's
 	 * initial-sync frame and reply so the client's selection owner can
 	 * attribute them. */
-	newSession(
+	async newSession(
 		projectId: string,
 		text: string,
 		options: {
@@ -321,8 +325,8 @@ export class BridgeClient {
 			model?: ModelRef;
 			thinkingLevel?: string;
 		},
-	): Promise<RpcReply> {
-		return this.call({ verb: "newSession", projectId, text, ...options });
+	): Promise<AttachReply> {
+		return decodeAttachReply(await this.call({ verb: "newSession", projectId, text, ...options }));
 	}
 
 	listSessions(projectId: string, max?: number, cursor?: SessionListCursor | null): Promise<RpcReply> {

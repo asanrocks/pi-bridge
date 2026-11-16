@@ -74,7 +74,7 @@ export type {
 export { createReactor } from "./reactor.ts";
 export type { RecoverableTurnInfo } from "./recovery.ts";
 export { computeRecoverableTurn } from "./recovery.ts";
-export { decodePullReply } from "./replies.ts";
+export { decodeAttachReply, decodePullReply } from "./replies.ts";
 export { buildInitialSync, validateCursor } from "./sync.ts";
 export type {
 	AbortRequest,
@@ -83,6 +83,8 @@ export type {
 	AsrCredential,
 	AsrCredentialsReply,
 	AsrCredentialsRequest,
+	AttachOutcome,
+	AttachReply,
 	BranchSummaryEntry,
 	ClientMessage,
 	CompactionEntry,

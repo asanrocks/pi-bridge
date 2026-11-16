@@ -21,7 +21,7 @@ import type {
 	SessionInfo,
 	SessionRef,
 } from "../../../../src/core/index.ts";
-import { initFromEntries } from "../../../../src/core/index.ts";
+import { decodeAttachReply, initFromEntries } from "../../../../src/core/index.ts";
 import { getStore } from "../state/store.tsx";
 import {
 	currentCacheBase,
@@ -113,23 +113,29 @@ function fakeClient(): FakeClient {
 			applyReplaces.push(doc);
 		},
 	};
+	// The replies are decoded exactly as the socket decodes them, so a test
+	// holds navigation to the same contract the client enforces.
 	fake.client = {
 		mirror,
 		openSession: async (projectId: string, stem: string, cursor?: PrefixCursor) => {
 			openCalls.push({ projectId, stem, cursor });
-			const reply = fake.openReplies.shift();
-			if (reply) return reply;
-			return { ok: true, session: { projectId, sessionId: `id-${stem}`, stem } } as unknown as RpcReply;
+			const held = fake.openReplies.shift();
+			return decodeAttachReply(
+				(await held) ?? ({ id: "", ok: true, session: { projectId, sessionId: `id-${stem}`, stem } } as RpcReply),
+			);
 		},
 		newSession: async (projectId: string, text: string, options: { operationId: string }) => {
 			createCalls.push({ projectId, text, operationId: options.operationId });
-			const reply = fake.createReplies.shift();
-			if (reply) return reply;
-			return {
-				ok: true,
-				session: { projectId, sessionId: `id-new-${createCalls.length}`, stem: `new-${createCalls.length}` },
-				operationId: options.operationId,
-			} as unknown as RpcReply;
+			const held = fake.createReplies.shift();
+			return decodeAttachReply(
+				(await held) ??
+					({
+						id: "",
+						ok: true,
+						session: { projectId, sessionId: `id-new-${createCalls.length}`, stem: `new-${createCalls.length}` },
+						operationId: options.operationId,
+					} as RpcReply),
+			);
 		},
 		detach: async () => (fake.detachReplies.shift() ?? { ok: true }) as RpcReply,
 	} as unknown as BridgeClient;

@@ -1289,3 +1289,13 @@ export interface VerbReply {
 	ok: boolean;
 	error?: string;
 }
+
+/** How an attachment transition (`openSession`, `newSession`) ended: the
+ * address and durable id the host resolved, or its refusal. A refusal leaves
+ * the Connection on the attachment it already held. */
+export type AttachOutcome = { ok: true; session: SessionRef } | { ok: false; error?: string };
+
+/** The wire reply of an attachment transition. `operationId` is present only
+ * on a creation's: it names the operation whose initial-sync frame the host
+ * attributed. */
+export type AttachReply = { id: string; operationId?: string } & AttachOutcome;
