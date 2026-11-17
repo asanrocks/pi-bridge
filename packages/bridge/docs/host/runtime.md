@@ -699,7 +699,7 @@ and releases its observation.
 Initial-sync frames are the observation's full state and clear its demand;
 every observation frame the Connection emits — initial sync, live patch, and the
 terminal `session_closed` — is stamped with the current attachment generation
-(ADR 19), and the wire carries transport compaction on the live path
+(architecture.md §7), and the wire carries transport compaction on the live path
 (`core/compact-codec.ts`): a run of patches that differs only in the appended
 string sends that string alone as a bare JSON string, and the client decodes
 the identical envelope — generation included — so ownership on the wire is
@@ -710,7 +710,8 @@ entry was live — so a Connection never holds a subscription set and a second
 observation of the same Session receives exactly what it asked for. A `pull`
 reads through the attached observation and registers that demand.
 
-Attachment changes mint the next **attachment generation** (ADR 19): every
+Attachment changes mint the next **attachment generation** (architecture.md
+§7): every
 observation frame the Connection emits — the initial sync, live patches, and
 the terminal `session_closed` the Worker delivers when the observation's
 registration ends — names the attachment whose stream it belongs to, and
@@ -1148,7 +1149,8 @@ Project — membership is the location store's key set, in memory, not the
 registry and not a directory scan, so a dormant Inbox Session is a queue row
 with no runtime and a browsed archived Session is not a row at all. The listings
 component (`src/host/listings/`, public entry `listings/index.ts`) keeps that
-slice **materialized** (ADR 24) and owns every consequence a fact has for it: a
+slice **materialized** (host/runtime.md §Queue publication) and owns every
+consequence a fact has for it: a
 metadata-only fact rebuilds live rows from the registry's `metadata()` and
 reuses the stored dormant rows, so an activity or streaming callback reads no
 Session file; a registration, collection, placement, Trash, close, rename, or
@@ -1317,7 +1319,8 @@ file; the preference is hand-edited until an editing verb exists.
 
 ### Queue publication
 
-The queue is the one synchronized listing (ADR 24). The listings component
+The queue is the one synchronized listing (host/runtime.md §Queue publication).
+The listings component
 publishes the Worker's half: a `queue_changed` event carries the
 registration-local `version` its slice moved to, the complete changed rows, the
 addresses that left, and the

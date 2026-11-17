@@ -572,7 +572,7 @@ input, textarea {
 }
 /* The copy button itself is the app's floating chip — the same recipe as the
    per-message Copy chip and the jump button (`render/buttons.module.css`
-   `.floating`, documented in design.md). Streamdown ships it chromeless, which
+   `.floating`, documented in web/design.md). Streamdown ships it chromeless, which
    is only legible on a stable surface, and code is content; the de-chrome
    above stripped the pill that used to carry its boundary, so the container
    moves onto the button. Streamdown is not ours, so the class cannot be
@@ -694,8 +694,8 @@ input, textarea {
 	}
 }
 
-/* ── Typography scale: relative, not absolute (ADR 07 §Styling invariants
-   #2/#4). Streamdown hardcodes Tailwind text-* utilities (text-sm …
+/* ── Typography scale: relative, not absolute (web/design.md §Styling Invariants
+   #2 and #4). Streamdown hardcodes Tailwind text-* utilities (text-sm …
    text-3xl) on every element it styles — inline code, table cells, sup/sub,
    headings — while paragraphs, list items, and blockquotes inherit. Those
    utilities are rem-absolute and calibrated for the 16px reading baseline,

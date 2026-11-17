@@ -352,7 +352,7 @@ function pullItems(frame: Record<string, unknown>): PullRequestItem[] {
 	return requests;
 }
 
-/** The client's cache prefix cursor (ADR 09): the committed prefix it already
+/** The client's cache prefix cursor (core/sync.md): the committed prefix it already
  * holds. Absent and `null` both mean "no cursor". */
 function prefixCursor(frame: Record<string, unknown>): PrefixCursor | undefined {
 	const value = frame.cursor;

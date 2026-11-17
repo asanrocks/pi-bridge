@@ -26,7 +26,7 @@ export const RowPreview = memo(function RowPreview({ action }: { action: ToolAct
 	const isHead = HEAD_PREVIEW_TOOLS.has(action.toolName);
 	const resultNeedsPull = action.result !== null && (isHead || action.result.isError);
 
-	// ADR 09: pullTick re-registers pulls after pull failures and refreshes
+	// core/sync.md: pullTick re-registers pulls after pull failures and refreshes
 	// the preview after ingests.
 	useStore((s) => s.pullTick);
 	enqueuePulls(resultNeedsPull && action.result ? resultPullPaths(action.result.entryId) : []);

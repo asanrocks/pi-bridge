@@ -1,4 +1,4 @@
-// routes unit tests — the URL ⇄ address projection (ADR 11). Pure functions
+// routes unit tests — the URL ⇄ address projection (architecture.md §2). Pure functions
 // only; writeRoute touches window and is covered by the app's behavior.
 
 import { describe, expect, it } from "vitest";

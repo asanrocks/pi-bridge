@@ -2258,7 +2258,7 @@ describe("beautifyShellCommand — elided shell summaries", () => {
 });
 
 // ---------------------------------------------------------------------------
-// ADR 10: git identity stamps — fold along the leaf path
+// host/git-stamps.md: git identity stamps — fold along the leaf path
 // ---------------------------------------------------------------------------
 
 describe("git identity fold", () => {
@@ -3384,7 +3384,7 @@ describe("recovery projection (ADR 16)", () => {
 	});
 
 	it("projects nothing for a provisional document — an unconfirmed tail is not a claim about the server", () => {
-		// A cache seed (ADR 09) paints the quiesced last-known state: a run
+		// A cache seed (core/sync.md) paints the quiesced last-known state: a run
 		// that was mid-flight reads as all-answered-tools-with-no-final-
 		// assistant — exactly the unfinishedTurn shape. Without the authority
 		// gate that tail renders the synthetic interruption line while the

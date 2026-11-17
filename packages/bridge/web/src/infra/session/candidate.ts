@@ -1,5 +1,5 @@
 // ============================================================================
-// Candidate document — the ADR 09 candidate for one session switch, as pure
+// Candidate document — the client-cache candidate for one session switch (core/sync.md), as pure
 // functions.
 //
 // While an openSession RPC is in flight, the connection is still subscribed

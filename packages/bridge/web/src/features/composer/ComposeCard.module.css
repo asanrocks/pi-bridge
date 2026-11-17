@@ -554,7 +554,7 @@
 }
 
 @media (pointer: coarse) {
-	/* Touch grows the target, never the border box (design.md): the row's own 8px
+	/* Touch grows the target, never the border box (web/design.md): the row's own 8px
 	   gap, split between the two controls that share it, takes the 28px box to
 	   36 without repainting the control or lifting the row. */
 	.composerValueBtn::after {
@@ -659,7 +659,7 @@
 /* The context disclosure: the percentage and the bar it explains are one
    control, so aiming at the meter opens the one action that changes it. Same
    box as the cost ledger, chromeless at rest — a value disclosure, not a
-   button with a glyph (design.md). */
+   button with a glyph (web/design.md). */
 .composerContextBtn {
 	composes: dim from "../../render/buttons.module.css";
 	composes: composerValueBtn;
@@ -705,7 +705,7 @@
 
 /* The composer's two filled controls — the primary commit and the interrupt —
    and its only labelled-by-nothing pair: square, one glyph, no words, because
-   the transport solids carry the meaning (see design.md). The client's other
+   the transport solids carry the meaning (see web/design.md). The client's other
    filled commands sit at their own surface edges (dialog confirm, compare
    Apply, the down-state Retry). */
 .composerSendBtn,
@@ -907,7 +907,7 @@
 
 /* ── Model picker portal (floating, searchable, grouped by provider) ──
    Chrome for this one is still the hand-rolled pair below: the portal takes a
-   trigger rect, not an anchor name (see docs/web/design.md, the remaining
+   trigger rect, not an anchor name (see web/design.md, the remaining
    rect-anchored surfaces). Everything else that anchors uses render/Popover. */
 .portalOverlay {
 	position: fixed;

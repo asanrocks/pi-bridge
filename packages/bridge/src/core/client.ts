@@ -89,7 +89,7 @@ export class DocumentMirror {
 	}
 
 	/** The attachment generation of the last address-bearing frame applied
-	 * (ADR 19): the observation stream this mirror currently replicates.
+	 * (architecture.md §7): the observation stream this mirror currently replicates.
 	 * Null before one arrives (a seeded cache mirror). Live frames are
 	 * admitted only while they match it — see BridgeClient's ingestion rule. */
 	get generation(): number | null {
@@ -151,7 +151,7 @@ export class DocumentMirror {
 }
 
 // ---------------------------------------------------------------------------
-// planPull — pure batching step for the pull queue (ADR 09)
+// planPull — pure batching step for the pull queue (core/sync.md)
 // ---------------------------------------------------------------------------
 
 /**
@@ -325,7 +325,7 @@ export class BridgeClient {
 		return this.call({ verb: "recoverTurn" }).then(decodeRecoverTurnReply);
 	}
 
-	/** Resolve-or-activate a session by address (ADR 11). The reply names the
+	/** Resolve-or-activate a session by address (architecture.md §2). The reply names the
 	 * address this Connection attached to; the initial sync was pushed before
 	 * it. */
 	async openSession(projectId: string, stem: string, cursor?: PrefixCursor): Promise<OpenSessionReply> {
@@ -335,7 +335,7 @@ export class BridgeClient {
 		return decodeOpenSessionReply(reply);
 	}
 
-	/** Create a new unflushed session in a Project (ADR 11). The first
+	/** Create a new unflushed session in a Project (architecture.md §2). The first
 	 * prompt's text is admitted before attach (ADR 12 slice); optional
 	 * `images` attach to it and `model`/`thinkingLevel` are applied before
 	 * admission (the Project home's pre-session choices). `operationId` is
@@ -368,13 +368,13 @@ export class BridgeClient {
 
 	/** The queue: the global Inbox-and-Later listing, ordered Inbox → Later,
 	 * then placement stamp descending. A query: the browser's live queue comes
-	 * from pushes (ADR 24). */
+	 * from pushes (host/runtime.md §Queue publication). */
 	listQueue(): Promise<RpcReplyOutcomeFor<"listQueue">> {
 		return this.call({ verb: "listQueue" }).then(decodeListQueueReply);
 	}
 
 	/** Place a session: Inbox, Later, or Archive. Moving to Archive also ends
-	 * the runtime. The result arrives in the next queue delta (ADR 24). */
+	 * the runtime. The result arrives in the next queue delta (host/runtime.md §Queue publication). */
 	setSessionLocation(
 		projectId: string,
 		stem: string,
@@ -515,7 +515,7 @@ export class BridgeClient {
 			const push = msg as unknown as ServerPushMessage;
 			if (push.kind === "replace") {
 				// A replace is an address-bearing initial sync: it establishes the
-				// attachment generation this mirror replicates (ADR 19). The
+				// attachment generation this mirror replicates (architecture.md §7). The
 				// generation is required on every observation frame.
 				this.mirror.setGeneration(push.generation);
 				this.mirror.applyReplace(push.document);
@@ -526,7 +526,7 @@ export class BridgeClient {
 					this.mirror.setGeneration(push.generation);
 				} else {
 					// A live patch belongs to the attachment the mirror replicates
-					// (ADR 19): one from any other attachment — same address or
+					// (architecture.md §7): one from any other attachment — same address or
 					// not — must not touch the mirror. A mirror with no
 					// established generation holds no observation, so it admits
 					// nothing either.

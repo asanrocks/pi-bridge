@@ -1,4 +1,4 @@
-// Lifecycle trace — the cross-layer harness (ADR 19). One suite drives the
+// Lifecycle trace — the cross-layer harness (architecture.md §7). One suite drives the
 // real Daemon (faux-provider Managers through the injectable factory), a
 // real BridgeClient over a real WebSocket, the real connection pipeline, and
 // the real navigation actor, then asserts the invariants that must hold

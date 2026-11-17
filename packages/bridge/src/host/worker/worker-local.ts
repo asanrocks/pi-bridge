@@ -153,7 +153,7 @@ export interface LocalWorkerOptions {
 	agentDir: string;
 	modelRuntime: ModelRuntime;
 	runtimeFactory: LocalRuntimeFactory;
-	/** Idle-collection delays (ADR 11 policy; defaults from the runtime). */
+	/** Idle-collection delays (architecture.md §2; defaults from the runtime). */
 	idleGcMs?: number;
 	unflushedIdleGcMs?: number;
 	/** Per-Project settings, created from `agentDir` when absent (test seam). */
@@ -319,7 +319,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 
 	/** One execution ended, with how it ended. Membership is not consulted and
 	 * nothing is withheld: whether a stop or a failure deserves a notification is
-	 * the client's decision, so the report is the fact only (ADR 24). */
+	 * the client's decision, so the report is the fact only (host/runtime.md §Queue publication). */
 	const emitSettled = (ref: SessionRef, outcome: SessionOutcome): void => {
 		if (disposed) return;
 		const name = listings.nameOf({ projectId: ref.projectId, stem: ref.stem });
@@ -384,7 +384,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			// The execution's own end is reported; whether it is a turn boundary or
 			// the whole run decides the metadata rescan and the settlement event.
 			// pi emits a turn boundary after every assistant step, so only the
-			// execution boundary carries an outcome (ADR 24).
+			// execution boundary carries an outcome (host/runtime.md §Queue publication).
 			listings.note({ kind: "settled", address: ref });
 			if (settlement.boundary === "execution") {
 				lastOutcomes.set(ref.sessionId, settlement.outcome);
@@ -964,7 +964,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		// The materialized slice: the same state the deltas are diffed against,
 		// so a seed and the delta that follows it cannot disagree. A query is a
 		// full rebuild, which is also where external filesystem edits are
-		// discovered — they publish as an ordinary delta (ADR 24).
+		// discovered — they publish as an ordinary delta (host/runtime.md §Queue publication).
 		listQueue: async () => listings.listQueue(),
 
 		setSessionLocation: async (address: SessionAddress, location: SessionLocation): Promise<void> => {

@@ -237,7 +237,7 @@ pushes.
 The push contract is:
 
 - `replace` carries a `SessionRef`, a complete wire-projected Document, and
-  the attachment `generation` (ADR 19) that produced it.
+  the attachment `generation` (architecture.md §7) that produced it.
 - `patch` carries ordered Patch operations and the attachment `generation`.
   Only a cursor-aware initial-sync patch carries a `SessionRef`; live patches
   do not. An address-bearing frame establishes the client mirror's
@@ -257,8 +257,8 @@ The push contract is:
   boundary, and reported even when the reader caused the stop. It is an
   occurrence, delivered immediately, because the queue itself is published at
   most once every five seconds for execution state — a user's own placement
-  publishes at a short floor instead (ADR 24). What to announce is the
-  client's policy.
+  publishes at a short floor instead (host/runtime.md §Queue publication). What
+  to announce is the client's policy.
 
 The host sends exactly one initial-sync frame when a Connection attaches. The
 frame is sent before later live patches and before the successful navigation
@@ -305,7 +305,7 @@ initialization converge. The wire carries transport compaction on the live
 path (`core/compact-codec.ts`): a run of patches that differs only in the
 appended string sends that string alone, and the decoded frame is the
 identical envelope — attachment generation included — so ownership on the
-wire (ADR 19) is preserved rather than skipped.
+wire (architecture.md §7) is preserved rather than skipped.
 
 ## 6. State machines
 
@@ -391,7 +391,7 @@ These are the load-bearing rules for changes across layers:
     it; feature code uses typed methods and push data. Every
     observation frame carries the attachment generation that produced it —
     ownership on the wire is mandatory, and a frame from another attachment
-    is dropped before the mirror and the view see it (ADR 19).
+    is dropped before the mirror and the view see it (architecture.md §7).
 15. **The URL selects navigation.** The browser Session component
     (`web/src/infra/session/`) is the single owner of browser Session
     selection: it stages, commits on the address-bearing initial sync, and
@@ -402,8 +402,8 @@ These are the load-bearing rules for changes across layers:
     state goes through the view port (`SessionViewPort`, implemented by
     `web/src/infra/net/viewPort.ts`) — the typed seam that is the
     controller's complete input/output surface — so the store, the route, and
-    the address index are one adapter's mechanics (ADR 19). Session verbs
-    exist only for the committed attachment: a pending transition, a
+    the address index are one adapter's mechanics (architecture.md §7). Session
+    verbs exist only for the committed attachment: a pending transition, a
     provisional cache paint, and a missing initial sync all have none.
 16. **The cache is disposable derived state.** Server validation and
     authoritative initial sync determine correctness, not IndexedDB contents.
@@ -515,12 +515,29 @@ The transcript supports variant paging on user messages only.
 
 Read the documentation in this order: [glossary](glossary.md), this overview,
 [core data model](core/data-model.md), [host runtime](host/runtime.md), and
-[web architecture](web/architecture.md), then the [active ADRs](adr/0008-object-kernel.md)
-and [activation lifetime](adr/0012-activation-lifetime.md).
+[web architecture](web/architecture.md), with [core protocol](core/protocol.md),
+[incremental sync](core/sync.md), [web design](web/design.md), and the
+feature docs they link.
 
 The tree has two tiers. Permanent docs outside `docs/adr/` state current
 mechanisms and invariants and are refreshed in place. ADRs in `docs/adr/` are
 change records moving through Proposed, Accepted, and Implemented states;
 once merged, their current-truth content is folded into the permanent docs
-and the file is deleted — git history is the decision record.
-An ADR is a historical citation, never the owner of current behavior.
+and the file is deleted — git history is the decision record. A change record
+is a historical citation, never the owner of current behavior.
+
+Two rules keep that split mechanical, and `scripts/check-bridge-doc-refs.mjs`
+enforces them in `npm run check`:
+
+- Source and permanent docs cite permanent docs, never a change-record number.
+  A citation is a path relative to `docs/` (`core/sync.md`,
+  `host/git-stamps.md`, `web/design.md`, `architecture.md`), optionally
+  qualified with the section it means
+  (`core/sync.md §Cache projection policy`); a path in another package names
+  that package
+  (`packages/asr/docs/protocol.md`). A section qualifier must name a heading
+  that exists, so a renamed section breaks the build instead of silently
+  pointing at nothing.
+- `ADR nn` names a file in `docs/adr/`. Citing a number with no file is an
+error outside `docs/adr/`; inside it, a record's citations are history and are
+left as written.

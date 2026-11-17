@@ -1,6 +1,6 @@
 /* ResultImages — inline strip of tool-result image attachments, placed
    inside a tool card's white inset panel. Radius uses the token set
-   (ADR 07 §Styling invariants #1); the height cap keeps tall screenshots
+   (web/design.md §Styling Invariants #1); the height cap keeps tall screenshots
    from dominating the details panel. */
 
 .images {

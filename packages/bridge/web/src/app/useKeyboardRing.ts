@@ -158,7 +158,7 @@ export function useKeyboardRing(deps: KeyboardRingDeps): AppKeyHandlers {
 	// ("still open, not next"), so the ring never walks into work the user set
 	// aside; the parked group stays reachable from the sidebar. Cyclic; from the
 	// launcher (nothing attached) and from a parked Session both directions open
-	// the first. Live mid-stream: switching is an attach (ADR 11), not a
+	// the first. Live mid-stream: switching is an attach (architecture.md §2), not a
 	// retarget of the streaming instance.
 	const onCycleActiveSession = useCallback(
 		(direction: "prev" | "next") => {

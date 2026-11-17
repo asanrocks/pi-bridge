@@ -57,7 +57,7 @@ export function createConnectionPipeline(
 		if (disposed) return;
 		const store = getStore();
 
-		// The global queue (ADR 24): a snapshot establishes the baseline, a delta
+		// The global queue (host/runtime.md §Queue publication): a snapshot establishes the baseline, a delta
 		// must be exactly one revision ahead of what this client holds. A gap
 		// means frames were lost, so the connection is replaced rather than a
 		// delta applied to a base it cannot trust.
@@ -76,7 +76,7 @@ export function createConnectionPipeline(
 			return;
 		}
 
-		// One execution settled (ADR 24): an occurrence, so it is never inferred
+		// One execution settled (host/runtime.md §Queue publication): an occurrence, so it is never inferred
 		// from a queue revision, and its outcome is filed as reported. Which
 		// outcomes this page treats as news is the notification hook's policy.
 		if (push.kind === "session_settled") {
@@ -161,7 +161,7 @@ export function createConnectionPipeline(
 
 		// Live content on the committed attachment: the component buffers it and
 		// publishes the replica on its schedule. The client already dropped a
-		// frame from another attachment (ADR 19).
+		// frame from another attachment (architecture.md §7).
 		if (push.kind === "patch") {
 			sink.observe({ kind: "live_patch", generation: push.generation, ops: push.ops });
 		}

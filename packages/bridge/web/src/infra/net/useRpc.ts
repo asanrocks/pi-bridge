@@ -79,7 +79,8 @@ function committedCommands(): ReturnType<typeof sessionCommands> {
 }
 
 /** Record the address of every returned row so a later cold load can find the
- * cache cursor (ADR 09 keyed by sessionId, ADR 11 addressed by stem). */
+ * cache cursor (core/sync.md is keyed by sessionId; architecture.md §2 addresses
+ * by stem). */
 function rememberRows(rows: SessionInfo[] | undefined): void {
 	if (!rows) return;
 	for (const row of rows) rememberAddress(row.projectId, row.stem, row.sessionId);
@@ -151,7 +152,7 @@ export function useRpc() {
 	);
 
 	const renameSession = useCallback(async (name: string) => {
-		// The server broadcasts sessions_changed for the Project (ADR 11), so
+		// The server broadcasts sessions_changed for the Project (architecture.md §2), so
 		// no client-side refresh is needed.
 		await rpc(() => committedCommands()?.renameSession(name), "rename session failed");
 	}, []);
@@ -438,7 +439,7 @@ export function useBranchSelect() {
 	);
 }
 
-/** ADR 10 v2: fetch `git show --stat` output for a recorded commit. Returns
+/** host/git-stamps.md: fetch `git show --stat` output for a recorded commit. Returns
  * null on any failure (no client, ok:false, throw) — the caller renders a
  * graceful "not available" state; no toast, the failure is expected for
  * rebased-away commits. */
@@ -522,5 +523,5 @@ export async function listDirectoryRpc(path: string, state?: SnapshotState): Pro
 	}
 }
 
-/** ADR 11: the Project home URL, for callers that need it without the hook. */
+/** The Project home URL (architecture.md §2), for callers that need it without the hook. */
 export { projectPath, sessionPath };

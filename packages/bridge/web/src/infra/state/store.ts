@@ -6,7 +6,7 @@
 //
 // One store, composed of three slices (files under ./store/):
 //   - protocol.ts — wire/daemon-driven state: Document mirror, connection,
-//     address (ADR 11), registries, sidebar folder pages
+//     address (architecture.md §2), registries, sidebar folder pages
 //   - composer.ts — the draft (the textarea's single source of truth) and
 //     composer expansion
 //   - ui.ts — ephemeral view state: expand/collapse sets, keyboard focus, pull

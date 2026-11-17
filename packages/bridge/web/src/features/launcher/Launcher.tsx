@@ -1,5 +1,5 @@
 // ============================================================================
-// Launcher — the unattached home view (ADR 11). Two surfaces:
+// Launcher — the unattached home view (architecture.md §2). Two surfaces:
 //  - `/` (global): browse Projects and pick up work from the queue.
 //  - `/<projectId>` (Project home): the compose card only (HomeCompose) —
 //    centered and always expanded, it starts a new session on send (the

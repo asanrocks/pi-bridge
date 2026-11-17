@@ -6,7 +6,7 @@
 // endpoint sends no CORS headers). So dictation credentials are a daemon
 // concern, handed to the page over the existing RPC channel.
 //
-// Two acceptable shapes, exactly as `docs/protocol.md` §1.3/§1.4 in pi-asr
+// Two acceptable shapes, exactly as `packages/asr/docs/protocol.md` §1.3/§1.4
 // describes them:
 //
 //   - A registered `device_id` is a *shared, non-secret* identity, so it is the

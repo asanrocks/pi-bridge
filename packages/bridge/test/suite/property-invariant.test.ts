@@ -1,5 +1,5 @@
 /**
- * Property-based tests for the bridge data model invariants (ADR 02).
+ * Property-based tests for the bridge data model invariants (core/data-model.md).
  *
  * Verified invariants:
  *
@@ -162,7 +162,7 @@ function checkCommittedImmutability(
 // Tests
 // ==========================================================================
 
-describe("property-based invariants (ADR 02)", () => {
+describe("property-based invariants (core/data-model.md)", () => {
 	// ── I7: initFromEntries ────────────────────────────────────────────────
 
 	describe("I7: initFromEntries", () => {

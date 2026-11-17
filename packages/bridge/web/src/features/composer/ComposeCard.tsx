@@ -12,7 +12,7 @@
 //     edit header's slot — the composer is where a compaction is waited on
 //   - model: ModelRef | null — null renders "none" (no model available)
 // The card shell spec (elevation, radius, surface) is shared with ComposeBar
-// via the same CSS module — one spec per role (ADR 07 §Styling invariants).
+// via the same CSS module — one spec per role (web/design.md §Styling Invariants).
 // ============================================================================
 
 import { memo, type ReactNode, useCallback, useEffect, useRef, useState } from "react";

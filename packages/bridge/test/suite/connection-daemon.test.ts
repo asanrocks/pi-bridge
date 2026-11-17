@@ -583,7 +583,7 @@ describe("Connection + Daemon", () => {
 		clientWs.close();
 	});
 
-	// ── initial-sync address (ADR 11) ────────────────────────────────────
+	// ── initial-sync address (architecture.md §2) ────────────────────────────────────
 
 	it("the initial-sync replace carries the session reference", async () => {
 		const bh = await createBridgeHarness({ fixturePath: FIXTURE_URL.pathname });
@@ -760,7 +760,7 @@ describe("Connection + Daemon", () => {
 		clientWs.close();
 	}, 30000);
 
-	it("stamps observation frames with the attachment generation (ADR 19)", async () => {
+	it("stamps observation frames with the attachment generation (architecture.md §7)", async () => {
 		const bh = await createBridgeHarness({ fixturePath: FIXTURE_URL.pathname });
 		harnesses.push(bh);
 

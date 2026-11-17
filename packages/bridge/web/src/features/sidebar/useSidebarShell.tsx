@@ -48,11 +48,11 @@ export function useSidebarShell() {
 	// streaming delta.
 	const showLauncher = useCallback(() => void rpc.detach(), [rpc]);
 
-	// Opening a session is an attach, not a retarget (ADR 11): the daemon
+	// Opening a session is an attach, not a retarget (architecture.md §2): the daemon
 	// resolves-or-creates the activation and rebinds this connection — the
 	// previously attached session keeps streaming headless, so there is no
 	// isBusy guard here. Passing the row's sessionId lets the client seed a
-	// cache cursor (ADR 09) instead of falling back to a full replace on
+	// cache cursor (core/sync.md) instead of falling back to a full replace on
 	// every UI session switch.
 	const sidebar = (
 		<Sidebar
@@ -96,7 +96,7 @@ export function useSidebarShell() {
 	const handleOpenFromQuick = useCallback(
 		(session: { projectId: string; stem: string; sessionId?: string }) => {
 			// Passing the row's sessionId lets the client seed a cache cursor
-			// (ADR 09) instead of a full replace (the same rule the Sidebar applies).
+			// (core/sync.md) instead of a full replace (the same rule the Sidebar applies).
 			rpc.openSession(session.projectId, session.stem, session.sessionId);
 			setQuickOpen(false);
 		},

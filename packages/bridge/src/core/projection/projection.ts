@@ -291,7 +291,7 @@ export function createProjectionView(document: Document): ProjectionView {
 export function initFromEntries(entries: SessionEntry[]): Document {
 	const entryMap: Record<string, PersistedEntry> = {};
 	for (let i = 0; i < entries.length; i++) {
-		// ADR 09: bootstrapped entries are authoritative, so they are sealed and
+		// core/sync.md: bootstrapped entries are authoritative, so they are sealed and
 		// carry their file position immediately.
 		const projected = projectEntry(entries[i], i);
 		entryMap[entries[i].id] = projected;

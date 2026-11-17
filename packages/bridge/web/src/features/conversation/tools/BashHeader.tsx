@@ -26,7 +26,7 @@ export const BashHeader = memo(function BashHeader({ command, lang }: { command:
 	if (!result) return <div className={`${styles.cardHeader} codeTokens`}>{command}</div>;
 
 	// Same treatment decisions as CodeSnippet: no theme bg (the card surface
-	// shows through — ADR 07 §Styling invariants #1), and both themes' token
+	// shows through — web/design.md §Styling Invariants #1), and both themes' token
 	// colors as custom properties (--code-c / --shiki-dark, plus the root pair)
 	// for the .codeTokens rules in app/index.css to resolve through the OS
 	// preference.

@@ -3,9 +3,10 @@
 This is the current user-facing design of the web client. The web UI is a
 reading-first session surface: conversation content is the primary document,
 while controls stay compact, predictable, and available at the edge of the
-reading flow. The principles are distilled from the original web UI PRD
-(ADR 04, deleted — see git history); this document describes the
-behavior and visual rules encoded by the current feature components.
+reading flow. The principles are distilled from the original web UI PRD, a
+change record that is now merged and deleted (git history keeps it); this
+document describes the behavior and visual rules encoded by the current
+feature components.
 
 The vocabulary for Project, Session, turn, action group, card, chip, draft,
 and the active path comes from the [glossary](../glossary.md). Store, network,

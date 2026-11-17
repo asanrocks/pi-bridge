@@ -1,4 +1,4 @@
-// GitChangeShared — the git change card shared by both ADR 10 v2 placements:
+// GitChangeShared — the git change card shared by both host/git-stamps.md placements:
 // the inline git stamp (inside the action group's vertical line, after the action it
 // follows) and the standalone boundary card. Same skeleton as the tool cards
 // (read tool / user bash): a tinted .action tinted row in the git hue,
@@ -57,10 +57,10 @@ export const GitChangeRow = memo(function GitChangeRow({ change }: { change: Git
 	const { commit, branch } = change.identity;
 	const expandable = commit !== null;
 	const { expanded, toggle, state } = useGitShow(expandable ? commit : null);
-	// Review this commit against its first parent (ADR 14, the ADR 10 commit
-	// card's entry point). The base is resolved host-side — a root commit
-	// resolves to the repository's empty tree — and the result opens the
-	// browser with the commit as the content state.
+	// Review this commit against its first parent (ADR 14, the commit documented
+	// in host/git-stamps.md; the card's entry point). The base is resolved
+	// host-side — a root commit resolves to the repository's empty tree — and the
+	// result opens the browser with the commit as the content state.
 	const reviewCommit = () => {
 		if (commit === null || cwd === null) return;
 		void gitBaseRpc(cwd, commit).then((baseline) => {

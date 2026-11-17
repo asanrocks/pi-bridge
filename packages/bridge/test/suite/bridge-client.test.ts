@@ -437,7 +437,7 @@ describe("BridgeClient", () => {
 		expect(frame.requests).toEqual([{ entryId: "e1", fieldPath: "/entries/e1/content/0/text" }]);
 	});
 
-	// ── Attachment generations (ADR 19) ─────────────────────────────────────────
+	// ── Attachment generations (architecture.md §7) ─────────────────────────────────────────
 
 	it("an address-bearing frame establishes the mirror's generation", () => {
 		const { client, transport } = makeClient();
@@ -475,7 +475,7 @@ describe("BridgeClient", () => {
 	it("a live patch with no established observation is dropped", () => {
 		// The generation is required on every observation frame, and a mirror
 		// with no address-bearing frame yet holds no observation: a live patch
-		// that somehow arrives before the initial sync admits nothing (ADR 19).
+		// that somehow arrives before the initial sync admits nothing (architecture.md §7).
 		const { client, transport } = makeClient();
 		const seen: string[] = [];
 		client.onPush = (push) => seen.push(push.kind);

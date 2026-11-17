@@ -19,7 +19,7 @@
 // attachment generation included), a frame after an attachment change can
 // never match the stale template: compaction across an attachment change
 // is structurally unrepresentable, and the decoded frame is the identical
-// object the full encoder would have sent — ownership on the wire (ADR 19)
+// object the full encoder would have sent — ownership on the wire (architecture.md §7)
 // is preserved, not skipped.
 //
 // The pair is symmetric: the encoder (the Connection's send path) and the

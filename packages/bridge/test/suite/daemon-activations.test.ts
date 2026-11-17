@@ -1,4 +1,4 @@
-// Daemon activation integration tests (ADR 11) — drives the Project/activation
+// Daemon activation integration tests (architecture.md §2) — drives the Project/activation
 // registry through the injectable runtime factory seam over a real WS client.
 // The faux Managers are stubs (not running pi): this covers daemon routing,
 // activation sharing, detach-before-attach, idle GC, session queries, and the
@@ -1647,7 +1647,7 @@ describe("daemon: idle GC", () => {
 		await disposeStarted;
 
 		// An open during disposal must wait for the reservation rather than
-		// create a second Manager for the same address (ADR 11 exclusivity).
+		// create a second Manager for the same address (architecture.md §7 exclusivity).
 		const openId = send(ws, { verb: "openSession", projectId, stem });
 		await settle(80);
 		expect(frames.some((f) => (f as { id?: string }).id === openId)).toBe(false);
@@ -2471,7 +2471,7 @@ describe("daemon: session listing", () => {
 		const stemA = writeSessionFile(a, agentDir, "eq-a-id", "eq-a");
 		const stemB = writeSessionFile(a, agentDir, "eq-b-id", "eq-b");
 		// Force identical ordering values so only the stem tiebreak separates
-		// the two rows (ADR 11 compound cursor).
+		// the two rows (architecture.md §2, the compound cursor).
 		const t = new Date(1_700_000_000_000);
 		utimesSync(join(dir, `${stemA}.jsonl`), t, t);
 		utimesSync(join(dir, `${stemB}.jsonl`), t, t);
@@ -2540,7 +2540,7 @@ describe("daemon: session listing", () => {
 	});
 });
 
-describe("daemon: queue publication (ADR 24)", () => {
+describe("daemon: queue publication (host/runtime.md §Queue publication)", () => {
 	it("sends a baseline snapshot first and then at most one delta per interval", async () => {
 		const { agentDir, a } = makeProjectRoots();
 		const { port } = await startDaemon({

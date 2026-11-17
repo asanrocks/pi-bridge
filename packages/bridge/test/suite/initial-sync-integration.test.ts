@@ -1,4 +1,4 @@
-// ADR 09/11 integration tests: initial sync through the wired stack (Manager
+// core/sync.md and architecture.md §2 integration tests: initial sync through the wired stack (Manager
 // connection handles + Connection + Daemon). The pure decision logic is
 // covered by initial-sync.test.ts / cache-policy.test.ts; these tests verify
 // the host plumbing: cursor pass-through, per-connection emission at attach,
@@ -259,7 +259,7 @@ describe("initial sync: attach", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Multiple attachments to one activation (ADR 11: no rebind, shared runtime)
+// Multiple attachments to one activation (architecture.md §2: no rebind, shared runtime)
 // ---------------------------------------------------------------------------
 
 describe("initial sync: shared activation", () => {

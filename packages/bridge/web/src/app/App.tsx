@@ -158,7 +158,7 @@ function AppInner() {
 			{sidebar.quickSwitcher}
 
 			<div className={styles.body}>
-				{/* Sidebar — Project folders with their sessions (ADR 11) */}
+				{/* Sidebar — Project folders with their sessions (architecture.md §2) */}
 				{sidebar.sidebar}
 
 				{/* Conversation or the Project home */}

@@ -101,6 +101,14 @@ docs, then delete the ADR. Git history retains rationale and alternatives;
 deleted ADRs must not be cited as specifications of current behavior.
 Choose a new ADR number after inspecting existing records.
 
+Code and permanent docs cite permanent docs by their path relative to
+`docs/` (`core/sync.md`, `architecture.md §7`, `host/git-stamps.md`), adding
+the section that carries the rule on one line, so a wrapped sentence cannot
+split a section name. `ADR nn` names a file that exists.
+`npm run check:bridge-doc-refs` enforces both: a dead record number, a missing
+document, an unknown section, or a broken markdown link fails the check.
+Renaming a section therefore means updating its citations in the same change.
+
 ## Verification
 
 After code changes, run `npm run check` from the repository root as required

@@ -158,7 +158,7 @@ describe("filterPatchForSocket (realistic op sequences)", () => {
 		expect(filterPatchForSocket(ops, subs)).toEqual(ops);
 	});
 
-	// ADR 09: parent-path op values must not smuggle lazy content past the filter.
+	// core/sync.md: parent-path op values must not smuggle lazy content past the filter.
 	it("sanitizes lazy content embedded in block-level replace values (toolcall_end shape)", () => {
 		const ops = [
 			{

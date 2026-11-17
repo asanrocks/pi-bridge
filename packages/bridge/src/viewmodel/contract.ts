@@ -48,7 +48,7 @@ export interface DiffWindow {
 	new: string | "worktree";
 }
 
-/** One observed git identity transition on the active path (ADR 10): the
+/** One observed git identity transition on the active path (host/git-stamps.md): the
  * commit in effect before an observation and the commit the stamp recorded.
  * Same-commit (branch-only) transitions are not represented — they carry no
  * content change. A turn's transitions are the non-prompt stamps observed
@@ -66,7 +66,7 @@ export interface GitTransition {
 	anchor: GitStampAnchor;
 }
 
-/** ADR 10 v2: a boundary git identity stamp rendered as an ordered
+/** host/git-stamps.md: a boundary git identity stamp rendered as an ordered
  * transcript item (prompt / user_bash_end anchors, or a turn-anchor stamp
  * with no open turn). Mid-turn stamps (tool_end / turn_end inside a turn) do
  * not produce this — they fold into the turn's action group as
@@ -111,14 +111,14 @@ export interface UserTurn {
 	 * includes reading and typing time. Omitted when no assistant has completed
 	 * before this send (the first turn). */
 	thoughtForMs?: number;
-	/** ADR 10 git identity stamps: the effective identity at this send — the
+	/** host/git-stamps.md git identity stamps: the effective identity at this send — the
 	 * last valid stamp on the path at or before this user message, carried
 	 * forward. Undefined when the path has no stamps (unknown). */
 	gitIdentity?: GitIdentity;
 	/** Subject of that effective identity's commit (v2 stamps only); shown as
 	 * the identity chip's tooltip. Null/undefined when unknown. */
 	gitCommitSubject?: string | null;
-	/** ADR 10 transitions observed while this turn was open (non-prompt
+	/** host/git-stamps.md transitions observed while this turn was open (non-prompt
 	 * anchors, in path order). Empty when the turn committed nothing. The
 	 * chip's review menu lists these; the union window is first.old → last.new. */
 	gitTransitions: GitTransition[];
@@ -202,7 +202,7 @@ export interface AssistantTurn {
 	 * readings incomparable), or below the 1% display threshold — except a
 	 * negative delta (compaction drop), which always renders. */
 	contextDeltaPercent?: number;
-	/** ADR 10 v2: git changes observed while this turn was open (tool_end /
+	/** host/git-stamps.md: git changes observed while this turn was open (tool_end /
 	 * turn_end anchors), folded into the turn instead of splitting it. Each
 	 * inline git stamp renders as its own card inside its action group, after the action
 	 * it follows, and the group summary gains a `git:` segment. */
@@ -225,7 +225,7 @@ export interface TurnRecovery {
 	editTarget?: { entryId: string; index: number; text: string };
 }
 
-/** One mid-turn git identity transition (ADR 10 v2). */
+/** One mid-turn git identity transition (host/git-stamps.md). */
 export interface InlineGitStamp {
 	/** The stamp entry id. */
 	entryId: string;
@@ -402,7 +402,7 @@ export interface ViewModelInput {
 // ---------------------------------------------------------------------------
 
 /**
- * Per-turn git transitions (ADR 10 timeline), computed in one pass over the
+ * Per-turn git transitions (host/git-stamps.md timeline), computed in one pass over the
  * path before the fold. A transition is a stamp whose observed commit differs
  * from the previously observed commit, attributed to the user turn open at its
  * path position. A prompt stamp is persisted before the message it labels, so

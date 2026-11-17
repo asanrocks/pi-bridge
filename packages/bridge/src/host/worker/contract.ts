@@ -179,7 +179,7 @@ export interface SessionPage {
 /** One Worker's materialized queue slice, with the registration-local version
  * its increments count from. A Daemon installs a slice only while its version
  * is newer than the one it holds, so a late seed can never roll back live
- * deltas (ADR 24). */
+ * deltas (host/runtime.md §Queue publication). */
 export interface QueueSnapshot {
 	readonly sessions: SessionInfo[];
 	readonly version: number;
@@ -234,7 +234,7 @@ export type WorkerEvent =
 	 * as soon as a short floor allows, because the row that person just moved
 	 * must move on screen. `runtime` is execution state (settle, streaming,
 	 * activity, registration) and waits for the publication interval, which is
-	 * what bounds the traffic (ADR 24). */
+	 * what bounds the traffic (host/runtime.md §Queue publication). */
 	| {
 			readonly kind: "queue_changed";
 			readonly version: number;
@@ -248,7 +248,7 @@ export type WorkerEvent =
 	| { readonly kind: "history_changed"; readonly projectId: string }
 	/** One execution settled, with how it ended. An occurrence, delivered
 	 * immediately and independently of queue publication; the Daemon forwards it
-	 * as-is, and only the client decides whether that outcome is news (ADR 24). */
+	 * as-is, and only the client decides whether that outcome is news (host/runtime.md §Queue publication). */
 	| {
 			readonly kind: "session_settled";
 			readonly session: SessionRef;

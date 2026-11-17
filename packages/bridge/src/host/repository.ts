@@ -35,7 +35,7 @@ import type {
  * rendering a phantom tail. */
 export const MAX_READ_FILE_BYTES = 256 * 1024;
 
-// ── Git show (ADR 10 v2 change-card expansion) ──────────────────────────
+// ── Git show (host/git-stamps.md change-card expansion) ──────────────────────────
 
 /** Byte cap for `git show` output. Same rationale as MAX_READ_FILE_BYTES:
  a human reading surface, not a data channel. */

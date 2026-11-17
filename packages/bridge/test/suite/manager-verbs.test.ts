@@ -548,7 +548,7 @@ describe("Manager verbs", () => {
 		await expect(h.manager.navigate(null)).resolves.toBeUndefined();
 	});
 
-	// ── fresh session allocation (ADR 11) ────────────────────────────────
+	// ── fresh session allocation (architecture.md §2) ────────────────────────────────
 
 	it("allocates a fresh session inside the Manager's agentDir session directory", async () => {
 		const h = await createVerbHarness(false);

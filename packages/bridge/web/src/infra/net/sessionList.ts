@@ -1,8 +1,8 @@
 // ============================================================================
-// sessionList — decode a Project's `listSessions` page (ADR 11).
+// sessionList — decode a Project's `listSessions` page (architecture.md §2).
 //
 // The sidebar renders the `SessionInfo` rows, so the decode lives in exactly
-// one place: page cursor, `hasMore`, and the address→id index (ADR 09 cache
+// one place: page cursor, `hasMore`, and the address→id index (the client cache, core/sync.md
 // cursors are keyed by `sessionId`, while the URL only carries
 // `(projectId, stem)`).
 // ============================================================================

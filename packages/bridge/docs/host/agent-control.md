@@ -65,7 +65,8 @@ then draws such a row only while it is running or while the Session on screen is
 it or its spawner, so the slice is reachability rather than a permanent row. A
 user's prompt to the child promotes it like any other message. Dormant
 descendants are not derived, because finding them would mean walking the history
-the queue is not allowed to walk (ADR 24), so an unloaded child appears only in
+the queue is not allowed to walk (host/runtime.md §Queue publication), so an
+unloaded child appears only in
 the archived tail.
 
 The child is also given `session_info` set to its task name. The file name

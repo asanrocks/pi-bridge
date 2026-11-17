@@ -49,7 +49,7 @@ export function toContent(block: unknown): Content {
 			return {
 				type: "thinking",
 				// Normalize absent text (e.g. redacted blocks) to "" so wire `null`
-				// has exactly one meaning: "not pulled" (ADR 09 invariant 4).
+				// has exactly one meaning: "not pulled" (core/data-model.md §Lazy values).
 				thinking: (b.thinking as string | undefined) ?? "",
 				thinkingSignature: b.thinkingSignature as string | undefined,
 				redacted: b.redacted as boolean | undefined,
@@ -149,7 +149,7 @@ function toToolResultEntry(msg: unknown, entry: SessionMessageEntry): ToolResult
 		toolCallId: m.toolCallId as string,
 		toolName: m.toolName as string,
 		content: ((m.content as unknown[]) ?? []).map(toContent),
-		// Normalize absent details to {} (ADR 09 invariant 4: wire `null` only
+		// Normalize absent details to {} (core/data-model.md §Lazy values: a wire `null`
 		// means "not pulled").
 		details: jsonValue(m.details) ?? {},
 		isError: (m.isError as boolean) ?? false,

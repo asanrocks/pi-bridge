@@ -1,4 +1,4 @@
-// ADR 10 integration tests: git identity stamps written by the bridge-bundled
+// Git-stamp integration tests (host/git-stamps.md): identity stamps written by the bridge-bundled
 // extension, driven through the full Manager + faux-provider stack in a real
 // temporary git repository. Failure paths that need a fake process (missing
 // binary, timeout, abort) are covered by git-stamp-extension.test.ts.

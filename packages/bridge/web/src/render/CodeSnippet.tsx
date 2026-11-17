@@ -51,7 +51,7 @@ export const CodeSnippet = memo(function CodeSnippet({
 		// system and read colder than the warm page tone. Keep the <pre>
 		// transparent so the surrounding card surface (--color-background)
 		// shows through, matching Streamdown's markdown code-block path.
-		// (ADR 07 §Styling invariants #1 — tokens are authoritative.)
+		// (web/design.md §Styling Invariants #1: tokens are authoritative.)
 		//
 		// Colors go out as custom properties, not inline `color`: the
 		// .codeTokens rules in app/index.css resolve the light/dark pair through

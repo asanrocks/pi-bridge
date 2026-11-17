@@ -1,4 +1,4 @@
-// Unit tests for `listSessions` reply decoding (ADR 11). The sidebar's folder
+// Unit tests for `listSessions` reply decoding (architecture.md §2). The sidebar's folder
 // pages are the consumer; `projectPageFromReply` is the single decode path
 // (rows, hasMore, cursor, and the address→sessionId index).
 

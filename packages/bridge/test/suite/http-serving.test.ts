@@ -219,7 +219,7 @@ describe("HTTP serving", () => {
 		// A resource miss inside the server's surface is a 404.
 		expect((await request(port, "/assets/missing.js")).status).toBe(404);
 		// Literal `..` under a root resolves outside the web root — containment
-		// must reject it before any read (ADR 11 security boundary).
+		// must reject it before any read (architecture.md §2 security boundary).
 		expect((await request(port, "/assets/../../secret.txt")).status).toBe(403);
 		// A plain string-prefix pass would also leak sibling directories whose
 		// names extend the root's (`web-x` vs `web`).

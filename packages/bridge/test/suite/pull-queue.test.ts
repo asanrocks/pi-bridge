@@ -1,5 +1,5 @@
 /**
- * planPull + actionPulls unit tests (ADR 09).
+ * planPull + actionPulls unit tests (core/sync.md).
  * The pure batching step, and the per-action derivation of the paths a rendered
  * action needs. The component that drains them (the browser Session component)
  * is tested through its own contract.

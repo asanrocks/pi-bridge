@@ -140,7 +140,7 @@ export function normalizeEditArgs(args: ToolArgs | null): Array<{ oldText: strin
 }
 
 // ---------------------------------------------------------------------------
-// CWD hook — reads the open Project's cwd from the store (ADR 11)
+// CWD hook — reads the open Project's cwd from the store (architecture.md §2)
 // ---------------------------------------------------------------------------
 
 /** Subscribe to the open Project's cwd. Returns null when no Project is open. */

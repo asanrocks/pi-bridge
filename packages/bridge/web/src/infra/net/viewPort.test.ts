@@ -1,5 +1,5 @@
 // viewPort — the adapter behind the browser Session component's publication
-// decisions (ADR 19). These tests pin one subscription-visible store write per
+// decisions (architecture.md §7). These tests pin one subscription-visible store write per
 // decision: a commit carries address, id, document, and authority together; a
 // seed installs a cache-first restore without a split address/id paint; a
 // rollback republishes the restored view; a clear retains the Project it lands

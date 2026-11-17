@@ -1,12 +1,12 @@
 // ============================================================================
-// Cache policy — pure, browser-safe (ADR 09).
+// Cache policy — pure, browser-safe (core/sync.md).
 //
 // The client cache is a disposable derivative of server data: committed
 // entries only, one deterministic lazy-stripped projection, keyed by
 // (sessionId, ord). All decisions live here; storage adapters (IndexedDB in
 // web/, in-memory stores in tests) consume CacheEntryRecords.
 //
-// Invariants (ADR 09 §Cache Projection and Storage):
+// Invariants (core/sync.md §Cache projection policy):
 //   - only sealed entries with server-assigned `ord` are cached;
 //   - live forms (`isSealed: false`) are never cached;
 //   - cached entries use one deterministic projection with all lazy fields
@@ -68,7 +68,7 @@ export interface CacheEntryRecord {
 export type SessionStatusHint = Partial<Status>;
 
 /**
- * Storage adapter interface (ADR 09). The IndexedDB implementation lives in
+ * Storage adapter interface (core/sync.md). The IndexedDB implementation lives in
  * web/src/infra/persist/entryCache.ts; this interface and the in-memory
  * implementation are browser-safe core so policy tests run without a DOM.
  */
@@ -399,7 +399,7 @@ export function cacheRecordsOfDocument(sessionId: string, doc: Document): CacheE
 	return records;
 }
 
-/** The cacheable status hint of a document (ADR 09: paint hint, never
+/** The cacheable status hint of a document (core/sync.md: paint hint, never
  * authoritative). Stats are derived on seed, so they are not stored. */
 export function statusHintOfDocument(doc: Document): SessionStatusHint {
 	return {

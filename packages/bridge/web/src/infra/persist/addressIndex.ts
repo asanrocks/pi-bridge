@@ -1,8 +1,9 @@
 // ============================================================================
 // addressIndex — client-local `(projectId, stem) → sessionId` map.
 //
-// The ADR 09 cache is keyed by the globally unique `sessionId`, while the URL
-// (and the ADR 11 address) only carries `(projectId, stem)`. To derive a cache
+// The client cache (core/sync.md) is keyed by the globally unique `sessionId`,
+// while the URL and the address model (architecture.md §2) only carry
+// `(projectId, stem)`. To derive a cache
 // cursor on a cold load we need the session id behind the address, which is
 // only known after a first reply. This small localStorage map bridges the two:
 // every initial-sync `SessionRef` and every session row (which carries both)

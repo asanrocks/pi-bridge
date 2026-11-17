@@ -1,5 +1,5 @@
 // ============================================================================
-// routes — URL projection of the current session address (ADR 11) plus the
+// routes — URL projection of the current session address (architecture.md §2) plus the
 // alias namespace (ADR 13).
 //
 //   /                                 project picker + active sessions
@@ -93,7 +93,7 @@ export function sessionPath(projectId: string, stem: string): string {
 	return `/${encodeSegment(projectId)}/${encoded}`;
 }
 
-/** Write the address into the URL without a history entry (ADR 11). */
+/** Write the address into the URL without a history entry (architecture.md §2). */
 export function writeRoute(route: Route): void {
 	const path =
 		route.kind === "launcher"

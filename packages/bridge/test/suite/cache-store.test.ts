@@ -1,4 +1,4 @@
-// ADR 09 stage-5 tests: client cache plumbing that is testable without a
+// Client cache tests (core/sync.md): plumbing that is testable without a
 // DOM — the in-memory EntryCacheStore (policy-facing storage semantics), the
 // document→record helpers, and the pure candidate-promotion functions. The
 // IndexedDB adapter (web/src/infra/persist/entryCache.ts) uses DOM types and

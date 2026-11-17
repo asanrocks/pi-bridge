@@ -109,7 +109,7 @@ interface ControllerState {
 	current: { view: SessionView; attachment: CommittedAttachment | null };
 	/** At most one session-opening transition in flight. */
 	pending: PendingTransition | null;
-	/** The candidate document seeded for the pending transition (ADR 09).
+	/** The candidate document seeded for the pending transition (core/sync.md).
 	 * Transition state, written only by steps — seeded by `prepared`,
 	 * consumed by the promoting `sync`, discarded at settlement. */
 	candidate: SessionCandidate | null;
@@ -230,7 +230,7 @@ type ControllerMessage =
 			reply?: Reply;
 	  }
 	// The host's terminal ownership push for an address, carrying the
-	// attachment generation it severed (ADR 19) — required on every
+	// attachment generation it severed (architecture.md §7) — required on every
 	// observation frame.
 	| { kind: "closed"; projectId: string; stem: string; generation: number }
 	// The daemon's routing table lost Projects: a registration withdrew or died.
@@ -241,7 +241,7 @@ type ControllerMessage =
 	// delta: ops set), delivered by the connection pipeline as a typed
 	// observation event. `operationId` is present when the frame was emitted
 	// by a newSession transition; `generation` names the attachment whose
-	// stream the frame belongs to (ADR 19) and is required on every
+	// stream the frame belongs to (architecture.md §7) and is required on every
 	// observation frame.
 	| {
 			kind: "sync";
@@ -250,7 +250,7 @@ type ControllerMessage =
 			operationId?: string;
 			generation: number;
 	  }
-	// A cache-first local restore completed (ADR 09, value-only per ADR 19):
+	// A cache-first local restore completed (core/sync.md, value-only per architecture.md §7):
 	// the values the cache read produced. The controller decides whether they
 	// become visible — the restore itself writes nothing.
 	| { kind: "localSeed"; seed: LocalSeed };
@@ -476,7 +476,7 @@ function restoreView(
 	});
 }
 
-/** Land a boot-mode failure on the Project home (ADR 11): the stem no longer
+/** Land a boot-mode failure on the Project home (architecture.md §2): the stem no longer
  * resolves (deleted file, or an unflushed session after a daemon restart),
  * so the staged address, the identity, and the alias flag all go. */
 function landProjectHome(
@@ -698,7 +698,7 @@ function applyMessage(
 				cursor = computeCursor(seed.records) ?? undefined;
 				if (pending.mode === "navigate") {
 					const doc = seedDocument(seed.records, seed.hint ?? undefined);
-					// Candidate seeding (ADR 09): the delta initial sync
+					// Candidate seeding (core/sync.md): the delta initial sync
 					// applies to the candidate, not the live mirror.
 					if (cursor !== undefined) {
 						state = {
@@ -1002,7 +1002,7 @@ function applyMessage(
 			//     has not committed (and may never commit). The runtime is gone;
 			//     the open must not attach to a corpse whatever the close names.
 			//   - The committed view may be ended only when the close names the
-			//     committed attachment (ADR 19): a close from any other
+			//     committed attachment (architecture.md §7): a close from any other
 			//     attachment — same address or not — describes an observation the
 			//     view does not hold. A null committed generation means no
 			//     observation is committed, so nothing is ended.
@@ -1130,7 +1130,7 @@ function applyMessage(
 				if (message.ops !== null) {
 					// Promote the candidate the prepare seeded: the mirror's own
 					// application of this delta ran against the old-session
-					// base and is discarded (ADR 09).
+					// base and is discarded (core/sync.md).
 					const promoted =
 						state.candidate !== null ? promoteCandidate(state.candidate, ref.sessionId, message.ops) : null;
 					if (promoted) {
@@ -1197,7 +1197,7 @@ function applyMessage(
 			// A re-assert must come from the committed attachment: the generation
 			// names the attachment the frame belongs to, so a mismatch — or a null
 			// committed generation, meaning no observation is committed — is a
-			// frame the view does not hold (ADR 19).
+			// frame the view does not hold (architecture.md §7).
 			if (state.current.attachment?.generation !== message.generation) {
 				return { state };
 			}
@@ -1216,8 +1216,8 @@ function applyMessage(
 		}
 
 		case "localSeed": {
-			// A cache-first restore's values arrived (ADR 09); the controller decides
-			// whether they become visible (ADR 19). The guard reads the port's
+			// A cache-first restore's values arrived (core/sync.md); the controller decides
+			// whether they become visible (architecture.md §7). The guard reads the port's
 			// own publications on purpose: the controller maintains exactly the
 			// invariants it reads — the address is staged before the RPC
 			// resolves, and the durable session id lands only with an
@@ -1330,7 +1330,7 @@ export function createSessionController(deps: SessionDeps): SessionController {
 	let nextTransitionId = 1;
 	let closed = false;
 	const stepDeps: SessionDeps = { ...deps, port: publishingPort(deps.port, () => closed) };
-	// The last cache-written document per session (ADR 09). Both halves of
+	// The last cache-written document per session (core/sync.md). Both halves of
 	// selection seed it (boot seeding and candidate promotion), and publication
 	// advances it after every write-through.
 	const cacheBase: { value: { sessionId: string; doc: Document } | null } = { value: null };
@@ -1556,7 +1556,7 @@ export function createSessionController(deps: SessionDeps): SessionController {
 			// this reply nor the dead mirror may publish.
 			if (closed || deps.getClient() !== client) return;
 			const mirror = client.mirror;
-			// Stale-attachment guard (ADR 19): a reattach advanced the mirror's
+			// Stale-attachment guard (architecture.md §7): a reattach advanced the mirror's
 			// generation, so the values describe an observation the view no
 			// longer holds.
 			if (mirror.generation === null || reply.generation !== mirror.generation) return;

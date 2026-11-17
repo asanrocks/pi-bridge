@@ -1,5 +1,5 @@
 // ============================================================================
-// Project configuration and session addressing (ADR 11) — Node-only.
+// Project configuration and session addressing (architecture.md §2) — Node-only.
 //
 // A Project is one allowlisted cwd plus its pi session storage namespace. A
 // session is addressed by `(projectId, stem)`, where `stem` is the relative
@@ -171,7 +171,7 @@ export function isContained(parent: string, child: string): boolean {
  * regular file that stays contained. Returns the real path, or null when the
  * candidate is missing, not a regular file, or escapes via symlink. Used by
  * the session scanner so a symlinked `.jsonl` cannot expose a file outside the
- * Project's session namespace (ADR 11 security boundary).
+ * Project's session namespace (architecture.md §2, the security boundary).
  */
 export function containedSessionFile(sessionDir: string, candidate: string): string | null {
 	let real: string;

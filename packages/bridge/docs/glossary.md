@@ -81,9 +81,9 @@ What exists, how it is named, how long it lives. Owned by
    another Session.
 6. An Activation is kept alive by its attached Connections and by streaming
    or compaction in progress; when none apply it is idle-collected. (The
-   rule is stable; the mechanism is not — ADR 11 introduced idle timers,
-   which the Session actor now owns as a capability-count decision (ADR 19).) A Session with no Activation
-   is dormant.
+   rule is stable; the mechanism is not — an earlier design introduced idle
+   timers, which the Session actor now owns as a capability-count decision;
+   see architecture.md §7.) A Session with no Activation is dormant.
 7. An **alias** *(bound)* is a URL segment beginning with `@` — a prefix no
    Project id may carry, so the two namespaces cannot collide and no id is
    reserved — that names a Session target resolved once per boot. Its

@@ -7,7 +7,7 @@ import type { PullRequestItem } from "../core/types.ts";
 import type { ActionVM } from "./contract.ts";
 
 /**
- * Pending pulls for one rendered action (ADR 09: components declare pending
+ * Pending pulls for one rendered action (core/sync.md: components declare pending
  * pulls during render). A visible think action always needs `thinking` (the
  * inline one-line rendering needs it even collapsed); a visible tool action
  * always needs `arguments` (the summary needs it); an expanded tool action

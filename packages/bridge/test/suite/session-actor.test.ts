@@ -1,4 +1,4 @@
-// Session actor (ADR 19) — the one owner of one Session's runtime lifetime.
+// Session actor (architecture.md §7) — the one owner of one Session's runtime lifetime.
 // These tests pin the actor's four load-bearing contract properties plus the
 // admission classes and the terminal boundary it absorbed from
 // session-execution.ts (mutations serialize; immediate work never queues;

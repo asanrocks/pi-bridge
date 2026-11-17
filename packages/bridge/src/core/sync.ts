@@ -1,5 +1,5 @@
 // ============================================================================
-// Initial sync construction — pure, browser-safe (ADR 09).
+// Initial sync construction — pure, browser-safe (core/sync.md).
 //
 // buildInitialSync consumes the projection's typed view: persisted entries in
 // file order, live forms, and the canonical Document. It never re-projects pi's
@@ -14,7 +14,7 @@ import type { ProjectionView } from "./projection/index.ts";
 import type { Entry, InitialSyncFrame, JsonValue, PatchOp, PersistedEntry, PrefixCursor, SessionRef } from "./types.ts";
 
 /**
- * Server-side cursor check (ADR 09 §Prefix Cursor). The projection view is the
+ * Server-side cursor check (core/sync.md §PrefixCursor). The projection view is the
  * server's file-order truth: a cursor is valid only when its session id, length,
  * and anchor agree with the persisted prefix it claims to hold. Not
  * authentication — it does not prove arbitrary client storage contents.

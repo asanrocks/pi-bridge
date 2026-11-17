@@ -1,6 +1,6 @@
 // ============================================================================
 // sessionBoot unit tests — the local restore half of boot. The restore is
-// value-only (ADR 19): it returns the seed, and the view actor's `localSeed`
+// value-only (architecture.md §7): it returns the seed, and the view actor's `localSeed`
 // step decides whether the values become visible — these tests drive both
 // halves of that flow and pin the race guards (a stale cache read can never
 // overwrite wire data). The wire half's transitions are covered by
@@ -90,7 +90,7 @@ describe("restoreLocalSession", () => {
 	it("seeds the store from the cache, claiming address and session id", async () => {
 		const records = [msgRecord("s1", 0, "a"), msgRecord("s1", 1, "b")];
 		const seed = await restoreLocalSession("proj", "stem", deps(records));
-		// Value-only restore (ADR 19): the actor decides visibility.
+		// Value-only restore (architecture.md §7): the actor decides visibility.
 		if (seed !== null) await sessionLocalSeed(seed);
 
 		const s = getStore().getState();
@@ -108,7 +108,7 @@ describe("restoreLocalSession", () => {
 		// moves, so the restore must publish it together with the document.
 		const before = getStore().getState().docRevision;
 		const seed = await restoreLocalSession("proj", "stem", deps([msgRecord("s1", 0, "a")]));
-		// Value-only restore (ADR 19): the actor decides visibility.
+		// Value-only restore (architecture.md §7): the actor decides visibility.
 		if (seed !== null) await sessionLocalSeed(seed);
 		expect(getStore().getState().docRevision).toBeGreaterThan(before);
 	});
@@ -117,7 +117,7 @@ describe("restoreLocalSession", () => {
 		const records = [msgRecord("s1", 0, "a")];
 		const hint: SessionStatusHint = { isStreaming: true, isCompacting: true, pendingSteer: ["queued"] };
 		const seed = await restoreLocalSession("proj", "stem", deps(records, hint));
-		// Value-only restore (ADR 19): the actor decides visibility.
+		// Value-only restore (architecture.md §7): the actor decides visibility.
 		if (seed !== null) await sessionLocalSeed(seed);
 
 		const status = getStore().getState().document.status;
@@ -129,7 +129,7 @@ describe("restoreLocalSession", () => {
 	it("keeps the cached hint's non-volatile fields", async () => {
 		const records = [msgRecord("s1", 0, "a")];
 		const seed = await restoreLocalSession("proj", "stem", deps(records, { name: "my session" }));
-		// Value-only restore (ADR 19): the actor decides visibility.
+		// Value-only restore (architecture.md §7): the actor decides visibility.
 		if (seed !== null) await sessionLocalSeed(seed);
 
 		expect(getStore().getState().document.status.name).toBe("my session");
@@ -141,7 +141,7 @@ describe("restoreLocalSession", () => {
 			"stem",
 			deps([msgRecord("s1", 0, "a")], null, { knownAddress: false }),
 		);
-		// Value-only restore (ADR 19): the actor decides visibility.
+		// Value-only restore (architecture.md §7): the actor decides visibility.
 		if (seed !== null) await sessionLocalSeed(seed);
 
 		const s = getStore().getState();
@@ -153,7 +153,7 @@ describe("restoreLocalSession", () => {
 
 	it("is a no-op on a cache read failure", async () => {
 		const seed = await restoreLocalSession("proj", "stem", deps([msgRecord("s1", 0, "a")], null, { failRead: true }));
-		// Value-only restore (ADR 19): the actor decides visibility.
+		// Value-only restore (architecture.md §7): the actor decides visibility.
 		if (seed !== null) await sessionLocalSeed(seed);
 
 		expect(getStore().getState().currentStem).toBeNull();
@@ -161,7 +161,7 @@ describe("restoreLocalSession", () => {
 
 	it("is a no-op when the cache holds no records", async () => {
 		const seed = await restoreLocalSession("proj", "stem", deps([]));
-		// Value-only restore (ADR 19): the actor decides visibility.
+		// Value-only restore (architecture.md §7): the actor decides visibility.
 		if (seed !== null) await sessionLocalSeed(seed);
 
 		expect(getStore().getState().currentStem).toBeNull();
@@ -170,7 +170,7 @@ describe("restoreLocalSession", () => {
 	it("never overwrites wire data: address claimed by another address", async () => {
 		getStore().setState({ currentProjectId: "other", currentStem: "other-stem" });
 		const seed = await restoreLocalSession("proj", "stem", deps([msgRecord("s1", 0, "a")]));
-		// Value-only restore (ADR 19): the actor decides visibility.
+		// Value-only restore (architecture.md §7): the actor decides visibility.
 		if (seed !== null) await sessionLocalSeed(seed);
 
 		const s = getStore().getState();
@@ -187,7 +187,7 @@ describe("restoreLocalSession", () => {
 			document: wireDoc,
 		});
 		const seed = await restoreLocalSession("proj", "stem", deps([msgRecord("s1", 0, "cache")]));
-		// Value-only restore (ADR 19): the actor decides visibility.
+		// Value-only restore (architecture.md §7): the actor decides visibility.
 		if (seed !== null) await sessionLocalSeed(seed);
 
 		const s = getStore().getState();
@@ -198,7 +198,7 @@ describe("restoreLocalSession", () => {
 	it("never overwrites wire data: an empty session already synced (activeSessionId set)", async () => {
 		getStore().setState({ currentProjectId: "proj", currentStem: "stem", activeSessionId: "s1" });
 		const seed = await restoreLocalSession("proj", "stem", deps([msgRecord("s1", 0, "a")]));
-		// Value-only restore (ADR 19): the actor decides visibility.
+		// Value-only restore (architecture.md §7): the actor decides visibility.
 		if (seed !== null) await sessionLocalSeed(seed);
 
 		const s = getStore().getState();
@@ -211,7 +211,7 @@ describe("restoreLocalSession", () => {
 		// restore may land in that window and must still paint.
 		getStore().setState({ currentProjectId: "proj", currentStem: "stem" });
 		const seed = await restoreLocalSession("proj", "stem", deps([msgRecord("s1", 0, "a")]));
-		// Value-only restore (ADR 19): the actor decides visibility.
+		// Value-only restore (architecture.md §7): the actor decides visibility.
 		if (seed !== null) await sessionLocalSeed(seed);
 
 		const s = getStore().getState();

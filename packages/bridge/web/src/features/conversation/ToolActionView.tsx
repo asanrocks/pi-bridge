@@ -69,7 +69,7 @@ const ToolActionView = memo(function ToolActionView({
 
 	// Live arguments from the store so the summary and the header line
 	// update as the tool call arguments stream in (the VM cache key excludes
-	// argument values). ADR 09: the group header only pulls edit/write
+	// argument values). core/sync.md: the group header only pulls edit/write
 	// arguments, so this action registers its own pending pull whenever it renders
 	// (collapsed rows need the summary too); ActionDetails adds the result
 	// pulls when expanded. The pullTick subscription re-registers a pull after a

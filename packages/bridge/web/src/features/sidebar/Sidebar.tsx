@@ -1,5 +1,5 @@
 // ============================================================================
-// Sidebar — the session switcher (ADR 23), a tri-mode Project pane (ADR 11):
+// Sidebar — the session switcher (ADR 23), a tri-mode Project pane (architecture.md §2):
 // hidden / rail / fullscreen, the
 // shared PaneShell behavior for the left side. This module supplies only the
 // pane's policy and chrome: width bounds, the corner-toggle header (the
@@ -172,7 +172,7 @@ export const Sidebar = memo(function Sidebar({
 					onAdvanceFolder={advanceFolder}
 					onRetreatFolder={retreatFolder}
 					onOpenSession={(session) => {
-						// Passing the id lets the client seed a cache cursor (ADR 09)
+						// Passing the id lets the client seed a cache cursor (core/sync.md)
 						// instead of falling back to a full replace on every UI
 						// session switch. Picking dismisses the overlays.
 						onOpenSession(session.projectId, session.stem, session.sessionId);

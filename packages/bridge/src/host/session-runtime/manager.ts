@@ -89,7 +89,7 @@ const RECOVERY_REPAIRS: Record<RecoverableTurnKind, { branch: boolean; restart: 
 export interface CreateManagerOptions {
 	cwd?: string;
 	agentDir?: string;
-	/** Resume a session from this file (ADR 11 `openSession`). Omit to create a
+	/** Resume a session from this file (host/runtime.md §Session Operations). Omit to create a
 	 * fresh, initially unflushed session (`newSession`). */
 	sessionPath?: string;
 
@@ -109,7 +109,7 @@ export interface CreateManagerOptions {
 		readonly service: AgentControlService;
 		readonly parent: () => SessionRef;
 	};
-	/** Write git identity stamps (ADR 10). Default: true. Test seam. */
+	/** Write git identity stamps (host/git-stamps.md). Default: true. Test seam. */
 	gitStamps?: boolean;
 	/** Overrides for the git-stamp observation deps (runner, timeout). Test
 	 * seam: a gated runner reproduces a slow git under load without one on
@@ -118,11 +118,11 @@ export interface CreateManagerOptions {
 }
 
 /**
- * One attached wire Connection, addressed individually (ADR 09). The Manager
+ * One attached wire Connection, addressed individually (core/sync.md). The Manager
  * relays live patches via onPatch and the initial-sync frame (replace snapshot
  * or cursor delta, both carrying the session reference) via onInitialSync at
  * attach. There is no rebind: an activation serves exactly one session for its
- * lifetime (ADR 11).
+ * lifetime (architecture.md §2).
  */
 export type ConnectionHandle = SessionObserver;
 
@@ -152,14 +152,14 @@ export interface Manager {
 	readonly sessionFile: string;
 
 	/** Session header creation timestamp (ISO). Orders an unflushed session
-	 * before its first flush (ADR 11). */
+	 * before its first flush (architecture.md §2). */
 	readonly createdAt: string;
 
 	// ── Callbacks (replaces BridgeBus) ────────────────────────────────────
 
 	/** Register a patch listener. Returns unsubscribe function. */
 	onPatch(listener: (patch: Patch) => void): () => void;
-	/** Attach a Connection. Emits its initial sync synchronously (ADR 09):
+	/** Attach a Connection. Emits its initial sync synchronously (core/sync.md):
 	 * a delta patch when `cursor` validates against the current session,
 	 * otherwise a full replace. */
 	addConnection(handle: ConnectionHandle, session: SessionRef, cursor?: PrefixCursor | null): void;
@@ -174,7 +174,7 @@ export interface Manager {
 	 * `turn_end` after every assistant step — a tool-using turn has one per tool
 	 * batch — and `agent_settled` once, when the whole run is over. Metadata
 	 * refreshes want both; a completion is the execution, and its outcome is
-	 * reported rather than judged here (ADR 24). Returns unsubscribe function.
+	 * reported rather than judged here (host/runtime.md §Queue publication). Returns unsubscribe function.
 	 */
 	onSettled(listener: (settlement: Settlement) => void): () => void;
 	/**
@@ -215,7 +215,7 @@ export interface Manager {
 	 * the text-bearing `newSession` (ADR 12 slice). */
 	promptAdmitted(text: string, images?: ImageContent[], model?: ModelRef, thinkingLevel?: string): Promise<void>;
 	/** Run a user `!` command in the instance cwd. Recorded as a
-	 * `bashExecution` entry — also an ADR 10 user_bash_end observation
+	 * `bashExecution` entry — also an host/git-stamps.md user_bash_end observation
 	 * boundary. */
 	executeBash(command: string, options?: { excludeFromContext?: boolean }): Promise<void>;
 	abort(): Promise<void>;
@@ -300,7 +300,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	// Pin the session directory to this Manager's agentDir. SessionManager.create
 	// would otherwise derive it from the process-global agent dir, so a daemon
 	// started with a custom agentDir (tests, embeddings) would allocate new
-	// sessions outside its Project's session storage (ADR 11).
+	// sessions outside its Project's session storage (architecture.md §2).
 	const sessionDir = getDefaultSessionDir(cwd, agentDir);
 	const sessionManager = options.sessionManager ?? SessionManager.create(cwd, sessionDir);
 
@@ -316,11 +316,11 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	/** Ends of a compaction, for a context fragment that must survive it. */
 	const compactedListeners = new Set<() => void>();
 	const connectionHandles = new Set<ConnectionHandle>();
-	// ADR 10: one bundle per Manager. An activation serves exactly one session
-	// for its lifetime (ADR 11), so the host trigger never rebinds.
+	// host/git-stamps.md: one bundle per Manager. An activation serves exactly one session
+	// for its lifetime (architecture.md §2), so the host trigger never rebinds.
 	const gitStampBundle = createGitStampExtensionWithTrigger(options.gitStampDeps);
 
-	// ADR 10 v2: host-side user-bash observations. The trigger enqueues into
+	// host/git-stamps.md: host-side user-bash observations. The trigger enqueues into
 	// the extension's serialized stream; null until the runtime binds (the
 	// factory sets its target) or when stamps are disabled.
 	let gitStampTrigger: GitStampTrigger | null = null;
@@ -517,7 +517,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			for (const l of settledListeners) l(settlement);
 		}
 
-		// ADR 10 v2: a persisted user bash entry (a `!`/`!!` command) is a Git
+		// host/git-stamps.md: a persisted user bash entry (a `!`/`!!` command) is a Git
 		// observation boundary. Fired after the entry is applied and published,
 		// so the resulting stamp normally parents onto the bash entry. Deferred
 		// bash (queued while streaming, flushed after the turn) is observed at
@@ -539,7 +539,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			agentDir,
 			settingsManager,
 			modelRuntime,
-			// ADR 10: the bridge bundles the git-stamp writer into the
+			// host/git-stamps.md: the bridge bundles the git-stamp writer into the
 			// runtime's extension set.
 			resourceLoaderOptions:
 				options.gitStamps === false
@@ -779,7 +779,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			// refresh consumes, and the read position advances with it — a later
 			// refresh would never resend them. The new connection is registered
 			// after, so it receives the same state once, as its initial sync,
-			// before any later live patch (ADR 09 invariant 7).
+			// before any later live patch (core/sync.md §Convergence rules).
 			refresh({ usage: true });
 			connectionHandles.add(handle);
 			handle.onInitialSync(buildInitialSync(createProjectionView(state.document), sessionRef, cursor));
@@ -1094,7 +1094,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 				//    may enqueue git-stamp observations; they are admitted before
 				//    the scope closes and drained below.
 				// A disposal is a stop: the execution it finalizes did not finish, and
-				// the outcome says so rather than being withheld (ADR 24).
+				// the outcome says so rather than being withheld (host/runtime.md §Queue publication).
 				stopping = true;
 				try {
 					await session.abort();

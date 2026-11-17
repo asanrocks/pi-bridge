@@ -315,7 +315,7 @@
 	overflow-wrap: anywhere;
 }
 
-/* ADR 10 v2 — standalone (boundary) git change card wrapper: the tinted row
+/* host/git-stamps.md — standalone (boundary) git change card wrapper: the tinted row
    between turns (the tinted row anatomy itself is the shared action hue,
    in actions.module.css with the git hue). */
 .gitChangeTurn {
@@ -391,7 +391,7 @@
 	padding: 1px 4px;
 	border-radius: var(--radius-sm);
 	/* Font-size is the global inline-code rule (index.css, 0.8125em) — one
-	  ratio for the chip role in every host context (ADR 07 invariant #4). */
+	  ratio for the chip role in every host context (web/design.md §Styling Invariants #4). */
 	/* Long unbreakable tokens (paths, URLs, flags) must wrap inside the chip
 	   instead of overflowing the column — on mobile the overflow runs past
 	   the viewport edge and is unreachable (Firefox Android notably, which

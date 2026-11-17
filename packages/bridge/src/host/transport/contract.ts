@@ -1,7 +1,7 @@
 // ============================================================================
 // transport contract — the two seams one browser Connection is built against.
 //
-// `DaemonVerbs` is the Connection → Daemon seam (ADR 11): everything the daemon
+// `DaemonVerbs` is the Connection → Daemon seam (architecture.md §2): everything the daemon
 // executes that a verb can reach. `VerbContext` is what a verb handler may
 // touch, `VerbHandlerFor` is the handler shape for one verb, and
 // `HandlerMessage` is the admitted request a handler runs. Both sides are
@@ -39,11 +39,11 @@ import type { SessionTarget } from "../worker/contract.ts";
 import type { Connection } from "./connection.ts";
 
 // ============================================================================
-// DaemonVerbs — the Connection → Daemon seam (ADR 11)
+// DaemonVerbs — the Connection → Daemon seam (architecture.md §2)
 // ============================================================================
 
 export interface DaemonVerbs {
-	/** Static Project configuration (ADR 11). Never a cwd allowlist: clients
+	/** Static Project configuration (architecture.md §2). Never a cwd allowlist: clients
 	 * address sessions by `(projectId, stem)`. Async because per-Project
 	 * default-model resolution may check auth. */
 	getDaemonInfo: () => Promise<DaemonInfo & { devMode: boolean }>;
@@ -117,7 +117,7 @@ export interface DaemonVerbs {
 	 * (ADR 14). A missing directory is an `absent` value, not a throw.
 	 * Attachment-free. */
 	listDirectory: (path: string, state?: string) => Promise<DirectoryListing>;
-	/** Show a commit (`git show --stat`) for an ADR 10 change card. Throws on
+	/** Show a commit (`git show --stat`) for an host/git-stamps.md change card. Throws on
 	 * invalid commits and spawn failures (converted to an ok:false reply). */
 	gitShow: (commit: string, cwd?: string) => Promise<{ output: string; truncated: boolean }>;
 	/** Resolve the comparison base for reviewing one commit (ADR 14): its first
@@ -143,7 +143,7 @@ export interface DaemonVerbs {
  * literal it builds is checked against that. The default is the whole verb set,
  * which is the erased shape the dispatcher holds. */
 export interface VerbContext<V extends RpcVerb = RpcVerb> {
-	/** The Daemon's verb implementation (ADR 11). */
+	/** The Daemon's verb implementation (architecture.md §2). */
 	readonly daemonVerbs: DaemonVerbs;
 	readonly devMode: boolean;
 	/** The target-bound commands a session verb addresses, captured at handler
@@ -155,7 +155,7 @@ export interface VerbContext<V extends RpcVerb = RpcVerb> {
 	 * needs for attachment-bound reads. */
 	requireTarget(): SessionTarget;
 	/** The attachment generation current when the request was admitted
-	 * (ADR 19): the generation its reply's payload describes (a pull reads
+	 * (architecture.md §7): the generation its reply's payload describes (a pull reads
 	 * the attachment that was current at admission; a reattach supersedes
 	 * it, so the client drops the reply). */
 	readonly attachmentGeneration: number;

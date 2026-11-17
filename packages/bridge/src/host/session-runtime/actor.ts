@@ -1,5 +1,5 @@
 // ============================================================================
-// Session actor (ADR 19) — the one owner of one Session's runtime lifetime.
+// Session actor (architecture.md §7) — the one owner of one Session's runtime lifetime.
 //
 // The actor owns exactly one Manager and its canonical Document: command
 // admission, observation registration, and terminal teardown all live here,
@@ -81,7 +81,7 @@ import type {
 } from "./contract.ts";
 import type { Manager } from "./manager.ts";
 
-/** Idle-collection policy defaults (ADR 11): a durable or empty session is
+/** Idle-collection policy defaults (architecture.md §2): a durable or empty session is
  * collected after five idle minutes; an entry-bearing unflushed session only
  * after thirty, because disposing it can drop entries that never reached
  * disk. The registry passes the daemon's configured values; these defaults
@@ -183,7 +183,7 @@ export interface SessionActorOptions {
 	manager: Manager;
 	ref: SessionRef;
 	authorization: ActivationAuthorization;
-	/** Idle-collection delays (ADR 11 daemon policy; defaults above). */
+	/** Idle-collection delays (host/runtime.md §Activation Collection; defaults above). */
 	idleGcMs?: number;
 	unflushedIdleGcMs?: number;
 	/** The actor became idle: no live capability holds it, it is neither
@@ -253,7 +253,7 @@ export function createSessionActor(options: SessionActorOptions): SessionActor {
 	// The actor observes its own runtime's lifecycle transitions and relays
 	// the two the daemon broadcasts (settlement, streaming changes), deduping
 	// streaming transitions itself — the registry's records carry no
-	// runtime state of their own (ADR 19).
+	// runtime state of their own (architecture.md §7).
 	let lastStreaming = manager.document.status.isStreaming;
 	// The running row's status text is rebuilt at most once per interval, never
 	// per token: the Manager emits a patch per token, and one token is not news.
@@ -314,10 +314,10 @@ export function createSessionActor(options: SessionActorOptions): SessionActor {
 		}
 	};
 
-	/** Arm the idle timer under the ADR 11 policy: a durable or empty session
-	 * waits `idleGcMs`; an unflushed session that already has entries waits
-	 * the longer `unflushedIdleGcMs`. No-ops while a capability is live or the
-	 * actor is not live — and the fire-time re-check covers the races. */
+	/** Arm the idle timer (the policy is architecture.md §2's): a durable or empty
+	 * session waits `idleGcMs`; an unflushed session that already has entries
+	 * waits the longer `unflushedIdleGcMs`. No-ops while a capability is live or
+	 * the actor is not live — and the fire-time re-check covers the races. */
 	const armIdle = (): void => {
 		if (phase !== "live" || liveCapabilities > 0 || idleTimer !== null) return;
 		const durable = existsSync(manager.sessionFile);

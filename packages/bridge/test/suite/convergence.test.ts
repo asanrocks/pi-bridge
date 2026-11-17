@@ -1,5 +1,6 @@
 /**
- * Convergence test — ADR 09 invariant 1:
+ * Convergence test — core/sync.md §Convergence rules, and architecture.md §7
+ * invariant 1:
  * A client initialized from snapshotForWire and one replaying the filtered
  * patch stream (empty subscriptions) must hold the same document. With a
  * subscribed path, only that path may differ.
@@ -245,7 +246,7 @@ function assertDocsEqual(a: Document, b: Document, label: string): void {
 	throw new Error(`[${label}] documents diverged:\n${diffs.join("\n")}`);
 }
 
-describe("convergence (ADR 09 invariant 1)", () => {
+describe("convergence (core/sync.md §Convergence rules)", () => {
 	it("snapshot client equals empty-subscription replay client", () => {
 		const { initial, final, patches } = driveTurn();
 
@@ -275,7 +276,7 @@ describe("convergence (ADR 09 invariant 1)", () => {
 
 	it("refresh-discovered entries never carry lazy content into the canonical document's wire projection mismatch", () => {
 		// An entry discovered by a refresh with NO provisional (e.g. after navigate):
-		// the canonical document must hold real values (invariant 2), while both
+		// the canonical document must hold real values (architecture.md §7 invariant 1), while both
 		// wire paths (snapshot + filtered add op) must strip them identically.
 		const driver = createDriver(emptyDoc());
 		const bootstrap = driver.refresh([userEntry()]);

@@ -1,7 +1,7 @@
 // ============================================================================
 // useConnection — WebSocket lifecycle + the connection state machine:
 // connecting → connected | init_failed, and on drop → reconnecting →
-// unreachable (after threshold). The URL (ADR 11) is the navigation source
+// unreachable (after threshold). The URL (architecture.md §2) is the navigation source
 // of truth: boot and every reconnect re-resolves `/`, `/<projectId>`, or
 // `/<projectId>/<stem>`.
 //
@@ -158,7 +158,7 @@ export function useConnection(): { retry: () => void } {
 				}
 
 				// The queue is not fetched here: the Connection's first push is its
-				// snapshot (ADR 24), so a reconnect cannot pair a query reply with a
+				// snapshot (host/runtime.md §Queue publication), so a reconnect cannot pair a query reply with a
 				// delta the browser already applied.
 
 				// Sidebar folder pages are connection-scoped: a reconnect may be
@@ -166,7 +166,7 @@ export function useConnection(): { retry: () => void } {
 				// the reset (new record object) and refetch through their effects.
 				store.getState().resetSessionPages();
 
-				// Route-driven open (ADR 11). The URL is read at boot and after
+				// Route-driven open (architecture.md §2). The URL is read at boot and after
 				// every reconnect; the application's Session component owns the
 				// transition, so this layer only supplies the reply's Project list.
 				await sessionBootRoute(parseRoute(window.location.pathname), { projects: info.projects ?? [] });

@@ -368,7 +368,7 @@
 }
 
 /* Chip as a selector: a button, so it needs the ghost reset. Its content is the
-   label alone — a text control carries no glyph (design.md); the hover fill and
+   label alone — a text control carries no glyph (web/design.md); the hover fill and
    `aria-expanded` are the disclosure. */
 .stateChipBtn {
 	display: inline-flex;

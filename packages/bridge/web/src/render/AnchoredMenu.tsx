@@ -13,7 +13,7 @@
 // effect, and a menu row cannot say so: a `menuitemcheckbox`'s only state cue is
 // a check mark that is absent when the setting is off, which makes an off
 // toggle look like a command. Such a control is a `role="switch"` in a dialog
-// (see docs/web/design.md, "One anchored panel"). What a row may carry is a
+// (see web/design.md, "One anchored panel"). What a row may carry is a
 // state the press *chooses*, never a state the press *changes*.
 //
 // Keyboard: the menu is a keyboard surface, so opening it moves focus to the

@@ -32,7 +32,7 @@ export class UnreadMessageCounter {
 
 	/** Session-identity check: true when the open session changed since the
 	 *  last call (caller resets the count and rebases the baseline). The key is
-	 *  the `sessionId` (ADR 09/11) — stable across the address form. */
+	 *  the `sessionId` (core/sync.md and architecture.md §2) — stable across the address form. */
 	switchedSession(id: string | null): boolean {
 		if (this.sessionKey === id) return false;
 		this.sessionKey = id;

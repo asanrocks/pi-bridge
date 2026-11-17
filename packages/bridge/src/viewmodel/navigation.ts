@@ -144,7 +144,7 @@ export function liveActivityPhase(vm: ViewModel): ActivityPhase {
 // ============================================================================
 // Renderer-side grouping helper — consecutive-action group detection.
 //
-// Grouping is renderer-owned (ADR 07): the ViewModel has no group entity.
+// Grouping is renderer-owned (web/architecture.md): the ViewModel has no group entity.
 // This pure helper is shared by the renderer (action-group sections) and the
 // reconnect re-pull (resolving expanded group keys back to actions), so
 // both derive identical group keys.
@@ -203,7 +203,7 @@ export function segmentBlocks(blocks: AssistantBlockVM[], prev?: TurnSegment[]):
 	return segments;
 }
 
-/** Mid-turn inline git stamps assigned to action groups (ADR 10 v2). */
+/** Mid-turn inline git stamps assigned to action groups (host/git-stamps.md). */
 
 /** Assign a turn's mid-turn inline git stamps to its action groups: a stamp
  * renders inside the group owning its `afterBlockKey` action; when that block is
@@ -256,5 +256,5 @@ export function assignGroupGitChanges(
 // ============================================================================
 // Lazy pulls — single source of truth for action → lazy-field mapping.
 // Components call actionPulls during render and enqueue pending pulls
-// (ADR 09); the pull loop is the sole fetcher.
+// (core/sync.md); the pull loop is the sole fetcher.
 // ============================================================================

@@ -1,5 +1,5 @@
 // ============================================================================
-// entryCache — IndexedDB adapter for the ADR 09 client cache.
+// entryCache — IndexedDB adapter for the client cache (core/sync.md).
 //
 // Storage layout (one database, shared across tabs):
 //   entries  — object store keyed by [sessionId, ord], index on sessionId.
@@ -9,7 +9,7 @@
 // bump FORMAT_VERSION; the IDB upgrade recreates both stores, clearing
 // everything. All writes are planned by the pure core policy (planCacheWrites
 // / cacheRecordsOfDocument) and applied in one transaction per server patch
-// (ADR 09 invariant 5). The first implementation is unbounded; lastAttached
+// (core/sync.md). The first implementation is unbounded; lastAttached
 // timestamps for future eviction can be added to the sessions records without
 // a format change.
 //
@@ -85,7 +85,7 @@ class IdbEntryCacheStore implements EntryCacheStore {
 			const entries = tx.objectStore(ENTRIES_STORE);
 			// Delete-then-insert in one read-write transaction — a failed
 			// transaction rolls back both, leaving the previous prefix intact
-			// and removing any stale suffix (ADR 09 cache repair path).
+			// and removing any stale suffix (the cache repair path, core/sync.md).
 			entries.delete(sessionKeyRange(sessionId));
 			for (const record of records) entries.put(record);
 			tx.objectStore(SESSIONS_STORE).put({ sessionId, formatVersion: FORMAT_VERSION, hint: hint ?? null });
@@ -136,7 +136,7 @@ export function getEntryCache(): Promise<EntryCacheStore> {
 }
 
 // ---------------------------------------------------------------------------
-// Switch preparation (ADR 09) is the Session controller's: its prepare
+// Switch preparation (core/sync.md) is the Session controller's: its prepare
 // effect reads records through `loadSession`, and the step that receives
 // them stages the candidate document as transition state. There is no
 // seeding side effect here.

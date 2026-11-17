@@ -864,7 +864,7 @@ describe("Navigation", () => {
 		expect(routeWritten()).toBe("/");
 	});
 
-	it("an unattributed re-assert from an older attachment never commits (ADR 19)", async () => {
+	it("an unattributed re-assert from an older attachment never commits (architecture.md §7)", async () => {
 		const fake = fakeClient();
 		resetSessionAppForTests({ getClient: () => fake.client });
 		// Commit a view through a generation-2 sync (a reattach on this socket).
@@ -888,7 +888,7 @@ describe("Navigation", () => {
 		expect(getStore().getState().currentStem).toBe("a");
 	});
 
-	it("a stale-generation session_closed is ignored (ADR 19)", async () => {
+	it("a stale-generation session_closed is ignored (architecture.md §7)", async () => {
 		const fake = fakeClient();
 		resetSessionAppForTests({ getClient: () => fake.client });
 		const opened = sessionOpen({ projectId: "proj", stem: "a" });

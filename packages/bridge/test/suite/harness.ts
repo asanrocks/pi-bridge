@@ -22,7 +22,7 @@ export interface BridgeHarnessOptions {
 	tokensPerSecond?: number;
 	/** Extra settings to merge into the in-memory SettingsManager. */
 	settings?: Record<string, unknown>;
-	/** Enable ADR 10 git identity stamps. Default: off (test seam). */
+	/** Enable host/git-stamps.md git identity stamps. Default: off (test seam). */
 	gitStamps?: boolean;
 	/** Override the stamp observation's git runner (test seam: a gated runner
 	 * reproduces a slow git without one on PATH). */
@@ -33,7 +33,7 @@ export interface BridgeHarnessOptions {
 }
 
 export interface BridgeHarness {
-	/** The Manager (replaces Host from ADR 02/03). */
+	/** The Manager, which replaced the early Host split (core/data-model.md). */
 	manager: Manager;
 	/** The Manager's injected SessionManager — silent appends (no event) go here. */
 	sessionManager: SessionManager;

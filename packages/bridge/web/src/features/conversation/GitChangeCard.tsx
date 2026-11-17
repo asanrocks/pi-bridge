@@ -1,4 +1,4 @@
-// GitChangeCard — ADR 10 v2 mid-turn git change: the shared GitChangeRow
+// GitChangeCard — host/git-stamps.md mid-turn git change: the shared GitChangeRow
 // rendered inside the action group's vertical line, after the action it follows (e.g.
 // after the committing tool's tinted row). Same tinted row anatomy as the tool actions —
 // the git hue (diff/merge green) is the only difference; the group

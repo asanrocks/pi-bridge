@@ -1,4 +1,4 @@
-// formatGroupSummary — git segment ordering and formatting (ADR 10 v2).
+// formatGroupSummary — git segment ordering and formatting (host/git-stamps.md).
 // Lives under web/ (not test/suite/) because it imports the web feature
 // module directly; type-checked by check:bridge-web.
 

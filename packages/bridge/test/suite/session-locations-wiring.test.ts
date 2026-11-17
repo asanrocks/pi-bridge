@@ -644,7 +644,7 @@ describe("session-location wiring: restart recovery", () => {
 	});
 });
 
-describe("session-state wiring: queue deltas and completions (ADR 24)", () => {
+describe("session-state wiring: queue deltas and completions (host/runtime.md §Queue publication)", () => {
 	it("an unchanged refresh publishes nothing; a change publishes one complete row", async () => {
 		const fx = makeFixture();
 		fx.addSession("id-a", "a");

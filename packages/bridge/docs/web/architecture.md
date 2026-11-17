@@ -103,7 +103,7 @@ The protocol slice contains:
 
 - `document`, the current Document root;
 - `activeSessionId`, taken from the address-bearing initial-sync frame. It is
-  the durable Session cache key from ADR 09, not the URL address;
+  the durable Session cache key from core/sync.md, not the URL address;
 - `docRevision`, the document revision, published with the document as one
   store write. The wire pipeline publishes the mirror's monotonic revision
   (advanced by wholesale replaces and same-id entry-root replacements);
@@ -312,7 +312,8 @@ selected, so branch navigation enters the sibling's latest descendant rather
 than stopping at the sibling message. The history projection separately builds
 the user-message tree and its `LaneLayout` for the history surface.
 
-ADR 10 git stamps are projected as a carried state and as ordered changes:
+Git stamps (host/git-stamps.md) are projected as a carried state and as ordered
+changes:
 
 - the latest valid stamp on the active path supplies `gitIdentity` and the
   commit subject on later user turns;
@@ -445,7 +446,8 @@ routes each push to its owner and holds no Session state itself:
 The pipeline handles listing pushes without touching the Document. The queue
 arrives as a `queue_changed` snapshot first and then as deltas: one store
 write applies the dirty rows, the removals, and the Projects whose cached
-history the interval invalidated (ADR 24). The store keeps the queue as one
+history the interval invalidated (host/runtime.md §Queue publication). The store
+keeps the queue as one
 ordered array derived from those frames, using the comparator shared with the
 host, so a delta can never disagree with the order the server published. A
 delta whose revision is not exactly one ahead is a lost frame: the pipeline
@@ -488,7 +490,8 @@ the new cache base.
 
 ### Session selection
 
-`web/src/infra/session/` is the browser Session component (ADR 19): the one
+`web/src/infra/session/` is the browser Session component (architecture.md §7):
+the one
 owner of browser Session selection. Opening a Session, showing a Project home,
 leaving to the Launcher, and resolving the `@latest` alias are transitions of
 one state machine — built on the core reactor primitive — whose state is the
@@ -518,7 +521,8 @@ Observation delivery is typed — the pipeline hands over
 `SessionObservation` values (initial sync, live patch, terminal close,
 routing removal) through one seam (`navigationObservation`), deciding nothing
 itself — and every observation frame carries the attachment generation that
-produced it (ADR 19): the controller records the generation of the frame that
+produced it (architecture.md §7): the controller records the generation of the
+frame that
 committed the view, a re-assert or `session_closed` from any other generation
 never commits or ends the view (same address or not; a null committed
 generation means no observation is committed, so nothing re-asserts).
@@ -542,7 +546,8 @@ whole-session repair for a replace. A cache failure changes performance, not
 correctness; a closed instance publishes nothing and persists nothing.
 
 Every read and write of published state goes through the **view port** — the
-component's `SessionViewPort`, implemented by `viewPort.ts` (ADR 19). The port
+component's `SessionViewPort`, implemented by `viewPort.ts` (architecture.md §7).
+The port
 has one write surface: `publish` takes a `SessionPublication` tagged decision
 (`stage`, `seed`, `commit`, `rollback`, `clear`, or `replica`), each carrying
 everything its store write needs. A seed installs the address, the durable id,
@@ -660,12 +665,14 @@ applies):
   when it names the rendered Session.
 - `useRpc`'s address operations are thin wrappers over the transition
   messages; `useConnection`'s boot path sends them with boot semantics. The
-  cache base is the actor's private state (ADR 19): the boot seeding and
+  cache base is the actor's private state (architecture.md §7): the boot seeding
+  and
   the promotion install it, and the pipeline reads and advances it through
   `cacheBaseDocFor`/`advanceCacheBase` — never the box itself.
 
 `sessionBoot.ts` keeps the local half of boot, and it is value-only
-(ADR 19): `restoreLocalSession` reads the route's remembered `sessionId`,
+(architecture.md §7): `restoreLocalSession` reads the route's remembered
+`sessionId`,
 loads the cache records and status hint, and returns the seed — the
 address, the durable id, and the quiesced document (a cached mid-flight
 turn can never progress without the daemon, so streaming, compaction, and
@@ -684,7 +691,8 @@ completion signaling: the attached conversation drives the tab title and the
 unread count, while a Session this tab is *not* reading is announced from the
 `session_settled` pushes the pipeline files in the store's `settlements` log.
 The signal is an occurrence, not a comparison of queue snapshots: the queue is
-published at most once per five seconds for execution state (ADR 24), so a
+published at most once per five seconds for execution state (host/runtime.md
+§Queue publication), so a
 short run may never
 appear as running, and the settle therefore arrives as its own frame — sent at
 the execution's end, not at a pi turn boundary (which falls after every
@@ -867,10 +875,10 @@ the visible fields re-register on their own.
 
 `addressIndex.ts` stores a bounded localStorage map from
 `(projectId, stem)` to durable `sessionId`. The URL and Session list use the
-address, while the ADR 09 cache uses the durable id. A miss is harmless: the
+address, while the core/sync.md cache uses the durable id. A miss is harmless: the
 client opens without a cursor and receives a correct full replace.
 
-`entryCache.ts` is the DOM-dependent IndexedDB adapter for the ADR 09 cache.
+`entryCache.ts` is the DOM-dependent IndexedDB adapter for the core/sync.md cache.
 The core cache policy remains pure. Entries are stored by `[sessionId, ord]`
 and status hints by `sessionId`. Delta writes are one transaction; replace
 repair deletes and reinserts one Session's records in one transaction. The
@@ -1062,12 +1070,11 @@ that were intentionally omitted from the cache and wire projection.
 
 ## Related Decisions
 
-The rationale for the client projection, selector-driven state, and layered
-browser architecture was argued in ADR 07; the shipped Project/session URL
-and SessionRef model in ADR 11; the cache and cursor design in ADR 09; the
-git-stamp contract in ADR 10. Those ADRs are merged and deleted — git
-history is the record. The three shipped client-facing slices are recorded
-in [ADR 12](../adr/0012-activation-lifetime.md), which remains active.
+The projection and selector rules are this document; the cache and cursor
+contract is [core sync](../core/sync.md); the git-stamp contract is [host git
+stamps](../host/git-stamps.md); the domain, wire, and view rules are
+[architecture](../architecture.md), [core data model](../core/data-model.md),
+and [web design](design.md).
 
-This document is current truth; ADR citations are historical pointers, not
-owners of behavior.
+This document is current truth. A change record under `docs/adr/` explains why
+a past decision was made; it never owns behavior.

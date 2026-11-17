@@ -214,9 +214,10 @@ function deriveStats(entries: Record<string, Entry>, leafId: string | null): Sta
 
 // ============================================================================
 // Invariant guard — enabled by tests via harness; zero-cost when off.
-// The O(1) root-flip check in applyPatch/setAtPath is always on (it is the
-// property ADR 07's React selectors depend on). The O(n) sibling-sharing
-// checks in cloneSet/cloneRemove are gated behind this flag.
+// The O(1) root-flip check in applyPatch/setAtPath is always on: it is the
+// property the web projection's React selectors depend on (web/architecture.md).
+// The O(n) sibling-sharing checks in cloneSet/cloneRemove are gated behind this
+// flag.
 // ============================================================================
 
 let _invariantChecks = false;
@@ -440,7 +441,7 @@ export function stripLazyFields(entry: Entry): Entry {
 
 // ============================================================================
 // filterPatchForSocket — drop ops on lazy paths the socket hasn't subscribed
-// to, and sanitize lazy content embedded in parent-path op values (ADR 09).
+// to, and sanitize lazy content embedded in parent-path op values (core/sync.md).
 // ============================================================================
 
 export function filterPatchForSocket(ops: PatchOp[], subscriptions: Set<string>): PatchOp[] {

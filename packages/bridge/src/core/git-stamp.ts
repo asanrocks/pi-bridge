@@ -1,4 +1,4 @@
-// Git identity stamps (ADR 10) — shared payload definition for the host-side
+// Git identity stamps (host/git-stamps.md) — shared payload definition for the host-side
 // writer extension and the browser-side reader fold. Pure and browser-safe.
 //
 // A stamp is a pi `custom` entry that records the repository identity observed

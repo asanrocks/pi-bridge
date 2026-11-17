@@ -1,7 +1,7 @@
 // ============================================================================
 // projection — Document + explicit inputs to the display-ready ViewModel.
 //
-// The flatten → structure pipeline (ADR 07), with reference reuse for
+// The flatten → structure pipeline (web/architecture.md), with reference reuse for
 // unchanged turns and blocks. Pure and browser-safe.
 // ============================================================================
 
@@ -117,7 +117,7 @@ function sameGitTransitions(a: GitTransition[] | undefined, b: GitTransition[] |
  *    tool calls join their ToolResultEntry by toolCallId.
  * 4. Siblings — user messages get variant-pager info by parentId.
  *
- * Identity preservation (ADR 07 invariant 3c): when the underlying data is
+ * Identity preservation (web/architecture.md §ViewModel Projection): when the underlying data is
  * unchanged, TurnVM and block VM references from `previousVM` are reused so
  * React.memo stays effective across recomputations.
  */
@@ -194,7 +194,7 @@ export function computeViewModel(input: ViewModelInput, previousVM?: ViewModel):
 	// percent chain: the new model's turns still get their own percent, the
 	// first one just carries no delta.
 	let prevReading: { percent: number; model: string } | null = null;
-	// ADR 10 fold state: the effective git identity carried forward from the
+	// host/git-stamps.md fold state: the effective git identity carried forward from the
 	// last valid stamp on the leaf path, with that commit's subject (the
 	// tooltip on a user turn's identity chip). Stamps are transitions, so every
 	// user turn after a stamp inherits it until the next transition.
@@ -202,7 +202,7 @@ export function computeViewModel(input: ViewModelInput, previousVM?: ViewModel):
 	// True once any valid stamp has been seen on the path — the next stamp is
 	// a transition rather than an initial state recording.
 	let seenGitStamp = false;
-	// ADR 10 v2: mid-turn stamps (tool_end/turn_end observed while a turn is
+	// host/git-stamps.md: mid-turn stamps (tool_end/turn_end observed while a turn is
 	// open) folded into the pending turn; attached to the turn at flushPending.
 	let pendingGitStamps: InlineGitStamp[] = [];
 	const modelList = input.models;
@@ -388,7 +388,7 @@ export function computeViewModel(input: ViewModelInput, previousVM?: ViewModel):
 				}
 				break;
 			case "custom": {
-				// ADR 10: a valid git stamp updates the carried identity. Mid-turn
+				// host/git-stamps.md: a valid git stamp updates the carried identity. Mid-turn
 				// stamps (tool_end/turn_end while a turn is open) fold into the turn
 				// — the turn does NOT split; the stamp rides the pending refs and
 				// renders inside its action group. A prompt-anchored stamp renders

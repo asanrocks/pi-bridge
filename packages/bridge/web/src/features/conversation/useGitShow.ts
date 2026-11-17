@@ -1,4 +1,4 @@
-// useGitShow — ADR 10 v2 change-card expansion state. Toggling open lazily
+// useGitShow — host/git-stamps.md change-card expansion state. Toggling open lazily
 // fetches `git show --stat` for the recorded commit once (the result is
 // cached for the component's lifetime; re-expansions don't re-fetch).
 // Failures (no client, ok:false — e.g. a rebased-away commit — or a throw)

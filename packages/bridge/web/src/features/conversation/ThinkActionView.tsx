@@ -42,7 +42,7 @@ export const ThinkActionView = memo(function ThinkActionView({
 	const actionKey = `${entryId}:b${blockIndex}`;
 	const isExpanded = useStore(useCallback((s) => s.expandedActions.has(actionKey), [actionKey]));
 
-	// ADR 09: the collapsed line and the expanded prose both need the text, so
+	// core/sync.md: the collapsed line and the expanded prose both need the text, so
 	// the slice is selected whether or not the row is open. The leading state
 	// digit reports the lazy field itself — 0 = null (pull pending), 1 = set but
 	// empty, 2 = set — which is what the label and the pull need below derive

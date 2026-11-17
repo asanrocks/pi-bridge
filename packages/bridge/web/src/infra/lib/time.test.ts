@@ -2,7 +2,7 @@
 //
 // Every fixture is built from local-time components and the clock is passed in
 // explicitly, so these assertions hold in any timezone and at any wall-clock
-// time. The ladder is a product contract (docs/web/design.md, Styling
+// time. The ladder is a product contract (web/design.md, Styling
 // Invariants): relative while freshness is the question, then a clock, then a
 // weekday, then a date.
 

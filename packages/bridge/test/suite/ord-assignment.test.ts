@@ -60,7 +60,7 @@ function hasOp(ops: Array<{ op: string; path: string }>, op: string, path: strin
 }
 
 // ---------------------------------------------------------------------------
-// ord assignment (ADR 09)
+// ord assignment (core/sync.md)
 // ---------------------------------------------------------------------------
 
 describe("ord: file position assignment", () => {

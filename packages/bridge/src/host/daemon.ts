@@ -55,7 +55,7 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 const DEFAULT_PORT_RANGE = { start: 33334, end: 33340 }; // [33334, 33340)
-/** The default queue publication interval (ADR 24): one delta at most per
+/** The default queue publication interval (host/runtime.md §Queue publication): one delta at most per
  * five seconds for execution state, however dense the triggers. */
 const DEFAULT_QUEUE_PUBLISH_INTERVAL_MS = 5_000;
 /** The floor between two publications a person's own gesture asks for. A
@@ -69,7 +69,7 @@ export interface DaemonOptions {
 	webRoot?: string;
 	logPath?: string;
 	dev?: boolean;
-	/** `--allow` entries: `<path>` or `<id>=<path>` (ADR 11). Defaults to
+	/** `--allow` entries: `<path>` or `<id>=<path>` (architecture.md §2). Defaults to
 	 * `[process.cwd()]`. Used by the in-process and spawn Worker modes; a
 	 * connected Worker brings its own Project set. */
 	allow?: string[];
@@ -90,10 +90,10 @@ export interface DaemonOptions {
 	embeddedAssets?: Record<string, string>;
 	/** Shared model runtime (in-process Worker only; tests). */
 	modelRuntime?: ModelRuntime;
-	/** Idle GC delays in ms (ADR 11). Test seam. */
+	/** Idle GC delays in ms (architecture.md §2). Test seam. */
 	idleGcMs?: number;
 	unflushedIdleGcMs?: number;
-	/** Queue publication interval (ADR 24). Test seam: the default five
+	/** Queue publication interval (host/runtime.md §Queue publication). Test seam: the default five
 	 * seconds would make every publication test a wait. */
 	queuePublishIntervalMs?: number;
 }
@@ -112,7 +112,7 @@ export class Daemon {
 	 * one Worker's rows. */
 	private queueByHost = new Map<WorkerHost, SessionInfo[]>();
 	/** The registration-local version each installed slice came from, so a late
-	 * seed cannot roll back a delta that already landed (ADR 24). */
+	 * seed cannot roll back a delta that already landed (host/runtime.md §Queue publication). */
 	private queueVersionByHost = new Map<WorkerHost, number>();
 	/** The last published queue, keyed by address: the base every delta is
 	 * diffed against and the text every new Connection is seeded with. */
@@ -122,7 +122,7 @@ export class Daemon {
 	/** Projects whose cached history a pending publication must invalidate. */
 	private pendingHistory = new Set<string>();
 	/** The single publication timer: one broadcast per interval for execution
-	 * state, however many Workers or Sessions changed (ADR 24). */
+	 * state, however many Workers or Sessions changed (host/runtime.md §Queue publication). */
 	private queuePublishTimer: ReturnType<typeof setTimeout> | null = null;
 	/** When the pending timer fires. A user gesture pulls it earlier without
 	 * pushing a sooner one later. */
@@ -557,7 +557,7 @@ export class Daemon {
 
 	/** A Worker-reported state change. The Worker reports rows and occurrences;
 	 * the Daemon owns aggregation, the publication interval, and addressing the
-	 * frames (ADR 24). */
+	 * frames (host/runtime.md §Queue publication). */
 	private onWorkerEvent(host: WorkerHost, event: WorkerEvent): void {
 		if (event.kind === "queue_changed") {
 			// A seed that resolves after a delta must not roll it back: the
@@ -580,7 +580,7 @@ export class Daemon {
 			// An occurrence, not queue state: delivered immediately so a run shorter
 			// than the publication interval still announces itself. The outcome
 			// travels unfiltered — a Stop or a failure is a fact, and what to do
-			// about it is the client's policy (ADR 24).
+			// about it is the client's policy (host/runtime.md §Queue publication).
 			this.pushToAll({
 				kind: "session_settled",
 				session: event.session,
@@ -902,7 +902,7 @@ export class Daemon {
 
 	// ── Server ────────────────────────────────────────────────────────────
 
-	/** Serve the shell: the client resolves the address (ADR 11). */
+	/** Serve the shell: the client resolves the address (architecture.md §2). */
 	private serveShell(res: ServerResponse): void {
 		const shell = this.assetSource.read("/index.html");
 		if (shell.kind !== "file") {
@@ -934,9 +934,9 @@ export class Daemon {
 
 			// Paths under the asset surface are resources: a miss is a 404, and
 			// traversal (`..`) under a root is rejected by the source's containment
-			// check before any read (ADR 11 security boundary rule). Everything
+			// check before any read (architecture.md §2, the security-boundary rule). Everything
 			// else is a client address — hand back the shell and let the SPA route
-			// it (ADR 11).
+			// it (architecture.md §2).
 			if (first === "" || !this.staticRoots.has(first)) {
 				this.serveShell(res);
 				return;
@@ -983,7 +983,7 @@ export class Daemon {
 		wss.on("connection", (ws: WebSocket) => {
 			const conn = new Connection(ws, this.daemonVerbs, this.logger, this.devMode);
 			this.connections.add(conn);
-			// The queue's ordered initialization (ADR 24): the Connection joins the
+			// The queue's ordered initialization (host/runtime.md §Queue publication): the Connection joins the
 			// broadcast set first, then receives the baseline synchronously, so no
 			// publication can land between the two and the client applies exactly
 			// the revision it was seeded with. History is queried, never seeded.

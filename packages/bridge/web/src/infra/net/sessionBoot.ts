@@ -1,8 +1,7 @@
 // ============================================================================
-// sessionBoot — the cache-first local half of boot (ADR 09 §Client Restore
-// Flow + ADR 11 §URLs). The route's session can render from the IndexedDB
+// sessionBoot — the cache-first local half of boot (core/sync.md §Convergence rules; architecture.md §2). The route's session can render from the IndexedDB
 // cache before and independent of the wire, and this module reads that local
-// truth — value-only (ADR 19): it returns the seed (the address, the durable
+// truth — value-only (architecture.md §7): it returns the seed (the address, the durable
 // session id, and the quiesced seeded document) and writes nothing. The view
 // component decides whether the values become visible: `sessionLocalSeed`
 // carries them to the Session controller, whose step applies the race guard
@@ -46,7 +45,7 @@ export type LocalSessionSeed = LocalSeed;
  * the daemon, which would render as an eternal spinner. The initial sync
  * restores the authoritative status — and until it lands, the unconfirmed
  * document renders the syncing tail rather than any derived failure state
- * (see the loading tri-state in docs/web/design.md).
+ * (see the loading tri-state in web/design.md).
  */
 export async function restoreLocalSession(
 	projectId: string,

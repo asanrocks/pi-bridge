@@ -1,4 +1,4 @@
-// Activation addressing — the registry's one job (ADR 19): the address and
+// Activation addressing — the registry's one job (architecture.md §7): the address and
 // durable-session-id indexes, creation reservation, and replacement/close
 // coordination. These tests pin the exclusivity matrix the index must hold
 // under interleaving: concurrent opens share one creation, an open arriving

@@ -5,7 +5,7 @@
 // summarizes tool actions only — thinking actions are invisible until the
 // group is expanded. Group collapse state:
 // expandedActionGroups keyed by the first action's "${entryId}:${blockIndex}".
-// Effective expanded state (ADR 07):
+// Effective expanded state (web/architecture.md):
 //   expanded.has(key) || (isStreaming && isTrailing && !frozen.has(key))
 //
 // A single-action group renders the same header as a multi-action group — one
@@ -70,7 +70,7 @@ export const ActionGroupView = memo(function ActionGroupView({
 }: {
 	groupKey: string;
 	actions: ActionVM[];
-	/** ADR 10 v2: mid-turn inline git stamps assigned to this group — the summary
+	/** host/git-stamps.md: mid-turn inline git stamps assigned to this group — the summary
 	 * gains a "git:" segment and each renders as its own card in the group's vertical line
 	 * after the action it follows. */
 	gitChanges?: InlineGitStamp[];
@@ -85,7 +85,7 @@ export const ActionGroupView = memo(function ActionGroupView({
 	// details stay collapsed — unless the user froze it by toggling manually.
 	const effectiveExpanded = isExpanded || (isTrailing && !isFrozen);
 
-	// ADR 09: the collapsed header names only edit/write files — bash and
+	// core/sync.md: the collapsed header names only edit/write files — bash and
 	// read render as counts, which need no arguments — so only those kinds pull
 	// `arguments` at group level. Action views register their own arguments
 	// pulls when rendered (ToolActionView), so expanded rows keep their live
@@ -251,7 +251,7 @@ export const ActionGroupView = memo(function ActionGroupView({
 							) : (
 								<ToolActionView action={h} onToggleAction={onToggleAction} />
 							)}
-							{/* ADR 10 v2: the git card renders after the action it follows. */}
+							{/* host/git-stamps.md: the git card renders after the action it follows. */}
 							{gitChanges
 								?.filter((c) => c.afterBlockKey === `${h.entryId}:b${h.blockIndex}`)
 								.map((c) => (

@@ -1,4 +1,4 @@
-// Unit tests for the store's address/detach semantics (ADR 11). A session
+// Unit tests for the store's address/detach semantics (architecture.md §2). A session
 // address is `(projectId, stem)`; `clearCurrentSession` is the single teardown
 // used by detach, a Project switch, and an open failure. There is no pin flag:
 // the URL is the navigation source of truth, so `/launcher` is simply an
@@ -238,7 +238,7 @@ describe("docAuthority — the loading tri-state's source", () => {
 		store.getState().commitObservation(REF, store.getState().document, 3);
 		expect(store.getState().docAuthority).toBe("authoritative");
 
-		// Cache seed (ADR 09): this address's own last-known state, not yet
+		// Cache seed (core/sync.md): this address's own last-known state, not yet
 		// confirmed — the syncing tail renders on it.
 		store.getState().paintLocalDocument(store.getState().document);
 		expect(store.getState().docAuthority).toBe("seeded");
@@ -493,7 +493,7 @@ describe("adoptBrowserPath", () => {
 	});
 });
 
-describe("queue deltas (ADR 24)", () => {
+describe("queue deltas (host/runtime.md §Queue publication)", () => {
 	function row(stem: string, location: SessionInfo["location"], placedAt?: string): SessionInfo {
 		return {
 			projectId: "proj",

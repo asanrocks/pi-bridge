@@ -1,8 +1,9 @@
 /* ============================================================================
    Dialog — the centered portal surface shared by the external-link confirm
    and the secure-context guidance. Overlay is --color-overlay over the page;
-   the panel is the portal pigment with radius-md and shadow-2 (ADR 07 styling
-   invariants). Content classes are shared too: one title, one value box, one
+   the panel is the portal pigment with radius-md and shadow-2, per the styling
+   invariants (web/design.md §Styling Invariants). Content classes are shared
+   too: one title, one value box, one
    action row, one primary/secondary button pair.
    ========================================================================== */
 

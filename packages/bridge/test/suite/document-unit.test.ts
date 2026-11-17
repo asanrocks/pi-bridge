@@ -1478,7 +1478,7 @@ describe("refresh boundary", () => {
 		expect(driver.document.status.leafId).toBe("m2");
 	});
 
-	// ADR 09 invariant 2: the canonical document holds real values —
+	// architecture.md §7 invariant 1: the canonical document holds real values —
 	// the refresh must NOT strip lazy fields from discovered entries.
 	it("discovered entries keep real lazy values (canonical invariant)", () => {
 		const piEntries: SessionEntry[] = [
@@ -1530,7 +1530,7 @@ describe("refresh boundary", () => {
 		expect(tr1.details).toEqual({ lines: 3 });
 	});
 
-	// ADR 09 invariant 4: wire `null` has exactly one meaning ("not pulled") —
+	// core/data-model.md §Lazy values: wire `null` has exactly one meaning ("not pulled") —
 	// genuinely-absent values are normalized at projection (details → {},
 	// redacted thinking → "").
 	it("normalizes genuinely-absent lazy values at projection", () => {

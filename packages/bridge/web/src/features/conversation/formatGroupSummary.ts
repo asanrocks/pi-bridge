@@ -7,7 +7,7 @@
 //   git: ae02c151 · 2 agent calls · edit: a.ts, b.ts, c.ts · run 2 tools · read 3 files
 // Only edit/write carry file names — the named outcomes of the group, listed
 // together under one "edit:" category (edit vs write stays visible in the
-// expanded action rows and card headers); mid-turn inline git stamps (ADR 10 v2)
+// expanded action rows and card headers); mid-turn inline git stamps (host/git-stamps.md)
 // surface as a "git:" hash list first — the highest-precedence category;
 // the collaboration tools count as "N agent calls" because an exchange is what
 // the reader is following, not one more tool run; every other tool (bash, grep, …)
@@ -62,7 +62,7 @@ function formatGitGroup(items: GitSummaryItem[]): string | null {
  * most once, with dedup and truncation inside it. Edit and write share the
  * "edit:" category — modify-existing vs create-new stays visible in the
  * expanded rows; the collapsed header cares only about which files changed.
- * Mid-run inline git stamps (ADR 10 v2) surface as a "git:" segment first, before
+ * Mid-run inline git stamps (host/git-stamps.md) surface as a "git:" segment first, before
  * all tool categories.
  */
 export function formatGroupSummary(items: ActionSummaryItem[], gitChanges: GitSummaryItem[] = []): string {

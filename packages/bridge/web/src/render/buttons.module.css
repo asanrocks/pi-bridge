@@ -20,7 +20,7 @@
 
 /* ============================================================================
    Ghost control — the one spec for a chromeless control, with the two dimmer
-   ink variants (`dim`, `quiet`) below it. See docs/web/design.md,
+   ink variants (`dim`, `quiet`) below it. See web/design.md,
    "Iconography and control surfaces".
 
    Feature modules adopt it with
@@ -165,7 +165,7 @@
 /* ============================================================================
    `floating` and `floatingOnImage` — the floating-chip category: a glyph-only
    ghost control that hovers over content, so it keeps a container (see
-   docs/web/design.md, "A control that floats over content keeps a container").
+   web/design.md, "A control that floats over content keeps a container").
    This is the recipe's one home: a host composes it and states only what is
    local — placement, box, and reveal.
 
@@ -196,7 +196,7 @@
    `pointer-events` on the same rule (an invisible box that still answers
    clicks copies the message a tap meant to place a caret in), and on a coarse
    pointer an always-visible chip leaves the text box rather than overlaying
-   it. Both are prose in design.md because the reveal's ancestor differs per
+   it. Both are prose in web/design.md because the reveal's ancestor differs per
    host and cannot live here.
    ========================================================================= */
 

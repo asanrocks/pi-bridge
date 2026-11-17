@@ -1,4 +1,4 @@
-// GitChangeView — ADR 10 v2 boundary git stamp card (prompt / user_bash_end
+// GitChangeView — host/git-stamps.md boundary git stamp card (prompt / user_bash_end
 // anchors): the shared GitChangeRow as a standalone turn between
 // user/assistant turns, like UserBashView. Neutral header-line wording
 // ("git state observed") — with parallel tools the boundary is positional,

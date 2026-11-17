@@ -1,6 +1,6 @@
 // ============================================================================
 // connection-verbs — the typed verb handlers for one Connection's protocol
-// (ADR 19).
+// (architecture.md §7).
 //
 // A verb handler is a seam function: it captures its target before any await
 // (the attachment's commands, at handler entry) and replies through the

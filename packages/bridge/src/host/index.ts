@@ -5,7 +5,7 @@
 // re-exports the declared components through their doors and the flat host
 // modules the daemon composes: Projects, the repository read surface, settings,
 // the storage lock, the process title, and the daemon-global credential
-// services. See `docs/architecture.md` §3 for the ownership split.
+// services. See `architecture.md` §3 for the ownership split.
 // ============================================================================
 
 export type {

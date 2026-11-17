@@ -1,4 +1,4 @@
-// CompactCodec — the transport compaction pair (ADR 19's envelope-preserving
+// CompactCodec — the transport compaction pair (architecture.md §7's envelope-preserving
 // form). The pins: the one comparison rule (compacted iff the frame differs
 // from the held template in exactly the appended string value), the round
 // trip (a decoded run equals the frames the full encoder would have sent),

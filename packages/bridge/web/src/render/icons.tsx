@@ -1,6 +1,6 @@
 // ============================================================================
 // The icon set — the one source for every glyph the client draws, and the
-// registry for role → symbol (see docs/web/design.md "Iconography and control
+// registry for role → symbol (see web/design.md "Iconography and control
 // surfaces"). Exports are named `<Role>Icon`; a feature imports here instead of
 // inlining an `<svg>`.
 //

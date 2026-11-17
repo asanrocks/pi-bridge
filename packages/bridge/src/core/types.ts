@@ -1,5 +1,5 @@
 // ============================================================================
-// Wire-safe types for the bridge data model (ADR 02 + ADR 06)
+// Wire-safe types for the bridge data model (core/data-model.md and core/protocol.md)
 // ============================================================================
 
 import type { BuildStamp } from "./build-identity.ts";
@@ -406,28 +406,28 @@ export interface Patch {
 	ops: PatchOp[];
 }
 
-/** The pre-wire initial-sync frame the Manager emits at attach (ADR 09/11):
+/** The pre-wire initial-sync frame the Manager emits at attach (core/sync.md and architecture.md §2):
  * a replace snapshot or a cursor-aware delta, both carrying the session
  * reference. The observing Connection stamps the attachment generation (and
  * a creation's operation id) onto the wire envelope, so the core frame
  * carries content only — the wire messages' `generation` is required and is
- * minted at the socket (ADR 19). */
+ * minted at the socket (architecture.md §7). */
 export type InitialSyncFrame =
 	| { kind: "replace"; session: SessionRef; document: Document }
 	| { kind: "patch"; session: SessionRef; ops: PatchOp[] };
 
 // ---------------------------------------------------------------------------
-// Wire protocol messages (ADR 06: dual channel)
+// Wire protocol messages (core/protocol.md §Two channels on one WebSocket)
 // ---------------------------------------------------------------------------
 
 // ── Push (server → client, no `id`) ──────────────────────────────────────
 
 export interface ReplaceMessage {
 	kind: "replace";
-	/** Session reference (ADR 11). Always present: a replace is an initial sync. */
+	/** Session reference (architecture.md §2). Always present: a replace is an initial sync. */
 	session: SessionRef;
 	document: Document;
-	/** The attachment generation that produced this frame (ADR 19): one
+	/** The attachment generation that produced this frame (architecture.md §7): one
 	 * connection mint per attach, so an observation frame names the
 	 * attachment whose stream it belongs to even when the address is
 	 * unchanged. Required on every observation frame — an unattributed frame
@@ -445,12 +445,12 @@ export interface ReplaceMessage {
 export interface PatchMessage {
 	kind: "patch";
 	/**
-	 * Present only for a cursor-aware initial-sync patch (ADR 09 + ADR 11).
+	 * Present only for a cursor-aware initial-sync patch (core/sync.md and architecture.md §2).
 	 * A patch without it is a live Document patch and carries no address.
 	 */
 	session?: SessionRef;
 	ops: PatchOp[];
-	/** The attachment generation that produced this frame (ADR 19), required
+	/** The attachment generation that produced this frame (architecture.md §7), required
 	 * on every observation frame: an address-bearing patch establishes the
 	 * client mirror's generation, and a live patch that does not match it is
 	 * dropped. */
@@ -471,7 +471,7 @@ export interface QueueSnapshotMessage {
 	sessions: SessionInfo[];
 }
 
-/** The queue's steady state (ADR 24): complete changed rows, removed
+/** The queue's steady state (host/runtime.md §Queue publication): complete changed rows, removed
  * addresses, and the Projects whose cached history the change may have
  * invalidated. Rows, membership, and invalidations commit as one frame, at
  * most once per Daemon publication interval. */
@@ -494,7 +494,7 @@ export type QueueChangedMessage = QueueSnapshotMessage | QueueDeltaMessage;
  * turn), or it failed. */
 export type SessionOutcome = "completed" | "aborted" | "error";
 
-/** One execution settled (ADR 24). An occurrence, not a sampled state: it is
+/** One execution settled (host/runtime.md §Queue publication). An occurrence, not a sampled state: it is
  * delivered immediately, independently of the queue publication interval, so a
  * run shorter than that interval still announces itself.
  *
@@ -550,7 +550,7 @@ export interface SessionClosedMessage {
 	kind: "session_closed";
 	projectId: string;
 	stem: string;
-	/** The attachment generation of the observation that ended (ADR 19),
+	/** The attachment generation of the observation that ended (architecture.md §7),
 	 * required: the close names the attachment it severed, so a client can
 	 * drop a close that does not describe its current observation. */
 	generation: number;
@@ -699,18 +699,18 @@ export interface RecoverTurnRequest {
 	verb: "recoverTurn";
 }
 
-/** Resolve-or-activate a session by its address (ADR 11). If a live activation
+/** Resolve-or-activate a session by its address (architecture.md §2). If a live activation
  * for the session exists the Connection reattaches to it; otherwise one is
  * created from the session file. */
 export interface OpenSessionRequest {
 	verb: "openSession";
 	projectId: string;
 	stem: string;
-	/** Optional client cache prefix cursor (ADR 09). */
+	/** Optional client cache prefix cursor (core/sync.md). */
 	cursor?: PrefixCursor;
 }
 
-/** Create a new (initially unflushed) session in a Project (ADR 11). The
+/** Create a new (initially unflushed) session in a Project (architecture.md §2). The
  * first prompt's `text` is required: it is admitted server-side before the
  * Connection attaches (an ADR 12 slice), so the initial sync the client
  * navigates into already carries the in-flight turn, and a refused prompt
@@ -736,7 +736,7 @@ export interface NewSessionRequest {
 	thinkingLevel?: string;
 }
 
-/** Paginated history query for one Project (ADR 11). */
+/** Paginated history query for one Project (architecture.md §2). */
 export interface ListSessionsRequest {
 	verb: "listSessions";
 	projectId: string;
@@ -754,7 +754,7 @@ export interface GetDaemonInfoRequest {
  * is a bearer value or a shared identity, never a key. */
 export type AsrCredential =
 	| {
-			/** A shared, non-secret registered device (`docs/protocol.md` §1.4). */
+			/** A shared, non-secret registered device (`packages/asr/docs/protocol.md` §1.4). */
 			kind: "device";
 			deviceId: string;
 	  }
@@ -848,7 +848,7 @@ export interface ConsoleRequest {
 	args: JsonValue[];
 }
 
-/** ADR 10 v2: show a recorded commit's details (`git show --stat`) in the
+/** host/git-stamps.md: show a recorded commit's details (`git show --stat`) in the
  * attached session's working directory. Like readFile, this consults the
  * live repository on explicit user demand — the stored stamp labels stay
  * the authoritative display source. */
@@ -956,9 +956,9 @@ export interface GitDiffReply {
 	untrackedOmitted?: number;
 }
 
-// ── Project / session address shapes (ADR 11) ────────────────────────
+// ── Project / session address shapes (architecture.md §2) ────────────────────────
 
-/** Client cache prefix cursor (ADR 09). Identifies the committed entry
+/** Client cache prefix cursor (core/sync.md). Identifies the committed entry
  * prefix a client already holds, so initial sync can send only the suffix. */
 export interface PrefixCursor {
 	sessionId: string;
@@ -968,7 +968,7 @@ export interface PrefixCursor {
 	entryCount: number;
 }
 
-/** One allowlisted cwd and its pi session namespace (ADR 11). */
+/** One allowlisted cwd and its pi session namespace (architecture.md §2). */
 export interface ProjectInfo {
 	id: string;
 	cwd: string;
@@ -1006,7 +1006,7 @@ export interface SessionTarget extends SessionAddress {
 	sessionId?: string;
 }
 
-/** Initial-sync session reference (ADR 11). `sessionId` is the cache identity;
+/** Initial-sync session reference (architecture.md §2). `sessionId` is the cache identity;
  * `projectId` + `stem` are the client address. */
 export interface SessionRef {
 	projectId: string;
@@ -1014,7 +1014,7 @@ export interface SessionRef {
 	stem: string;
 }
 
-/** Total-order pagination cursor for `listSessions` (ADR 11). */
+/** Total-order pagination cursor for `listSessions` (architecture.md §2). */
 export interface SessionListCursor {
 	sortTimeMs: number;
 	stem: string;
@@ -1046,7 +1046,7 @@ export interface SetSessionLocationRequest {
 	location: SessionLocation;
 }
 
-/** Detach the Connection from its activation (ADR 11). Connection-local:
+/** Detach the Connection from its activation (architecture.md §2). Connection-local:
  * unbinds without touching the activation registry. */
 export interface DetachRequest {
 	verb: "detach";
@@ -1118,7 +1118,7 @@ export type RpcHandlerVerb = Exclude<RpcVerb, RpcTransitionVerb>;
 
 // ── Verb-specific reply shapes ───────────────────────────────────────────
 
-/** Session metadata (ADR 11). `stem` is always present, including for an
+/** Session metadata (architecture.md §2). `stem` is always present, including for an
  * unflushed session; `sessionId` is durable and is the cache/activation key.
  * `timestamp` is an ISO rendering of the ordering value: filesystem mtime for
  * a durable session, the in-memory header creation time before flush. */
@@ -1307,7 +1307,7 @@ export interface PullReply {
 	ok: true;
 	values: PulledValue[];
 	/** The attachment generation current when the request was admitted
-	 * (ADR 19), required: the values describe that attachment's document, so
+	 * (architecture.md §7), required: the values describe that attachment's document, so
 	 * a client whose mirror has since advanced (a reattach on this socket)
 	 * drops them. */
 	generation: number;

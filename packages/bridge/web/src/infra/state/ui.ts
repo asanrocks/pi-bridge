@@ -212,7 +212,7 @@ export interface UiSlice {
 	frozenActions: Set<string>;
 	/**
 	 * Bumped by the browser Session component after every pull ingest and
-	 * (delayed) after pull failures (ADR 09). Pull-requesting components
+	 * (delayed) after pull failures (core/sync.md). Pull-requesting components
 	 * subscribe to it so a bump re-renders them: fresh summaries after ingest,
 	 * re-registered pulls after failure. In-flight bookkeeping belongs to the
 	 * component, not the store.
@@ -442,7 +442,7 @@ export const createUiSlice: StateCreator<ClientStore, [], [], UiSlice> = (set, g
 
 	setFocusedTurnId: (focusedTurnId) => set({ focusedTurnId }),
 
-	// Freeze on interaction (ADR 07 §Expand-state keys): a manual toggle
+	// Freeze on interaction (web/design.md §Interaction): a manual toggle
 	// adds the key to the frozen set so streaming auto-expand no longer
 	// drives it. Frozen sets are permanent.
 	// Header is the master toggle (nit 3): toggling the group also resets

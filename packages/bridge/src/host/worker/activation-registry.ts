@@ -108,7 +108,7 @@ export class ActivationRegistry {
 	private byAddress = new Map<string, string>();
 	/** In-flight creation promises by address: concurrent opens share one. */
 	private pending = new Map<string, Promise<ActivationRecord>>();
-	/** The durable session id ownership index (ADR 11): the claiming
+	/** The durable session id ownership index (architecture.md §2): the claiming
 	 * registration's record id alongside its address, so a release is by
 	 * record identity — a stale record can never release a newer
 	 * registration's claim even when the address fields match. */
@@ -369,8 +369,8 @@ export class ActivationRegistry {
 	private async disposeRecord(record: ActivationRecord): Promise<void> {
 		// Dispose first, then release the address. Releasing it before disposal
 		// would let a concurrent openSession create a second activation for a
-		// session whose first Manager is still shutting down, violating the
-		// ADR 11 exclusivity invariant. The address (and its pending-open
+		// session whose first Manager is still shutting down, violating the single-
+		// activation rule (architecture.md §7). The address (and its pending-open
 		// promise) stays reserved for the whole disposal. The actor's close
 		// rejects admission synchronously, drains the mutation line, disposes
 		// the runtime exactly once, awaits the tracked work, and releases every

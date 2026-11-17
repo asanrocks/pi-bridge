@@ -2,7 +2,7 @@
 // useDraftGuard — durable compose drafts: localStorage persistence scoped
 // per draft slot + beforeunload warning on unsent text.
 //
-// The slot is derived from the address the tab is watching (ADR 11): an open
+// The slot is derived from the address the tab is watching (architecture.md §2): an open
 // session keys by its durable session id (globally unique, and what the ADR
 // 09 cache and the initial-sync SessionRef already carry), the Project home
 // keys by projectId (the pre-session "floating draft", an ADR 12 slice), and

@@ -82,7 +82,7 @@ export const AssistantTurnView = memo(function AssistantTurnView({
 			onEdit={recovery.onEdit}
 		/>
 	) : undefined;
-	// ADR 10 v2: mid-turn inline git stamps fold into the groups they render in —
+	// host/git-stamps.md: mid-turn inline git stamps fold into the groups they render in —
 	// summary segment + in-group card. Inline git stamps with no group (a text-only turn)
 	// fall back to standalone cards after the segments.
 	const groupGitRef = useRef<GroupGitChanges | null>(null);

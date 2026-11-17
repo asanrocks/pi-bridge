@@ -1,5 +1,5 @@
 // ============================================================================
-// useAttentionNotifications — the queue-wide completion signal (ADR 24).
+// useAttentionNotifications — the queue-wide completion signal (host/runtime.md §Queue publication).
 //
 // The attached conversation already drives the tab title, the unread count,
 // and its own completion notice. This hook covers the rest: a Session the tab

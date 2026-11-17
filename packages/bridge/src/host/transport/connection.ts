@@ -54,7 +54,7 @@ export class Connection {
 	 * never a Session runtime. Raw Manager access is a type error by
 	 * construction. */
 	private attachment: AttachedSession | null = null;
-	/** The attachment generation (ADR 19): minted per attach, so every
+	/** The attachment generation (architecture.md §7): minted per attach, so every
 	 * observation frame this Connection emits names the attachment whose
 	 * stream it belongs to — even when the address is unchanged. */
 	private attachmentGeneration = 0;
@@ -109,7 +109,7 @@ export class Connection {
 		return this.attachment !== null;
 	}
 
-	/** The address + identity of the attached session (ADR 11). */
+	/** The address + identity of the attached session (architecture.md §2). */
 	get attachedSession(): SessionRef | null {
 		const target = this.attachment?.target;
 		return target === undefined
@@ -131,7 +131,7 @@ export class Connection {
 
 	/** Establish this Connection's attachment. The generation is minted before
 	 * the opening transition runs, so the initial-sync frame it emits during
-	 * acquisition already names the new attachment (ADR 19); a socket that
+	 * acquisition already names the new attachment (architecture.md §7); a socket that
 	 * closed while the transition was in flight releases the observation it
 	 * produced instead of pinning a runtime nothing would ever release. */
 	async attach(open: SessionOpener): Promise<SessionTarget> {
@@ -379,7 +379,7 @@ export class Connection {
 			// full form unless it differs from the held template in exactly the
 			// appended value, in which case that value alone crosses the wire and
 			// the client decodes the identical envelope — the attachment
-			// generation included — so ownership on the wire is preserved (ADR 19).
+			// generation included — so ownership on the wire is preserved (architecture.md §7).
 			this.ws.send(this.codec.encode(data as Record<string, unknown>));
 			this.logger?.log("out", data);
 		} catch {

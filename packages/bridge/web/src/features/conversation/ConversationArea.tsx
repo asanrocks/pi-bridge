@@ -85,8 +85,8 @@ export const ConversationArea = memo(function ConversationArea({
 
 	// entriesRef for the sibling pager — updated via Zustand subscribe
 	// (not useStore) to avoid re-rendering ConversationArea on every
-	// streaming patch. ADR 07 invariant 3a: only the streaming text block
-	// re-renders on append.
+	// streaming patch. Only the streaming text block re-renders on append
+	// (web/architecture.md §ViewModel Projection).
 	const entriesRef = useRef(getStore().getState().document.entries);
 	useEffect(
 		() =>

@@ -1,7 +1,7 @@
 // ============================================================================
 // Protocol slice — store state driven by the wire and the daemon: the
 // Document mirror, the connection state machine, the address this tab is
-// watching (ADR 11), and the daemon registries (Projects, active sessions,
+// watching (architecture.md §2), and the daemon registries (Projects, active sessions,
 // models, sidebar folder pages). Everything here is a projection of
 // protocol state, not user view state.
 // Browser-safe: no node:* imports, no DOM.
@@ -51,7 +51,7 @@ export type ConnectionState =
 
 // ---------------------------------------------------------------------------
 // Sidebar folder pages — lazily fetched per-Project session lists for the
-// sidebar's folder tree (ADR 11). Pure UI cache, keyed by projectId, fetched
+// sidebar's folder tree (architecture.md §2). Pure UI cache, keyed by projectId, fetched
 // on first expand.
 // ---------------------------------------------------------------------------
 
@@ -61,7 +61,7 @@ export type SessionFolderPage =
 	| { kind: "ready"; sessions: SessionInfo[]; hasMore: boolean; nextCursor: SessionListCursor | null };
 
 // ---------------------------------------------------------------------------
-// Settle notices — the queue-wide completion signal (ADR 24).
+// Settle notices — the queue-wide completion signal (host/runtime.md §Queue publication).
 //
 // A queue delta is a sampled state, so a run shorter than the publication
 // interval may never appear as running. A settle is therefore its own frame,
@@ -124,7 +124,7 @@ export interface ProtocolSlice {
 	// Document — replaced on every change. ADR 08 root-flip makes Object.is
 	// the change signal for all selectors.
 	document: Document;
-	/** Durable session id of `document` (ADR 09) — the cache key, set from
+	/** Durable session id of `document` (core/sync.md) — the cache key, set from
 	 * initial-sync frames or the boot-time local restore; live patches do not
 	 * repeat it. Null when not attached or the session has no id yet. */
 	activeSessionId: string | null;
@@ -142,15 +142,15 @@ export interface ProtocolSlice {
 	docAuthority: DocAuthority;
 	connection: ConnectionState;
 
-	// Attachment state — the address this tab is watching (ADR 11)
+	// Attachment state — the address this tab is watching (architecture.md §2)
 	currentProjectId: string | null;
 	/** Relative stem of the open session, or null on the Project home. */
 	currentStem: string | null;
 
-	/** Sidebar folder pages (ADR 11), keyed by projectId. Absent = never
+	/** Sidebar folder pages (architecture.md §2), keyed by projectId. Absent = never
 	 * expanded (fetch on expand); reset on reconnect. */
 	sessionPages: Record<string, SessionFolderPage>;
-	/** The daemon's Project list (ADR 11): static configuration in the sense that
+	/** The daemon's Project list (architecture.md §2): static configuration in the sense that
 	 * no gesture edits it, but a live set — a Worker registration joining or
 	 * withdrawing re-states it, so an open tab gains and loses Projects. */
 	projects: ProjectInfo[];
@@ -173,7 +173,7 @@ export interface ProtocolSlice {
 	unavailableProjects: UnavailableProject[];
 	/** The queue's publication revision: the last frame this client applied. A
 	 * delta must be exactly one ahead, or the client reconnects for a snapshot
-	 * (ADR 24). */
+	 * (host/runtime.md §Queue publication). */
 	queueRevision: number;
 	/** Queued settle notices not yet drained by the notification hook. */
 	settlements: SettlementNotice[];
@@ -228,7 +228,7 @@ export interface ProtocolSlice {
 	/** The global queue: every Inbox and Later Session, ordered Inbox →
 	 * Later, then placement stamp descending. Derived from the applied frames. */
 	queue: SessionInfo[];
-	/** Commit the address this tab is watching (ADR 11). `null` Project = the
+	/** Commit the address this tab is watching (architecture.md §2). `null` Project = the
 	 * global launcher; `null` stem = that Project's home. Changing the address
 	 * also closes the file-viewer and diff-view portals — they showed content
 	 * from the session being left — and unbinds `activeSessionId`: the id is
@@ -288,7 +288,7 @@ export interface ProtocolSlice {
 	 * document; local (non-mirror) publications go through
 	 * `paintLocalDocument`. */
 	applyReplace: (doc: Document, revision?: number) => void;
-	/** Paint the address's own last-known state from the local cache (ADR 09):
+	/** Paint the address's own last-known state from the local cache (core/sync.md):
 	 * never confirmed — sets `docAuthority` to `seeded`. */
 	paintLocalDocument: (doc: Document, revision?: number) => void;
 	/** Commit an address pair (a navigate rollback restoring the previously
@@ -300,7 +300,7 @@ export interface ProtocolSlice {
 	/** Commit an address-bearing initial sync as one store write: the
 	 * address, the durable session id, the document, and its revision all
 	 * become visible together, so no subscriber can observe a new document
-	 * under an old address or the reverse (ADR 19's single-owner rule). The
+	 * under an old address or the reverse (architecture.md §7). The
 	 * document is wire-confirmed for the address — `docAuthority` becomes
 	 * `authoritative`. Carries the side effects of the former
 	 * `setCurrentSession` and `setActiveSessionId` for an address/id change

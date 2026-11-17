@@ -68,7 +68,7 @@ export interface CatalogLocationOverlay {
 
 export interface SessionCatalog {
 	/** One page of a Project's Session history, newest first (sort time desc,
-	 * then canonical stem desc — ADR 11). */
+	 * then canonical stem desc — architecture.md §2). */
 	listSessions(
 		projectId: string,
 		max: number | undefined,
@@ -81,7 +81,7 @@ export interface SessionCatalog {
 	 * drawn under them: a spawned agent has no place of its own, so its row is
 	 * derived from the live runtime and its ancestor's place. `reuse` supplies
 	 * rows a caller already holds for dormant Sessions, so a metadata-only refresh
-	 * reads no files (ADR 24). */
+	 * reads no files (host/runtime.md §Queue publication). */
 	listQueue(
 		live: readonly CatalogLiveEntry[],
 		locations: CatalogLocationOverlay,
@@ -129,7 +129,8 @@ export function createSessionCatalog(projects: Map<string, ProjectConfig>): Sess
 			if (isTrashedStem(stem)) continue;
 			// Containment first: statSync follows symlinks, so a symlinked file
 			// pointing outside the namespace would otherwise expose foreign
-			// metadata (name, first message) in listSessions (ADR 11 boundary).
+			// metadata (name, first message) in listSessions (architecture.md §2, the
+			// containment boundary).
 			const real = containedSessionFile(project.sessionDir, join(project.sessionDir, rel));
 			if (real === null) continue;
 			let st: ReturnType<typeof statSync>;
@@ -237,7 +238,7 @@ export function createSessionCatalog(projects: Map<string, ProjectConfig>): Sess
 		}
 		// A dormant row is reused when the caller supplies a previous slice: its
 		// file can only have changed through a trigger that rebuilds in full, so
-		// an activity or streaming callback never reads it (ADR 24).
+		// an activity or streaming callback never reads it (host/runtime.md §Queue publication).
 		const key = `${project.id}\0${stem}`;
 		const previous = reuse?.get(key);
 		if (previous !== undefined) return previous;
@@ -258,7 +259,7 @@ export function createSessionCatalog(projects: Map<string, ProjectConfig>): Sess
 			if (!project) throw new Error(`Unknown project: ${projectId}`);
 
 			const all = scan(project, live);
-			// Total order: sort time desc, then canonical stem desc (ADR 11).
+			// Total order: sort time desc, then canonical stem desc (architecture.md §2).
 			all.sort((a, b) => {
 				if (a.sortTimeMs !== b.sortTimeMs) return b.sortTimeMs - a.sortTimeMs;
 				if (a.stem === b.stem) return 0;
@@ -305,7 +306,7 @@ export function createSessionCatalog(projects: Map<string, ProjectConfig>): Sess
 				// A live spawned Session has no place of its own (Archive), but it is
 				// drawn under the queued Session it belongs to. Only live entries are
 				// considered: discovering a dormant descendant would mean walking the
-				// history, which membership is not allowed to do (ADR 24).
+				// history, which membership is not allowed to do (host/runtime.md §Queue publication).
 				for (const entry of liveByStem.values()) {
 					if (placed.has(entry.ref.stem) || !hasPlacedAncestor(placed, entry.ref.stem)) continue;
 					const row = queueRow(project, entry.ref.stem, entry, { location: "archive", placedAt: "" }, reuse);
@@ -335,7 +336,7 @@ function hasPlacedAncestor(placed: ReadonlyMap<string, Placement>, stem: string)
 }
 
 /**
- * Startup check (ADR 11): a `sessionId` claimed by two distinct
+ * Startup check (architecture.md §2): a `sessionId` claimed by two distinct
  * `(projectId, stem)` addresses is unsupported input. Header-only read, so a
  * large history costs one short read per file, not a full parse.
  */
@@ -372,7 +373,8 @@ export function scanDurableSessionIds(project: ProjectConfig): Map<string, strin
 		// into `.trash/` must not fail the uniqueness invariant.
 		if (isTrashedStem(stem)) continue;
 		// statSync below follows symlinks, so a symlinked `.jsonl` pointing
-		// outside the namespace must not leak a foreign id (ADR 11 boundary).
+		// outside the namespace must not leak a foreign id (architecture.md §2, the
+		// containment boundary).
 		const real = containedSessionFile(project.sessionDir, join(project.sessionDir, rel));
 		if (real === null) continue;
 		const sessionId = readSessionHeaderId(real);
@@ -439,7 +441,7 @@ function parseSessionFile(filePath: string): FileMeta | null {
 
 				if (!foundHeader) {
 					if (entry.type !== "session") return null;
-					// Durable session id from the header (ADR 09) — the client cache
+					// Durable session id from the header (core/sync.md) — the client cache
 					// key. Never the file path: paths change across session dirs.
 					sessionId = typeof entry.id === "string" ? entry.id : null;
 					foundHeader = true;

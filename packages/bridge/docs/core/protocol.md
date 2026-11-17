@@ -88,7 +88,8 @@ the client address; `sessionId` is the durable cache and activation key. A
 separate total-order cursor for Project history pagination and is not a
 Document prefix cursor.
 
-**Attachment generations (ADR 19).** Every observation frame — a replace, a
+**Attachment generations (architecture.md §7).** Every observation frame — a
+replace, a
 patch (live or initial sync), a `session_closed`, and a `pull` reply —
 carries a required `generation`: the attachment that produced it, one mint
 per attach on its Connection. Ownership on the wire is not optional: a
@@ -328,7 +329,7 @@ template carries every field of the frame — the attachment generation
 included — so a frame after an attachment change can never match the stale
 template: compaction across an attachment change is structurally
 unrepresentable, and the decoded frame is the identical object the full
-encoder would have sent. Ownership on the wire (ADR 19) applies to the
+encoder would have sent. Ownership on the wire (architecture.md §7) applies to the
 decoded frame unchanged. Any other difference — a different path, a
 different op, a multi-op patch, a replace, a broadcast, an RPC reply —
 fails the match and travels in full form, and a non-compactable frame

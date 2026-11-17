@@ -1,4 +1,4 @@
-// Git identity stamp writer (ADR 10). A bridge-bundled inline extension that
+// Git identity stamp writer (host/git-stamps.md). A bridge-bundled inline extension that
 // records repository identity (HEAD commit, branch, subject) as `custom`
 // session entries at operation boundaries: before each user message is
 // persisted ("prompt"), after each agent tool finishes ("tool_end"), after
@@ -6,7 +6,7 @@
 // entry is persisted ("user_bash_end", host-triggered). Only identity
 // *transitions* are written — the baseline is the last valid stamp on the
 // active session path (`sessionManager.getBranch()`), so resume and fork need
-// no process-local state. See docs/10-adr-git-stamp.md.
+// no process-local state. See host/git-stamps.md.
 
 import { spawn } from "node:child_process";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
@@ -50,7 +50,7 @@ export interface GitStampObserveContext {
 }
 
 /** Host-side handle for queueing observations outside extension events
- * (ADR 10 v2: the user_bash_end boundary is observed by the host, which sees
+ * (host/git-stamps.md: the user_bash_end boundary is observed by the host, which sees
  * the persisted `bashExecution` entry via `entry_appended`). */
 export interface GitStampTrigger {
 	/** Queue an observation into the extension's serialized stream.

@@ -72,7 +72,7 @@ export function useViewportTracking(
 	// button.
 	const userScrolledUpRef = useRef(false);
 	// Reactive mirrors of the scroll state for the jump button. setState bails
-	// on equal values, so scroll-event churn stays render-free (ADR 07
+	// on equal values, so scroll-event churn stays render-free (web/architecture.md
 	// invariant 3a). Both are fed from the scroll handler / auto-scroll
 	// effect — never a parallel detection — so the refs and the rendered view
 	// of "at bottom" cannot drift.
