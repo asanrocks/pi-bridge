@@ -10,7 +10,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { acquireStorageLock, storageLockPath, storageReclaimPath } from "../../src/host/storage-lock.ts";
+import { acquireStorageLock, storageLockPath, storageReclaimPath } from "../../src/host/storage/index.ts";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {

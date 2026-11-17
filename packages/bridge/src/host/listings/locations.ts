@@ -56,7 +56,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { SessionLocation } from "../../core/index.ts";
-import { containedSessionFile, normalizeStem, type ProjectConfig, resolveStemPath } from "../projects.ts";
+import type { ProjectConfig } from "../storage/contract.ts";
+import { containedSessionFile, normalizeStem, resolveStemPath } from "../storage/index.ts";
 
 /** The identity of one admission, minted when a message places its Session in
  * Inbox. Opaque outside this module. */
@@ -169,7 +170,7 @@ export function createSessionLocations(
 	 * session directory. */
 	const sessionFileAt = (project: ProjectConfig, stem: string): string | null => {
 		try {
-			return containedSessionFile(project.sessionDir, resolveStemPath(project.sessionDir, stem));
+			return containedSessionFile(project, resolveStemPath(project, stem));
 		} catch {
 			// A stem that escapes the directory (only possible from a
 			// hand-edited store file — the verbs normalize) resolves to nothing.

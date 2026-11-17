@@ -7,16 +7,16 @@
 // the handshake, so a Worker can be started independently and survive a Daemon
 // restart.
 //
-// Exclusion is acquired before the socket is served (see `storage-lock.ts`): a
-// directory another live Worker holds fails the start rather than being written
-// unsynchronized.
+// Exclusion is acquired before the socket is served (see the Session storage
+// component): a directory another live Worker holds fails the start rather
+// than being written unsynchronized.
 // ============================================================================
 
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { WebSocket } from "ws";
-import { buildProjects } from "../projects.ts";
 import { createSessionRuntime, DEFAULT_IDLE_GC_MS, DEFAULT_UNFLUSHED_IDLE_GC_MS } from "../session-runtime/index.ts";
+import { buildProjects } from "../storage/index.ts";
 import type { WorkerInfo } from "./contract.ts";
 import { openWorkerSocket } from "./daemon-socket.ts";
 import { type LocalRuntimeFactory, type LocalWorker, startLocalWorker } from "./worker-local.ts";

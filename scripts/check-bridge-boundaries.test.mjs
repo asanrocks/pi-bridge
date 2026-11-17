@@ -28,6 +28,7 @@ const fixtureComponents = [
 	"packages/bridge/src/core/projection",
 	"packages/bridge/src/host/session-runtime",
 	"packages/bridge/src/host/repository",
+	"packages/bridge/src/host/storage",
 	"packages/bridge/src/host/listings",
 	"packages/bridge/src/host/transport",
 	"packages/bridge/src/host/worker",
@@ -383,18 +384,47 @@ test("rejects an undeclared relative dependency", async (t) => {
 	assert.match(found[0], /Entry projection may reach only:/);
 });
 
-test("rejects a repository read reaching Project configuration", async (t) => {
+test("rejects a repository read reaching Session storage", async (t) => {
 	// The read surface is the bounded process/filesystem half: a dependency on
-	// Projects would put address validation and storage policy in the same
-	// component that spawns git.
+	// Session storage — even its public door — would put address validation and
+	// storage policy in the component that spawns git.
 	const root = await fixture(t, {
 		"src/host/repository/snapshot.ts":
-			'import { normalizeStem } from "../projects.ts";\nexport const stem = normalizeStem("a");\n',
-		"src/host/projects.ts": "export const normalizeStem = (value: string) => value;\n",
+			'import { normalizeStem } from "../storage/index.ts";\nexport const stem = normalizeStem("a");\n',
 	});
 	const found = violations(root);
 	assert.equal(found.length, 1);
 	assert.match(found[0], /Repository reads may reach only:/);
+});
+
+test("rejects an outside private import of Session storage", async (t) => {
+	// The path grammar, containment rule, and reservation are one component's
+	// implementation: a caller uses the declared operations so a raw path cannot
+	// bypass the address validation.
+	const root = await fixture(t, {
+		"src/host/storage/addressing.ts": "export const normalizeStem = (value: string) => value;\n",
+		"src/host/worker/worker-local.ts":
+			'import { normalizeStem } from "../storage/addressing.ts";\nexport const stem = normalizeStem("a");\n',
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /Session storage internals are private/);
+});
+
+test("rejects Session storage reaching execution, listings, or the wire", async (t) => {
+	// The component owns configuration and files, not what a Session is doing:
+	// a runtime, a listing store, or a wire type behind this door would make the
+	// storage layer a second policy owner.
+	const root = await fixture(t, {
+		"src/host/storage/projects.ts": [
+			'import { createSessionRuntime } from "../session-runtime/index.ts";',
+			'import { createSessionListings } from "../listings/index.ts";',
+			"export const value = [createSessionRuntime, createSessionListings];",
+		].join("\n"),
+	});
+	const found = violations(root);
+	assert.equal(found.length, 2);
+	assert.ok(found.every((failure) => /Session storage may reach only:/.test(failure)));
 });
 
 test("accepts a declared relative dependency and its subpaths", async (t) => {

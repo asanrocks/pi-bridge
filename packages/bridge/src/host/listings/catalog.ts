@@ -25,8 +25,9 @@ import {
 	type SessionRef,
 } from "../../core/index.ts";
 import { clampPreview } from "../preview.ts";
-import { containedSessionFile, isTrashedStem, type ProjectConfig, resolveStemPath } from "../projects.ts";
 import type { SessionMetadata } from "../session-runtime/index.ts";
+import type { ProjectConfig } from "../storage/contract.ts";
+import { containedSessionFile, isTrashedStem, resolveStemPath } from "../storage/index.ts";
 import type { SessionPage } from "../worker/contract.ts";
 import type { Placement } from "./locations.ts";
 
@@ -131,7 +132,7 @@ export function createSessionCatalog(projects: Map<string, ProjectConfig>): Sess
 			// pointing outside the namespace would otherwise expose foreign
 			// metadata (name, first message) in listSessions (architecture.md §2, the
 			// containment boundary).
-			const real = containedSessionFile(project.sessionDir, join(project.sessionDir, rel));
+			const real = containedSessionFile(project, join(project.sessionDir, rel));
 			if (real === null) continue;
 			let st: ReturnType<typeof statSync>;
 			try {
@@ -242,7 +243,7 @@ export function createSessionCatalog(projects: Map<string, ProjectConfig>): Sess
 		const key = `${project.id}\0${stem}`;
 		const previous = reuse?.get(key);
 		if (previous !== undefined) return previous;
-		const real = containedSessionFile(project.sessionDir, resolveStemPath(project.sessionDir, stem));
+		const real = containedSessionFile(project, resolveStemPath(project, stem));
 		if (real === null) return null;
 		let sortTimeMs: number;
 		try {
@@ -375,7 +376,7 @@ export function scanDurableSessionIds(project: ProjectConfig): Map<string, strin
 		// statSync below follows symlinks, so a symlinked `.jsonl` pointing
 		// outside the namespace must not leak a foreign id (architecture.md §2, the
 		// containment boundary).
-		const real = containedSessionFile(project.sessionDir, join(project.sessionDir, rel));
+		const real = containedSessionFile(project, join(project.sessionDir, rel));
 		if (real === null) continue;
 		const sessionId = readSessionHeaderId(real);
 		if (sessionId === null) continue;

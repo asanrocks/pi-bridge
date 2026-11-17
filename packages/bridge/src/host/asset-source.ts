@@ -7,7 +7,7 @@
 import { Buffer } from "node:buffer";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { isContained } from "./projects.ts";
+import { isContained } from "./path-containment.ts";
 
 export type AssetRead = { kind: "file"; content: Buffer } | { kind: "missing" } | { kind: "forbidden" };
 

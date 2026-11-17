@@ -109,7 +109,7 @@ describe("worker contract boundary", () => {
 			"./activation-registry.ts",
 			"./daemon.ts",
 			"../daemon.ts",
-			"../projects.ts",
+			"../storage/index.ts",
 			"../repository/index.ts",
 			"../session-runtime/index.ts",
 			"../transport/index.ts",

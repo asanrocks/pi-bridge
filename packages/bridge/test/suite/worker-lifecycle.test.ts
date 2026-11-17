@@ -11,7 +11,7 @@ import { join } from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
-import type { ProjectConfig } from "../../src/host/projects.ts";
+import type { ProjectConfig } from "../../src/host/storage/contract.ts";
 import type {
 	LocalRuntimeFactory,
 	ObservedSession,

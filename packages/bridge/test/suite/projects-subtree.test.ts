@@ -11,7 +11,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { reserveSessionFile, subtreeStemsUnder } from "../../src/host/projects.ts";
+import type { ProjectConfig } from "../../src/host/storage/contract.ts";
+import { reserveSessionFile, subtreeStemsUnder } from "../../src/host/storage/index.ts";
 
 describe("subtreeStemsUnder", () => {
 	it("returns the stem and everything beneath it, deepest first", () => {
@@ -38,9 +39,11 @@ describe("reserveSessionFile", () => {
 		}
 	};
 
+	const projectAt = (dir: string): ProjectConfig => ({ id: "proj", cwd: dir, sessionDir: dir });
+
 	it("creates the spawner's directory and holds the name with an empty file", () => {
 		withDir((dir) => {
-			const path = reserveSessionFile(dir, "root/worker");
+			const path = reserveSessionFile(projectAt(dir), "root/worker");
 			expect(path).toBe(join(dir, "root", "worker.jsonl"));
 			expect(readFileSync(path, "utf8")).toBe("");
 		});
@@ -49,7 +52,7 @@ describe("reserveSessionFile", () => {
 	it("refuses a name already on disk, so one address stays one Session", () => {
 		withDir((dir) => {
 			writeFileSync(join(dir, "taken.jsonl"), "");
-			expect(() => reserveSessionFile(dir, "taken")).toThrow(/EEXIST/);
+			expect(() => reserveSessionFile(projectAt(dir), "taken")).toThrow(/EEXIST/);
 		});
 	});
 });

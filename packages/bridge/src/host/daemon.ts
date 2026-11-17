@@ -19,8 +19,8 @@ import { type AssetSource, createDiskAssetSource, createEmbeddedAssetSource } fr
 import embeddedAssets from "./embedded-assets.ts";
 import { TrafficLogger } from "./logger.ts";
 import { setDaemonTitle } from "./process-title.ts";
-import { buildProjects } from "./projects.ts";
 import { bindWorkerCommands } from "./session-commands.ts";
+import { buildProjects } from "./storage/index.ts";
 import { createTextPolishProvider, TEXT_POLISH_IDENTITY_ENV, type TextPolishProvider } from "./text-polish.ts";
 import { Connection, type DaemonVerbs } from "./transport/index.ts";
 import type { DaemonSocket } from "./worker/index.ts";

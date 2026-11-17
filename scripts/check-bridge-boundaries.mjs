@@ -124,8 +124,8 @@ export function createComponents(packageRoot) {
 			allowedDependencies: [
 				"../../core/",
 				"../preview.ts",
-				"../projects.ts",
 				"../session-runtime/",
+				"../storage/",
 				"../worker/contract.ts",
 			],
 			allowNodeBuiltins: true,
@@ -139,6 +139,20 @@ export function createComponents(packageRoot) {
 			// model, Node's filesystem and process APIs, and nothing that owns a
 			// Session, a listing, a Connection, or Project configuration.
 			allowedDependencies: ["../../core/"],
+			allowNodeBuiltins: true,
+		},
+		{
+			name: "Session storage",
+			directory: join(sourceRoot, "host", "storage"),
+			publicEntries: new Set(["index.ts", "contract.ts"]),
+			testDoors: new Set(),
+			// Project configuration and the Session filesystem: the `--allow` and
+			// stem grammars, containment after symlink resolution, exclusive address
+			// reservation, the trash subtree, and the per-directory exclusion lock.
+			// It composes pi's session-directory derivation and the generic path
+			// containment helper; it owns no runtime, listing, Connection, or wire
+			// type. A caller addresses a validated Project, never a bare directory.
+			allowedDependencies: ["../path-containment.ts", "@earendil-works/pi-coding-agent"],
 			allowNodeBuiltins: true,
 		},
 		{
@@ -175,8 +189,8 @@ export function createComponents(packageRoot) {
 				join(testRoot, "suite", "ownership-gates.test.ts"),
 			]),
 			// Everything that executes for a Session, plus the host seams it
-			// composes: Projects, the repository read surface, settings, the storage
-			// lock, the listing component, and the Session runtime component.
+			// composes: the Session storage component, the repository read surface,
+			// settings, the listing component, and the Session runtime component.
 			allowedDependencies: [
 				"../../core/",
 				"../../version.ts",
@@ -186,12 +200,11 @@ export function createComponents(packageRoot) {
 				"../listings/",
 				"../model-visibility.ts",
 				"../process-title.ts",
-				"../projects.ts",
 				"../repository/",
 				"../session-commands.ts",
 				"../session-runtime/",
 				"../settings.ts",
-				"../storage-lock.ts",
+				"../storage/",
 				"@earendil-works/pi-ai",
 				"@earendil-works/pi-coding-agent",
 				"ws",

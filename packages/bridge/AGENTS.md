@@ -15,7 +15,7 @@ Then read the docs for the area being changed:
 | --- | --- |
 | `src/core/` | [Data model](docs/core/data-model.md), [protocol](docs/core/protocol.md), [sync](docs/core/sync.md) |
 | `src/viewmodel/` | [Web architecture](docs/web/architecture.md); [sync](docs/core/sync.md) for pull/cache changes |
-| `src/host/` | [Runtime](docs/host/runtime.md); [git stamps](docs/host/git-stamps.md) for stamp changes |
+| `src/host/` | [Runtime](docs/host/runtime.md); [git stamps](docs/host/git-stamps.md) for stamp changes; [architecture](docs/architecture.md) §2 for Projects and Session addresses |
 | `web/src/` | [Web architecture](docs/web/architecture.md) and [design](docs/web/design.md) |
 | A proposed change | Relevant records in `docs/adr/`; proposals do not define current behavior |
 
@@ -26,9 +26,10 @@ Then read the docs for the area being changed:
   network, DOM, terminal, or Node runtime APIs.
 - A component directory (`src/core/document/`, `src/core/projection/`,
   `src/core/replication/`, `src/core/protocol/`, `src/viewmodel/`, `src/host/session-runtime/`,
-  `src/host/listings/`, `src/host/repository/`, `src/host/transport/`,
-  `src/host/worker/`, `web/src/infra/session/`, `web/src/infra/net/`,
-  `web/src/infra/state/`, `web/src/infra/persist/`) exposes only its declared
+  `src/host/listings/`, `src/host/repository/`, `src/host/storage/`,
+  `src/host/transport/`, `src/host/worker/`, `web/src/infra/session/`,
+  `web/src/infra/net/`, `web/src/infra/state/`, `web/src/infra/persist/`)
+  exposes only its declared
   entries: `index.ts`, a type-only `contract.ts` where the component has one, and `react.ts` for the
   state component's React bindings. Importing any other file in it is an error:
   `scripts/check-bridge-boundaries.mjs` (part of the root `npm run check`)

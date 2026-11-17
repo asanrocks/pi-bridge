@@ -42,30 +42,13 @@ import { randomUUID } from "node:crypto";
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
+import type { AcquireStorageLockOptions, StorageLock } from "./contract.ts";
 
 /** The lock file's basename inside the Session directory. Namespaced so it is
  * never mistaken for a Session stem. */
 const LOCK_FILE = ".pi-bridge.lock";
 /** The single-winner file that authorises a stale-lock reclamation. */
 const RECLAIM_FILE = ".pi-bridge.lock.reclaim";
-
-export interface StorageLock {
-	/** The directory this lock excludes. */
-	readonly directory: string;
-	/** The lock file's absolute path (diagnostics and tests). */
-	readonly path: string;
-	/** Release the lock. Idempotent; a lock no longer owned by this holder is
-	 * left alone. */
-	release(): Promise<void>;
-}
-
-export interface AcquireStorageLockOptions {
-	/** How long to wait for another owner to release before giving up. */
-	readonly timeoutMs?: number;
-	readonly pollMs?: number;
-	/** Test seam: pid liveness probe. Defaults to `process.kill(pid, 0)`. */
-	readonly isPidAlive?: (pid: number) => boolean;
-}
 
 interface LockRecord {
 	readonly pid: number;

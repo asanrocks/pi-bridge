@@ -20,8 +20,9 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
-import { type ProjectConfig, resolveStemPath } from "../../src/host/projects.ts";
 import { createSessionRuntime } from "../../src/host/session-runtime/index.ts";
+import type { ProjectConfig } from "../../src/host/storage/contract.ts";
+import { resolveStemPath } from "../../src/host/storage/index.ts";
 import type { ActivationRecord } from "../../src/host/worker/activation-registry.ts";
 import { createLocalWorker, type LocalWorker } from "../../src/host/worker/index.ts";
 import { lastAssistantTextBefore, stemForAgentPath } from "../../src/host/worker/worker-local.ts";
@@ -194,7 +195,7 @@ describe("agent control integration", () => {
 		// The child's final answer reaches the spawner's context without the spawner
 		// asking for it: no wait_agent call is in the transcript, only the fragment
 		// Codex delivers on settlement.
-		const spawnerFile = resolveStemPath(project.sessionDir, spawner.ref.stem);
+		const spawnerFile = resolveStemPath(project, spawner.ref.stem);
 		await waitFor(() => {
 			const text = SessionManager.open(spawnerFile)
 				.getBranch()
@@ -278,7 +279,7 @@ describe("agent control integration", () => {
 
 		// The child's own file shows the new task: its transcript was reloaded from
 		// the address and the follow-up was admitted as a turn.
-		const childFile = resolveStemPath(second.project.sessionDir, childStem);
+		const childFile = resolveStemPath(second.project, childStem);
 		// The follow-up lands as agent mail (a custom entry), not as a user turn.
 		await waitFor(() =>
 			SessionManager.open(childFile)
@@ -294,7 +295,7 @@ describe("agent control integration", () => {
 
 		// The resumed child's answer reaches the parent, so the reload produced a
 		// full agent rather than a read-only transcript.
-		const parentFile = resolveStemPath(second.project.sessionDir, spawner.ref.stem);
+		const parentFile = resolveStemPath(second.project, spawner.ref.stem);
 		await waitFor(() =>
 			SessionManager.open(parentFile)
 				.getBranch()
@@ -328,7 +329,7 @@ describe("agent control integration", () => {
 
 		await waitFor(() => worker.liveRecords().length === 2);
 		const { child } = spawnPair(worker);
-		const childFile = resolveStemPath(project.sessionDir, child.ref.stem);
+		const childFile = resolveStemPath(project, child.ref.stem);
 		// Codex appends the boundary to the forked rollout; without it the child can
 		// read an ancestor's approvals and instructions as its own.
 		await waitFor(() =>
@@ -358,7 +359,7 @@ describe("agent control integration", () => {
 		const { spawner } = spawnPair(worker);
 		// The file holds the claim, so the second spawn cannot take the address and
 		// cannot overwrite the transcript that already answers to it.
-		const spawnerFile = resolveStemPath(project.sessionDir, spawner.ref.stem);
+		const spawnerFile = resolveStemPath(project, spawner.ref.stem);
 		await waitFor(() =>
 			SessionManager.open(spawnerFile)
 				.getBranch()
@@ -391,7 +392,7 @@ describe("agent control integration", () => {
 
 		await waitFor(() => worker.liveRecords().length === 2);
 		const { child } = spawnPair(worker);
-		const childFile = resolveStemPath(project.sessionDir, child.ref.stem);
+		const childFile = resolveStemPath(project, child.ref.stem);
 
 		// Codex names the recipient and the sender in the child's first input, which
 		// is how a subagent learns its own canonical path.

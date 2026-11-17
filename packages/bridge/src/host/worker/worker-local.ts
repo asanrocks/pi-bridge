@@ -74,17 +74,6 @@ import {
 import { resolveVisibleModelKeys } from "../model-visibility.ts";
 import { setWorkerTitle } from "../process-title.ts";
 import {
-	containedSessionFile,
-	migrateLegacyTrashDir,
-	normalizeStem,
-	type ProjectConfig,
-	reserveSessionFile,
-	resolveStemPath,
-	stemFromSessionPath,
-	subtreeStemsUnder,
-	trashStemFile,
-} from "../projects.ts";
-import {
 	listDirectory,
 	listFiles,
 	readFileAtSnapshot,
@@ -101,7 +90,18 @@ import {
 	type SessionRuntimeOptions,
 } from "../session-runtime/index.ts";
 import { readBridgeSettings } from "../settings.ts";
-import { acquireStorageLock, type StorageLock } from "../storage-lock.ts";
+import type { ProjectConfig, StorageLock } from "../storage/contract.ts";
+import {
+	acquireStorageLock,
+	containedSessionFile,
+	migrateLegacyTrashDir,
+	normalizeStem,
+	reserveSessionFile,
+	resolveStemPath,
+	stemFromSessionPath,
+	subtreeStemsUnder,
+	trashStemFile,
+} from "../storage/index.ts";
 import { type ActivationRecord, ActivationRegistry } from "./activation-registry.ts";
 import type {
 	SessionAddress,
@@ -171,9 +171,9 @@ export interface LocalWorkerOptions {
 	/** The thinking level a fresh session on a picked model resolves to before
 	 * clamping. Defaults to the Project-settings chain this Worker owns. */
 	requestedThinkingLevel?: (projectId: string, provider: string, modelId: string) => string;
-	/** Session-directory exclusion claims this Worker holds (see
-	 * `storage-lock.ts`). Released when the Worker disposes; a Worker built
-	 * without them serves unsynchronized and is only safe in tests. */
+	/** Session-directory exclusion claims this Worker holds (see the storage
+	 * component). Released when the Worker disposes; a Worker built without them
+	 * serves unsynchronized and is only safe in tests. */
 	storageLocks?: StorageLock[];
 }
 
@@ -226,7 +226,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 	// A pre-rename `.archive/` namespace becomes `.trash/` before anything reads
 	// storage: "archive" now names a location, and the directory that held
 	// files moved away is what "trash" means.
-	for (const project of projects.values()) migrateLegacyTrashDir(project.sessionDir, console.error);
+	for (const project of projects.values()) migrateLegacyTrashDir(project, console.error);
 
 	// ── Environment: settings, catalogue, repository ───────────────────
 	//
@@ -487,7 +487,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 	 * refused instead of being overwritten. */
 	const claimChildAddress = (project: ProjectConfig, stem: string, path: string): string => {
 		try {
-			return reserveSessionFile(project.sessionDir, stem);
+			return reserveSessionFile(project, stem);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === "EEXIST") {
 				throw new Error(`agent path \`${path}\` is already in use`);
@@ -568,7 +568,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 	): Promise<ControlledAgent> {
 		if (disposed) throw new Error("worker is shutting down");
 		const project = requireProject(context.parent.projectId);
-		const parentSessionPath = resolveStemPath(project.sessionDir, context.parent.stem);
+		const parentSessionPath = resolveStemPath(project, context.parent.stem);
 		// A spawned Session's address *is* its file name: the child is stored at
 		// `<spawner stem>/<task name>`, so the path a parent addresses and the file the
 		// daemon scans are one string. Nothing records the relation, and the sidebar's
@@ -625,7 +625,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 				forkBoundary = inherited[inherited.length - 1]?.id;
 			}
 			try {
-				const stem = stemFromSessionPath(project.sessionDir, builder.sessionFile);
+				const stem = stemFromSessionPath(project, builder.sessionFile);
 				if (registry.byAddressAny(project.id, stem) !== undefined) {
 					throw new Error(`Session already active: ${stem}`);
 				}
@@ -680,7 +680,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 	 * runtime. Returns `undefined` when the file no longer exists. */
 	const loadForDelivery = async (address: AgentAddress): Promise<SessionRuntime | undefined> => {
 		const project = requireProject(address.projectId);
-		const abs = resolveStemPath(project.sessionDir, address.stem);
+		const abs = resolveStemPath(project, address.stem);
 		if (!existsSync(abs)) return undefined;
 		const record = await registry.open(project, address.stem, abs);
 		return runtimeFor(record.ref.sessionId);
@@ -700,7 +700,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			// strip. An absolute target may leave the caller's subtree, which is why the
 			// suffix is measured from the caller rather than from the target.
 			const stem = stemForAgentPath(context.caller.stem, context.callerPath, context.path);
-			const abs = resolveStemPath(project.sessionDir, stem);
+			const abs = resolveStemPath(project, stem);
 			if (!existsSync(abs)) return undefined;
 			const record = await registry.open(project, stem, abs);
 			return bindControlledAgent(record, context, {});
@@ -785,7 +785,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 	const sessionExistsAt = async (project: ProjectConfig, stem: string): Promise<boolean> => {
 		const record = await registry.awaitSettled(project.id, stem);
 		if (record) return true;
-		return containedSessionFile(project.sessionDir, resolveStemPath(project.sessionDir, stem)) !== null;
+		return containedSessionFile(project, resolveStemPath(project, stem)) !== null;
 	};
 
 	return {
@@ -795,7 +795,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			if (disposed) throw new Error("worker is shutting down");
 			const project = requireProject(address.projectId);
 			const stem = normalizeStem(address.stem);
-			const abs = resolveStemPath(project.sessionDir, stem);
+			const abs = resolveStemPath(project, stem);
 			const record = await registry.open(project, stem, abs);
 			const observation = observations.install({
 				record,
@@ -823,7 +823,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 				});
 				let stem: string;
 				try {
-					stem = stemFromSessionPath(project.sessionDir, builder.sessionFile);
+					stem = stemFromSessionPath(project, builder.sessionFile);
 				} catch (err) {
 					await builder.discard();
 					throw err;
@@ -923,7 +923,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			for (const target of subtree()) {
 				// A Session that never flushed has no file to move: its runtime is gone
 				// and the placement is all that is left to drop.
-				if (durable.has(target)) trashStemFile(project.sessionDir, target);
+				if (durable.has(target)) trashStemFile(project, target);
 				// The trashed Sessions leave discovery and the queue together: the move
 				// takes the file out of the Project's namespace and the prune drops the
 				// placement record keyed by the stem it was addressed at.

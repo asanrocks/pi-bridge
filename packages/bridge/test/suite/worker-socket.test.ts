@@ -13,8 +13,8 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import type { Document, Patch } from "../../src/core/index.ts";
-import type { ProjectConfig } from "../../src/host/projects.ts";
 import type { SessionObserver } from "../../src/host/session-runtime/index.ts";
+import type { ProjectConfig } from "../../src/host/storage/contract.ts";
 import type { LocalRuntimeFactory, LocalWorker, WorkerObservationFrame } from "../../src/host/worker/index.ts";
 import {
 	connectWorker,

@@ -56,7 +56,7 @@ export type {
 	Settlement,
 } from "./session-runtime/index.ts";
 export { createSessionRuntime } from "./session-runtime/index.ts";
-export type { AcquireStorageLockOptions, StorageLock } from "./storage-lock.ts";
-export { acquireStorageLock, storageLockPath, storageReclaimPath } from "./storage-lock.ts";
+export type { AcquireStorageLockOptions, StorageLock } from "./storage/contract.ts";
+export { acquireStorageLock, storageLockPath, storageReclaimPath } from "./storage/index.ts";
 export * from "./transport/index.ts";
 export * from "./worker/index.ts";

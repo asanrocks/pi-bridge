@@ -16,7 +16,7 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { Daemon } from "../../src/host/daemon.ts";
-import { buildProjects } from "../../src/host/projects.ts";
+import { buildProjects } from "../../src/host/storage/index.ts";
 import {
 	defaultDaemonSocketPath,
 	probeDaemonSocket,

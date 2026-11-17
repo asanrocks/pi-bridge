@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ListingLiveSession, ListingPublication, SessionListings } from "../../src/host/listings/index.ts";
 import { createSessionListings } from "../../src/host/listings/index.ts";
-import type { ProjectConfig } from "../../src/host/projects.ts";
+import type { ProjectConfig } from "../../src/host/storage/contract.ts";
 
 const roots: string[] = [];
 

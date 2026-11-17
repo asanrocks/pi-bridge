@@ -312,7 +312,8 @@ is settled rather than left waiting for a reply that cannot come.
 
 A registration ends with its socket while execution continues, so it cannot be
 the exclusion primitive. Exclusion lives next to the filesystem: one lock file
-per Session directory, held by the Worker for its lifetime (`src/host/storage-lock.ts`).
+per Session directory, held by the Worker for its lifetime
+(`src/host/storage/storage-lock.ts`).
 
 Two Workers writing one directory interleave JSONL appends, which no later
 reconciliation can repair, so a Worker that cannot establish exclusion refuses
@@ -404,6 +405,14 @@ use the network. The environment write is process-wide, so every Manager in the
 daemon process inherits the mode.
 
 ## Projects and Session Addresses
+
+Project configuration and the Session filesystem are one component
+(`src/host/storage/`): `--allow` parsing and id validation, the stem grammar,
+containment, exclusive address reservation, the trash move and its subtree,
+and the per-directory exclusion lock. Its `contract.ts` carries the validated
+`ProjectConfig` a caller addresses, and its `index.ts` the operations; a raw
+directory string is never the unit of a Session-file operation, and the
+canonical resolution and reserved namespaces stay private to the component.
 
 A Project is static daemon configuration: one canonical, allowlisted directory
 and pi's cwd-derived Session storage namespace. The daemon materializes
