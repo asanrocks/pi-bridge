@@ -209,6 +209,8 @@ export type {
 	UserTurn,
 	ViewModel,
 	ViewModelInput,
+	ViewModelProjection,
+	ViewModelProjectionInput,
 } from "./viewmodel/index.ts";
 export {
 	actionPulls,
@@ -219,6 +221,7 @@ export {
 	computeHistoryTree,
 	computeLaneLayout,
 	computeViewModel,
+	createViewModelProjection,
 	extractApplyPatchPaths,
 	findNextModel,
 	inheritModelForPath,

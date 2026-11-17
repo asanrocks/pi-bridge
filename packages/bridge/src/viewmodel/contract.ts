@@ -412,6 +412,38 @@ export interface ViewModelInput {
  * content change to review.
  */
 
+/** The complete input to one instance's projection cache. Every value that
+ * can change the projection is named here; there is no store, clock, or
+ * module-global fallback. */
+export interface ViewModelProjectionInput {
+	readonly document: Document;
+	readonly models: ModelInfo[];
+	/** Published document revision: same-id content replacements are invisible
+	 * to the structural path keys, so the revision is a declared dependency. */
+	readonly revision: number;
+	/** Session scope (current stem): a session switch re-projects even onto a
+	 * structurally identical document. */
+	readonly scope: string | null;
+	/** Lazy-pull ingest counter: a filled value can change the projection
+	 * without a new path shape. */
+	readonly pullTick: number;
+	/** Rendered-leaf override (peek); null follows the live leaf. */
+	readonly viewLeafId: string | null;
+	/** Wire authority: gates the ADR 16 recovery derivation. */
+	readonly authoritative: boolean;
+	/** Expanded thinking keys on the rendered leaf; collapsed thinking caps
+	 * its streaming identity at empty vs. non-empty. */
+	readonly expandedActions: ReadonlySet<string>;
+}
+
+/** One ViewModel projection owner. The cache and the previous-ViewModel reuse
+ * belong to the instance; two instances share no mutable state. */
+export interface ViewModelProjection {
+	/** Return the projection for `input`, reusing the previous result and its
+	 * unchanged turn/block references when the inputs are unchanged. */
+	project(input: ViewModelProjectionInput): ViewModel;
+}
+
 export type ActivityPhase = "thinking" | "tool" | "text";
 export type TurnSegment = { kind: "text"; block: TextBlockVM } | { kind: "group"; key: string; actions: ActionVM[] };
 export interface GroupGitChanges {

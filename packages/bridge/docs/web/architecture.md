@@ -195,19 +195,19 @@ connection and event paths.
 `src/viewmodel/` is the pure projection boundary from a Document to renderable
 data, and it is one component: `index.ts` is the only public entry (thin value
 re-exports), `contract.ts` is its type-only contract, and the implementation
-modules (`projection`, `identity`, `navigation`, `summary`, `pulls`, `models`,
-and the sibling parsers) are private. `scripts/check-bridge-boundaries.mjs`
+modules (`projection`, `viewModelProjection`, `identity`, `navigation`,
+`summary`, `pulls`, `models`, and the sibling parsers) are private. `scripts/check-bridge-boundaries.mjs`
 enforces both directions — an outside import may reach only the entry or the
 contract, and the component may import only browser-safe `core` — so React,
 the store, the transport, persistence, and Node cannot enter the projection.
-`ViewModelInput` names its inputs explicitly: the Document, the model
-catalogue, the rendered-leaf override, wire authority, and expanded thinking
-keys. `useViewModel` selects the Document, model catalog, current stem,
-`pullTick`, the document revision, the document-confirmation flag
-(`docAuthority` — see the protocol slice), the UI slice's rendered-leaf override,
-and the expanded thinking-block keys on the rendered leaf entry,
-then memoizes `computeViewModel` using `viewModelCacheKey`. Its cache key
-combines the leaf path identity, streaming text and expanded-thinking lengths
+`ViewModelProjectionInput` names every projection dependency explicitly: the
+Document, the model catalogue, the published revision, the session scope, the
+pull tick, the rendered-leaf override, wire authority, and expanded thinking
+keys. `useViewModel` selects those values and passes them to the instance's
+`createViewModelProjection`, which owns the cache key, the last ViewModel, and
+the previous-ViewModel reuse; the React adapter builds no key and tracks no
+previous VM. The cache key combines the leaf path identity, streaming text
+and expanded-thinking lengths
 (collapsed thinking blocks cap at empty vs. non-empty so `thinking_delta`
 frames do not invalidate the projection while collapsed), relevant
 status fields, the current stem, the pull tick, the revision, the override,

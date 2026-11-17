@@ -35,3 +35,4 @@ export {
 	computeLaneLayout,
 	resolveLabels,
 } from "./tree.ts";
+export { createViewModelProjection } from "./viewModelProjection.ts";
