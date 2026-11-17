@@ -14,71 +14,90 @@
 // production binding path, or a unit test of a mechanism that has no public
 // entry of its own.
 //
+// Node builtins are not a free allowance. A browser-safe component (core, the
+// browser Session) must not reach `node:*` at all, so `allowNodeBuiltins` is
+// opt-in for the host components that execute.
+//
 // The table is the source of truth for both the directories and the messages.
+// The check is exported so `check-bridge-boundaries.test.mjs` can run fixture
+// trees through the same code path the repository uses.
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const packageRoot = resolve(import.meta.dirname, "..", "packages", "bridge");
-const sourceRoot = join(packageRoot, "src");
-const testRoot = join(packageRoot, "test");
-const webRoot = join(packageRoot, "web", "src");
+const defaultPackageRoot = resolve(import.meta.dirname, "..", "packages", "bridge");
+const sourceExtensions = [".ts", ".tsx"];
 
-const components = [
-	{
-		name: "Entry projection",
-		directory: join(sourceRoot, "core", "projection"),
-		publicEntries: new Set(["index.ts", "contract.ts"]),
-		testDoors: new Set(),
-		// The persisted conversion boundary and the generic Document tools it
-		// composes: no host, store, socket, cache, or feature module.
-		allowedDependencies: [
-			"../document.ts",
-			"../document-path.ts",
-			"../types.ts",
-			"@earendil-works/pi-coding-agent",
-		],
-	},
-	{
-		name: "Session runtime",
-		directory: join(sourceRoot, "host", "session-runtime"),
-		publicEntries: new Set(["index.ts", "contract.ts"]),
-		testDoors: new Set([join(testRoot, "suite", "runtime-stub.ts")]),
-		// Execution and the wire-safe model, plus the host seams it composes
-		// today: the tool service, the observation scope, listing previews, the
-		// git-stamp writer, and the process-title formatter.
-		allowedDependencies: [
-			"../../core/",
-			"../agent-control.ts",
-			"../lifecycle-scope.ts",
-			"../preview.ts",
-			"../git-stamp-extension.ts",
-			"../process-title.ts",
-		],
-	},
-	{
-		name: "Session listings",
-		directory: join(sourceRoot, "host", "listings"),
-		publicEntries: new Set(["index.ts", "contract.ts"]),
-		testDoors: new Set([join(testRoot, "suite", "session-locations.test.ts")]),
-		allowedDependencies: [
-			"../../core/",
-			"../preview.ts",
-			"../projects.ts",
-			"../session-runtime/",
-			"../worker-contract.ts",
-		],
-	},
-	{
-		name: "Browser Session",
-		directory: join(webRoot, "infra", "session"),
-		publicEntries: new Set(["index.ts", "contract.ts"]),
-		testDoors: new Set(),
-		// Pure selection and replication: the browser-safe core, and no store,
-		// socket, cache adapter, or feature module. Those enter as values.
-		allowedDependencies: ["../../../../src/core/", "vitest"],
-	},
-];
+/** The component table for one package root. Fixtures build their own root and
+ * get the same shape, so the rules under test are the rules that run. */
+export function createComponents(packageRoot) {
+	const sourceRoot = join(packageRoot, "src");
+	const testRoot = join(packageRoot, "test");
+	const webRoot = join(packageRoot, "web", "src");
+
+	return [
+		{
+			name: "Entry projection",
+			directory: join(sourceRoot, "core", "projection"),
+			publicEntries: new Set(["index.ts", "contract.ts"]),
+			testDoors: new Set(),
+			// The persisted conversion boundary and the generic Document tools it
+			// composes: no host, store, socket, cache, or feature module.
+			allowedDependencies: [
+				"../document.ts",
+				"../document-path.ts",
+				"../types.ts",
+				"@earendil-works/pi-coding-agent",
+			],
+			allowNodeBuiltins: false,
+		},
+		{
+			name: "Session runtime",
+			directory: join(sourceRoot, "host", "session-runtime"),
+			publicEntries: new Set(["index.ts", "contract.ts"]),
+			testDoors: new Set([join(testRoot, "suite", "runtime-stub.ts")]),
+			// Execution and the wire-safe model, plus the host seams it composes
+			// today: the tool service, the observation scope, listing previews, the
+			// git-stamp writer, and the process-title formatter.
+			allowedDependencies: [
+				"../../core/",
+				"@earendil-works/pi-ai",
+				"@earendil-works/pi-coding-agent",
+				"../agent-control.ts",
+				"../lifecycle-scope.ts",
+				"../preview.ts",
+				"../git-stamp-extension.ts",
+				"../process-title.ts",
+			],
+			allowNodeBuiltins: true,
+		},
+		{
+			name: "Session listings",
+			directory: join(sourceRoot, "host", "listings"),
+			publicEntries: new Set(["index.ts", "contract.ts"]),
+			testDoors: new Set([join(testRoot, "suite", "session-locations.test.ts")]),
+			allowedDependencies: [
+				"../../core/",
+				"../preview.ts",
+				"../projects.ts",
+				"../session-runtime/",
+				"../worker-contract.ts",
+			],
+			allowNodeBuiltins: true,
+		},
+		{
+			name: "Browser Session",
+			directory: join(webRoot, "infra", "session"),
+			publicEntries: new Set(["index.ts", "contract.ts"]),
+			testDoors: new Set(),
+			// Pure selection and replication: the browser-safe core, and no store,
+			// socket, cache adapter, or feature module. Those enter as values.
+			allowedDependencies: ["../../../../src/core/", "vitest"],
+			allowNodeBuiltins: false,
+		},
+	];
+}
 
 function collect(directory) {
 	const files = [];
@@ -86,75 +105,472 @@ function collect(directory) {
 		if (entry.isDirectory()) {
 			if (entry.name === "node_modules" || entry.name === "dist") continue;
 			files.push(...collect(join(directory, entry.name)));
-		} else if (entry.isFile() && entry.name.endsWith(".ts")) {
+		} else if (entry.isFile() && sourceExtensions.some((extension) => entry.name.endsWith(extension))) {
 			files.push(join(directory, entry.name));
 		}
 	}
 	return files;
 }
 
-const specifierPattern = /\bfrom\s+["']([^"']+)["']/g;
-const failures = [];
-const sourceFiles = [...collect(sourceRoot), ...collect(testRoot), ...collect(webRoot)];
+// ---------------------------------------------------------------------------
+// Import specifiers
+//
+// A regex over raw source cannot tell code from comments or strings, and the
+// repository's TypeScript 7 build exposes no parser API. This scanner emits
+// identifiers, strings, and single-character punctuation while skipping the
+// constructs that merely look like imports, then reads import/export clauses
+// from those tokens. It is deliberately not a JavaScript parser: the boundary
+// check needs module specifiers, not syntax trees.
+// ---------------------------------------------------------------------------
 
-for (const component of components) {
-	for (const file of sourceFiles) {
-		// The component's own files are allowed to reach each other.
-		if (file.startsWith(`${component.directory}${sep}`)) continue;
-		if (component.testDoors.has(file)) continue;
-		const source = readFileSync(file, "utf8");
-		for (const match of source.matchAll(specifierPattern)) {
-			const specifier = match[1];
-			if (!specifier.startsWith(".")) continue;
-			const target = resolve(join(file, ".."), specifier);
-			if (!target.startsWith(component.directory)) continue;
-			if (target === component.directory) continue;
-			const entry = relative(component.directory, target);
-			if (component.publicEntries.has(entry)) continue;
-			failures.push(
-				`${relative(packageRoot, file)} imports "${specifier}" — ${component.name} internals are private; ` +
-					`import ${relative(packageRoot, component.directory)}/index.ts or .../contract.ts`,
-			);
+const punctuators = new Set("{}()[];,:.?=!+-*/%<>&|^~@#".split(""));
+const identifierStart = /[A-Za-z_$]/;
+const identifierPart = /[A-Za-z0-9_$]/;
+const newline = /\r|\n/;
+
+/** A `/` starts a regex when the previous significant token cannot end an
+ * expression; the same heuristic editors and syntax highlighters use. */
+const expressionKeywords = new Set([
+	"return",
+	"typeof",
+	"instanceof",
+	"in",
+	"of",
+	"new",
+	"delete",
+	"void",
+	"throw",
+	"case",
+	"do",
+	"else",
+	"yield",
+	"await",
+]);
+
+const simpleEscapes = new Map([
+	["n", "\n"],
+	["r", "\r"],
+	["t", "\t"],
+	["b", "\b"],
+	["f", "\f"],
+	["v", "\v"],
+	["0", "\0"],
+]);
+
+/** The runtime value of a quoted literal, so an escaped specifier such as
+ * `"./impl\u002Ets"` resolves to the path the module loader would see. */
+function readStringLiteral(source, start, quote) {
+	let i = start + 1;
+	let value = "";
+	while (i < source.length) {
+		const char = source[i];
+		if (char === quote) return { value, end: i + 1 };
+		if (char !== "\\") {
+			value += char;
+			i += 1;
+			continue;
+		}
+		const escaped = source[i + 1];
+		if (escaped === undefined) return { value, end: i + 1 };
+		if (escaped === "u") {
+			if (source[i + 2] === "{") {
+				const close = source.indexOf("}", i + 3);
+				const hex = close === -1 ? "" : source.slice(i + 3, close);
+				if (close !== -1 && /^[0-9a-fA-F]+$/.test(hex)) {
+					const codePoint = Number.parseInt(hex, 16);
+					if (codePoint <= 0x10ffff) {
+						value += String.fromCodePoint(codePoint);
+						i = close + 1;
+						continue;
+					}
+				}
+				value += "u";
+				i += 2;
+				continue;
+			}
+			const hex = source.slice(i + 2, i + 6);
+			if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+				value += String.fromCharCode(Number.parseInt(hex, 16));
+				i += 6;
+				continue;
+			}
+			value += "u";
+			i += 2;
+			continue;
+		}
+		if (escaped === "x") {
+			const hex = source.slice(i + 2, i + 4);
+			if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+				value += String.fromCharCode(Number.parseInt(hex, 16));
+				i += 4;
+				continue;
+			}
+			value += "x";
+			i += 2;
+			continue;
+		}
+		// A backslash before a line terminator is a continuation, not a
+		// character in the value.
+		if (escaped === "\r") {
+			i += source[i + 2] === "\n" ? 3 : 2;
+			continue;
+		}
+		if (escaped === "\n") {
+			i += 2;
+			continue;
+		}
+		value += simpleEscapes.get(escaped) ?? escaped;
+		i += 2;
+	}
+	return { value, end: i };
+}
+
+function tokenize(source) {
+	const tokens = [];
+	let i = 0;
+	let previous = null;
+	let braceDepth = 0;
+	// The brace depth at each `${`: closing `}` at that depth resumes the
+	// template text. A stack because templates nest inside interpolations.
+	const templateDepths = [];
+	let inTemplateText = false;
+	const push = (kind, value) => {
+		const token = { kind, value };
+		tokens.push(token);
+		previous = token;
+	};
+
+	while (i < source.length) {
+		const char = source[i];
+		const next = source[i + 1];
+
+		if (inTemplateText) {
+			if (char === "\\") {
+				i += 2;
+				continue;
+			}
+			if (char === "`") {
+				i += 1;
+				inTemplateText = false;
+				push("template", "");
+				continue;
+			}
+			if (char === "$" && next === "{") {
+				templateDepths.push(braceDepth);
+				braceDepth += 1;
+				i += 2;
+				inTemplateText = false;
+				push("punct", "${");
+				continue;
+			}
+			// Literal template text, including quotes and `//`.
+			i += 1;
+			continue;
+		}
+
+		if (char === "/" && next === "/") {
+			i = source.indexOf("\n", i);
+			if (i === -1) break;
+			continue;
+		}
+		if (char === "/" && next === "*") {
+			const end = source.indexOf("*/", i + 2);
+			i = end === -1 ? source.length : end + 2;
+			continue;
+		}
+		if (char === '"' || char === "'") {
+			const { value, end } = readStringLiteral(source, i, char);
+			push("string", value);
+			i = end;
+			continue;
+		}
+		if (char === "`") {
+			i += 1;
+			inTemplateText = true;
+			push("template", "");
+			continue;
+		}
+		if (char === "/" && startsRegex(previous)) {
+			i += 1;
+			let inClass = false;
+			while (i < source.length) {
+				const current = source[i];
+				if (current === "\\") {
+					i += 2;
+					continue;
+				}
+				if (current === "[") inClass = true;
+				else if (current === "]") inClass = false;
+				else if (current === "/" && !inClass) {
+					i += 1;
+					break;
+				}
+				i += 1;
+			}
+			while (i < source.length && /[a-z]/i.test(source[i])) i += 1;
+			push("regex", "");
+			continue;
+		}
+		if (newline.test(char)) {
+			i += 1;
+			continue;
+		}
+		if (/\s/.test(char)) {
+			i += 1;
+			continue;
+		}
+		if (identifierStart.test(char)) {
+			const start = i;
+			i += 1;
+			while (i < source.length && identifierPart.test(source[i])) i += 1;
+			push("id", source.slice(start, i));
+			continue;
+		}
+		if (/\d/.test(char)) {
+			const start = i;
+			i += 1;
+			while (i < source.length && /[0-9a-z_.]/i.test(source[i])) i += 1;
+			push("number", source.slice(start, i));
+			continue;
+		}
+		if (char === "{") {
+			braceDepth += 1;
+			push("punct", char);
+			i += 1;
+			continue;
+		}
+		if (char === "}") {
+			const closing = braceDepth - 1;
+			if (templateDepths.length > 0 && closing === templateDepths[templateDepths.length - 1]) {
+				templateDepths.pop();
+				braceDepth = closing;
+				inTemplateText = true;
+				i += 1;
+				push("punct", char);
+				continue;
+			}
+			braceDepth = Math.max(0, closing);
+			push("punct", char);
+			i += 1;
+			continue;
+		}
+		if (punctuators.has(char)) {
+			push("punct", char);
+			i += 1;
+			continue;
+		}
+		// Anything else is not needed to locate a specifier.
+		i += 1;
+	}
+
+	return tokens;
+}
+
+function startsRegex(previous) {
+	if (previous === null) return true;
+	if (previous.kind === "id") return expressionKeywords.has(previous.value);
+	if (previous.kind === "string" || previous.kind === "template" || previous.kind === "regex") return false;
+	return !(previous.value === ")" || previous.value === "]" || previous.value === "}");
+}
+
+/** Module specifiers in one file: static imports (including side-effect and
+ * type-only), re-exports, `import x = require(...)`, standalone `require(...)`,
+ * and inline `import(...)`. Interpolations in template literals are scanned as
+ * code, so an executable `import()` there is not missed. */
+export function importSpecifiers(source) {
+	const tokens = tokenize(source);
+	const specifiers = [];
+
+	for (let index = 0; index < tokens.length; index += 1) {
+		const token = tokens[index];
+		if (token.kind !== "id") continue;
+
+		if (token.value === "import") {
+			const next = tokens[index + 1];
+			if (next?.kind === "string") {
+				specifiers.push(next.value);
+				continue;
+			}
+			if (next?.kind === "punct" && next.value === "(") {
+				const argument = tokens[index + 2];
+				if (argument?.kind === "string") specifiers.push(argument.value);
+				continue;
+			}
+			if (next?.kind === "punct" && next.value === ".") continue; // import.meta
+			readClause(tokens, index, specifiers);
+			continue;
+		}
+
+		if (token.value === "export" && startsExportClause(tokens, index)) {
+			readClause(tokens, index, specifiers);
+			continue;
+		}
+
+		if (token.value === "require") {
+			const previous = tokens[index - 1];
+			// `foo.require(...)` is a method call, not the module loader.
+			if (previous?.kind === "punct" && previous.value === ".") continue;
+			if (previous?.kind === "id" && previous.value === "function") continue;
+			if (
+				tokens[index + 1]?.kind === "punct" &&
+				tokens[index + 1].value === "(" &&
+				tokens[index + 2]?.kind === "string"
+			) {
+				specifiers.push(tokens[index + 2].value);
+			}
+		}
+	}
+
+	// `import x = require("x")` is found by both the clause reader and the
+	// standalone require rule; report each crossing once.
+	return [...new Set(specifiers)];
+}
+
+/** Only `export *` and `export { ... }` (including `export type`) can carry a
+ * `from` clause; a value export such as `export const x = ...` must not be
+ * scanned into a later statement. */
+function startsExportClause(tokens, index) {
+	const first = tokens[index + 1];
+	if (first === undefined) return false;
+	if (first.kind === "punct" && (first.value === "*" || first.value === "{")) return true;
+	if (first.kind !== "id" || first.value !== "type") return false;
+	const second = tokens[index + 2];
+	return second !== undefined && second.kind === "punct" && (second.value === "*" || second.value === "{");
+}
+
+/** Read the `... from "specifier"` part of an import/export clause. Two import
+ * forms are recognized without one: `import "x"` (handled above) and
+ * `import x = require("x")`. There is no token cap: a clause may list hundreds
+ * of names with comments between them. */
+function readClause(tokens, start, specifiers) {
+	for (let index = start + 1; index < tokens.length; index += 1) {
+		const token = tokens[index];
+		if (token.kind === "punct" && token.value === ";") return;
+		// A new statement ends a malformed clause; without this, a missing
+		// semicolon could attribute the next import's specifier to this one.
+		if (token.kind === "id" && (token.value === "import" || token.value === "export") && index > start + 1) return;
+		if (token.kind === "id" && token.value === "from") {
+			const next = tokens[index + 1];
+			if (next?.kind === "string") {
+				specifiers.push(next.value);
+				return;
+			}
+		}
+		if (
+			token.kind === "id" &&
+			token.value === "require" &&
+			tokens[index + 1]?.kind === "punct" &&
+			tokens[index + 1].value === "(" &&
+			tokens[index + 2]?.kind === "string"
+		) {
+			specifiers.push(tokens[index + 2].value);
+			return;
 		}
 	}
 }
 
-// Dependency direction: a component's own files may reach only its declared
-// outside world. Relative entries are resolved against the component
-// directory; bare entries are package prefixes. Node builtins and the pi
-// packages a component executes are always allowed. Test files are included:
-// a component's test harness names its own dependencies and may not borrow
-// production reach.
-for (const component of components) {
-	const declared = component.allowedDependencies ?? [];
-	const allowedPaths = declared.filter((d) => d.startsWith(".")).map((d) => resolve(component.directory, d));
-	const allowedPackages = declared.filter((d) => !d.startsWith("."));
-	for (const file of collect(component.directory)) {
-		const source = readFileSync(file, "utf8");
-		for (const match of source.matchAll(specifierPattern)) {
-			const specifier = match[1];
-			if (!specifier.startsWith(".")) {
-				if (specifier.startsWith("node:") || specifier.startsWith("@earendil-works/")) continue;
-				if (allowedPackages.some((prefix) => specifier.startsWith(prefix))) continue;
+// ---------------------------------------------------------------------------
+// The check
+// ---------------------------------------------------------------------------
+
+const isWithin = (path, directory) => path === directory || path.startsWith(`${directory}${sep}`);
+
+/** All violations in one package root. Empty means every component boundary
+ * holds. */
+export function checkBoundaries({ packageRoot = defaultPackageRoot, components = createComponents(packageRoot) } = {}) {
+	const sourceRoot = join(packageRoot, "src");
+	const testRoot = join(packageRoot, "test");
+	const webRoot = join(packageRoot, "web", "src");
+	const failures = [];
+	const sourceFiles = [...collect(sourceRoot), ...collect(testRoot), ...collect(webRoot)];
+
+	// A table entry naming a missing directory would silently disable that
+	// component's gate, so treat it as a failure of the check itself.
+	for (const component of components) {
+		try {
+			collect(component.directory);
+		} catch (error) {
+			throw new Error(`${component.name}: component directory is missing (${component.directory})`, {
+				cause: error,
+			});
+		}
+	}
+
+	for (const component of components) {
+		for (const file of sourceFiles) {
+			// The component's own files are allowed to reach each other.
+			if (isWithin(file, component.directory)) continue;
+			if (component.testDoors.has(file)) continue;
+			for (const specifier of importSpecifiers(readFileSync(file, "utf8"))) {
+				if (!specifier.startsWith(".")) continue;
+				const target = resolve(join(file, ".."), specifier);
+				if (!isWithin(target, component.directory)) continue;
+				if (target === component.directory) continue;
+				const entry = relative(component.directory, target);
+				if (component.publicEntries.has(entry)) continue;
+				failures.push(
+					`${relative(packageRoot, file)} imports "${specifier}" — ${component.name} internals are private; ` +
+						`import ${relative(packageRoot, component.directory)}/index.ts or .../contract.ts`,
+				);
+			}
+		}
+	}
+
+	// Dependency direction: a component's own files may reach only its declared
+	// outside world. Relative entries are resolved against the component
+	// directory; bare entries are package names (a subpath counts as that
+	// package). Node builtins are allowed only where the component opts in.
+	// Tests are included: a component's test harness names its own dependencies
+	// rather than borrowing production reach.
+	for (const component of components) {
+		const declared = component.allowedDependencies ?? [];
+		const allowedPaths = declared.filter((d) => d.startsWith(".")).map((d) => resolve(component.directory, d));
+		const allowedPackages = declared.filter((d) => !d.startsWith("."));
+
+		for (const file of collect(component.directory)) {
+			for (const specifier of importSpecifiers(readFileSync(file, "utf8"))) {
+				if (!specifier.startsWith(".")) {
+					if (specifier.startsWith("node:")) {
+						if (component.allowNodeBuiltins === true) continue;
+						failures.push(
+							`${relative(packageRoot, file)} imports "${specifier}" — ${component.name} is browser-safe and may not reach Node builtins`,
+						);
+						continue;
+					}
+					if (allowedPackages.some((name) => specifier === name || specifier.startsWith(`${name}/`))) continue;
+					failures.push(
+						`${relative(packageRoot, file)} imports "${specifier}" — ${component.name} may reach only: ` +
+							`${declared.join(", ") || "nothing"}`,
+					);
+					continue;
+				}
+				const target = resolve(join(file, ".."), specifier);
+				if (isWithin(target, component.directory)) continue;
+				if (allowedPaths.some((allowed) => isWithin(target, allowed))) continue;
 				failures.push(
 					`${relative(packageRoot, file)} imports "${specifier}" — ${component.name} may reach only: ` +
 						`${declared.join(", ") || "nothing"}`,
 				);
-				continue;
 			}
-			const target = resolve(join(file, ".."), specifier);
-			if (target.startsWith(`${component.directory}${sep}`)) continue;
-			if (allowedPaths.some((allowed) => target === allowed || target.startsWith(allowed + sep) || target.startsWith(allowed))) continue;
-			failures.push(
-				`${relative(packageRoot, file)} imports "${specifier}" — ${component.name} may reach only: ` +
-					`${declared.join(", ") || "nothing"}`,
-			);
 		}
 	}
+
+	return failures;
 }
 
-if (failures.length > 0) {
+function main() {
+	const rootArgument = process.argv.indexOf("--root");
+	const packageRoot =
+		rootArgument === -1
+			? defaultPackageRoot
+			: resolve(process.argv[rootArgument + 1] ?? defaultPackageRoot);
+	const failures = checkBoundaries({ packageRoot });
+	if (failures.length === 0) return;
 	console.error("Component boundary violations:");
 	for (const failure of failures) console.error(`  ${failure}`);
-	process.exit(1);
+	process.exitCode = 1;
+}
+
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+	main();
 }
