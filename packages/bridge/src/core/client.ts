@@ -9,12 +9,31 @@
 import { CompactCodec } from "./compact-codec.ts";
 import { applyPatch, getAtPath, setAtPath } from "./document.ts";
 import { entryIdOf } from "./document-path.ts";
-import { decodeNewSessionReply, decodeOpenSessionReply, decodePullReply } from "./replies.ts";
+import {
+	decodeAckReply,
+	decodeAsrCredentialsReply,
+	decodeCompactReply,
+	decodeDaemonInfoReply,
+	decodeGitBaseReply,
+	decodeGitDiffReply,
+	decodeGitShowReply,
+	decodeListDirectoryReply,
+	decodeListFilesReply,
+	decodeListQueueReply,
+	decodeListSessionsReply,
+	decodeNewSessionReply,
+	decodeOpenSessionReply,
+	decodePullReply,
+	decodeReadFileReply,
+	decodeRecoverTurnReply,
+	decodeTextPolishReply,
+} from "./replies.ts";
 import type {
 	Document,
 	GitDiffState,
 	ImageContent,
 	JsonValue,
+	ListSessionsRequest,
 	ModelRef,
 	NewSessionReply,
 	OpenSessionReply,
@@ -26,6 +45,7 @@ import type {
 	PullReply,
 	PullRequestItem,
 	RpcReply,
+	RpcReplyOutcomeFor,
 	RpcRequestBody,
 	ServerPushMessage,
 	SessionListCursor,
@@ -241,18 +261,23 @@ export class BridgeClient {
 
 	// ── Verb methods ─────────────────────────────────────────────────────
 
-	prompt(text: string, images?: ImageContent[], model?: ModelRef, thinkingLevel?: string): Promise<RpcReply> {
+	prompt(
+		text: string,
+		images?: ImageContent[],
+		model?: ModelRef,
+		thinkingLevel?: string,
+	): Promise<RpcReplyOutcomeFor<"prompt">> {
 		// Carries ride only when present: an omitted model/level leaves pi's
 		// session selection (the last applied one) in force.
 		const body: PromptRequest = { verb: "prompt", text };
 		if (images && images.length > 0) body.images = images;
 		if (model) body.model = model;
 		if (thinkingLevel !== undefined) body.thinkingLevel = thinkingLevel;
-		return this.call(body);
+		return this.call(body).then(decodeAckReply);
 	}
 
-	abort(): Promise<RpcReply> {
-		return this.call({ verb: "abort" });
+	abort(): Promise<RpcReplyOutcomeFor<"abort">> {
+		return this.call({ verb: "abort" }).then(decodeAckReply);
 	}
 
 	/** Compact the context now (pi's manual `compact()`). Completion-style: the
@@ -260,35 +285,35 @@ export class BridgeClient {
 	 * `tokensBefore` / `estimatedTokensAfter`; failures are `ok: false` with pi's
 	 * reason ("Nothing to compact", "Already compacted", "Compaction
 	 * cancelled"). `customInstructions` focuses the summary. */
-	compact(customInstructions?: string): Promise<RpcReply> {
+	compact(customInstructions?: string): Promise<RpcReplyOutcomeFor<"compact">> {
 		return this.call(
 			customInstructions !== undefined && customInstructions !== ""
 				? { verb: "compact", customInstructions }
 				: { verb: "compact" },
-		);
+		).then(decodeCompactReply);
 	}
 
-	discardSteer(): Promise<RpcReply> {
-		return this.call({ verb: "discardSteer" });
+	discardSteer(): Promise<RpcReplyOutcomeFor<"discardSteer">> {
+		return this.call({ verb: "discardSteer" }).then(decodeAckReply);
 	}
 
 	/** Replace the daemon-global pinned list, in order (ADR 20). The result —
 	 * filtered to what the catalogue resolves — arrives in the
 	 * `daemon_info_changed` push that restates the daemon aggregate. */
-	setPinnedModels(models: PinnedModelSelection[]): Promise<RpcReply> {
-		return this.call({ verb: "setPinnedModels", models });
+	setPinnedModels(models: PinnedModelSelection[]): Promise<RpcReplyOutcomeFor<"setPinnedModels">> {
+		return this.call({ verb: "setPinnedModels", models }).then(decodeAckReply);
 	}
 
-	renameSession(name: string): Promise<RpcReply> {
-		return this.call({ verb: "renameSession", name });
+	renameSession(name: string): Promise<RpcReplyOutcomeFor<"renameSession">> {
+		return this.call({ verb: "renameSession", name }).then(decodeAckReply);
 	}
 
-	setLabel(entryId: string, label: string): Promise<RpcReply> {
-		return this.call({ verb: "setLabel", entryId, label });
+	setLabel(entryId: string, label: string): Promise<RpcReplyOutcomeFor<"setLabel">> {
+		return this.call({ verb: "setLabel", entryId, label }).then(decodeAckReply);
 	}
 
-	navigate(entryId: string | null): Promise<RpcReply> {
-		return this.call({ verb: "navigate", entryId });
+	navigate(entryId: string | null): Promise<RpcReplyOutcomeFor<"navigate">> {
+		return this.call({ verb: "navigate", entryId }).then(decodeAckReply);
 	}
 
 	/** Recover the broken tail turn (ADR 16). The reply's `action` carries
@@ -296,8 +321,8 @@ export class BridgeClient {
 	 * turn is branched past, an unfinished run is bare-continued) or
 	 * "continue" (branch past the dead turn and send a visible "Continue."
 	 * message — dangling or mid-run-terminated tools). */
-	recoverTurn(): Promise<RpcReply> {
-		return this.call({ verb: "recoverTurn" });
+	recoverTurn(): Promise<RpcReplyOutcomeFor<"recoverTurn">> {
+		return this.call({ verb: "recoverTurn" }).then(decodeRecoverTurnReply);
 	}
 
 	/** Resolve-or-activate a session by address (ADR 11). The reply names the
@@ -330,42 +355,50 @@ export class BridgeClient {
 		return decodeNewSessionReply(await this.call({ verb: "newSession", projectId, text, ...options }));
 	}
 
-	listSessions(projectId: string, max?: number, cursor?: SessionListCursor | null): Promise<RpcReply> {
-		const body: Record<string, unknown> & { verb: string } = { verb: "listSessions", projectId };
+	listSessions(
+		projectId: string,
+		max?: number,
+		cursor?: SessionListCursor | null,
+	): Promise<RpcReplyOutcomeFor<"listSessions">> {
+		const body: ListSessionsRequest = { verb: "listSessions", projectId };
 		if (max !== undefined) body.max = max;
 		if (cursor !== undefined && cursor !== null) body.cursor = cursor;
-		return this.call(body as RpcRequestBody);
+		return this.call(body).then(decodeListSessionsReply);
 	}
 
 	/** The queue: the global Inbox-and-Later listing, ordered Inbox → Later,
 	 * then placement stamp descending. A query: the browser's live queue comes
 	 * from pushes (ADR 24). */
-	listQueue(): Promise<RpcReply> {
-		return this.call({ verb: "listQueue" });
+	listQueue(): Promise<RpcReplyOutcomeFor<"listQueue">> {
+		return this.call({ verb: "listQueue" }).then(decodeListQueueReply);
 	}
 
 	/** Place a session: Inbox, Later, or Archive. Moving to Archive also ends
 	 * the runtime. The result arrives in the next queue delta (ADR 24). */
-	setSessionLocation(projectId: string, stem: string, location: SessionLocation): Promise<RpcReply> {
-		return this.call({ verb: "setSessionLocation", projectId, stem, location });
+	setSessionLocation(
+		projectId: string,
+		stem: string,
+		location: SessionLocation,
+	): Promise<RpcReplyOutcomeFor<"setSessionLocation">> {
+		return this.call({ verb: "setSessionLocation", projectId, stem, location }).then(decodeAckReply);
 	}
 
-	getDaemonInfo(): Promise<RpcReply> {
-		return this.call({ verb: "getDaemonInfo" });
+	getDaemonInfo(): Promise<RpcReplyOutcomeFor<"getDaemonInfo">> {
+		return this.call({ verb: "getDaemonInfo" }).then(decodeDaemonInfoReply);
 	}
 
 	/** Daemon-held dictation credentials (see AsrCredentialsRequest). The page
 	 * never holds an ASR secret; a registered device or a minted token is all
 	 * it receives. */
-	asrCredentials(): Promise<RpcReply> {
-		return this.call({ verb: "asrCredentials" });
+	asrCredentials(): Promise<RpcReplyOutcomeFor<"asrCredentials">> {
+		return this.call({ verb: "asrCredentials" }).then(decodeAsrCredentialsReply);
 	}
 
 	/** Rewrite one composer draft (see TextPolishRequest). The daemon speaks the
 	 * upstream protocol because a page cannot; only the text crosses the wire,
 	 * and only when the operator enabled the feature. */
-	textPolish(text: string): Promise<RpcReply> {
-		return this.call({ verb: "textPolish", text });
+	textPolish(text: string): Promise<RpcReplyOutcomeFor<"textPolish">> {
+		return this.call({ verb: "textPolish", text }).then(decodeTextPolishReply);
 	}
 
 	/** Read one batch of lazy fields from the attached observation. The reply
@@ -376,55 +409,59 @@ export class BridgeClient {
 	}
 
 	/** Detach from the attached session (back to the Project home). */
-	detach(): Promise<RpcReply> {
-		return this.call({ verb: "detach" });
+	detach(): Promise<RpcReplyOutcomeFor<"detach">> {
+		return this.call({ verb: "detach" }).then(decodeAckReply);
 	}
 
 	/** End the session's runtime, then move its file under the trash prefix
 	 * (trashSession verb). The file survives; it is no longer discovered. */
-	trashSession(projectId: string, stem: string): Promise<RpcReply> {
-		return this.call({ verb: "trashSession", projectId, stem });
+	trashSession(projectId: string, stem: string): Promise<RpcReplyOutcomeFor<"trashSession">> {
+		return this.call({ verb: "trashSession", projectId, stem }).then(decodeAckReply);
 	}
 
 	/** Path completion (ADR 12): `prefix` is resolved against the Project's
 	 * cwd, so the Project home can complete before anything is attached. */
-	listFiles(projectId: string, prefix: string): Promise<RpcReply> {
-		return this.call({ verb: "listFiles", projectId, prefix });
+	listFiles(projectId: string, prefix: string): Promise<RpcReplyOutcomeFor<"listFiles">> {
+		return this.call({ verb: "listFiles", projectId, prefix }).then(decodeListFilesReply);
 	}
 
 	/** Read one absolute path's content at a repository state (see
 	 * ReadFileRequest): omitted or "worktree" from the filesystem, a pinned
 	 * object id / "head" / "index" from git. */
-	readFile(path: string, state?: SnapshotState): Promise<RpcReply> {
-		return this.call(state === undefined ? { verb: "readFile", path } : { verb: "readFile", path, state });
+	readFile(path: string, state?: SnapshotState): Promise<RpcReplyOutcomeFor<"readFile">> {
+		return this.call(state === undefined ? { verb: "readFile", path } : { verb: "readFile", path, state }).then(
+			decodeReadFileReply,
+		);
 	}
 
 	/** List one absolute directory's immediate children at a repository state
 	 * (see ListDirectoryRequest). Lazy: one directory per call. */
-	listDirectory(path: string, state?: SnapshotState): Promise<RpcReply> {
-		return this.call(state === undefined ? { verb: "listDirectory", path } : { verb: "listDirectory", path, state });
+	listDirectory(path: string, state?: SnapshotState): Promise<RpcReplyOutcomeFor<"listDirectory">> {
+		return this.call(
+			state === undefined ? { verb: "listDirectory", path } : { verb: "listDirectory", path, state },
+		).then(decodeListDirectoryReply);
 	}
 
-	gitShow(commit: string): Promise<RpcReply> {
-		return this.call({ verb: "gitShow", commit });
+	gitShow(commit: string): Promise<RpcReplyOutcomeFor<"gitShow">> {
+		return this.call({ verb: "gitShow", commit }).then(decodeGitShowReply);
 	}
 
 	/** The comparison base for reviewing one commit (see GitBaseRequest): the
 	 * commit's first parent, or the repository's empty-tree oid for a root
 	 * commit. Attachment-free, like the browser's read queries. */
-	gitBase(directory: string, commit: string): Promise<RpcReply> {
-		return this.call({ verb: "gitBase", directory, commit });
+	gitBase(directory: string, commit: string): Promise<RpcReplyOutcomeFor<"gitBase">> {
+		return this.call({ verb: "gitBase", directory, commit }).then(decodeGitBaseReply);
 	}
 
 	/** The browser's diff *directive* — the file list, statuses, and line counts
 	 * between two repository states under an absolute directory (see
 	 * GitDiffRequest). Content is fetched per file with `readFile`. */
-	gitDiff(directory: string, oldState: GitDiffState, newState: GitDiffState): Promise<RpcReply> {
-		return this.call({ verb: "gitDiff", directory, old: oldState, new: newState });
+	gitDiff(directory: string, oldState: GitDiffState, newState: GitDiffState): Promise<RpcReplyOutcomeFor<"gitDiff">> {
+		return this.call({ verb: "gitDiff", directory, old: oldState, new: newState }).then(decodeGitDiffReply);
 	}
 
-	console(level: "log" | "warn" | "error", args: JsonValue[]): Promise<RpcReply> {
-		return this.call({ verb: "console", level, args });
+	console(level: "log" | "warn" | "error", args: JsonValue[]): Promise<RpcReplyOutcomeFor<"console">> {
+		return this.call({ verb: "console", level, args }).then(decodeAckReply);
 	}
 
 	// ── Disconnect ───────────────────────────────────────────────────────
@@ -503,12 +540,18 @@ export class BridgeClient {
 			return;
 		}
 
-		// RPC reply — resolve pending promise
-		const reply = msg as unknown as RpcReply;
-		const pending = this.pending.get(reply.id);
+		// RPC reply — resolve pending promise. The envelope is checked here so a
+		// malformed frame is reported as a protocol violation rather than
+		// resolving a caller with a shape it cannot read; the verb's own fields
+		// are its decoder's business.
+		if (!isReplyEnvelope(msg)) {
+			this.protocolError("malformed reply");
+			return;
+		}
+		const pending = this.pending.get(msg.id);
 		if (pending) {
-			this.pending.delete(reply.id);
-			pending.resolve(reply);
+			this.pending.delete(msg.id);
+			pending.resolve(msg);
 		}
 	}
 }
@@ -516,6 +559,17 @@ export class BridgeClient {
 // ---------------------------------------------------------------------------
 // Internal
 // ---------------------------------------------------------------------------
+
+/** A reply's envelope: the correlation id, the outcome, and the host's reason
+ * when it refused. The remaining keys are the verb's payload, which its own
+ * decoder reads; they are JSON because the frame is parsed JSON. */
+function isReplyEnvelope(msg: Record<string, unknown>): msg is Record<string, unknown> & RpcReply {
+	return (
+		typeof msg.id === "string" &&
+		typeof msg.ok === "boolean" &&
+		(msg.error === undefined || typeof msg.error === "string")
+	);
+}
 
 function emptyMirror(): Document {
 	return {

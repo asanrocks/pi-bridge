@@ -38,7 +38,7 @@ export interface RpcForCommit {
 	prompt: (text: string, images?: ImageContent[], model?: ModelRef, thinkingLevel?: string) => Promise<unknown>;
 }
 
-/** A reply is ok when it exists and its `ok` field is true (RpcReply-shaped). */
+/** A reply is ok when it exists and its `ok` field is true (every verb's reply carries it). */
 function isOk(reply: unknown): boolean {
 	return typeof reply === "object" && reply !== null && (reply as { ok?: unknown }).ok === true;
 }

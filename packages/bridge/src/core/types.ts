@@ -1260,8 +1260,10 @@ export interface DaemonInfo {
 	/** The Daemon's build (`core/build-identity.ts`). The browser app was built by
 	 * the same build step, so a difference means the app it is running is not the
 	 * one this Daemon serves — the app offers to reload, and says so when a reload
-	 * could not have helped. Absent only from a Daemon older than the check. */
-	build: BuildStamp;
+	 * could not have helped. Optional because a Daemon older than the check does
+	 * not send it: absence is the disagreement `detectBuildMismatch` reports,
+	 * not a contract violation. */
+	build?: BuildStamp;
 	projects: ProjectInfo[];
 	models: ModelInfo[];
 	/** The daemon's global `enabledModels` scope (settings.json), resolved
@@ -1457,6 +1459,11 @@ export interface RpcFailureReply {
 
 /** Any reply frame: a verb's success shape or a refusal. */
 export type ServerReply = RpcSuccessReply | RpcFailureReply;
+
+/** What one verb's call resolves to: its declared success shape, or the
+ * refusal the host stated. A caller narrows on `ok`; `BridgeClient` produces
+ * one per verb through the decoder that checks the fields it reads. */
+export type RpcReplyOutcomeFor<V extends RpcVerb> = RpcReplyFor<V> | RpcFailureReply;
 
 /** The verbs one side of the protocol declares and the other does not. Both
  * sets must be empty, and the check is mechanical: the handler table is

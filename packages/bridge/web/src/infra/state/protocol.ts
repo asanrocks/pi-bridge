@@ -445,7 +445,7 @@ export const createProtocolSlice: StateCreator<ClientStore, [], [], ProtocolSlic
 			const removed = s.projects.map((project) => project.id).filter((id) => !live.has(id));
 			return {
 				daemonInfoRevision: info.revision,
-				daemonBuild: info.build,
+				daemonBuild: info.build ?? null,
 				projects: info.projects,
 				models: info.models,
 				pinnedModels: info.pinnedModels,

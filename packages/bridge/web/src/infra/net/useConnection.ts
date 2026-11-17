@@ -14,7 +14,7 @@
 // ============================================================================
 
 import { useCallback, useEffect, useRef } from "react";
-import { BridgeClient, type GetDaemonInfoReply } from "../../../../src/core/index.ts";
+import { BridgeClient } from "../../../../src/core/index.ts";
 import { claimBootReload, clearReloadClaim, reloadFromDaemon } from "../lib/appUpgrade.ts";
 import { APP_BUILD } from "../lib/buildStamp.ts";
 import { parseRoute } from "../lib/routes.ts";
@@ -91,7 +91,10 @@ export function useConnection(): { retry: () => void } {
 				if (clientRef.current !== client) return;
 
 				const store = getStore();
-				const info = daemonReply as unknown as GetDaemonInfoReply;
+				// A refused aggregate is a failed init: the daemon is up but will not
+				// describe itself, which no later frame repairs.
+				if (!daemonReply.ok) throw new Error(daemonReply.error ?? "the daemon refused its info");
+				const info = daemonReply;
 
 				// Build first: everything below assumes this app's dialect. The daemon
 				// serves the app it ships with, so a reload is the fix — unless this

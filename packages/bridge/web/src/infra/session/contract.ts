@@ -43,7 +43,7 @@ import type {
 	ModelRef,
 	PatchOp,
 	PullRequestItem,
-	RpcReply,
+	RpcReplyOutcomeFor,
 	SessionInfo,
 	SessionRef,
 	SessionStatusHint,
@@ -333,14 +333,19 @@ export interface SessionDeps {
  * has no target to address, so `SessionController.sessionCommands` returns
  * null instead of sending into whatever the socket still holds. */
 export interface SessionCommands {
-	prompt(text: string, images?: ImageContent[], model?: ModelRef, thinkingLevel?: string): Promise<RpcReply>;
-	abort(): Promise<RpcReply>;
-	discardSteer(): Promise<RpcReply>;
-	compact(customInstructions?: string): Promise<RpcReply>;
-	renameSession(name: string): Promise<RpcReply>;
-	setLabel(entryId: string, label: string): Promise<RpcReply>;
-	navigate(entryId: string | null): Promise<RpcReply>;
-	recoverTurn(): Promise<RpcReply>;
+	prompt(
+		text: string,
+		images?: ImageContent[],
+		model?: ModelRef,
+		thinkingLevel?: string,
+	): Promise<RpcReplyOutcomeFor<"prompt">>;
+	abort(): Promise<RpcReplyOutcomeFor<"abort">>;
+	discardSteer(): Promise<RpcReplyOutcomeFor<"discardSteer">>;
+	compact(customInstructions?: string): Promise<RpcReplyOutcomeFor<"compact">>;
+	renameSession(name: string): Promise<RpcReplyOutcomeFor<"renameSession">>;
+	setLabel(entryId: string, label: string): Promise<RpcReplyOutcomeFor<"setLabel">>;
+	navigate(entryId: string | null): Promise<RpcReplyOutcomeFor<"navigate">>;
+	recoverTurn(): Promise<RpcReplyOutcomeFor<"recoverTurn">>;
 }
 
 /** The creation options a send carries (the stateless client API). */

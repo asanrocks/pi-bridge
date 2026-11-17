@@ -3,7 +3,7 @@
 // (rows, hasMore, cursor, and the address→sessionId index).
 
 import { describe, expect, it } from "vitest";
-import type { RpcReply, SessionInfo } from "../../../../src/core/index.ts";
+import type { ListSessionsReply, SessionInfo } from "../../../../src/core/index.ts";
 import { projectPageFromReply } from "./sessionList.ts";
 
 function row(stem: string): SessionInfo {
@@ -16,14 +16,16 @@ function row(stem: string): SessionInfo {
 	};
 }
 
-function pageReply(sessions: SessionInfo[], hasMore = false): RpcReply {
+/** A reply as the decoder hands it over: this unit's input is the decoded page,
+ * not the wire envelope (decoding is `decodeListSessionsReply`'s own test). */
+function pageReply(sessions: SessionInfo[], hasMore = false): ListSessionsReply {
 	return {
 		id: "1",
 		ok: true,
 		sessions,
 		hasMore,
 		...(hasMore ? { nextCursor: { sortTimeMs: 5, stem: "a" } } : {}),
-	} as unknown as RpcReply;
+	};
 }
 
 describe("projectPageFromReply", () => {

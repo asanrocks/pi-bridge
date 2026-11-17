@@ -77,6 +77,42 @@ describe("BridgeClient", () => {
 		expect(reply.ok).toBe(true);
 	});
 
+	it("answers a verb with its decoded reply, not the wire bag", async () => {
+		const { client, transport } = makeClient();
+		const page = client.listSessions("proj", 10);
+		const { id } = JSON.parse(transport.sent[0]);
+		const row = { projectId: "p", sessionId: "s1", stem: "a", location: "inbox", timestamp: "t" };
+		transport.inject({ id, ok: true, sessions: [row], hasMore: false });
+
+		// The verb's own type, not an index-signature envelope: `sessions` is read
+		// without a cast, and a refusal arrives as `ok: false` with the reason.
+		const reply = await page;
+		expect(reply.ok && reply.sessions).toEqual([row]);
+	});
+
+	it("rejects the caller when a success reply is outside its verb's contract", async () => {
+		const { client, transport } = makeClient();
+		const page = client.listSessions("proj", 10);
+		transport.inject({ id: JSON.parse(transport.sent[0]).id, ok: true });
+
+		// A shape outside the contract is a bug in this repository; the verb's
+		// decoder throws, and the caller's failure path reports it.
+		await expect(page).rejects.toThrow(/no sessions/);
+	});
+
+	it("reports a reply with no usable envelope as a protocol violation", async () => {
+		const errors: string[] = [];
+		const transport = new MockTransport();
+		const client = new BridgeClient(transport, { onProtocolError: (message) => errors.push(message) });
+		const pending = client.abort();
+		transport.inject({ id: JSON.parse(transport.sent[0]).id, result: "no outcome" });
+
+		// Not a frame the client can read: the embedder is told, and its recovery
+		// (a reconnect whose initial sync is authoritative) repairs the stream.
+		expect(errors).toEqual(["malformed reply"]);
+		pending.catch(() => undefined);
+	});
+
 	it("keeps the reply of a transport that answers inside send", async () => {
 		// Correlation must be installed before transmission: an in-process
 		// transport can deliver the reply synchronously inside `send`, and a
@@ -89,9 +125,11 @@ describe("BridgeClient", () => {
 		};
 		const client = new BridgeClient(transport);
 
-		const reply = await client.prompt("hello");
-		expect(reply.ok).toBe(true);
-		expect((reply as unknown as { answered?: string }).answered).toBe("inside-send");
+		// The reply arrived while `send` ran, before `prompt` returned. A record
+		// installed after transmission would leave this promise unsettled, so
+		// resolving at all is the property under test; the decoded ack carries
+		// only the fields the protocol declares.
+		await expect(client.prompt("hello")).resolves.toEqual({ id: "1", ok: true });
 	});
 
 	it("rejects with the transport's error instead of throwing synchronously", async () => {

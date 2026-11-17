@@ -725,8 +725,10 @@ the original methods when the connection closes or the app unmounts.
 the send's model selection; there is no separate model verb — `abort`,
 `discardSteer`, rename, and branch navigation),
 address operations (`openSession`, `openProject`, `newSession`, `detach`, and
-a move), Project/session listing, and Project file completion. It
-centralizes failure toasts. `useBranchSelect` is the branch-target selection
+a move), Project/session listing, and Project file completion. Each wrapper's
+result is the verb's decoded reply (`core/replies.ts`), so a wrapper reads its
+own fields and never re-asserts a shape; the browser's only reply cast used to
+live here. It centralizes failure toasts. `useBranchSelect` is the branch-target selection
 matrix over `navigate`: a real branch switch when idle and following the live
 leaf, a read-only rendering-leaf re-target while busy or already peeking.
 `listFilesRpc`, `gitShowRpc`, `gitBaseRpc`, `gitDiffRpc`, `readFileRpc`, and
@@ -814,8 +816,8 @@ close discards the candidate. This keeps old teardown patches from being
 applied to the target session and makes cache write-through compare against
 the target seed, not the old Document.
 
-`sessionList.ts` converts a `listSessions` reply into a Project page and records
-the address-to-session identity for each row. The first page is ten rows; the
+`sessionList.ts` converts a decoded `listSessions` reply into a Project page and
+records the address-to-session identity for each row. The first page is ten rows; the
 page's compound cursor is retained for load-more requests.
 
 `latestSession.ts` resolves the `@latest` target inside the alias's scope: the

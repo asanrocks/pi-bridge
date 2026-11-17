@@ -11,25 +11,17 @@
 import { useCallback, useMemo } from "react";
 import type {
 	AsrCredential,
-	AsrCredentialsReply,
 	DirectoryListing,
-	GitBaseReply,
 	GitDiffReply,
 	GitDiffState,
-	GitShowReply,
 	ImageContent,
-	ListDirectoryReply,
-	ListFilesReply,
-	ListSessionsReply,
 	ModelRef,
 	PinnedModelSelection,
-	ReadFileReply,
-	RpcReply,
+	RpcReplyOutcomeFor,
 	SessionInfo,
 	SessionLocation,
 	SnapshotFile,
 	SnapshotState,
-	TextPolishReply,
 } from "../../../../src/core/index.ts";
 import { projectPath, sessionPath } from "../lib/routes.ts";
 import { rememberAddress } from "../persist/index.ts";
@@ -54,12 +46,19 @@ function rpcErrorToast(err: unknown, fallback?: string): void {
 	getStore().getState().pushToast(`rpc:${Date.now()}`, message);
 }
 
+/** What every verb's outcome carries: the outcome bit and the host's reason.
+ * A verb that answers with data adds its own fields on top. */
+type ReplyEnvelope = { id: string; ok: boolean; error?: string };
+
 /**
  * Run one RPC, toasting on failure and returning the reply so callers can
  * branch on success. `reply.ok === false` toasts and returns the reply;
  * a throw / missing client toasts and returns undefined.
  */
-async function rpc(fn: () => Promise<RpcReply> | undefined, fallback: string): Promise<RpcReply | undefined> {
+async function rpc<R extends ReplyEnvelope>(
+	fn: () => Promise<R> | undefined,
+	fallback: string,
+): Promise<R | undefined> {
 	try {
 		const reply = await fn();
 		if (reply && !reply.ok) rpcErrorToast(reply.error, fallback);
@@ -103,7 +102,7 @@ export function useRpc() {
 				rpcErrorToast(new Error("Not connected"), "prompt failed");
 				return undefined;
 			}
-			let reply: RpcReply;
+			let reply: RpcReplyOutcomeFor<"prompt">;
 			try {
 				reply = await commands.prompt(text, images, model, thinkingLevel);
 			} catch (err) {
@@ -129,19 +128,22 @@ export function useRpc() {
 	 * composer owns the outcome, and its rule is that a press is answered by the
 	 * surface that made it. A failure is returned as an `ok: false` reply (pi's
 	 * reason, or the transport's) for an in-place line. */
-	const compact = useCallback(async (customInstructions?: string): Promise<RpcReply | undefined> => {
-		const commands = sessionCommands();
-		if (!commands) return undefined;
-		try {
-			return await commands.compact(customInstructions);
-		} catch (err) {
-			return {
-				id: "",
-				ok: false,
-				error: err instanceof Error ? err.message : String(err),
-			};
-		}
-	}, []);
+	const compact = useCallback(
+		async (customInstructions?: string): Promise<RpcReplyOutcomeFor<"compact"> | undefined> => {
+			const commands = sessionCommands();
+			if (!commands) return undefined;
+			try {
+				return await commands.compact(customInstructions);
+			} catch (err) {
+				return {
+					id: "",
+					ok: false,
+					error: err instanceof Error ? err.message : String(err),
+				};
+			}
+		},
+		[],
+	);
 
 	const setPinnedModels = useCallback(
 		(models: PinnedModelSelection[]) => rpc(() => getSessionClient()?.setPinnedModels(models), "pin model failed"),
@@ -304,12 +306,10 @@ export function useRpc() {
 			"load more sessions failed",
 		);
 		if (reply?.ok) {
-			const r = reply as unknown as ListSessionsReply;
-			const sessions = (r.sessions as SessionInfo[] | undefined) ?? [];
-			rememberRows(sessions);
+			rememberRows(reply.sessions);
 			getStore()
 				.getState()
-				.appendSessionPage(projectId, sessions, r.hasMore === true, r.nextCursor ?? null);
+				.appendSessionPage(projectId, reply.sessions, reply.hasMore === true, reply.nextCursor ?? null);
 		}
 	}, []);
 
@@ -368,8 +368,7 @@ export async function listFilesRpc(
 	try {
 		const reply = await client.listFiles(projectId, prefix);
 		if (!reply.ok) return [];
-		const r = reply as unknown as ListFilesReply;
-		return (r.entries as Array<{ path: string; isDirectory: boolean }>) ?? [];
+		return reply.entries;
 	} catch {
 		return [];
 	}
@@ -387,9 +386,7 @@ export async function asrCredentialsRpc(): Promise<{ auth: AsrCredential } | { e
 	try {
 		const reply = await client.asrCredentials();
 		if (!reply.ok) return { error: typeof reply.error === "string" ? reply.error : "credentials unavailable" };
-		const auth = (reply as unknown as AsrCredentialsReply).auth;
-		if (auth === undefined) return { error: "credentials unavailable" };
-		return { auth };
+		return { auth: reply.auth };
 	} catch (err) {
 		return { error: err instanceof Error ? err.message : "credentials unavailable" };
 	}
@@ -410,9 +407,7 @@ export async function textPolishRpc(text: string): Promise<{ text: string } | { 
 		if (!reply.ok) {
 			return { error: typeof reply.error === "string" ? reply.error : "Text polish is unavailable" };
 		}
-		const polished = (reply as unknown as TextPolishReply).text;
-		if (typeof polished !== "string") return { error: "Text polish returned nothing" };
-		return { text: polished };
+		return { text: reply.text };
 	} catch (err) {
 		return { error: err instanceof Error ? err.message : "Text polish is unavailable" };
 	}
@@ -453,8 +448,7 @@ export async function gitShowRpc(commit: string): Promise<{ output: string; trun
 	try {
 		const reply = await client.gitShow(commit);
 		if (!reply.ok) return null;
-		const r = reply as unknown as GitShowReply;
-		return { output: r.output, truncated: r.truncated };
+		return { output: reply.output, truncated: reply.truncated };
 	} catch {
 		return null;
 	}
@@ -470,8 +464,7 @@ export async function gitBaseRpc(directory: string, commit: string): Promise<str
 	try {
 		const reply = await client.gitBase(directory, commit);
 		if (!reply.ok) return null;
-		const r = reply as unknown as GitBaseReply;
-		return r.baseline === "" ? null : r.baseline;
+		return reply.baseline === "" ? null : reply.baseline;
 	} catch {
 		return null;
 	}
@@ -491,7 +484,7 @@ export async function gitDiffRpc(
 	try {
 		const reply = await client.gitDiff(directory, oldState, newState);
 		if (!reply.ok) return null;
-		return reply as unknown as GitDiffReply;
+		return reply;
 	} catch {
 		return null;
 	}
@@ -508,8 +501,7 @@ export async function readFileRpc(path: string, state?: SnapshotState): Promise<
 	try {
 		const reply = await client.readFile(path, state);
 		if (!reply.ok) return null;
-		const { id: _id, ok: _ok, ...file } = reply as unknown as ReadFileReply;
-		return file as SnapshotFile;
+		return reply;
 	} catch {
 		return null;
 	}
@@ -524,8 +516,7 @@ export async function listDirectoryRpc(path: string, state?: SnapshotState): Pro
 	try {
 		const reply = await client.listDirectory(path, state);
 		if (!reply.ok) return null;
-		const { id: _id, ok: _ok, ...listing } = reply as unknown as ListDirectoryReply;
-		return listing as DirectoryListing;
+		return reply;
 	} catch {
 		return null;
 	}

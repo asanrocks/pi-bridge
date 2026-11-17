@@ -79,7 +79,25 @@ export type {
 export { createReactor } from "./reactor.ts";
 export type { RecoverableTurnInfo } from "./recovery.ts";
 export { computeRecoverableTurn } from "./recovery.ts";
-export { decodeNewSessionReply, decodeOpenSessionReply, decodePullReply } from "./replies.ts";
+export {
+	decodeAckReply,
+	decodeAsrCredentialsReply,
+	decodeCompactReply,
+	decodeDaemonInfoReply,
+	decodeGitBaseReply,
+	decodeGitDiffReply,
+	decodeGitShowReply,
+	decodeListDirectoryReply,
+	decodeListFilesReply,
+	decodeListQueueReply,
+	decodeListSessionsReply,
+	decodeNewSessionReply,
+	decodeOpenSessionReply,
+	decodePullReply,
+	decodeReadFileReply,
+	decodeRecoverTurnReply,
+	decodeTextPolishReply,
+} from "./replies.ts";
 export { buildInitialSync, validateCursor } from "./sync.ts";
 export type {
 	AbortRequest,
@@ -177,6 +195,7 @@ export type {
 	RpcReply,
 	RpcReplyFor,
 	RpcReplyMap,
+	RpcReplyOutcomeFor,
 	RpcRequest,
 	RpcRequestBody,
 	RpcRequestFor,

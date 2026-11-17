@@ -10,14 +10,14 @@
 // ordered by its durable sort time). The caller opens the result, which
 // activates a durable Session. Returns null when nothing exists in scope.
 
-import type { BridgeClient, ListSessionsReply, ProjectInfo, SessionInfo } from "../../../../src/core/index.ts";
+import type { BridgeClient, ProjectInfo, SessionInfo } from "../../../../src/core/index.ts";
 import { sortByLastActivity } from "../lib/sortByLastActivity.ts";
 
 /** A Project's most recent Session (first page row), or null. */
 async function firstSession(client: BridgeClient, projectId: string): Promise<SessionInfo | null> {
 	const reply = await client.listSessions(projectId, 1);
-	if (!reply?.ok) return null;
-	return (reply as unknown as ListSessionsReply).sessions?.[0] ?? null;
+	if (!reply.ok) return null;
+	return reply.sessions[0] ?? null;
 }
 
 export async function resolveLatestSession(

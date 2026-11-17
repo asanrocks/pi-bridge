@@ -103,6 +103,7 @@ export type {
 	RpcHandlerVerb,
 	RpcPayloadFor,
 	RpcReply,
+	RpcReplyOutcomeFor,
 	RpcRequest,
 	RpcRequestBody,
 	RpcRequestFor,

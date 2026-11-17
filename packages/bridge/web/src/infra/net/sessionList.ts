@@ -7,7 +7,7 @@
 // `(projectId, stem)`).
 // ============================================================================
 
-import type { ListSessionsReply, RpcReply, SessionInfo, SessionListCursor } from "../../../../src/core/index.ts";
+import type { ListSessionsReply, RpcFailureReply, SessionInfo, SessionListCursor } from "../../../../src/core/index.ts";
 import { rememberAddress } from "../persist/index.ts";
 
 /** First page size for a Project's history. */
@@ -24,14 +24,13 @@ export interface ProjectPage {
  * Returns null for a failed reply so the caller leaves the existing list
  * untouched; an ok reply with zero rows is a real (empty) page and clears it.
  */
-export function projectPageFromReply(reply: RpcReply | undefined): ProjectPage | null {
+export function projectPageFromReply(reply: ListSessionsReply | RpcFailureReply | undefined): ProjectPage | null {
 	if (!reply?.ok) return null;
-	const data = reply as unknown as ListSessionsReply;
-	const sessions = (data.sessions as SessionInfo[] | undefined) ?? [];
+	const sessions = reply.sessions;
 	for (const row of sessions) rememberAddress(row.projectId, row.stem, row.sessionId);
 	return {
 		sessions,
-		hasMore: data.hasMore === true,
-		nextCursor: data.nextCursor ?? null,
+		hasMore: reply.hasMore === true,
+		nextCursor: reply.nextCursor ?? null,
 	};
 }

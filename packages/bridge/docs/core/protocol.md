@@ -221,14 +221,23 @@ even if a switch has since moved the Connection elsewhere. Mutations
 enter the session's serialized mutation line; turns, aborts, and reads run
 immediately but tracked (see [host runtime](../host/runtime.md)).
 
-A verb whose result a client reads as a value has one reply type, shared by
-the handler that builds it (`satisfies OpenSessionReply`, `satisfies NewSessionReply`,
-`satisfies PullReply`) and the client that
-consumes it. `BridgeClient` decodes those replies at the socket
-(`core/replies.ts`), so a consumer holds the typed value instead of re-reading
-a generic result bag, and a reply outside its contract fails there rather than
-becoming a field a later layer misinterprets. `RpcReply` remains the loose
-envelope for verbs whose result is acknowledgement only.
+Every verb has one reply type, shared by the handler that builds it and the
+client that consumes it: `RpcReplyMap` names it, and `BridgeClient` answers
+each verb with `RpcReplyOutcomeFor<"thatVerb">` — the declared success shape or
+the refusal the host stated. `core/replies.ts` is the browser's one reply
+decoder: it unwraps a refusal, checks the fields a caller reads, and builds
+the declared reply from them, so no call site re-reads a generic bag or
+re-asserts a shape, and a field the protocol does not declare does not survive
+the boundary. Record-shaped replies are validated to the same depth as their
+scalars — a listing row's location, clocks, and activity line, a catalogue
+entry's identity and level list, a diff row's status and counts — because a
+view keys on exactly those, and a present field of the wrong type is a
+violation rather than an absent one. A success outside its contract is a bug in this repository (both sides
+ship together) and throws into the caller's failure path. `RpcReply` survives
+only as the envelope the decoder receives, and as the loose form the wire
+carries; the client's own message intake checks that envelope (`id`,
+`ok`, and a string `error` when present) and reports anything else as a
+protocol violation rather than handing a caller a frame it cannot read.
 
 | Verb | Address / binding | Successful reply and effects |
 | --- | --- | --- |
