@@ -1,14 +1,15 @@
 // ============================================================================
-// Client-side document mirror + BridgeClient — pure, browser-safe.
+// BridgeClient — pure, browser-safe typed RPC + push demux.
 // Syncs to the server's canonical Document via Replace snapshots + Patches,
-// plus lazy-field pull orchestration.
+// plus lazy-field pull orchestration. The replica itself is the Replication
+// component's (`./replication/index.ts`).
 //
 // Does NOT include: WebSocket transport, rendering.
 // ============================================================================
 
 import { CompactCodec } from "./compact-codec.ts";
-import type { Document, ImageContent, JsonValue, ModelRef, PatchOp } from "./document/contract.ts";
-import { applyPatch, entryIdOf, getAtPath, setAtPath } from "./document/index.ts";
+import type { ImageContent, JsonValue, ModelRef } from "./document/contract.ts";
+import { DocumentMirror } from "./replication/index.ts";
 import {
 	decodeAckReply,
 	decodeAsrCredentialsReply,
@@ -36,7 +37,6 @@ import type {
 	PinnedModelSelection,
 	PrefixCursor,
 	PromptRequest,
-	PulledValue,
 	PullReply,
 	PullRequestItem,
 	RpcReply,
@@ -60,114 +60,6 @@ const PUSH_KINDS = new Set([
 	"worker_unavailable",
 	"session_closed",
 ]);
-
-// ---------------------------------------------------------------------------
-// DocumentMirror
-// ---------------------------------------------------------------------------
-
-export class DocumentMirror {
-	/** The local mirror. Never authoritative — replaced on reconnect. */
-	document: Document;
-
-	/** Monotonic revision of this mirror's document. Advanced by a wholesale
-	 * `applyReplace` and by any patch that replaces an entry root an earlier
-	 * revision had already installed. Structural identity (paths, block
-	 * counts, text lengths) cannot see a same-id replacement that differs
-	 * only in content those never read, so consumers gate re-projection on
-	 * the revision instead. */
-	revision = 0;
-
-	private _generation: number | null = null;
-
-	constructor(document?: Document) {
-		this.document = document ?? emptyMirror();
-	}
-
-	/** The attachment generation of the last address-bearing frame applied
-	 * (architecture.md §7): the observation stream this mirror currently replicates.
-	 * Null before one arrives (a seeded cache mirror). Live frames are
-	 * admitted only while they match it — see BridgeClient's ingestion rule. */
-	get generation(): number | null {
-		return this._generation;
-	}
-
-	/** Record the attachment generation an address-bearing frame (an initial
-	 * sync) carries. Direct document applications (candidate promotion, cache
-	 * seeding) leave it unchanged: they replicate the same stream. */
-	setGeneration(generation: number): void {
-		this._generation = generation;
-	}
-
-	/**
-	 * Replace the entire document with a server snapshot (Replace push).
-	 * Called on connect, reconnect, and session switch.
-	 * Reassigns the root — consumers holding the old reference see it stale.
-	 */
-	applyReplace(snapshot: Document): void {
-		this.document = snapshot;
-		this.revision++;
-	}
-
-	/**
-	 * Apply an incremental patch batch from the server.
-	 * Produces a new Document root; replaces the mirror reference.
-	 * Each Patch is an atomic transaction.
-	 */
-	applyPatch(ops: PatchOp[]): void {
-		for (const op of ops) {
-			if (op.op !== "add" && op.op !== "replace") continue;
-			const entryId = entryIdOf(op.path);
-			if (entryId !== null && this.document.entries[entryId] !== undefined) this.revision++;
-		}
-		this.document = applyPatch(this.document, ops);
-	}
-
-	/**
-	 * Given a set of lazy field paths the UI needs to display,
-	 * return the subset that are still `null` (not yet fetched).
-	 *
-	 * Call this before sending a PullRequest to the server.
-	 * Paths already populated are filtered out — no redundant pulls.
-	 */
-	needsPull(pending: PullRequestItem[]): PullRequestItem[] {
-		return pending.filter((w) => {
-			const value = getAtPath(this.document, w.fieldPath);
-			return value === null || value === undefined;
-		});
-	}
-
-	/**
-	 * Merge pull response values into the document.
-	 * Produces a new Document root with each field set; replaces the mirror.
-	 */
-	ingestPullResponse(values: readonly PulledValue[]): void {
-		this.document = values.reduce((doc, v) => setAtPath(doc, v.fieldPath, v.value), this.document);
-	}
-}
-
-// ---------------------------------------------------------------------------
-// planPull — pure batching step for the pull queue (core/sync.md)
-// ---------------------------------------------------------------------------
-
-/**
- * Filter a raw pending list down to the items worth pulling: dedupe by
- * fieldPath, drop fields already populated in the mirror (`needsPull`),
- * drop fields with an in-flight pull (`loadingPaths`).
- */
-export function planPull(
-	pending: PullRequestItem[],
-	mirror: DocumentMirror,
-	loadingPaths: ReadonlySet<string>,
-): PullRequestItem[] {
-	const seen = new Set<string>();
-	const deduped: PullRequestItem[] = [];
-	for (const w of pending) {
-		if (seen.has(w.fieldPath)) continue;
-		seen.add(w.fieldPath);
-		deduped.push(w);
-	}
-	return mirror.needsPull(deduped).filter((w) => !loadingPaths.has(w.fieldPath));
-}
 
 // ---------------------------------------------------------------------------
 // Transport interface (constructor-injected, browser-safe)
@@ -564,26 +456,4 @@ function isReplyEnvelope(msg: Record<string, unknown>): msg is Record<string, un
 		typeof msg.ok === "boolean" &&
 		(msg.error === undefined || typeof msg.error === "string")
 	);
-}
-
-function emptyMirror(): Document {
-	return {
-		status: {
-			leafId: null,
-			name: "",
-			model: { provider: "", modelId: "" },
-			thinkingLevel: "off",
-			isStreaming: false,
-			isCompacting: false,
-			stats: {
-				tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-				cost: { total: 0 },
-				messages: 0,
-			},
-			contextUsage: null,
-			pendingSteer: [],
-			inFlightTools: {},
-		},
-		entries: {},
-	};
 }

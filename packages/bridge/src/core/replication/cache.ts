@@ -1,10 +1,9 @@
 // ============================================================================
-// Cache policy — pure, browser-safe (core/sync.md).
+// Cache policy — the disposable derivative of the server Document (core/sync.md).
 //
-// The client cache is a disposable derivative of server data: committed
-// entries only, one deterministic lazy-stripped projection, keyed by
+// Committed entries only, one deterministic lazy-stripped projection, keyed by
 // (sessionId, ord). All decisions live here; storage adapters (IndexedDB in
-// web/, in-memory stores in tests) consume CacheEntryRecords.
+// web/, the in-memory store in `cache-store.ts`) consume CacheEntryRecords.
 //
 // Invariants (core/sync.md §Cache projection policy):
 //   - only sealed entries with server-assigned `ord` are cached;
@@ -15,94 +14,10 @@
 //     separate mutable metadata.
 // ============================================================================
 
-import type { Content, Document, Entry, PersistedEntry, Status } from "./document/contract.ts";
-import { deriveStatus, isEntrySealed, stripLazyFields } from "./document/index.ts";
-import type { PrefixCursor } from "./types.ts";
-
-/** A cached content block: text and images are eager; thinking and tool-call
- * arguments are the stripped null forms. */
-type CacheContentBlock =
-	| Extract<Content, { type: "text" | "image" }>
-	| (Omit<Extract<Content, { type: "thinking" }>, "thinking"> & { thinking: null })
-	| (Omit<Extract<Content, { type: "toolCall" }>, "arguments"> & { arguments: null });
-
-type CacheMessageEntry = Omit<Extract<PersistedEntry, { kind: "message" }>, "content" | "sections"> & {
-	content: CacheContentBlock[];
-	sections?: null;
-};
-type CacheToolResultEntry = Omit<Extract<PersistedEntry, { kind: "tool_result" }>, "content" | "details"> & {
-	content: null;
-	details: null;
-};
-type CacheCustomMessageEntry = Omit<Extract<PersistedEntry, { kind: "custom_message" }>, "content"> & {
-	content: CacheContentBlock[] | null;
-};
-type CacheOtherEntry = Exclude<PersistedEntry, { kind: "message" | "tool_result" | "custom_message" }>;
-
-/** The cache's one representation of an entry: persisted lifecycle (sealed,
- * `ord`) with every lazy field stripped. Unlike `PersistedEntry`, its types
- * carry the stripped null forms, so a filled thinking/arguments/result value
- * is not assignable. A record is trusted only after `decodeCacheRecord`. */
-export type CacheEntry = CacheMessageEntry | CacheToolResultEntry | CacheCustomMessageEntry | CacheOtherEntry;
-
-/** One cached entry. The storage key is `[sessionId, ord]`. */
-export interface CacheEntryRecord {
-	sessionId: string;
-	/** File position of the entry (Entry.ord). Key part 1. */
-	ord: number;
-	/** Entry id. Key part 2 — also stored inside `entry` for direct reads. */
-	entryId: string;
-	/** Deterministic lazy-stripped projection. Immutable once written. */
-	entry: CacheEntry;
-}
-
-/** Cached status hint — a paint hint only, never authoritative. Every
- * initial sync replaces status with current server values. */
-export type SessionStatusHint = Partial<Status>;
-
-/**
- * Storage adapter interface (core/sync.md). The IndexedDB implementation lives in
- * web/src/infra/persist/entryCache.ts; this interface and the in-memory
- * implementation are browser-safe core so policy tests run without a DOM.
- */
-export interface EntryCacheStore {
-	/** Load one session's cached records (ord order) and its status hint. */
-	loadSession(sessionId: string): Promise<{ records: CacheEntryRecord[]; hint: SessionStatusHint | null }>;
-	/** All-or-nothing delta write in one transaction. A failed write leaves
-	 * the previous prefix unchanged. */
-	writeEntries(sessionId: string, records: CacheEntryRecord[], hint?: SessionStatusHint): Promise<void>;
-	/** Delete the session's existing records and insert replacements in one
-	 * transaction (cache repair path). */
-	replaceSession(sessionId: string, records: CacheEntryRecord[], hint?: SessionStatusHint): Promise<void>;
-}
-
-/** In-memory EntryCacheStore — test seam and fallback when IndexedDB is
- * unavailable. Mirrors the IndexedDB adapter's semantics: one map per
- * session keyed by ord, hint last-write-wins. */
-export class InMemoryEntryCacheStore implements EntryCacheStore {
-	private sessions = new Map<string, { records: Map<number, CacheEntryRecord>; hint: SessionStatusHint | null }>();
-
-	async loadSession(sessionId: string): Promise<{ records: CacheEntryRecord[]; hint: SessionStatusHint | null }> {
-		const session = this.sessions.get(sessionId);
-		if (!session) return { records: [], hint: null };
-		const records = [...session.records.values()].sort((a, b) => a.ord - b.ord);
-		return { records, hint: session.hint };
-	}
-
-	async writeEntries(sessionId: string, records: CacheEntryRecord[], hint?: SessionStatusHint): Promise<void> {
-		if (records.length === 0 && hint === undefined) return;
-		const session = this.sessions.get(sessionId) ?? { records: new Map(), hint: null };
-		for (const record of records) session.records.set(record.ord, record);
-		if (hint !== undefined) session.hint = hint;
-		this.sessions.set(sessionId, session);
-	}
-
-	async replaceSession(sessionId: string, records: CacheEntryRecord[], hint?: SessionStatusHint): Promise<void> {
-		const next = new Map<number, CacheEntryRecord>();
-		for (const record of records) next.set(record.ord, record);
-		this.sessions.set(sessionId, { records: next, hint: hint ?? null });
-	}
-}
+import type { Document, Entry, PersistedEntry, Status } from "../document/contract.ts";
+import { deriveStatus, isEntrySealed, stripLazyFields } from "../document/index.ts";
+import type { PrefixCursor } from "../types.ts";
+import type { CacheEntry, CacheEntryRecord, SessionStatusHint } from "./contract.ts";
 
 /**
  * Derive a prefix cursor from cached records.

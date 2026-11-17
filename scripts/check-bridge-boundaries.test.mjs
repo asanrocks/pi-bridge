@@ -23,6 +23,7 @@ const script = fileURLToPath(new URL("./check-bridge-boundaries.mjs", import.met
  * asserts the rule it is about instead of the table's door check. */
 const fixtureComponents = [
 	"packages/bridge/src/core/document",
+	"packages/bridge/src/core/replication",
 	"packages/bridge/src/core/projection",
 	"packages/bridge/src/host/session-runtime",
 	"packages/bridge/src/host/repository",
@@ -144,6 +145,52 @@ test("rejects the Document component reaching wire types or the pi runtime", asy
 	const found = violations(root);
 	assert.equal(found.length, 2);
 	assert.ok(found.every((failure) => /Document may reach only: nothing/.test(failure)));
+});
+
+test("accepts Replication reaching the Document, projection, and wire types", async (t) => {
+	const root = await fixture(t, {
+		"src/core/replication/sync.ts": [
+			'import type { ProjectionView } from "../projection/index.ts";',
+			'import type { InitialSyncFrame } from "../types.ts";',
+			'import { entryPath } from "../document/index.ts";',
+			"export const frame = entryPath;",
+			"export type View = ProjectionView;",
+			"export type Frame = InitialSyncFrame;",
+		].join("\n"),
+		"src/core/document/index.ts": "export const entryPath = 1;\n",
+		"src/core/projection/index.ts": "export type ProjectionView = {};\n",
+		"src/core/types.ts": "export type InitialSyncFrame = {};\n",
+	});
+	assert.deepEqual(violations(root), []);
+});
+
+test("rejects an outside private import of the Replication component", async (t) => {
+	const root = await fixture(t, {
+		"src/core/replication/mirror.ts": "export const mirror = 1;\n",
+		"src/host/consumer.ts":
+			'import { mirror } from "../core/replication/mirror.ts";\nexport const consumer = mirror;\n',
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /Replication internals are private/);
+});
+
+test("rejects Replication reaching a wire client or a storage implementation", async (t) => {
+	// The component is sync policy, not the transport: a concrete client or a
+	// browser storage adapter would put a socket or IndexedDB behind the
+	// replica. Those enter through the component's injected seams instead.
+	const root = await fixture(t, {
+		"src/core/replication/mirror.ts": [
+			'import { BridgeClient } from "../client.ts";',
+			'import { openDB } from "../indexeddb.ts";',
+			"export const value = BridgeClient ?? openDB;",
+		].join("\n"),
+		"src/core/client.ts": "export const BridgeClient = 1;\n",
+		"src/core/indexeddb.ts": "export const openDB = 1;\n",
+	});
+	const found = violations(root);
+	assert.equal(found.length, 2);
+	assert.ok(found.every((failure) => /Replication may reach only:/.test(failure)));
 });
 
 test("rejects a private import reached by a sibling-directory prefix", async (t) => {

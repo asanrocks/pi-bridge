@@ -59,6 +59,19 @@ export function createComponents(packageRoot) {
 			allowNodeBuiltins: false,
 		},
 		{
+			name: "Replication",
+			directory: join(sourceRoot, "core", "replication"),
+			publicEntries: new Set(["index.ts", "contract.ts"]),
+			testDoors: new Set(),
+			// The client replica, initial-sync planning and cursor validation, lazy
+			// demand, and cache projection policy with its injected store seam. It
+			// composes the Document and projection models and the wire envelopes;
+			// it names no socket, UI module, storage implementation, or concrete
+			// client.
+			allowedDependencies: ["../document/", "../projection/", "../types.ts"],
+			allowNodeBuiltins: false,
+		},
+		{
 			name: "Entry projection",
 			directory: join(sourceRoot, "core", "projection"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),

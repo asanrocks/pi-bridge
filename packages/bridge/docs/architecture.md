@@ -113,9 +113,13 @@ Node process.
 (`src/core/document/`) owns the canonical Document, Entry, and Patch model and
 the JSON-Pointer path grammar, exposing values through `index.ts` and types
 through a type-only `contract.ts`; it names no wire envelope, cache adapter,
-transport, or pi runtime type. The rest of core composes that model into event
-application and reconciliation (the projection component), mirror operations,
-lazy-path filtering, and cache/sync policy. The ViewModel is also pure and maps
+transport, or pi runtime type. The projection component turns pi's entry list
+and live events into that model. The Replication component
+(`src/core/replication/`) owns the client replica (`DocumentMirror`),
+initial-sync planning and cursor validation, lazy demand, and cache projection
+policy with its injected store seam; it composes the public Document and
+projection models and the wire envelopes, and names no socket, UI module,
+storage implementation, or concrete client. The ViewModel is also pure and maps
 the active Document branch into turns, actions, git observations, sibling
 navigation, and pull requests. Neither layer knows about WebSockets, the DOM,
 or the filesystem.

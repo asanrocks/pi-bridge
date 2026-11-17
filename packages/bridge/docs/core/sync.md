@@ -69,10 +69,11 @@ not altered its local record contents.
 
 ## Initial-sync construction
 
-`buildInitialSync(view, session, cursor)` consumes the projection's typed
-view — the canonical Document, persisted entries in file order, and live forms
-— and emits exactly one address-bearing frame. It never re-projects pi's entry
-list, so an uninstalled or stale read cannot invent an entry.
+`buildInitialSync(view, session, cursor)` in the Replication component
+(`src/core/replication/`) consumes the projection's typed view — the canonical
+Document, persisted entries in file order, and live forms — and emits exactly
+one address-bearing frame. It never re-projects pi's entry list, so an
+uninstalled or stale read cannot invent an entry.
 
 With a valid cursor it emits a `patch` whose `session` is the supplied
 `SessionRef`. The operations are, in order:
@@ -109,9 +110,10 @@ promotion, and a failed open discards the candidate.
 
 ## Cache projection policy
 
-The pure policy lives in core. Its storage interface is `EntryCacheStore`, with
-an in-memory implementation for tests and environments without browser
-storage.
+The pure policy is the Replication component (`src/core/replication/`), the
+same component as the client mirror and initial-sync planning. Its storage
+interface is `EntryCacheStore`, with an in-memory implementation for tests and
+environments without browser storage.
 
 - `entryForCache(entry)` accepts only the persisted lifecycle and returns the
   cache's own representation: `isSealed: true`, its `ord`, and every lazy field
@@ -149,7 +151,7 @@ Session documents would make every entry appear changed.
 
 ## IndexedDB boundary
 
-The policy is core-pure and browser-safe. The IndexedDB adapter is the web-side
+The policy is pure and browser-safe. The IndexedDB adapter is the web-side
 exception at `web/src/infra/persist/entryCache.ts`; it is not part of core.
 It stores entries under `[sessionId, ord]` in the `entries` object store and
 stores status hints in a `sessions` object store. Incremental writes use one

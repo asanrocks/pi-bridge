@@ -13,21 +13,8 @@ export {
 } from "./agent-contract.ts";
 export type { BuildMismatch, BuildStamp } from "./build-identity.ts";
 export { buildLabel, DEV_BUILD, isReleaseBuild, parseBuildStamp, sameBuild } from "./build-identity.ts";
-export type { CacheEntry, CacheEntryRecord, EntryCacheStore, SessionStatusHint } from "./cache.ts";
-export {
-	cacheRecordsOfDocument,
-	computeCursor,
-	decodeCacheRecord,
-	decodeCacheRecords,
-	entryForCache,
-	InMemoryEntryCacheStore,
-	isCacheEntry,
-	planCacheWrites,
-	seedDocument,
-	statusHintOfDocument,
-} from "./cache.ts";
 export type { BridgeTransport } from "./client.ts";
-export { BridgeClient, DocumentMirror, planPull } from "./client.ts";
+export { BridgeClient } from "./client.ts";
 export { CompactCodec } from "./compact-codec.ts";
 export type {
 	AddOp,
@@ -117,6 +104,28 @@ export type {
 export { createReactor } from "./reactor.ts";
 export type { RecoverableTurnInfo } from "./recovery.ts";
 export { computeRecoverableTurn } from "./recovery.ts";
+export type {
+	CacheEntry,
+	CacheEntryRecord,
+	EntryCacheStore,
+	SessionStatusHint,
+} from "./replication/index.ts";
+export {
+	buildInitialSync,
+	cacheRecordsOfDocument,
+	computeCursor,
+	DocumentMirror,
+	decodeCacheRecord,
+	decodeCacheRecords,
+	entryForCache,
+	InMemoryEntryCacheStore,
+	isCacheEntry,
+	planCacheWrites,
+	planPull,
+	seedDocument,
+	statusHintOfDocument,
+	validateCursor,
+} from "./replication/index.ts";
 export {
 	decodeAckReply,
 	decodeAsrCredentialsReply,
@@ -136,7 +145,6 @@ export {
 	decodeRecoverTurnReply,
 	decodeTextPolishReply,
 } from "./replies.ts";
-export { buildInitialSync, validateCursor } from "./sync.ts";
 export type {
 	AbortRequest,
 	AsrCredential,
