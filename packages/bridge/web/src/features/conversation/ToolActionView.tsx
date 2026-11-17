@@ -19,8 +19,8 @@ import {
 	type ShellCommandSegment,
 	type ToolActionVM,
 } from "../../../../src/viewmodel/index.ts";
-import { enqueuePulls } from "../../infra/net/pullQueue.ts";
-import { useStore } from "../../infra/state/store.tsx";
+import { enqueuePulls } from "../../infra/net/index.ts";
+import { useStore } from "../../infra/state/react.ts";
 import { CaretIcon } from "../../render/icons.tsx";
 import styles from "./actions.module.css";
 import { withFoldLanding } from "./foldLanding.ts";

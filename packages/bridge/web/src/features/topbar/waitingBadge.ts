@@ -16,7 +16,7 @@
 // ============================================================================
 
 import type { SessionAddress, SessionInfo } from "../../../../src/core/index.ts";
-import { addressKeyOf } from "../../infra/state/protocol.ts";
+import { addressKeyOf } from "../../infra/state/index.ts";
 
 export function waitingBadgeCount(queue: readonly SessionInfo[], current: SessionAddress | null): number {
 	let count = 0;

@@ -23,7 +23,7 @@
 
 import type { Document, ModelInfo, ModelRef } from "../../../../src/core/index.ts";
 import { inheritModelForPath, inheritThinkingLevelForPath } from "../../../../src/viewmodel/index.ts";
-import type { ComposerDraft, SelectionPick } from "../../infra/state/composer.ts";
+import type { ComposerDraft, SelectionPick } from "../../infra/state/index.ts";
 import { clampToSupportedLevels } from "./thinkingLevels.ts";
 
 /** What the composer shows and what a send carries. */

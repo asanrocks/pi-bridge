@@ -14,7 +14,7 @@
 
 import { memo, useMemo } from "react";
 import type { ProjectInfo, SessionInfo, SessionLocation, SessionTarget } from "../../../../src/core/index.ts";
-import type { SessionFolderPage } from "../../infra/state/store.ts";
+import type { SessionFolderPage } from "../../infra/state/index.ts";
 import { CaretIcon, GridIcon } from "../../render/icons.tsx";
 import { DEFAULT_FOLDER_STATE, type FolderState } from "./foldState.ts";
 import { ProjectFolder } from "./ProjectFolder.tsx";

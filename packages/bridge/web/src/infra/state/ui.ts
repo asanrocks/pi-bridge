@@ -293,7 +293,7 @@ export interface UiSlice {
 	dismissToast: (id: string) => void;
 
 	// Secure-context guidance
-	/** The environment dialog is open. Raised by `infra/lib/secureContext.ts`
+	/** The environment dialog is open. Raised by `./secureContext.ts`
 	 * after a capability was withheld on a plain-HTTP origin. */
 	secureContextHintOpen: boolean;
 	openSecureContextHint: () => void;

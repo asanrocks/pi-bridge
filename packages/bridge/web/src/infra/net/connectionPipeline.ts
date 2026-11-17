@@ -19,9 +19,9 @@
 // ============================================================================
 
 import type { BridgeClient, ServerPushMessage } from "../../../../src/core/index.ts";
-import { rememberAddress } from "../persist/addressIndex.ts";
+import { rememberAddress } from "../persist/index.ts";
 import type { SessionObservation } from "../session/index.ts";
-import { getStore } from "../state/store.ts";
+import { getStore } from "../state/index.ts";
 
 /** What the pipeline may ask of its owner when its own state is no longer
  * trustworthy (a queue revision gap). Repair belongs to the Connection,

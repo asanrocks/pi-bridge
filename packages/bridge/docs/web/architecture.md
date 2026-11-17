@@ -21,15 +21,21 @@ The web source is divided by responsibility:
   the document-level keyboard ring. It composes the chrome and the active
   surface; it does not own feature-specific RPC or state wiring.
 - `infra/net/` owns the WebSocket, BridgeClient, RPC wrappers, route-driven
-  boot, push ingestion, lazy pulls, and connection recovery.
+  boot, push ingestion, lazy pulls, and connection recovery. Its public entry is
+  `index.ts`; features and the app reach the transport only through it.
 - `infra/state/` owns the single client store, its three slices, and the
-  memoized store-to-ViewModel projection.
-- `infra/persist/` owns browser persistence adapters and address-to-cache
-  identity lookup.
+  memoized store-to-ViewModel projection. It exposes two entries: `index.ts`
+  (the store, the selectors, and the capability modules — no JSX, so the bridge
+  suite can drive it under Node) and `react.ts` (the store context and the
+  hooks). A slice can be split or renamed without touching feature imports.
+- `infra/persist/` owns the browser persistence adapters — the entry cache and
+  the address index — behind `index.ts`.
 - `infra/lib/` contains small browser or store-free utilities such as routes,
   unread counting, media queries, notification permission, clipboard writes,
   secure-context guidance, image preparation, and the one OS-notification path
-  (`userNotification.ts`).
+  (`userNotification.ts`). It is a declared shared leaf, not a component: its
+  modules are independent, so the UI imports the file it needs and the directory
+  grows no barrel that would become a grab bag.
 - `render/` contains shared rendering primitives, Markdown, code highlighting
   (`shiki.ts` plus `lang.ts`, whose path-to-language table is generated from
   GitHub Linguist and filtered to the grammars the bundle can load),
@@ -59,6 +65,16 @@ paths. This is intentional: Vite can hot-reload the browser-safe source
 without a package rebuild or alias layer. The web TypeScript gate supplies the
 browser and JSX environment; the core and ViewModel remain browser-safe pure
 code. The host-side ownership model is described in [host runtime](../host/runtime.md).
+
+`web/src/infra/` is a component root: `session/`, `net/`, `state/` (with
+`index.ts` and `react.ts`), and `persist/` are components, and `lib/` is the one
+declared shared leaf. Feature and app code imports a component's `index.ts`; the
+boundary gate (`scripts/check-bridge-boundaries.mjs`) rejects a private import
+and an undeclared directory, so a new infrastructure directory is a table entry
+rather than an accident. The dependency direction is part of the table too:
+state and persist may reach `lib` and the pure layers, transport may also reach
+state, persist, and the Session component, and nothing under `infra/` may reach
+`features/`, `app/`, or `render/`.
 
 The feature components consume ViewModel data and store selectors. Conversation
 turn rendering, composer behavior, pane layout, and visual tokens belong to the

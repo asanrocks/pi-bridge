@@ -29,6 +29,9 @@ const fixtureComponents = [
 	"packages/bridge/src/host/worker",
 	"packages/bridge/src/viewmodel",
 	"packages/bridge/web/src/infra/session",
+	"packages/bridge/web/src/infra/net",
+	"packages/bridge/web/src/infra/persist",
+	"packages/bridge/web/src/infra/state",
 ];
 
 async function fixture(t, files) {
@@ -49,7 +52,7 @@ async function fixture(t, files) {
 	for (const directory of fixtureComponents) {
 		// An empty door is enough for the rule that the door exists; a case that
 		// cares about its contents writes its own.
-		for (const entry of ["index.ts", "contract.ts"]) {
+		for (const entry of ["index.ts", "contract.ts", "react.ts"]) {
 			await writeFile(join(root, directory, entry), "export {};\n");
 		}
 	}
@@ -93,12 +96,43 @@ test("rejects an outside private import", async (t) => {
 test("rejects a private import reached by a sibling-directory prefix", async (t) => {
 	// `session-extra` shares a component directory's prefix but is not part of
 	// it; a string prefix check would either block it or let it through. The
-	// consumer lives in `web/src/infra`, which is not a component root, so the
+	// consumer lives in `web/src/render`, outside every component root, so the
 	// only rule in play is the component one.
 	const root = await fixture(t, {
-		"web/src/infra/session-extra/impl.ts": "export const value = 1;\n",
+		"web/src/features/session-extra/impl.ts": "export const value = 1;\n",
+		"web/src/render/Consumer.tsx":
+			'import { value } from "../features/session-extra/impl.ts";\nexport const Consumer = () => value;\n',
+	});
+	assert.deepEqual(violations(root), []);
+});
+
+test("rejects a private import of a browser component", async (t) => {
+	const root = await fixture(t, {
+		"web/src/infra/state/store.ts": "export const getStore = 1;\n",
 		"web/src/features/Consumer.tsx":
-			'import { value } from "../infra/session-extra/impl.ts";\nexport const Consumer = () => value;\n',
+			'import { getStore } from "../infra/state/store.ts";\nexport const Consumer = () => getStore;\n',
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /infra\/state\/store\.ts" — Browser state internals are private/);
+});
+
+test("rejects an undeclared directory in the web infra component root", async (t) => {
+	const root = await fixture(t, {
+		"web/src/infra/widgets/impl.ts": "export const widget = 1;\n",
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /web\/src\/infra\/widgets is not a declared component/);
+});
+
+test("accepts a declared shared leaf inside a component root", async (t) => {
+	// `infra/lib` holds independent browser-safe helpers, not one concept: it is
+	// a named leaf, so its modules stay reachable without becoming a barrel.
+	const root = await fixture(t, {
+		"web/src/infra/lib/paths.ts": "export const isHomePath = () => true;\n",
+		"web/src/features/Consumer.tsx":
+			'import { isHomePath } from "../infra/lib/paths.ts";\nexport const Consumer = () => isHomePath();\n',
 	});
 	assert.deepEqual(violations(root), []);
 });

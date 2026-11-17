@@ -23,9 +23,9 @@ import {
 import { formatWhen, formatWhenFull } from "../../infra/lib/time.ts";
 import { useNow } from "../../infra/lib/useNow.ts";
 import { useZoomScale } from "../../infra/lib/zoom.ts";
-import { useRpc } from "../../infra/net/useRpc.ts";
-import { getStore, useStore } from "../../infra/state/store.tsx";
-import { resolveRenderLeafTarget, selectRenderDiverged } from "../../infra/state/ui.ts";
+import { useRpc } from "../../infra/net/index.ts";
+import { getStore, resolveRenderLeafTarget, selectRenderDiverged } from "../../infra/state/index.ts";
+import { useStore } from "../../infra/state/react.ts";
 import { ClockIcon, CloseIcon } from "../../render/icons.tsx";
 import { PaneShell } from "../../render/PaneShell.tsx";
 import type { PaneMode } from "../../render/usePaneMode.ts";

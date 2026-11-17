@@ -16,7 +16,7 @@ import { useState } from "react";
 import { type BuildStamp, buildLabel, isReleaseBuild, sameBuild } from "../../../../src/core/index.ts";
 import { APP_BUILD } from "../../infra/lib/buildStamp.ts";
 import { COPIED_FEEDBACK_MS, copyToClipboard } from "../../infra/lib/clipboard.ts";
-import { useStore } from "../../infra/state/store.tsx";
+import { useStore } from "../../infra/state/react.ts";
 import styles from "./Launcher.module.css";
 
 export interface BuildFooterText {

@@ -19,7 +19,7 @@
 
 import { memo, useCallback, useDeferredValue, useState } from "react";
 import { COPIED_FEEDBACK_MS, copyToClipboard } from "../../infra/lib/clipboard.ts";
-import { useStore } from "../../infra/state/store.tsx";
+import { useStore } from "../../infra/state/react.ts";
 import { CheckIcon, CopyIcon } from "../../render/icons.tsx";
 import { AppMarkdown } from "../viewer/AppMarkdown.tsx";
 import styles from "./turns.module.css";

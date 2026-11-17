@@ -8,7 +8,7 @@
 // work precisely where `navigator.clipboard` does not exist, while every app
 // copy action stays on the modern API.
 
-import { noteSecureContextFailure } from "./secureContext.ts";
+import { noteSecureContextFailure } from "../state/index.ts";
 
 /** How long a copy confirmation (the Check swap) stays up, in ms — the one
  * value for every copy control including Streamdown's code-block Copy, whose

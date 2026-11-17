@@ -15,8 +15,7 @@
 
 import type { CacheEntryRecord, SessionStatusHint } from "../../../../src/core/index.ts";
 import { seedDocument } from "../../../../src/core/index.ts";
-import { lookupSessionId } from "../persist/addressIndex.ts";
-import { getEntryCache } from "../persist/entryCache.ts";
+import { getEntryCache, lookupSessionId } from "../persist/index.ts";
 import type { LocalSeed } from "../session/index.ts";
 
 /** Injectable seams (tests): the address→id map and the cache read. */

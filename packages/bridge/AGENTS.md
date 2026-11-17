@@ -26,8 +26,10 @@ Then read the docs for the area being changed:
   network, DOM, terminal, or Node runtime APIs.
 - A component directory (`src/core/projection/`, `src/viewmodel/`,
   `src/host/session-runtime/`, `src/host/listings/`, `src/host/transport/`,
-  `src/host/worker/`, `web/src/infra/session/`) exposes only `index.ts` and
-  `contract.ts`.
+  `src/host/worker/`, `web/src/infra/session/`, `web/src/infra/net/`,
+  `web/src/infra/state/`, `web/src/infra/persist/`) exposes only its declared
+  entries: `index.ts`, a type-only `contract.ts` where the component has one,
+  and `react.ts` for the state component's React bindings.
   Importing any other file in it is an error:
   `scripts/check-bridge-boundaries.mjs` (part of the root `npm run check`)
   enforces the rule for production code and tests, and each component's
@@ -38,9 +40,10 @@ Then read the docs for the area being changed:
   the contract's injected seams. The same gate orders the layers for the files
   no component owns: `core` imports nothing above it, `viewmodel` only `core`,
   `host` both, and the web client both but never `host`; `node:*` is the host's
-  alone. `src/core/` and `src/host/` are component roots — every immediate
-  subdirectory is a declared component, so a new directory there is a table
-  entry, not an accident.
+  alone. `src/core/`, `src/host/`, and `web/src/infra/` are component roots —
+  every immediate subdirectory is a declared component or a declared shared
+  leaf (`web/src/infra/lib/`), so a new directory there is a table entry, not an
+  accident.
 - The browser Session component owns selection, the replica, lazy demand, and
   cache consequences. `web/src/infra/net/sessionApp.ts` is its only production
   wiring: it holds the current socket, owns the application instance (released

@@ -15,8 +15,8 @@
 // rendering; a streaming delta that moves none of them is not.
 // ============================================================================
 
-import type { ClientStore } from "../../infra/state/store.ts";
-import { useStore } from "../../infra/state/store.tsx";
+import type { ClientStore } from "../../infra/state/index.ts";
+import { useStore } from "../../infra/state/react.ts";
 import { type NextSelection, nextSelectionOf } from "./nextSelection.ts";
 
 function selectionKey(selection: NextSelection): string {

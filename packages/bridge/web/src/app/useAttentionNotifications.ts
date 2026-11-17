@@ -29,8 +29,7 @@
 import { useEffect } from "react";
 import type { SessionInfo } from "../../../src/core/index.ts";
 import { notifyTurnCompletion } from "../infra/lib/userNotification.ts";
-import type { SettlementNotice } from "../infra/state/protocol.ts";
-import { getStore } from "../infra/state/store.tsx";
+import { getStore, type SettlementNotice } from "../infra/state/index.ts";
 
 export function useAttentionNotifications(): void {
 	useEffect(() => {

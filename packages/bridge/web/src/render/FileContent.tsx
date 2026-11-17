@@ -10,7 +10,7 @@
 // `path`.
 // ============================================================================
 
-import { useStore } from "../infra/state/store.tsx";
+import { useStore } from "../infra/state/react.ts";
 import { CodeSnippet } from "./CodeSnippet.tsx";
 import styles from "./FileContent.module.css";
 import { MarkdownIcon, WrapIcon } from "./icons.tsx";

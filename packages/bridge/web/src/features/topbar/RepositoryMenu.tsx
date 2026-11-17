@@ -14,9 +14,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GitDiffFileStat } from "../../../../src/core/index.ts";
 import { formatWhenFull } from "../../infra/lib/time.ts";
-import { gitDiffRpc } from "../../infra/net/useRpc.ts";
-import { useStore } from "../../infra/state/store.tsx";
-import { lastBrowsedFile } from "../../infra/state/ui.ts";
+import { gitDiffRpc } from "../../infra/net/index.ts";
+import { lastBrowsedFile } from "../../infra/state/index.ts";
+import { useStore } from "../../infra/state/react.ts";
 import { AnchoredMenu, type MenuItem } from "../../render/AnchoredMenu.tsx";
 import { FolderIcon } from "../../render/icons.tsx";
 import { repositoryMenuRows } from "./repositoryMenuRows.ts";

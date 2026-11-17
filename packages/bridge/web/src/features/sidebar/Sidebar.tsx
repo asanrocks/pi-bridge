@@ -17,7 +17,7 @@
 
 import { memo, useCallback, useMemo } from "react";
 import type { ProjectInfo, SessionInfo, SessionLocation } from "../../../../src/core/index.ts";
-import type { SessionFolderPage } from "../../infra/state/store.ts";
+import type { SessionFolderPage } from "../../infra/state/index.ts";
 import { CloseIcon, MenuIcon } from "../../render/icons.tsx";
 import { PaneShell, type PaneShellHeaderActions, type PaneVariant } from "../../render/PaneShell.tsx";
 import type { PaneMode } from "../../render/usePaneMode.ts";

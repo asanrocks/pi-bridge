@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Document, SessionRef } from "../../../../src/core/index.ts";
 import { initFromEntries } from "../../../../src/core/index.ts";
-import { getStore } from "../state/store.tsx";
+import { getStore } from "../state/index.ts";
 import { createNavigationViewPort } from "./viewPort.ts";
 
 const REF: SessionRef = { projectId: "proj", sessionId: "s1", stem: "a" };

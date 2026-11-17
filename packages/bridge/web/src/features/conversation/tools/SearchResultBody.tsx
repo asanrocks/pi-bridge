@@ -7,8 +7,8 @@
 import { memo, useMemo } from "react";
 import type { JsonValue } from "../../../../../src/core/types.ts";
 import type { ToolActionVM } from "../../../../../src/viewmodel/index.ts";
-import type { ClientStore } from "../../../infra/state/store.ts";
-import { useStore } from "../../../infra/state/store.tsx";
+import type { ClientStore } from "../../../infra/state/index.ts";
+import { useStore } from "../../../infra/state/react.ts";
 import styles from "../actions.module.css";
 import type { ActionDetailsProps } from "./args.ts";
 import { truncationWarnings } from "./resultText.ts";

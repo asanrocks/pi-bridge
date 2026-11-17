@@ -36,8 +36,8 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import type { ViewModel } from "../../../../src/viewmodel/index.ts";
 import { latestReplyTurnKey } from "../../../../src/viewmodel/index.ts";
-import { getStore, useStore } from "../../infra/state/store.tsx";
-import { consumeSendAnchor, lastUserEntryIdOnPath, selectRenderDiverged } from "../../infra/state/ui.ts";
+import { consumeSendAnchor, getStore, lastUserEntryIdOnPath, selectRenderDiverged } from "../../infra/state/index.ts";
+import { useStore } from "../../infra/state/react.ts";
 
 interface ViewportTracking {
 	/** Pure geometry: viewport not at the live end. Drives the floating jump

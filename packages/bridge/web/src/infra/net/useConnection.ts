@@ -18,8 +18,7 @@ import { BridgeClient, type GetDaemonInfoReply } from "../../../../src/core/inde
 import { claimBootReload, clearReloadClaim, reloadFromDaemon } from "../lib/appUpgrade.ts";
 import { APP_BUILD } from "../lib/buildStamp.ts";
 import { parseRoute } from "../lib/routes.ts";
-import type { ConnectionState } from "../state/store.ts";
-import { getStore } from "../state/store.tsx";
+import { type ConnectionState, getStore } from "../state/index.ts";
 import { type BuildMismatch, detectBuildMismatch } from "./buildMismatch.ts";
 import { createConnectionPipeline } from "./connectionPipeline.ts";
 import { backoff, WsTransport } from "./connectionTransport.ts";

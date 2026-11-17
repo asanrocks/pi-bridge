@@ -11,7 +11,7 @@
 
 import { memo, useState } from "react";
 import type { ExtraProps } from "streamdown";
-import { useStore } from "../../infra/state/store.tsx";
+import { useStore } from "../../infra/state/react.ts";
 import dialogStyles from "../../render/Dialog.module.css";
 import { Dialog } from "../../render/Dialog.tsx";
 import { classifyHref } from "./links.ts";

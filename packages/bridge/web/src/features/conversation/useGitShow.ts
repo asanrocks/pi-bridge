@@ -5,7 +5,7 @@
 // surface as an error state, not a toast: they're expected.
 
 import { useCallback, useRef, useState } from "react";
-import { gitShowRpc } from "../../infra/net/useRpc.ts";
+import { gitShowRpc } from "../../infra/net/index.ts";
 
 export type GitShowState =
 	| { status: "idle" }

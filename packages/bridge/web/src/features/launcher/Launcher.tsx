@@ -16,9 +16,9 @@
 import { memo, useMemo } from "react";
 import { reloadFromDaemon } from "../../infra/lib/appUpgrade.ts";
 import { sortByLastActivity } from "../../infra/lib/sortByLastActivity.ts";
-import { useRpc } from "../../infra/net/useRpc.ts";
-import { connectionStatus } from "../../infra/state/connectionStatus.ts";
-import { useStore } from "../../infra/state/store.tsx";
+import { useRpc } from "../../infra/net/index.ts";
+import { connectionStatus } from "../../infra/state/index.ts";
+import { useStore } from "../../infra/state/react.ts";
 import { BrokenLinkIcon, WarningIcon } from "../../render/icons.tsx";
 import { HomeCompose } from "../composer/HomeCompose.tsx";
 import { BuildFooter } from "./BuildFooter.tsx";

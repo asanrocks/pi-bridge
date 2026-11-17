@@ -1,8 +1,8 @@
 import type { Route } from "../lib/routes.ts";
 import { writeRoute as writeRouteToUrl } from "../lib/routes.ts";
-import { rememberAddress } from "../persist/addressIndex.ts";
+import { rememberAddress } from "../persist/index.ts";
 import type { SessionRoute, SessionView, SessionViewPort } from "../session/index.ts";
-import { getStore } from "../state/store.ts";
+import { getStore } from "../state/index.ts";
 
 /** The URL route the port writes is the route module's own type; the
  * component only knows `SessionRoute`, so this adapter maps one to the other. */

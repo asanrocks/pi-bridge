@@ -27,8 +27,8 @@ import type {
 	RpcReply,
 } from "../../../../src/core/index.ts";
 import { findNextModel } from "../../../../src/viewmodel/index.ts";
-import { getStore, useStore } from "../../infra/state/store.tsx";
-import { lastBrowsedFile } from "../../infra/state/ui.ts";
+import { getStore, lastBrowsedFile } from "../../infra/state/index.ts";
+import { useStore } from "../../infra/state/react.ts";
 import { ComposeCard } from "./ComposeCard.tsx";
 import { DictationToggle } from "./DictationToggle.tsx";
 import { DictationToolbar } from "./DictationToolbar.tsx";

@@ -10,9 +10,9 @@
 import { memo } from "react";
 import type { GitIdentity, GitStampAnchor } from "../../../../src/core/index.ts";
 import { formatWhenFull } from "../../infra/lib/time.ts";
-import { gitBaseRpc } from "../../infra/net/useRpc.ts";
-import { useStore } from "../../infra/state/store.tsx";
-import { projectCwdOf } from "../../infra/state/ui.ts";
+import { gitBaseRpc } from "../../infra/net/index.ts";
+import { projectCwdOf } from "../../infra/state/index.ts";
+import { useStore } from "../../infra/state/react.ts";
 import { CaretIcon } from "../../render/icons.tsx";
 import styles from "./actions.module.css";
 import { withFoldLanding } from "./foldLanding.ts";

@@ -4,8 +4,8 @@
 // denial — and at most once per browser session.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getStore } from "../state/store.tsx";
 import { isInsecureOrigin, noteSecureContextFailure, secureContextGuide } from "./secureContext.ts";
+import { getStore } from "./store.ts";
 
 const ORIGIN = { hostname: "10.0.0.5", origin: "http://10.0.0.5:8080" };
 

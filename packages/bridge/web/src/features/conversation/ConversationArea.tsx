@@ -10,8 +10,8 @@
 import { memo, useEffect, useRef } from "react";
 import type { ViewModel } from "../../../../src/viewmodel/index.ts";
 import { useElementWidth } from "../../infra/lib/useElementWidth.ts";
-import { getStore, useStore } from "../../infra/state/store.tsx";
-import { selectRenderDiverged } from "../../infra/state/ui.ts";
+import { getStore, selectRenderDiverged } from "../../infra/state/index.ts";
+import { useStore } from "../../infra/state/react.ts";
 import { ArrowDownIcon } from "../../render/icons.tsx";
 import { AssistantTurnView } from "./AssistantTurnView.tsx";
 import styles from "./conversation.module.css";

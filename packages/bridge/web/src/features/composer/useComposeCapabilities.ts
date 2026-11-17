@@ -15,8 +15,8 @@
 
 import { useMemo } from "react";
 import type { ImageContent } from "../../../../src/core/index.ts";
-import { listFilesRpc } from "../../infra/net/useRpc.ts";
-import { useStore } from "../../infra/state/store.tsx";
+import { listFilesRpc } from "../../infra/net/index.ts";
+import { useStore } from "../../infra/state/react.ts";
 import type { ComposeCardProps } from "./ComposeCard.tsx";
 import { useImageAttachments } from "./useImageAttachments.ts";
 import { type PathCompletionEntry, usePathCompletion } from "./usePathCompletion.tsx";

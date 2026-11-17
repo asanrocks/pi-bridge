@@ -7,7 +7,7 @@
 // `${entryId}:b${blockIndex}` format the tool actions use.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useStore } from "../../../infra/state/store.tsx";
+import { useStore } from "../../../infra/state/react.ts";
 
 export type DetailsCap = "none" | "capped" | "uncapped";
 

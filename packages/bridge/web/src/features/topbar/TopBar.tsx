@@ -17,8 +17,7 @@
 
 import { memo, useEffect, useRef, useState } from "react";
 import { reloadFromDaemon } from "../../infra/lib/appUpgrade.ts";
-import { type ConnectionStatus, connectionStatus } from "../../infra/state/connectionStatus.ts";
-import type { ConnectionState } from "../../infra/state/store.ts";
+import { type ConnectionState, type ConnectionStatus, connectionStatus } from "../../infra/state/index.ts";
 import { BrokenLinkIcon, ClockIcon, MenuIcon } from "../../render/icons.tsx";
 import { RepositoryMenu } from "./RepositoryMenu.tsx";
 import styles from "./TopBar.module.css";

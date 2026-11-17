@@ -171,6 +171,63 @@ export function createComponents(packageRoot) {
 			allowedDependencies: ["../../../../src/core/", "vitest"],
 			allowNodeBuiltins: false,
 		},
+		{
+			name: "Browser state",
+			directory: join(webRoot, "infra", "state"),
+			publicEntries: new Set(["index.ts", "react.ts"]),
+			// The root tsconfig compiles `test/suite` without a JSX setting, so a
+			// Node-side integration test cannot import a door that re-exports the
+			// React binding. These files exercise the vanilla store and its
+			// selectors directly, which is the mechanism they test.
+			testDoors: new Set([
+				join(testRoot, "suite", "composer-draft.test.ts"),
+				join(testRoot, "suite", "lifecycle-trace.test.ts"),
+				join(testRoot, "suite", "load-bounds.test.ts"),
+				join(testRoot, "suite", "send-anchor.test.ts"),
+				join(testRoot, "suite", "store-unit.test.ts"),
+				join(testRoot, "suite", "trace-harness.ts"),
+			]),
+			// The store and its three slices, the selectors the UI reads it through,
+			// and the capability modules that present it. It reads browser-safe path
+			// helpers (`infra/lib`) and the pure model; it reaches no socket.
+			allowedDependencies: ["../lib/", "../../../../src/core/", "../../../../src/viewmodel/", "react", "vitest", "zustand"],
+			allowNodeBuiltins: false,
+		},
+		{
+			name: "Browser transport",
+			directory: join(webRoot, "infra", "net"),
+			publicEntries: new Set(["index.ts"]),
+			// Same JSX constraint as Browser state: these integration tests drive
+			// the pipeline under Node and name the modules they exercise.
+			testDoors: new Set([
+				join(testRoot, "suite", "lifecycle-trace.test.ts"),
+				join(testRoot, "suite", "load-bounds.test.ts"),
+				join(testRoot, "suite", "trace-harness.ts"),
+			]),
+			// The socket pipeline, the boot policy, and the publications they drive:
+			// the store, the cache, and the Session selection it commits into. No UI
+			// module and no feature may be reached from here.
+			allowedDependencies: [
+				"../lib/",
+				"../persist/",
+				"../session/",
+				"../state/",
+				"../../../../src/core/",
+				"react",
+				"vitest",
+			],
+			allowNodeBuiltins: false,
+		},
+		{
+			name: "Browser persistence",
+			directory: join(webRoot, "infra", "persist"),
+			publicEntries: new Set(["index.ts"]),
+			testDoors: new Set(),
+			// Browser storage adapters: IndexedDB entry cache, address index, drafts.
+			// They map durable identities and documents; they never parse frames.
+			allowedDependencies: ["../lib/", "../../../../src/core/"],
+			allowNodeBuiltins: false,
+		},
 	];
 }
 
@@ -206,10 +263,20 @@ export function createLayers(packageRoot) {
 
 /** Directories whose immediate subdirectories are all components. Adding a
  * component is a decision, so a new directory here fails until the table names
- * it. A directory that is not a root may hold plain modules. */
+ * it. A directory that is not a root may hold plain modules.
+ *
+ * A root may also name shared leaves: directories it deliberately keeps as
+ * plain module collections rather than components. `infra/lib` is one — a set
+ * of independent browser-safe helpers with no single concept to own, which a
+ * barrel would turn into a grab bag. Naming the leaf here keeps the rule
+ * strict: an unlisted directory still fails. */
 export function createComponentRoots(packageRoot) {
 	const sourceRoot = join(packageRoot, "src");
-	return [join(sourceRoot, "core"), join(sourceRoot, "host")];
+	return [
+		{ directory: join(sourceRoot, "core"), sharedLeaves: new Set() },
+		{ directory: join(sourceRoot, "host"), sharedLeaves: new Set() },
+		{ directory: join(packageRoot, "web", "src", "infra"), sharedLeaves: new Set(["lib"]) },
+	];
 }
 
 /** The package entry points re-export whole layers, so a layer file that
@@ -635,16 +702,18 @@ export function checkBoundaries({
 		}
 	}
 
-	// Every subdirectory of a component root must be a component, so the tree
-	// cannot grow one the table does not name.
+	// Every subdirectory of a component root must be a component or a declared
+	// shared leaf, so the tree cannot grow an unowned directory.
 	for (const root of componentRoots) {
-		for (const entry of readdirSync(root, { withFileTypes: true })) {
+		if (!existsSync(root.directory)) continue;
+		for (const entry of readdirSync(root.directory, { withFileTypes: true })) {
 			if (!entry.isDirectory() || entry.name === "node_modules" || entry.name === "dist") continue;
-			const directory = join(root, entry.name);
+			if (root.sharedLeaves.has(entry.name)) continue;
+			const directory = join(root.directory, entry.name);
 			if (components.some((component) => isWithin(directory, component.directory))) continue;
 			failures.push(
 				`${relative(packageRoot, directory)} is not a declared component — name it in ` +
-					"scripts/check-bridge-boundaries.mjs with index.ts and contract.ts as its public entries",
+					"scripts/check-bridge-boundaries.mjs with a public entry, or declare it a shared leaf of its root",
 			);
 		}
 	}
@@ -663,7 +732,7 @@ export function checkBoundaries({
 				if (component.publicEntries.has(entry)) continue;
 				failures.push(
 					`${relative(packageRoot, file)} imports "${specifier}" — ${component.name} internals are private; ` +
-						`import ${relative(packageRoot, component.directory)}/index.ts or .../contract.ts`,
+						`import ${relative(packageRoot, component.directory)}/{${[...component.publicEntries].join(", ")}}`,
 				);
 			}
 		}

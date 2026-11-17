@@ -6,13 +6,13 @@
 // otherwise no allowlist) and every string is copyable through the
 // dialog-scoped execCommand fallback in `infra/lib/clipboard.ts`, because
 // navigator.clipboard is exactly what is missing. Raised lazily and at most
-// once per browser session by `infra/lib/secureContext.ts`.
+// once per browser session by `infra/state/secureContext.ts`.
 // ============================================================================
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { COPIED_FEEDBACK_MS, copyWithExecCommandFallback } from "../infra/lib/clipboard.ts";
-import { type SecureContextStep, secureContextGuide } from "../infra/lib/secureContext.ts";
-import { useStore } from "../infra/state/store.tsx";
+import { type SecureContextStep, secureContextGuide } from "../infra/state/index.ts";
+import { useStore } from "../infra/state/react.ts";
 import dialogStyles from "../render/Dialog.module.css";
 import { Dialog } from "../render/Dialog.tsx";
 import { CheckIcon, CopyIcon } from "../render/icons.tsx";

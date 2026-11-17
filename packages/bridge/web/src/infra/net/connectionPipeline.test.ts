@@ -16,7 +16,7 @@ import type {
 } from "../../../../src/core/index.ts";
 import { initFromEntries } from "../../../../src/core/index.ts";
 import type { FlushScheduler } from "../session/index.ts";
-import { getStore } from "../state/store.tsx";
+import { getStore } from "../state/index.ts";
 import { type ConnectionPipeline, createConnectionPipeline } from "./connectionPipeline.ts";
 import { resetSessionAppForTests, sessionInterruptPublication, sessionObserve, sessionOpen } from "./sessionApp.ts";
 

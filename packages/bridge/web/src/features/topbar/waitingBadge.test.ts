@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { SessionInfo, SessionLocation } from "../../../../src/core/index.ts";
-import { addressKeyOf } from "../../infra/state/protocol.ts";
+import { addressKeyOf } from "../../infra/state/index.ts";
 import { waitingBadgeCount, waitingNewCount } from "./waitingBadge.ts";
 
 function row(stem: string, location: SessionLocation, running = false, projectId = "p"): SessionInfo {

@@ -5,8 +5,8 @@
 // ============================================================================
 
 import { memo, useCallback } from "react";
-import type { Toast } from "../infra/state/store.ts";
-import { getStore, useStore } from "../infra/state/store.tsx";
+import { getStore, type Toast } from "../infra/state/index.ts";
+import { useStore } from "../infra/state/react.ts";
 import { CloseIcon } from "../render/icons.tsx";
 import styles from "./ToastBar.module.css";
 

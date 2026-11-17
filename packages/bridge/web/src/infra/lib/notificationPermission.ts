@@ -6,7 +6,7 @@
 // request path writes.
 // ============================================================================
 
-import { noteSecureContextFailure } from "./secureContext.ts";
+import { noteSecureContextFailure } from "../state/index.ts";
 
 type PermissionState = "granted" | "denied" | "unavailable";
 

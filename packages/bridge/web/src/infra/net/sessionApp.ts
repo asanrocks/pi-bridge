@@ -17,8 +17,7 @@
 
 import type { BridgeClient, ProjectInfo, PullRequestItem } from "../../../../src/core/index.ts";
 import type { Route } from "../lib/routes.ts";
-import { lookupSessionId } from "../persist/addressIndex.ts";
-import { getEntryCache } from "../persist/entryCache.ts";
+import { getEntryCache, lookupSessionId } from "../persist/index.ts";
 import type {
 	SessionController,
 	SessionDeps,
@@ -27,7 +26,7 @@ import type {
 	SessionTarget,
 } from "../session/index.ts";
 import { createSessionController } from "../session/index.ts";
-import { getStore } from "../state/store.ts";
+import { getStore } from "../state/index.ts";
 import { createBrowserFlushScheduler } from "./browserScheduler.ts";
 import { resolveLatestSession } from "./latestSession.ts";
 import { type LocalSessionSeed, restoreLocalSession } from "./sessionBoot.ts";

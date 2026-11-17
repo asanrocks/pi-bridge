@@ -23,11 +23,9 @@
 
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { sessionAccounting } from "../../../../src/viewmodel/index.ts";
-import { useRpc } from "../../infra/net/useRpc.ts";
-import type { ComposerDraft } from "../../infra/state/composer.ts";
-import type { ClientStore } from "../../infra/state/store.ts";
-import { getStore, useStore } from "../../infra/state/store.tsx";
-import { selectRenderDiverged } from "../../infra/state/ui.ts";
+import { useRpc } from "../../infra/net/index.ts";
+import { type ClientStore, type ComposerDraft, getStore, selectRenderDiverged } from "../../infra/state/index.ts";
+import { useStore } from "../../infra/state/react.ts";
 import { AnchoredMenu, type MenuItem } from "../../render/AnchoredMenu.tsx";
 import { ComposeBar, type ComposeDot } from "./ComposeBar.tsx";
 import cardStyles from "./ComposeCard.module.css";

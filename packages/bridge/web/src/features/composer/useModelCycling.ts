@@ -10,7 +10,7 @@
 
 import { useCallback, useMemo } from "react";
 import { findNextModel } from "../../../../src/viewmodel/index.ts";
-import { useStore } from "../../infra/state/store.tsx";
+import { useStore } from "../../infra/state/react.ts";
 import { useNextSelection } from "./useNextSelection.ts";
 
 export function useModelCycling(): (direction: "forward" | "backward") => void {

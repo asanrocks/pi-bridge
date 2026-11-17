@@ -9,8 +9,8 @@
 import { useCallback, useRef, useState } from "react";
 import type { ImageContent } from "../../../../src/core/index.ts";
 import { MAX_ATTACHMENTS, prepareImageFiles } from "../../infra/lib/imageResize.ts";
-import { selectDraftImages } from "../../infra/state/store.ts";
-import { useStore } from "../../infra/state/store.tsx";
+import { selectDraftImages } from "../../infra/state/index.ts";
+import { useStore } from "../../infra/state/react.ts";
 
 export interface ImageAttachmentHandlers {
 	onDragEnter: (e: React.DragEvent) => void;

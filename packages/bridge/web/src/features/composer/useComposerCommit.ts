@@ -29,8 +29,7 @@
 import { useCallback } from "react";
 import type { ImageContent, ModelRef } from "../../../../src/core/index.ts";
 import { requestNotificationPermission } from "../../infra/lib/notificationPermission.ts";
-import { getStore } from "../../infra/state/store.tsx";
-import { selectRenderDiverged } from "../../infra/state/ui.ts";
+import { getStore, selectRenderDiverged } from "../../infra/state/index.ts";
 import { nextSelectionOf } from "./nextSelection.ts";
 import { sendOutcomeOf } from "./sendOutcome.ts";
 

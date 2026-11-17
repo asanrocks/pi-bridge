@@ -30,7 +30,7 @@
 import { useEffect, useRef, useState } from "react";
 import { UnreadMessageCounter } from "../infra/lib/unreadCounter.ts";
 import { closeUserNotification, notifyTurnCompletion } from "../infra/lib/userNotification.ts";
-import { getStore } from "../infra/state/store.tsx";
+import { getStore } from "../infra/state/index.ts";
 
 // ---------------------------------------------------------------------------
 // Activity signal

@@ -9,7 +9,7 @@ import { type MutableRefObject, memo, useCallback, useMemo, useState } from "rea
 import type { Entry } from "../../../../src/core/index.ts";
 import { newestLeafInSubtree, type UserTurn } from "../../../../src/viewmodel/index.ts";
 import { COPIED_FEEDBACK_MS, copyToClipboard } from "../../infra/lib/clipboard.ts";
-import { useStore } from "../../infra/state/store.tsx";
+import { useStore } from "../../infra/state/react.ts";
 import type { MenuItem } from "../../render/AnchoredMenu.tsx";
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, CopyIcon, PencilIcon } from "../../render/icons.tsx";
 import { ResultImages } from "../../render/ResultImages.tsx";

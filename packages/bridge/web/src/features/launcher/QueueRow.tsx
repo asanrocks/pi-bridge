@@ -13,7 +13,7 @@ import { memo } from "react";
 import type { SessionInfo } from "../../../../src/core/index.ts";
 import { formatWhenFull } from "../../infra/lib/time.ts";
 import { useLabelClock } from "../../infra/lib/useNow.ts";
-import { useRpc } from "../../infra/net/useRpc.ts";
+import { useRpc } from "../../infra/net/index.ts";
 import { ToolChip } from "../../render/ToolChip.tsx";
 import { type ActivityLine, activityLine, activityLineTitle } from "../sidebar/activityLine.ts";
 import { sessionTime } from "../sidebar/sessionTime.ts";

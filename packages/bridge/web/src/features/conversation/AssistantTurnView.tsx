@@ -19,7 +19,7 @@ import {
 	type TurnRecovery,
 	type TurnSegment,
 } from "../../../../src/viewmodel/index.ts";
-import { useStore } from "../../infra/state/store.tsx";
+import { useStore } from "../../infra/state/react.ts";
 import { displayModelName, displayProviderName } from "../../render/modelNames.ts";
 import { ActionGroupView } from "./ActionGroupView.tsx";
 import { formatLiveStatus } from "./format.ts";

@@ -14,9 +14,8 @@
 // local instead of arriving as a toast after the fact.
 
 import { memo, type Ref, useCallback, useEffect, useRef, useState } from "react";
-import { useRpc } from "../../infra/net/useRpc.ts";
-import { getStore } from "../../infra/state/store.tsx";
-import { selectRenderDiverged } from "../../infra/state/ui.ts";
+import { useRpc } from "../../infra/net/index.ts";
+import { getStore, selectRenderDiverged } from "../../infra/state/index.ts";
 import { Popover } from "../../render/Popover.tsx";
 import styles from "./turns.module.css";
 

@@ -14,8 +14,8 @@
 import { useCallback, useRef, useState } from "react";
 import type { SessionLocation } from "../../../../src/core/index.ts";
 import { useMediaQuery } from "../../infra/lib/useMediaQuery.ts";
-import { useRpc } from "../../infra/net/useRpc.ts";
-import { useStore } from "../../infra/state/store.tsx";
+import { useRpc } from "../../infra/net/index.ts";
+import { useStore } from "../../infra/state/react.ts";
 import { usePaneMode } from "../../render/usePaneMode.ts";
 import { QuickSwitcher } from "./QuickSwitcher.tsx";
 import { Sidebar } from "./Sidebar.tsx";

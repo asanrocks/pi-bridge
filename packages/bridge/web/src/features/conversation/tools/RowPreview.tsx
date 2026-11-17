@@ -11,8 +11,8 @@
 
 import { memo } from "react";
 import { resultPullPaths, type ToolActionVM } from "../../../../../src/viewmodel/index.ts";
-import { enqueuePulls } from "../../../infra/net/pullQueue.ts";
-import { useStore } from "../../../infra/state/store.tsx";
+import { enqueuePulls } from "../../../infra/net/index.ts";
+import { useStore } from "../../../infra/state/react.ts";
 import styles from "../actions.module.css";
 import { useResultText } from "./args.ts";
 import { errorPreviewLine, headPreview } from "./resultText.ts";

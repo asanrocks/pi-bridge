@@ -32,9 +32,8 @@ import type {
 	TextPolishReply,
 } from "../../../../src/core/index.ts";
 import { projectPath, sessionPath } from "../lib/routes.ts";
-import { rememberAddress } from "../persist/addressIndex.ts";
-import { getStore } from "../state/store.tsx";
-import { selectRenderDiverged } from "../state/ui.ts";
+import { rememberAddress } from "../persist/index.ts";
+import { getStore, selectRenderDiverged } from "../state/index.ts";
 import {
 	getSessionClient,
 	sessionCommands,

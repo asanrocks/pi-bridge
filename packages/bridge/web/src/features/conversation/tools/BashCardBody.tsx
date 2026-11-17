@@ -8,7 +8,7 @@
 // the skeleton's status line; the command in its header line.
 
 import { memo, useCallback, useMemo } from "react";
-import { useStore } from "../../../infra/state/store.tsx";
+import { useStore } from "../../../infra/state/react.ts";
 import styles from "../actions.module.css";
 import type { ActionDetailsProps } from "./args.ts";
 import { TruncationNotice } from "./CardSkeleton.tsx";

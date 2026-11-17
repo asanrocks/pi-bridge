@@ -21,7 +21,7 @@ import {
 	turnKeyOf,
 } from "../../../src/viewmodel/index.ts";
 import { copyToClipboard } from "../infra/lib/clipboard.ts";
-import { getStore } from "../infra/state/store.tsx";
+import { getStore } from "../infra/state/index.ts";
 import type { AppKeyHandlers } from "./keybindings.ts";
 
 export interface KeyboardRingDeps {

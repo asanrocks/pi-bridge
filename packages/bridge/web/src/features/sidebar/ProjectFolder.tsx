@@ -22,7 +22,7 @@
 
 import { memo, useEffect, useMemo } from "react";
 import type { ProjectInfo, SessionInfo, SessionLocation, SessionTarget } from "../../../../src/core/index.ts";
-import type { SessionFolderPage } from "../../infra/state/store.ts";
+import type { SessionFolderPage } from "../../infra/state/index.ts";
 import { CaretIcon, ChevronDownIcon, ChevronUpIcon, PlusIcon } from "../../render/icons.tsx";
 import { advanceReveal, effectiveReveal, type FolderState, floorReveal, retreatReveal } from "./foldState.ts";
 import { SessionRow } from "./SessionRow.tsx";

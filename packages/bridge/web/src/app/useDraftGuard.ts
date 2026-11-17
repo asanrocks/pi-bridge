@@ -19,8 +19,9 @@
 // ============================================================================
 
 import { useEffect, useRef } from "react";
-import { isAppReloadInFlight } from "../lib/appUpgrade.ts";
-import { getStore, useStore } from "../state/store.tsx";
+import { isAppReloadInFlight } from "../infra/lib/appUpgrade.ts";
+import { getStore } from "../infra/state/index.ts";
+import { useStore } from "../infra/state/react.ts";
 
 const DRAFT_PREFIX = "pi-bridge:draft:";
 

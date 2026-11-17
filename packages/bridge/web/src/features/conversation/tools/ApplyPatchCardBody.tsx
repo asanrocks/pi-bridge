@@ -12,7 +12,7 @@
 
 import { memo } from "react";
 import { applyPatchInput, displayPath, parseApplyPatch } from "../../../../../src/viewmodel/index.ts";
-import { useStore } from "../../../infra/state/store.tsx";
+import { useStore } from "../../../infra/state/react.ts";
 import { CodeSnippet } from "../../../render/CodeSnippet.tsx";
 import { highlightLanguageFor } from "../../../render/lang.ts";
 import styles from "../actions.module.css";
