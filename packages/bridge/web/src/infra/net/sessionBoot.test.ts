@@ -8,8 +8,8 @@
 // ============================================================================
 
 import { beforeEach, describe, expect, it } from "vitest";
-import type { CacheEntryRecord, Document, Entry, SessionStatusHint } from "../../../../src/core/index.ts";
-import { seedDocument } from "../../../../src/core/index.ts";
+import type { CacheEntryRecord, Document, PersistedEntry, SessionStatusHint } from "../../../../src/core/index.ts";
+import { entryForCache, seedDocument } from "../../../../src/core/index.ts";
 import { getStore } from "../state/store.tsx";
 import { resetSessionAppForTests, sessionLocalSeed } from "./sessionApp.ts";
 import { type LocalRestoreDeps, restoreLocalSession } from "./sessionBoot.ts";
@@ -40,7 +40,7 @@ function emptyDocument(): Document {
 }
 
 function msgRecord(sessionId: string, ord: number, entryId: string): CacheEntryRecord {
-	const entry: Entry = {
+	const entry: PersistedEntry = {
 		kind: "message",
 		id: entryId,
 		parentId: null,
@@ -50,7 +50,7 @@ function msgRecord(sessionId: string, ord: number, entryId: string): CacheEntryR
 		role: "user",
 		content: [{ type: "text", text: `text of ${entryId}` }],
 	};
-	return { sessionId, ord, entryId, entry };
+	return { sessionId, ord, entryId, entry: entryForCache(entry) };
 }
 
 function resetStore(): void {

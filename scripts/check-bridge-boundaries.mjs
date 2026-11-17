@@ -26,6 +26,20 @@ const webRoot = join(packageRoot, "web", "src");
 
 const components = [
 	{
+		name: "Entry projection",
+		directory: join(sourceRoot, "core", "projection"),
+		publicEntries: new Set(["index.ts", "contract.ts"]),
+		testDoors: new Set(),
+		// The persisted conversion boundary and the generic Document tools it
+		// composes: no host, store, socket, cache, or feature module.
+		allowedDependencies: [
+			"../document.ts",
+			"../document-path.ts",
+			"../types.ts",
+			"@earendil-works/pi-coding-agent",
+		],
+	},
+	{
 		name: "Session runtime",
 		directory: join(sourceRoot, "host", "session-runtime"),
 		publicEntries: new Set(["index.ts", "contract.ts"]),
@@ -62,7 +76,7 @@ const components = [
 		testDoors: new Set(),
 		// Pure selection and replication: the browser-safe core, and no store,
 		// socket, cache adapter, or feature module. Those enter as values.
-		allowedDependencies: ["../../../../src/core/"],
+		allowedDependencies: ["../../../../src/core/", "vitest"],
 	},
 ];
 
@@ -108,14 +122,14 @@ for (const component of components) {
 // Dependency direction: a component's own files may reach only its declared
 // outside world. Relative entries are resolved against the component
 // directory; bare entries are package prefixes. Node builtins and the pi
-// packages a component executes are always allowed. Test files are exempt:
-// they are the component's own harness.
+// packages a component executes are always allowed. Test files are included:
+// a component's test harness names its own dependencies and may not borrow
+// production reach.
 for (const component of components) {
 	const declared = component.allowedDependencies ?? [];
 	const allowedPaths = declared.filter((d) => d.startsWith(".")).map((d) => resolve(component.directory, d));
 	const allowedPackages = declared.filter((d) => !d.startsWith("."));
 	for (const file of collect(component.directory)) {
-		if (file.includes(".test.")) continue;
 		const source = readFileSync(file, "utf8");
 		for (const match of source.matchAll(specifierPattern)) {
 			const specifier = match[1];
