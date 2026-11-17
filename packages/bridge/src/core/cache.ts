@@ -159,21 +159,62 @@ const asRecord = (value: unknown): Record<string, unknown> | null =>
 
 const isOptionalString = (value: unknown): boolean => value === undefined || typeof value === "string";
 const isNullableString = (value: unknown): boolean => value === null || typeof value === "string";
+const isOptionalNullableString = (value: unknown): boolean => value === undefined || isNullableString(value);
+const isOptionalNullableNumber = (value: unknown): boolean =>
+	value === undefined || value === null || typeof value === "number";
+
+function isJsonValue(value: unknown): boolean {
+	if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+		return true;
+	}
+	if (Array.isArray(value)) return value.every(isJsonValue);
+	const record = asRecord(value);
+	return record !== null && Object.values(record).every(isJsonValue);
+}
+
+/** The usage shape consumers read (accounting and stats). */
+function isUsage(value: unknown): boolean {
+	const usage = asRecord(value);
+	if (usage === null) return false;
+	for (const key of ["input", "output", "cacheRead", "cacheWrite", "totalTokens"]) {
+		if (typeof usage[key] !== "number") return false;
+	}
+	const cost = asRecord(usage.cost);
+	if (cost === null) return false;
+	for (const key of ["input", "output", "cacheRead", "cacheWrite", "total"]) {
+		if (typeof cost[key] !== "number") return false;
+	}
+	return true;
+}
+
+const isOptionalUsage = (value: unknown): boolean => value === undefined || isUsage(value);
+const isOptionalStringArray = (value: unknown): boolean =>
+	value === undefined || (Array.isArray(value) && value.every((item) => typeof item === "string"));
 
 /** Cache blocks are the stripped forms: thinking text and tool-call arguments
- * must be null, not merely present. */
+ * must be null, not merely present. Optional metadata is validated when
+ * present so a malformed value cannot pass the narrowing. */
 function isCacheContentBlock(value: unknown): boolean {
 	const block = asRecord(value);
 	if (block === null || typeof block.type !== "string") return false;
 	switch (block.type) {
 		case "text":
-			return typeof block.text === "string";
+			return typeof block.text === "string" && isOptionalString(block.textSignature);
 		case "image":
 			return typeof block.data === "string" && typeof block.mimeType === "string";
 		case "thinking":
-			return block.thinking === null && isOptionalString(block.thinkingSignature);
+			return (
+				block.thinking === null &&
+				isOptionalString(block.thinkingSignature) &&
+				(block.redacted === undefined || typeof block.redacted === "boolean")
+			);
 		case "toolCall":
-			return typeof block.id === "string" && typeof block.name === "string" && block.arguments === null;
+			return (
+				typeof block.id === "string" &&
+				typeof block.name === "string" &&
+				block.arguments === null &&
+				isOptionalString(block.thoughtSignature)
+			);
 		default:
 			return false;
 	}
@@ -191,7 +232,18 @@ function isCacheKindShape(entry: Record<string, unknown>): boolean {
 			return (
 				(entry.role === "user" || entry.role === "assistant" || entry.role === "system") &&
 				isCacheContent(entry.content) &&
-				(entry.sections === undefined || entry.sections === null)
+				(entry.sections === undefined || entry.sections === null) &&
+				isOptionalStringArray(entry.sectionNames) &&
+				isOptionalStringArray(entry.removedSectionNames) &&
+				isOptionalString(entry.api) &&
+				isOptionalString(entry.provider) &&
+				isOptionalString(entry.model) &&
+				isOptionalString(entry.stopReason) &&
+				isOptionalNullableString(entry.responseModel) &&
+				isOptionalNullableString(entry.responseId) &&
+				isOptionalNullableString(entry.errorMessage) &&
+				isOptionalUsage(entry.usage) &&
+				isOptionalNullableNumber(entry.durationMs)
 			);
 		case "tool_result":
 			return (
@@ -199,7 +251,8 @@ function isCacheKindShape(entry: Record<string, unknown>): boolean {
 				typeof entry.toolName === "string" &&
 				entry.content === null &&
 				entry.details === null &&
-				typeof entry.isError === "boolean"
+				typeof entry.isError === "boolean" &&
+				isOptionalNullableNumber(entry.durationMs)
 			);
 		case "bash_execution":
 			return (
@@ -216,11 +269,16 @@ function isCacheKindShape(entry: Record<string, unknown>): boolean {
 				typeof entry.summary === "string" &&
 				typeof entry.firstKeptEntryId === "string" &&
 				typeof entry.tokensBefore === "number" &&
+				(entry.usage === null || isUsage(entry.usage)) &&
+				isJsonValue(entry.details) &&
 				typeof entry.fromHook === "boolean"
 			);
 		case "branch_summary":
 			return (
-				typeof entry.fromId === "string" && typeof entry.summary === "string" && typeof entry.fromHook === "boolean"
+				typeof entry.fromId === "string" &&
+				typeof entry.summary === "string" &&
+				isJsonValue(entry.details) &&
+				typeof entry.fromHook === "boolean"
 			);
 		case "model_change":
 			return typeof entry.provider === "string" && typeof entry.modelId === "string";
@@ -231,15 +289,16 @@ function isCacheKindShape(entry: Record<string, unknown>): boolean {
 		case "session_info":
 			return isOptionalString(entry.name);
 		case "custom":
-			return typeof entry.customType === "string";
+			return typeof entry.customType === "string" && isJsonValue(entry.data);
 		case "custom_message":
 			return (
 				typeof entry.customType === "string" &&
 				(entry.content === null || isCacheContent(entry.content)) &&
+				isJsonValue(entry.details) &&
 				typeof entry.display === "boolean"
 			);
 		case "unknown":
-			return typeof entry.sourceType === "string";
+			return typeof entry.sourceType === "string" && isJsonValue(entry.data);
 		case "internal":
 			return typeof entry.sourceType === "string";
 		default:

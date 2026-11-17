@@ -443,4 +443,47 @@ describe("cache trust boundary", () => {
 		const filledThinking: CacheEntry = { ...cached, content: [{ type: "thinking", thinking: "secret" }] };
 		expect(isCacheEntry(filledThinking)).toBe(false);
 	});
+
+	it("accepts absent optional assistant metadata and validates it when present", () => {
+		const base = {
+			kind: "message",
+			id: "m1",
+			parentId: null,
+			timestamp: "",
+			isSealed: true,
+			ord: 0,
+			role: "assistant",
+			content: [{ type: "text", text: "hi" }],
+		} satisfies CacheEntry;
+		expect(isCacheEntry(base)).toBe(true);
+
+		const full = {
+			...base,
+			api: "anthropic",
+			provider: "anthropic",
+			model: "claude",
+			stopReason: "stop",
+			responseModel: null,
+			responseId: null,
+			errorMessage: null,
+			durationMs: 12,
+			sectionNames: ["tools"],
+			removedSectionNames: [],
+			usage: {
+				input: 1,
+				output: 2,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 3,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+		};
+		expect(isCacheEntry(full)).toBe(true);
+
+		expect(isCacheEntry({ ...base, api: 7 })).toBe(false);
+		expect(isCacheEntry({ ...base, usage: { input: 1 } })).toBe(false);
+		expect(isCacheEntry({ ...base, content: [{ type: "thinking", thinking: null, thinkingSignature: 7 }] })).toBe(
+			false,
+		);
+	});
 });

@@ -121,9 +121,11 @@ storage.
   are always `null`; pull responses are never persisted.
 - `decodeCacheRecord`/`decodeCacheRecords` validate stored records at the
   IndexedDB boundary (session key, integer ord, entry id/ord agreement, known
-  kind, persisted lifecycle). A stored record is never cast into the typed
-  representation: a record that fails validation is dropped, which at worst
-  costs a cursor and yields a full replacement.
+  kind, persisted lifecycle, and every required or optional field the cache
+  representation carries — optional metadata is checked only when present). A
+  stored record is never cast into the typed representation: a record that
+  fails validation is dropped, which at worst costs a cursor and yields a full
+  replacement.
 - `planCacheWrites(sessionId, before, after)` selects changed or new sealed
   entries with an `ord`, excludes every unsealed entry, strips lazy fields,
   and returns records ordered by `ord`. It uses structural sharing to skip
