@@ -6,7 +6,7 @@
 
 import { useCallback } from "react";
 import type { ImageContent, JsonValue } from "../../../../../src/core/document/contract.ts";
-import type { SessionInfo } from "../../../../../src/core/types.ts";
+import type { SessionInfo } from "../../../../../src/core/protocol/contract.ts";
 import type { ToolActionVM } from "../../../../../src/viewmodel/index.ts";
 import { displayPath } from "../../../../../src/viewmodel/index.ts";
 import { useStore } from "../../../infra/state/react.ts";

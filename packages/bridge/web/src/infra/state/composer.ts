@@ -10,7 +10,7 @@
 
 import type { StateCreator } from "zustand/vanilla";
 import type { ImageContent, ModelRef } from "../../../../src/core/document/contract.ts";
-import { MAX_IMAGES_PER_MESSAGE } from "../../../../src/core/types.ts";
+import { MAX_IMAGES_PER_MESSAGE } from "../../../../src/core/protocol/index.ts";
 import type { ClientStore } from "./store.ts";
 
 export type ComposerDraft =

@@ -21,7 +21,7 @@ import type {
 	SessionListCursor,
 	SessionOutcome,
 	SessionRef,
-} from "../../../../src/core/types.ts";
+} from "../../../../src/core/protocol/contract.ts";
 import type { ComposerDraft } from "./composer.ts";
 import type { ClientStore } from "./store.ts";
 

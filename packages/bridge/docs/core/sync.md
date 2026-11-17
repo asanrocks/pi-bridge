@@ -73,7 +73,9 @@ not altered its local record contents.
 (`src/core/replication/`) consumes the projection's typed view — the canonical
 Document, persisted entries in file order, and live forms — and emits exactly
 one address-bearing frame. It never re-projects pi's entry list, so an
-uninstalled or stale read cannot invent an entry.
+uninstalled or stale read cannot invent an entry. The frame's envelopes are the
+Protocol component's type-only contract (`src/core/protocol/contract.ts`): sync
+policy names the wire vocabulary without the client that composes it.
 
 With a valid cursor it emits a `patch` whose `session` is the supplied
 `SessionRef`. The operations are, in order:

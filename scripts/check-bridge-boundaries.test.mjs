@@ -23,6 +23,7 @@ const script = fileURLToPath(new URL("./check-bridge-boundaries.mjs", import.met
  * asserts the rule it is about instead of the table's door check. */
 const fixtureComponents = [
 	"packages/bridge/src/core/document",
+	"packages/bridge/src/core/protocol",
 	"packages/bridge/src/core/replication",
 	"packages/bridge/src/core/projection",
 	"packages/bridge/src/host/session-runtime",
@@ -134,11 +135,11 @@ test("rejects an outside private import or re-export of the Document component",
 test("rejects the Document component reaching wire types or the pi runtime", async (t) => {
 	const root = await fixture(t, {
 		"src/core/document/document.ts": [
-			'import type { SessionRef } from "../types.ts";',
+			'import type { SessionRef } from "../protocol/contract.ts";',
 			'import type { SessionEntry } from "@earendil-works/pi-coding-agent";',
 			"export const value = 1;",
 		].join("\n"),
-		"src/core/types.ts": "export interface SessionRef {}\n",
+		"src/core/protocol/contract.ts": "export interface SessionRef {}\n",
 	});
 	// One failure per undeclared specifier: the model and its transformations
 	// name no outside world, so an RPC envelope or pi's entry type cannot enter.
@@ -151,7 +152,7 @@ test("accepts Replication reaching the Document, projection, and wire types", as
 	const root = await fixture(t, {
 		"src/core/replication/sync.ts": [
 			'import type { ProjectionView } from "../projection/index.ts";',
-			'import type { InitialSyncFrame } from "../types.ts";',
+			'import type { InitialSyncFrame } from "../protocol/contract.ts";',
 			'import { entryPath } from "../document/index.ts";',
 			"export const frame = entryPath;",
 			"export type View = ProjectionView;",
@@ -159,7 +160,7 @@ test("accepts Replication reaching the Document, projection, and wire types", as
 		].join("\n"),
 		"src/core/document/index.ts": "export const entryPath = 1;\n",
 		"src/core/projection/index.ts": "export type ProjectionView = {};\n",
-		"src/core/types.ts": "export type InitialSyncFrame = {};\n",
+		"src/core/protocol/contract.ts": "export type InitialSyncFrame = {};\n",
 	});
 	assert.deepEqual(violations(root), []);
 });
@@ -178,19 +179,102 @@ test("rejects an outside private import of the Replication component", async (t)
 test("rejects Replication reaching a wire client or a storage implementation", async (t) => {
 	// The component is sync policy, not the transport: a concrete client or a
 	// browser storage adapter would put a socket or IndexedDB behind the
-	// replica. Those enter through the component's injected seams instead.
+	// replica. Those enter through the component's injected seams instead, and
+	// the wire envelopes come through the type-only Protocol contract.
 	const root = await fixture(t, {
 		"src/core/replication/mirror.ts": [
-			'import { BridgeClient } from "../client.ts";',
+			'import { BridgeClient } from "../protocol/index.ts";',
 			'import { openDB } from "../indexeddb.ts";',
 			"export const value = BridgeClient ?? openDB;",
 		].join("\n"),
-		"src/core/client.ts": "export const BridgeClient = 1;\n",
+		"src/core/protocol/index.ts": "export const BridgeClient = 1;\n",
 		"src/core/indexeddb.ts": "export const openDB = 1;\n",
 	});
 	const found = violations(root);
 	assert.equal(found.length, 2);
 	assert.ok(found.every((failure) => /Replication may reach only:/.test(failure)));
+});
+
+test("accepts an outside import of the Protocol public entry and type-only contract", async (t) => {
+	const root = await fixture(t, {
+		"src/core/protocol/impl.ts": "export const value = 1;\n",
+		"src/core/protocol/index.ts": 'export { value } from "./impl.ts";\n',
+		"src/core/protocol/contract.ts": "export interface Contract {}\n",
+		"src/host/consumer.ts": [
+			'import { value } from "../core/protocol/index.ts";',
+			'import type { Contract } from "../core/protocol/contract.ts";',
+			"export const consumer = value;",
+			"export type Consumer = Contract;",
+		].join("\n"),
+	});
+	assert.deepEqual(violations(root), []);
+});
+
+test("rejects an outside private import or re-export of the Protocol component", async (t) => {
+	const imported = await fixture(t, {
+		"src/core/protocol/client.ts": "export const BridgeClient = 1;\n",
+		"src/host/consumer.ts":
+			'import { BridgeClient } from "../core/protocol/client.ts";\nexport const consumer = BridgeClient;\n',
+	});
+	const found = violations(imported);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /Protocol internals are private/);
+
+	// A re-export is the same crossing as an import.
+	const reexported = await fixture(t, {
+		"src/core/protocol/client.ts": "export const BridgeClient = 1;\n",
+		"src/host/consumer.ts": 'export { BridgeClient } from "../core/protocol/client.ts";\n',
+	});
+	const reexportFailures = violations(reexported);
+	assert.equal(reexportFailures.length, 1);
+	assert.match(reexportFailures[0], /Protocol internals are private/);
+});
+
+test("rejects the Protocol component reaching a socket implementation or a store", async (t) => {
+	// The component is the wire contract and its pure client: a socket
+	// implementation or a browser store would put delivery or rendering state
+	// behind the protocol. They enter as values through the caller instead.
+	const root = await fixture(t, {
+		"src/core/protocol/client.ts": [
+			'import { WebSocket } from "ws";',
+			'import { createStore } from "zustand/vanilla";',
+			"export const value = WebSocket ?? createStore;",
+		].join("\n"),
+	});
+	const found = violations(root);
+	assert.equal(found.length, 2);
+	assert.ok(found.every((failure) => /Protocol may reach only:/.test(failure)));
+});
+
+test("rejects a value in a type-only contract", async (t) => {
+	// A contract is the door a type consumer imports without loading the
+	// component's runtime half. A value would make that door a module, and for
+	// Replication it would close a runtime cycle through the client.
+	const root = await fixture(t, {
+		"src/core/protocol/impl.ts": "export interface Wire {}\n",
+		"src/core/protocol/contract.ts": [
+			'import { thing } from "./impl.ts";',
+			"export interface Contract {}",
+			"export type Alias = Contract;",
+			"export const value = thing;",
+		].join("\n"),
+	});
+	const found = violations(root);
+	assert.equal(found.length, 2);
+	assert.ok(found.some((failure) => /type-only contract but declares a value import/.test(failure)));
+	assert.ok(found.some((failure) => /type-only contract but declares an export of const/.test(failure)));
+});
+
+test("accepts named type-only re-exports but rejects mixed exports in a type-only contract", async (t) => {
+	const root = await fixture(t, {
+		"src/core/protocol/contract.ts": [
+			'export { type Foo, type Bar as Baz } from "./types.ts";',
+			'export { type Qux, value } from "./values.ts";',
+		].join("\n"),
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /type-only contract but declares an export of {/);
 });
 
 test("rejects a private import reached by a sibling-directory prefix", async (t) => {
@@ -380,8 +464,10 @@ test("gates the ViewModel component: public entry, core-only world", async (t) =
 	assert.match(violations(reactRoot)[0], /ViewModel may reach only/);
 
 	const coreRoot = await fixture(t, {
-		"src/viewmodel/index.ts": 'import type { Document } from "../core/types.ts";\nexport type D = Document;\n',
-		"src/viewmodel/projection.ts": 'import type { Document } from "../core/types.ts";\nexport const project = (d: Document) => d;\n',
+		"src/viewmodel/index.ts":
+			'import type { Document } from "../core/protocol/contract.ts";\nexport type D = Document;\n',
+		"src/viewmodel/projection.ts":
+			'import type { Document } from "../core/protocol/contract.ts";\nexport const project = (d: Document) => d;\n',
 	});
 	assert.deepEqual(violations(coreRoot), []);
 });

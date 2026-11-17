@@ -14,7 +14,7 @@
 // browser ship together), so it throws and the caller's error path reports it.
 // ============================================================================
 
-import type { JsonValue, ModelRef } from "./document/contract.ts";
+import type { JsonValue, ModelRef } from "../document/contract.ts";
 import type {
 	AsrCredential,
 	AsrCredentialsReply,
@@ -51,7 +51,7 @@ import type {
 	SnapshotState,
 	TextPolishReply,
 	VerbReply,
-} from "./types.ts";
+} from "./contract.ts";
 
 // ---------------------------------------------------------------------------
 // Envelope and field readers

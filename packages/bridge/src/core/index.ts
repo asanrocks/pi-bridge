@@ -13,9 +13,6 @@ export {
 } from "./agent-contract.ts";
 export type { BuildMismatch, BuildStamp } from "./build-identity.ts";
 export { buildLabel, DEV_BUILD, isReleaseBuild, parseBuildStamp, sameBuild } from "./build-identity.ts";
-export type { BridgeTransport } from "./client.ts";
-export { BridgeClient } from "./client.ts";
-export { CompactCodec } from "./compact-codec.ts";
 export type {
 	AddOp,
 	AppendOp,
@@ -92,65 +89,17 @@ export {
 	initFromEntries,
 	type SessionLifecycleEvent,
 } from "./projection/index.ts";
-export { compareQueueRows } from "./queue-order.ts";
-export type {
-	Reactor,
-	ReactorEffect,
-	ReactorOptions,
-	ReactorPhase,
-	ReactorStep,
-	ReactorStepContext,
-} from "./reactor.ts";
-export { createReactor } from "./reactor.ts";
-export type { RecoverableTurnInfo } from "./recovery.ts";
-export { computeRecoverableTurn } from "./recovery.ts";
-export type {
-	CacheEntry,
-	CacheEntryRecord,
-	EntryCacheStore,
-	SessionStatusHint,
-} from "./replication/index.ts";
-export {
-	buildInitialSync,
-	cacheRecordsOfDocument,
-	computeCursor,
-	DocumentMirror,
-	decodeCacheRecord,
-	decodeCacheRecords,
-	entryForCache,
-	InMemoryEntryCacheStore,
-	isCacheEntry,
-	planCacheWrites,
-	planPull,
-	seedDocument,
-	statusHintOfDocument,
-	validateCursor,
-} from "./replication/index.ts";
-export {
-	decodeAckReply,
-	decodeAsrCredentialsReply,
-	decodeCompactReply,
-	decodeDaemonInfoReply,
-	decodeGitBaseReply,
-	decodeGitDiffReply,
-	decodeGitShowReply,
-	decodeListDirectoryReply,
-	decodeListFilesReply,
-	decodeListQueueReply,
-	decodeListSessionsReply,
-	decodeNewSessionReply,
-	decodeOpenSessionReply,
-	decodePullReply,
-	decodeReadFileReply,
-	decodeRecoverTurnReply,
-	decodeTextPolishReply,
-} from "./replies.ts";
+// Protocol is the wire contract: types, decoders, compaction, and the browser
+// client. Its type-only contract (`./protocol/contract.ts`) is what a consumer
+// that only names envelopes imports; this barrel keeps the previous surface by
+// exporting the client values and types from the component entry.
 export type {
 	AbortRequest,
 	AsrCredential,
 	AsrCredentialsReply,
 	AsrCredentialsRequest,
 	AttachOutcome,
+	BridgeTransport,
 	ClientMessage,
 	CompactReply,
 	CompactRequest,
@@ -243,11 +192,64 @@ export type {
 	TrashSessionRequest,
 	VerbReply,
 	WorkerUnavailableMessage,
-} from "./types.ts";
+} from "./protocol/index.ts";
 export {
+	BridgeClient,
+	CompactCodec,
+	decodeAckReply,
+	decodeAsrCredentialsReply,
+	decodeCompactReply,
+	decodeDaemonInfoReply,
+	decodeGitBaseReply,
+	decodeGitDiffReply,
+	decodeGitShowReply,
+	decodeListDirectoryReply,
+	decodeListFilesReply,
+	decodeListQueueReply,
+	decodeListSessionsReply,
+	decodeNewSessionReply,
+	decodeOpenSessionReply,
+	decodePullReply,
+	decodeReadFileReply,
+	decodeRecoverTurnReply,
+	decodeTextPolishReply,
 	MAX_COMPACT_INSTRUCTIONS,
 	MAX_IMAGE_BASE64_LENGTH,
 	MAX_IMAGES_PER_MESSAGE,
 	MAX_PINNED_MODELS,
 	THINKING_LEVEL_NAMES,
-} from "./types.ts";
+} from "./protocol/index.ts";
+export { compareQueueRows } from "./queue-order.ts";
+export type {
+	Reactor,
+	ReactorEffect,
+	ReactorOptions,
+	ReactorPhase,
+	ReactorStep,
+	ReactorStepContext,
+} from "./reactor.ts";
+export { createReactor } from "./reactor.ts";
+export type { RecoverableTurnInfo } from "./recovery.ts";
+export { computeRecoverableTurn } from "./recovery.ts";
+export type {
+	CacheEntry,
+	CacheEntryRecord,
+	EntryCacheStore,
+	SessionStatusHint,
+} from "./replication/index.ts";
+export {
+	buildInitialSync,
+	cacheRecordsOfDocument,
+	computeCursor,
+	DocumentMirror,
+	decodeCacheRecord,
+	decodeCacheRecords,
+	entryForCache,
+	InMemoryEntryCacheStore,
+	isCacheEntry,
+	planCacheWrites,
+	planPull,
+	seedDocument,
+	statusHintOfDocument,
+	validateCursor,
+} from "./replication/index.ts";

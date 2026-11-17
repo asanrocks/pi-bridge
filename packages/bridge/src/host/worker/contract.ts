@@ -23,7 +23,7 @@
 //     pulls are scoped to it, so two Connections observing the same Session
 //     receive independently releasable streams.
 //
-// The wire still carries attachment generations (`core/types.ts`): the Daemon
+// The wire still carries attachment generations (`core/protocol/contract.ts`): the Daemon
 // mints one per browser attach and stamps outgoing frames. Frames crossing
 // this boundary carry no generation, because a Worker serves many attachments
 // and must not encode a client's identity.

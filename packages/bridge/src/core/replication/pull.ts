@@ -7,7 +7,7 @@
 // retry cadence.
 // ============================================================================
 
-import type { PullRequestItem } from "../types.ts";
+import type { PullRequestItem } from "../protocol/contract.ts";
 import type { DocumentMirror } from "./mirror.ts";
 
 /**

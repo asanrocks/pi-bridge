@@ -6,6 +6,16 @@ data carried by the protocol is the immutable `Document` described in
 [data-model.md](data-model.md); incremental attach and cache behavior are in
 [sync.md](sync.md).
 
+The contract is one component, `src/core/protocol/`: the request, reply, and
+push envelopes and the daemon and listing values they carry (the type-only
+`contract.ts`), the reply decoders (`replies.ts`), transport compaction
+(`compact-codec.ts`), and the browser's typed RPC client (`client.ts`). A
+consumer that only names envelopes imports `contract.ts`; the entry
+(`index.ts`) additionally carries the client and the replica it composes.
+Validation sits at the two edges rather than in the vocabulary: the server's
+edge is the Connection's decoder (`host/transport/decode.ts`, described below),
+and the browser's edge is `BridgeClient`'s message intake.
+
 ## Two channels on one WebSocket
 
 Every client-to-server frame is an `RpcRequest` with an opaque `id` and a
@@ -15,7 +25,8 @@ Document state. Document state is delivered only by server push.
 
 **The socket boundary is one decoder** (`host/transport/decode.ts`). A frame
 arrives from a page, so nothing about it is known until it is read there: the
-decoder checks the envelope and the verb's declared payload, and produces
+decoder checks the envelope and the verb's declared payload against the
+Protocol contract, and produces
 either the protocol's own type (`RpcRequestFor<"itsVerb">`) or a refusal in the
 protocol's error words (`Missing `x``, `Invalid `x``). A handler therefore
 receives a value it may use, and validation is stated once instead of being
@@ -225,7 +236,7 @@ immediately but tracked (see [host runtime](../host/runtime.md)).
 Every verb has one reply type, shared by the handler that builds it and the
 client that consumes it: `RpcReplyMap` names it, and `BridgeClient` answers
 each verb with `RpcReplyOutcomeFor<"thatVerb">` — the declared success shape or
-the refusal the host stated. `core/replies.ts` is the browser's one reply
+the refusal the host stated. `core/protocol/replies.ts` is the browser's one reply
 decoder: it unwraps a refusal, checks the fields a caller reads, and builds
 the declared reply from them, so no call site re-reads a generic bag or
 re-asserts a shape, and a field the protocol does not declare does not survive
@@ -321,7 +332,7 @@ state from crossing Session boundaries.
 A streamed turn is a run of live patches that differ in exactly one thing:
 the appended string. The first frame of a run travels in full form; every
 following frame that differs from it in exactly the appended value travels
-as that value alone — a bare JSON string (`core/compact-codec.ts`).
+as that value alone — a bare JSON string (`core/protocol/compact-codec.ts`).
 
 The compaction is envelope-preserving. The codec holds the last full-form
 compactable frame as a template and compacts only against it, and the

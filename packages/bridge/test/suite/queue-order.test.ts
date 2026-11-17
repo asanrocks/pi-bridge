@@ -6,8 +6,8 @@
 // ============================================================================
 
 import { describe, expect, it } from "vitest";
+import type { SessionInfo } from "../../src/core/protocol/contract.ts";
 import { compareQueueRows } from "../../src/core/queue-order.ts";
-import type { SessionInfo } from "../../src/core/types.ts";
 
 function row(stem: string, overrides: Partial<SessionInfo> = {}): SessionInfo {
 	return {

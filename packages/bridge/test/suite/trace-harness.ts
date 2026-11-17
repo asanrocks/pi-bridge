@@ -243,7 +243,7 @@ export async function connectClient(
 	};
 	const client = new BridgeClient(transport);
 	// The harness records what the client processes, not the raw wire: a
-	// compacted run arrives as bare JSON strings (core/compact-codec.ts), so
+	// compacted run arrives as bare JSON strings (core/protocol/compact-codec.ts), so
 	// the recorder decodes them with its own codec before recording.
 	const recorder = new CompactCodec();
 	ws.on("message", (data) => {

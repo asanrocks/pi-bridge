@@ -13,7 +13,7 @@
 // ============================================================================
 
 import type { ImageContent } from "../../../../src/core/document/contract.ts";
-import { MAX_IMAGE_BASE64_LENGTH, MAX_IMAGES_PER_MESSAGE } from "../../../../src/core/types.ts";
+import { MAX_IMAGE_BASE64_LENGTH, MAX_IMAGES_PER_MESSAGE } from "../../../../src/core/protocol/index.ts";
 
 /** Attachments allowed per message (host-enforced wire limit). */
 export const MAX_ATTACHMENTS = MAX_IMAGES_PER_MESSAGE;

@@ -119,7 +119,12 @@ and live events into that model. The Replication component
 initial-sync planning and cursor validation, lazy demand, and cache projection
 policy with its injected store seam; it composes the public Document and
 projection models and the wire envelopes, and names no socket, UI module,
-storage implementation, or concrete client. The ViewModel is also pure and maps
+storage implementation, or concrete client. The Protocol component
+(`src/core/protocol/`) owns the wire contract: the request, reply, and push
+envelopes, the reply decoders, transport compaction, and the browser's typed
+RPC client. Its `contract.ts` is the type-only door, so a consumer that only
+names envelopes — Replication included — does not reach the client or the
+replica it carries. The ViewModel is also pure and maps
 the active Document branch into turns, actions, git observations, sibling
 navigation, and pull requests. Neither layer knows about WebSockets, the DOM,
 or the filesystem.
@@ -140,7 +145,10 @@ consequences; the queue store and the catalog are private to it. The
 transport component (`src/host/transport/`) owns the browser-facing wire: a
 Connection owns one WebSocket, one attachment, and the RPC demux; it sends
 initial sync before later live patches and stamps every observation frame with
-the attachment generation. Its contract names the two seams it is built
+the attachment generation. The same contract's server half — decoding and
+refusing one client frame — is the transport's socket decoder (`decode.ts`), so
+a handler runs on an admitted payload and re-checks nothing. The transport's
+own contract (`contract.ts`) names the two seams it is built
 against (`DaemonVerbs`, `VerbContext`), so the handler tables stay private and
 the daemon implements a value surface. Lazy demand and the filtering
 it implies belong to the observation (the Worker), so a Connection holds no
@@ -316,7 +324,7 @@ the observation's live demand; pulling a committed field is one-shot. The
 Worker filters live patches per observation demand and sanitizes lazy fields
 embedded inside parent add/replace values, so filtered replay and fresh wire
 initialization converge. The wire carries transport compaction on the live
-path (`core/compact-codec.ts`): a run of patches that differs only in the
+path (`core/protocol/compact-codec.ts`): a run of patches that differs only in the
 appended string sends that string alone, and the decoded frame is the
 identical envelope — attachment generation included — so ownership on the
 wire (architecture.md §7) is preserved rather than skipped.
@@ -401,7 +409,9 @@ These are the load-bearing rules for changes across layers:
     filter is the observation's: its demand is the only subscription set, and an
     initial sync clears it.
 14. **Wire frames have one owner.** BridgeClient and Connection construct the
-    envelopes; the browser Session component applies the replica and publishes
+    envelopes from the Protocol contract (`src/core/protocol/contract.ts`),
+    each validating at its own edge; the browser Session component applies the
+    replica and publishes
     it; feature code uses typed methods and push data. Every
     observation frame carries the attachment generation that produced it —
     ownership on the wire is mandatory, and a frame from another attachment

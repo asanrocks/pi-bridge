@@ -16,7 +16,7 @@ import type {
 	Usage,
 } from "../core/document/contract.ts";
 import type { GitIdentity, GitStampAnchor } from "../core/git-stamp.ts";
-import type { ModelInfo } from "../core/types.ts";
+import type { ModelInfo } from "../core/protocol/contract.ts";
 import type { ParsedProviderError } from "./provider-error.ts";
 
 export interface ViewModel {

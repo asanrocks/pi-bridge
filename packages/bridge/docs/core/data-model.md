@@ -13,7 +13,8 @@ are described in [sync.md](sync.md). The vocabulary follows
 The model and its pure transformations are the Document component
 (`src/core/document/`): `index.ts` exposes values and the type-only
 `contract.ts` exposes types. The wire envelopes that carry a Document live in
-`src/core/types.ts`. `Document` has two fields:
+the Protocol component's type-only `src/core/protocol/contract.ts`. `Document`
+has two fields:
 
 ```ts
 interface Document {

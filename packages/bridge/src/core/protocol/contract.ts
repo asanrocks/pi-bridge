@@ -1,14 +1,17 @@
 // ============================================================================
-// Wire, daemon, and listing types for the bridge (core/protocol.md).
+// Protocol contract: the type-only public surface of the wire (core/protocol.md).
 //
-// The Document model itself — Document, Entry, Patch, and the path grammar —
-// lives in the Document component (`./document/contract.ts`); this module holds
-// the envelopes that carry it, the RPC verbs, and the daemon and listing
-// values. The dependency points from here to the component, never back.
+// The envelopes that carry a Document, the RPC verbs and their replies, the
+// pushes, and the daemon and listing values on the wire. Types only, so a
+// consumer that needs this vocabulary imports this file and none of the
+// component's runtime half — which is what lets Replication name a wire
+// envelope without naming the client that composes it. The Document model
+// itself lives in the Document component (`../document/contract.ts`); the
+// dependency points from here to that component, never back.
 // ============================================================================
 
-import type { BuildStamp } from "./build-identity.ts";
-import type { Document, ImageContent, JsonValue, ModelRef, PatchOp } from "./document/contract.ts";
+import type { BuildStamp } from "../build-identity.ts";
+import type { Document, ImageContent, JsonValue, ModelRef, PatchOp } from "../document/contract.ts";
 
 /** The pre-wire initial-sync frame the Manager emits at attach (core/sync.md and architecture.md §2):
  * a replace snapshot or a cursor-aware delta, both carrying the session
@@ -203,21 +206,6 @@ export type ClientMessage = RpcRequestBody & { id: string };
 // ---------------------------------------------------------------------------
 // Verb-specific RPC payload shapes (typed, for BridgeClient)
 // ---------------------------------------------------------------------------
-
-/** Max image attachments per prompt (wire limit, enforced host-side). */
-export const MAX_IMAGES_PER_MESSAGE = 5;
-
-/** Max base64 string length per image attachment (wire limit, enforced host-side). */
-export const MAX_IMAGE_BASE64_LENGTH = 4.5 * 1024 * 1024;
-
-/** Max pinned models per replacement (wire limit, enforced host-side). A
- * pinned list is a curated shortlist; the cap only bounds a malformed one. */
-export const MAX_PINNED_MODELS = 64;
-
-/** Max characters of custom compaction instructions (wire limit, enforced
- * host-side). Instructions focus the summary; the cap only bounds a malformed
- * request. */
-export const MAX_COMPACT_INSTRUCTIONS = 8_000;
 
 export interface PromptRequest {
 	verb: "prompt";
@@ -816,12 +804,6 @@ export interface PinnedModelInfo {
 	name: string;
 	thinkingLevel?: string;
 }
-
-/** The thinking levels the protocol accepts, in ascending effort order — the
- * set `getDaemonInfo` reports and the set a send's `thinkingLevel` carry must
- * name. pi clamps a level to the model's supported subset; a name outside
- * this set is a client error and is refused at the wire. */
-export const THINKING_LEVEL_NAMES: readonly string[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 export interface ModelInfo {
 	provider: string;

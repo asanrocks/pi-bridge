@@ -12,7 +12,7 @@
 
 import type { Document, PatchOp } from "../document/contract.ts";
 import { applyPatch, entryIdOf, getAtPath, setAtPath } from "../document/index.ts";
-import type { PulledValue, PullRequestItem } from "../types.ts";
+import type { PulledValue, PullRequestItem } from "../protocol/contract.ts";
 
 export class DocumentMirror {
 	/** The local mirror. Never authoritative — replaced on reconnect. */

@@ -12,7 +12,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { Document } from "../../src/core/document/contract.ts";
-import { MAX_IMAGES_PER_MESSAGE } from "../../src/core/types.ts";
+import { MAX_IMAGES_PER_MESSAGE } from "../../src/core/protocol/index.ts";
 import { createClientStore } from "../../web/src/infra/state/store.ts";
 
 // ---------------------------------------------------------------------------

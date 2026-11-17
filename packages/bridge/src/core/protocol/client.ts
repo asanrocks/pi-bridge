@@ -1,15 +1,34 @@
 // ============================================================================
-// BridgeClient — pure, browser-safe typed RPC + push demux.
+// BridgeClient — the protocol component's browser half: typed RPC + push demux.
 // Syncs to the server's canonical Document via Replace snapshots + Patches,
 // plus lazy-field pull orchestration. The replica itself is the Replication
-// component's (`./replication/index.ts`).
+// component's (`../replication/index.ts`): this file is the seam the glossary
+// names, typed RPC (topology) wrapped around a DocumentMirror (sync).
 //
 // Does NOT include: WebSocket transport, rendering.
 // ============================================================================
 
+import type { ImageContent, JsonValue, ModelRef } from "../document/contract.ts";
+import { DocumentMirror } from "../replication/index.ts";
 import { CompactCodec } from "./compact-codec.ts";
-import type { ImageContent, JsonValue, ModelRef } from "./document/contract.ts";
-import { DocumentMirror } from "./replication/index.ts";
+import type {
+	GitDiffState,
+	ListSessionsRequest,
+	NewSessionReply,
+	OpenSessionReply,
+	PinnedModelSelection,
+	PrefixCursor,
+	PromptRequest,
+	PullReply,
+	PullRequestItem,
+	RpcReply,
+	RpcReplyOutcomeFor,
+	RpcRequestBody,
+	ServerPushMessage,
+	SessionListCursor,
+	SessionLocation,
+	SnapshotState,
+} from "./contract.ts";
 import {
 	decodeAckReply,
 	decodeAsrCredentialsReply,
@@ -29,24 +48,6 @@ import {
 	decodeRecoverTurnReply,
 	decodeTextPolishReply,
 } from "./replies.ts";
-import type {
-	GitDiffState,
-	ListSessionsRequest,
-	NewSessionReply,
-	OpenSessionReply,
-	PinnedModelSelection,
-	PrefixCursor,
-	PromptRequest,
-	PullReply,
-	PullRequestItem,
-	RpcReply,
-	RpcReplyOutcomeFor,
-	RpcRequestBody,
-	ServerPushMessage,
-	SessionListCursor,
-	SessionLocation,
-	SnapshotState,
-} from "./types.ts";
 
 /** The push kinds on the wire (`ServerPushMessage`): an object frame with no
  * `id` and a kind outside this set is a protocol violation — the daemon and
@@ -97,7 +98,7 @@ export class BridgeClient {
 	private nextId = 0;
 	private _onPush: ((msg: ServerPushMessage) => void) | null = null;
 	private onProtocolError: ((message: string) => void) | undefined;
-	/** The compact-frame decoder (core/compact-codec.ts): holds the template
+	/** The compact-frame decoder (`./compact-codec.ts`): holds the template
 	 * the full-form frames on this socket prime. */
 	private codec = new CompactCodec();
 	/** Latched: one violation surfaces once; the caller closes the transport. */
@@ -116,7 +117,7 @@ export class BridgeClient {
 				this.protocolError("malformed message");
 				return;
 			}
-			// A bare JSON string is a compacted frame (core/compact-codec.ts):
+			// A bare JSON string is a compacted frame (`./compact-codec.ts`):
 			// the appended value of the run the held template established.
 			if (typeof parsed === "string") {
 				const frame = this.codec.decode(parsed);

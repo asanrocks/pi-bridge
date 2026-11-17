@@ -9,7 +9,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { Document } from "../../src/core/document/contract.ts";
-import type { ModelInfo } from "../../src/core/types.ts";
+import type { ModelInfo } from "../../src/core/protocol/contract.ts";
 import type { ViewModelProjectionInput } from "../../src/viewmodel/index.ts";
 import { createViewModelProjection } from "../../src/viewmodel/index.ts";
 

@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { Document, ImageContent } from "../../src/core/document/contract.ts";
-import type { DaemonInfo, ProjectInfo } from "../../src/core/types.ts";
+import type { DaemonInfo, ProjectInfo } from "../../src/core/protocol/contract.ts";
 import { createClientStore, selectDraftImages } from "../../web/src/infra/state/store.ts";
 
 // ---------------------------------------------------------------------------

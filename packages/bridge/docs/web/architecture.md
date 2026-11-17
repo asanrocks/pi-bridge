@@ -765,7 +765,7 @@ the send's model selection; there is no separate model verb — `abort`,
 `discardSteer`, rename, and branch navigation),
 address operations (`openSession`, `openProject`, `newSession`, `detach`, and
 a move), Project/session listing, and Project file completion. Each wrapper's
-result is the verb's decoded reply (`core/replies.ts`), so a wrapper reads its
+result is the verb's decoded reply (`core/protocol/replies.ts`), so a wrapper reads its
 own fields and never re-asserts a shape; the browser's only reply cast used to
 live here. It centralizes failure toasts. `useBranchSelect` is the branch-target selection
 matrix over `navigate`: a real branch switch when idle and following the live

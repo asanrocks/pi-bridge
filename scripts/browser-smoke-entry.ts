@@ -87,7 +87,7 @@ const args = validateToolArguments(
 );
 const stream = createAssistantMessageEventStream();
 
-// The transport compaction pair (core/compact-codec.ts): the wire's
+// The transport compaction pair (core/protocol/compact-codec.ts): the wire's
 // bare-string run form, encoded and decoded round-trip.
 const encodeCodec = new CompactCodec();
 const decodeCodec = new CompactCodec();

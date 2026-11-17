@@ -67,8 +67,23 @@ export function createComponents(packageRoot) {
 			// demand, and cache projection policy with its injected store seam. It
 			// composes the Document and projection models and the wire envelopes;
 			// it names no socket, UI module, storage implementation, or concrete
-			// client.
-			allowedDependencies: ["../document/", "../projection/", "../types.ts"],
+			// client. The wire envelopes come through the Protocol contract only: a
+			// type-only import, so the client that composes this component cannot be
+			// reached back through it.
+			allowedDependencies: ["../document/", "../projection/", "../protocol/contract.ts"],
+			allowNodeBuiltins: false,
+		},
+		{
+			name: "Protocol",
+			directory: join(sourceRoot, "core", "protocol"),
+			publicEntries: new Set(["index.ts", "contract.ts"]),
+			testDoors: new Set(),
+			// The wire contract: request, reply, and push envelopes, the reply
+			// decoders, transport compaction, and the browser's typed RPC client. It
+			// composes the Document model and the Replication component its client
+			// carries, plus the build stamp identity the daemon aggregate reports; it
+			// names no socket implementation, store, host, or UI module.
+			allowedDependencies: ["../build-identity.ts", "../document/", "../replication/"],
 			allowNodeBuiltins: false,
 		},
 		{
@@ -696,6 +711,65 @@ function readClause(tokens, start, specifiers) {
 
 const isWithin = (path, directory) => path === directory || path.startsWith(`${directory}${sep}`);
 
+/** Value declarations in a module that must stay type-only: an import without
+ * the `type` modifier, or an export other than `type` / `interface`. Such a
+ * contract is the door a consumer imports precisely so it does not load the
+ * component's runtime half; a value here would quietly turn that door into a
+ * module (and, for Replication, close a runtime cycle through the client). */
+function valueDeclarationsIn(source) {
+	const tokens = tokenize(source);
+	const found = [];
+	for (let index = 0; index < tokens.length; index += 1) {
+		const token = tokens[index];
+		if (token.kind !== "id") continue;
+		if (token.value === "import") {
+			const next = tokens[index + 1];
+			if (next?.kind === "id" && next.value === "type") continue;
+			// `import.meta` is a value expression, not a module crossing, but a
+			// contract has no business evaluating one either way.
+			if (next?.kind === "punct" && next.value === ".") continue;
+			found.push("a value import");
+			continue;
+		}
+		if (token.value !== "export") continue;
+		const next = tokens[index + 1];
+		if (next?.kind === "id" && (next.value === "type" || next.value === "interface")) continue;
+		// `export {}` marks a module and introduces no binding.
+		if (next?.kind === "punct" && next.value === "{" && tokens[index + 2]?.value === "}") continue;
+		if (next?.kind === "punct" && next.value === "{" && typeOnlyExportClause(tokens, index + 1)) continue;
+		found.push(`an export of ${next?.value ?? "a declaration"}`);
+	}
+	return found;
+}
+
+/** Named exports are type-only only when every specifier says so. */
+function typeOnlyExportClause(tokens, open) {
+	let depth = 0;
+	let needsType = true;
+	for (let index = open; index < tokens.length; index += 1) {
+		const token = tokens[index];
+		if (token.kind === "punct" && token.value === "{") {
+			depth += 1;
+			continue;
+		}
+		if (token.kind === "punct" && token.value === "}") {
+			depth -= 1;
+			if (depth === 0) return true;
+			continue;
+		}
+		if (depth !== 1) continue;
+		if (token.kind === "punct" && token.value === ",") {
+			needsType = true;
+			continue;
+		}
+		if (needsType) {
+			if (token.kind !== "id" || token.value !== "type") return false;
+			needsType = false;
+		}
+	}
+	return false;
+}
+
 /** All violations in one package root. Empty means every component boundary
  * holds. */
 export function checkBoundaries({
@@ -730,6 +804,22 @@ export function checkBoundaries({
 			if (existsSync(join(component.directory, entry))) continue;
 			failures.push(
 				`${relative(packageRoot, component.directory)}/${entry} is missing — ${component.name} declares it as a public entry`,
+			);
+		}
+	}
+
+	// A contract is a type-only door. A value in it would make every consumer of
+	// the component's types load its runtime half — for Protocol, the concrete
+	// client and the replica it carries — so the door is checked, not merely
+	// described.
+	for (const component of components) {
+		if (!component.publicEntries.has("contract.ts")) continue;
+		const file = join(component.directory, "contract.ts");
+		if (!existsSync(file)) continue;
+		for (const declaration of valueDeclarationsIn(readFileSync(file, "utf8"))) {
+			failures.push(
+				`${relative(packageRoot, file)} is a type-only contract but declares ${declaration} — ` +
+					`name the value in ${component.name}'s index.ts`,
 			);
 		}
 	}

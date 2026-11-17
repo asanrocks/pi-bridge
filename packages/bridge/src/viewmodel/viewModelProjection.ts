@@ -8,7 +8,7 @@
 // the instance; there is no module-level state.
 // ============================================================================
 
-import type { ModelInfo } from "../core/types.ts";
+import type { ModelInfo } from "../core/protocol/contract.ts";
 import type { ViewModel, ViewModelProjection, ViewModelProjectionInput } from "./contract.ts";
 import { viewModelCacheKey } from "./identity.ts";
 import { computeViewModel } from "./projection.ts";

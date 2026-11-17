@@ -16,7 +16,7 @@
 
 import type { Document, Entry, PersistedEntry, Status } from "../document/contract.ts";
 import { deriveStatus, isEntrySealed, stripLazyFields } from "../document/index.ts";
-import type { PrefixCursor } from "../types.ts";
+import type { PrefixCursor } from "../protocol/contract.ts";
 import type { CacheEntry, CacheEntryRecord, SessionStatusHint } from "./contract.ts";
 
 /**

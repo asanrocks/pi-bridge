@@ -58,7 +58,7 @@ export class Connection {
 	 * observation frame this Connection emits names the attachment whose
 	 * stream it belongs to — even when the address is unchanged. */
 	private attachmentGeneration = 0;
-	/** The transport compaction pair's encode half (core/compact-codec.ts):
+	/** The transport compaction pair's encode half (core/protocol/compact-codec.ts):
 	 * a run of live patches that differs only in the appended string sends
 	 * that string alone on this socket. */
 	private codec = new CompactCodec();
@@ -375,7 +375,7 @@ export class Connection {
 	 * encode it. */
 	private send(data: object): void {
 		try {
-			// Transport compaction (core/compact-codec.ts): the frame travels in
+			// Transport compaction (core/protocol/compact-codec.ts): the frame travels in
 			// full form unless it differs from the held template in exactly the
 			// appended value, in which case that value alone crosses the wire and
 			// the client decodes the identical envelope — the attachment

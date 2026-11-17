@@ -21,7 +21,7 @@
 // ============================================================================
 
 import type { Entry, MessageEntry } from "../core/document/contract.ts";
-import type { ModelInfo } from "../core/types.ts";
+import type { ModelInfo } from "../core/protocol/contract.ts";
 
 /** Cost/token rollup for one model. `key` is the grouping identity
  * (`provider/responseModel`); `provider`/`modelId` are carried separately so

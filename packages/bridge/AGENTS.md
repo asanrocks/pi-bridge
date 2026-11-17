@@ -25,7 +25,7 @@ Then read the docs for the area being changed:
   `host`, and the web client. Neither pure layer may depend on filesystem,
   network, DOM, terminal, or Node runtime APIs.
 - A component directory (`src/core/document/`, `src/core/projection/`,
-  `src/core/replication/`, `src/viewmodel/`, `src/host/session-runtime/`,
+  `src/core/replication/`, `src/core/protocol/`, `src/viewmodel/`, `src/host/session-runtime/`,
   `src/host/listings/`, `src/host/repository/`, `src/host/transport/`,
   `src/host/worker/`, `web/src/infra/session/`, `web/src/infra/net/`,
   `web/src/infra/state/`, `web/src/infra/persist/`) exposes only its declared
@@ -44,6 +44,13 @@ Then read the docs for the area being changed:
   every immediate subdirectory is a declared component or a declared shared
   leaf (`web/src/infra/lib/`), so a new directory there is a table entry, not an
   accident.
+- The Protocol component (`src/core/protocol/`) owns the wire contract. Its
+  `contract.ts` is type-only: a component that only names wire envelopes
+  imports that file, never the component entry, which carries the client and
+  the replica it composes (Replication would otherwise close a runtime cycle).
+  The server half of the same contract — refusing a client frame — stays the
+  transport's socket boundary (`host/transport/decode.ts`): a refusal is
+  Connection policy, and a handler runs only on an admitted payload.
 - The browser Session component owns selection, the replica, lazy demand, and
   cache consequences. `web/src/infra/net/sessionApp.ts` is its only production
   wiring: it holds the current socket, owns the application instance (released

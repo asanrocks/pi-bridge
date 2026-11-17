@@ -3,7 +3,7 @@
 // browser that orders the deltas it receives, so all three interleave by the
 // same rule instead of each re-deriving an order.
 
-import type { SessionInfo } from "./types.ts";
+import type { SessionInfo } from "./protocol/contract.ts";
 
 /** Location rank: Inbox first (the user's attention list), Later second
  * (parked by decision). Archive is the place of a live spawned Session drawn

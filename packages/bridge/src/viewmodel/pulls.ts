@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { entryPath } from "../core/document/index.ts";
-import type { PullRequestItem } from "../core/types.ts";
+import type { PullRequestItem } from "../core/protocol/contract.ts";
 import type { ActionVM } from "./contract.ts";
 
 /**

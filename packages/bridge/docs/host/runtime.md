@@ -701,7 +701,7 @@ Initial-sync frames are the observation's full state and clear its demand;
 every observation frame the Connection emits — initial sync, live patch, and the
 terminal `session_closed` — is stamped with the current attachment generation
 (architecture.md §7), and the wire carries transport compaction on the live path
-(`core/compact-codec.ts`): a run of patches that differs only in the appended
+(`core/protocol/compact-codec.ts`): a run of patches that differs only in the appended
 string sends that string alone as a bare JSON string, and the client decodes
 the identical envelope — generation included — so ownership on the wire is
 preserved rather than skipped. Live patches are
