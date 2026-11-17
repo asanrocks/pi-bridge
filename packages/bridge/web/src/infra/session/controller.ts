@@ -60,6 +60,7 @@ import {
 import { promoteCandidate, type SessionCandidate } from "./candidate.ts";
 import type {
 	CachedPrefix,
+	CommittedAttachment,
 	LocalSeed,
 	SessionCommands,
 	SessionController,
@@ -93,7 +94,7 @@ interface PendingTransition {
 	mode: "navigate" | "boot";
 	viaAlias: boolean;
 	/** The last committed view, restored when a navigate-mode open fails. */
-	previous: { view: SessionView; sessionId: string | null };
+	previous: { view: SessionView; attachment: CommittedAttachment | null };
 	/** Settles the caller from the step that decides this transition's
 	 * outcome (a cancel that settles first wins; a later fire is a no-op). */
 	reply: Reply | undefined;
@@ -101,9 +102,10 @@ interface PendingTransition {
 }
 
 interface ControllerState {
-	/** The committed view and its durable session id (null until the
-	 * initial sync establishes it). */
-	current: { view: SessionView; sessionId: string | null };
+	/** The displayed view and, when an address-bearing initial sync committed
+	 * it, the attachment that established it. A session view with a null
+	 * attachment is a provisional paint, never a command target. */
+	current: { view: SessionView; attachment: CommittedAttachment | null };
 	/** At most one session-opening transition in flight. */
 	pending: PendingTransition | null;
 	/** The candidate document seeded for the pending transition (ADR 09).
@@ -125,13 +127,6 @@ interface ControllerState {
 		/** Settles the creation's caller from the completion step. */
 		reply: Reply | undefined;
 	} | null;
-	/** The attachment generation of the committed observation (ADR 19): the
-	 * generation of the initial-sync frame that committed the current view.
-	 * A frame from another generation — an older attachment on this socket —
-	 * never re-asserts the view and a stale close never ends it, even when
-	 * the address is unchanged. Null before the first committed sync (a
-	 * seeded or restored view). */
-	committedGeneration: number | null;
 	/** The epoch of the last applied navigation intent (open, boot, latest,
 	 * bootLatest, project, launcher). The newest intent owns view mutations:
 	 * every commit point compares against it. */
@@ -145,7 +140,7 @@ interface ControllerState {
 
 type Reply = (result: SessionResult) => void;
 
-const NOT_CONNECTED: SessionResult = { ok: false, error: "not connected" };
+const NOT_CONNECTED: SessionResult = { kind: "failed", error: "not connected" };
 
 /** An RPC reply's error field is JsonValue on the wire; keep a result's error
  * a string so callers can toast it directly. */
@@ -299,7 +294,7 @@ function prepareEffect(
 				return {
 					kind: "openSettled",
 					transition,
-					result: { ok: false, error: errorText(error, "navigation failed") },
+					result: { kind: "failed", error: errorText(error, "navigation failed") },
 				};
 			}
 		},
@@ -322,19 +317,19 @@ function openRpcEffect(
 			try {
 				const rpc = await client.openSession(view.projectId, view.stem, cursor);
 				if (rpc?.ok) {
-					return { kind: "openSettled", transition, result: { ok: true }, ref: rpc.session, reply };
+					return { kind: "openSettled", transition, result: { kind: "settled" }, ref: rpc.session, reply };
 				}
 				return {
 					kind: "openSettled",
 					transition,
-					result: { ok: false, error: errorMessage(rpc?.error, "open session failed") },
+					result: { kind: "failed", error: errorMessage(rpc?.error, "open session failed") },
 					reply,
 				};
 			} catch (error) {
 				return {
 					kind: "openSettled",
 					transition,
-					result: { ok: false, error: errorText(error, "open session failed") },
+					result: { kind: "failed", error: errorText(error, "open session failed") },
 					reply,
 				};
 			}
@@ -356,19 +351,19 @@ function createRpcEffect(
 			try {
 				const rpc = await client.newSession(projectId, text, { operationId, images, model, thinkingLevel });
 				if (rpc?.ok) {
-					return { kind: "createSettled", operationId, result: { ok: true }, ref: rpc.session, reply };
+					return { kind: "createSettled", operationId, result: { kind: "settled" }, ref: rpc.session, reply };
 				}
 				return {
 					kind: "createSettled",
 					operationId,
-					result: { ok: false, error: errorMessage(rpc?.error, "new session failed") },
+					result: { kind: "failed", error: errorMessage(rpc?.error, "new session failed") },
 					reply,
 				};
 			} catch (error) {
 				return {
 					kind: "createSettled",
 					operationId,
-					result: { ok: false, error: errorText(error, "new session failed") },
+					result: { kind: "failed", error: errorText(error, "new session failed") },
 					reply,
 				};
 			}
@@ -416,14 +411,14 @@ function detachEffect(epoch: number, reply: Reply | undefined, deps: SessionDeps
 			try {
 				const rpc = await client.detach();
 				const result: SessionResult = rpc?.ok
-					? { ok: true }
-					: { ok: false, error: errorMessage(rpc?.error, "detach failed") };
+					? { kind: "settled" }
+					: { kind: "failed", error: errorMessage(rpc?.error, "detach failed") };
 				return { kind: "launcherSettled", epoch, result, reply };
 			} catch (error) {
 				return {
 					kind: "launcherSettled",
 					epoch,
-					result: { ok: false, error: errorText(error, "detach failed") },
+					result: { kind: "failed", error: errorText(error, "detach failed") },
 					reply,
 				};
 			}
@@ -462,31 +457,34 @@ function commitObservation(ref: SessionRef, deps: SessionDeps): void {
  * holds the last committed view's root, so the instant-switch paint's
  * snapshot must not survive the rollback. */
 function restoreView(
-	previous: { view: SessionView; sessionId: string | null },
+	previous: { view: SessionView; attachment: CommittedAttachment | null },
 	port: SessionViewPort,
 	doc?: Document,
 ): void {
-	port.restoreView(previous.view, previous.sessionId, doc);
+	port.restoreView(previous.view, previous.attachment?.ref.sessionId ?? null, doc);
 }
 
 /** Land a boot-mode failure on the Project home (ADR 11): the stem no longer
  * resolves (deleted file, or an unflushed session after a daemon restart),
  * so the staged address, the identity, and the alias flag all go. */
-function landProjectHome(projectId: string, port: SessionViewPort): { view: SessionView; sessionId: string | null } {
+function landProjectHome(
+	projectId: string,
+	port: SessionViewPort,
+): { view: SessionView; attachment: CommittedAttachment | null } {
 	port.setAddressViaAlias(false);
 	port.clearSession(projectId);
 	port.writeRoute({ kind: "project", projectId });
-	return { view: { kind: "project", projectId }, sessionId: null };
+	return { view: { kind: "project", projectId }, attachment: null };
 }
 
 /** Land on the global Launcher: the address, the session identity, and the
  * alias flag all go, because no Project is left to retain — the Project home is
  * exactly the address that stopped existing. */
-function landLauncher(port: SessionViewPort): { view: SessionView; sessionId: string | null } {
+function landLauncher(port: SessionViewPort): { view: SessionView; attachment: CommittedAttachment | null } {
 	port.setAddressViaAlias(false);
 	port.clearSession();
 	port.writeRoute({ kind: "launcher" });
-	return { view: { kind: "launcher" }, sessionId: null };
+	return { view: { kind: "launcher" }, attachment: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -564,11 +562,15 @@ function settleOpen(
 	let current = state.current;
 	let abandoned = state.abandoned;
 	if (state.intentEpoch === pending.intentEpoch) {
-		if (result.ok) {
-			// The push precedes the reply, so the sync already committed;
-			// commit defensively only if it somehow did not.
-			if (!pending.synced && ref) commitObservation(ref, deps);
-			current = { view: pending.view, sessionId: ref?.sessionId ?? state.current.sessionId };
+		if (result.kind === "settled") {
+			// The push precedes the reply, so the sync already committed and
+			// installed the attachment. A defensive commit has no generation to
+			// pair with the ref, so it publishes content without claiming an
+			// attachment (commands stay closed until a real frame commits).
+			if (!pending.synced) {
+				if (ref) commitObservation(ref, deps);
+				current = { view: pending.view, attachment: null };
+			}
 			// This address is live again: a stale abandoned marker for it
 			// must not swallow a later legitimate sync.
 			abandoned = abandoned?.key === sessionKey(pending.view) ? null : abandoned;
@@ -599,7 +601,7 @@ interface StepRuntime {
 	isClosed(): boolean;
 }
 
-const CLOSED: SessionResult = { ok: false, error: "navigation closed" };
+const CLOSED: SessionResult = { kind: "failed", error: "navigation closed" };
 
 function applyMessage(
 	state: ControllerState,
@@ -658,7 +660,7 @@ function applyMessage(
 				// client-side: nothing ran, nothing failed. No RPC was admitted, so
 				// no settlement will arrive for it — the slot it still holds is
 				// cleared here.
-				const result: SessionResult = { ok: false, error: "superseded", superseded: true };
+				const result: SessionResult = { kind: "superseded" };
 				message.reply?.(result);
 				if (pending !== null && pending.id === message.transition) {
 					return { state: { ...state, pending: null, candidate: null } };
@@ -740,26 +742,26 @@ function applyMessage(
 			// it cannot re-enter as a fresh intent over the successor's view.
 			// The caller still settles: silently, like the old no-target press.
 			if (state.intentEpoch !== message.epoch) {
-				message.reply?.({ ok: true });
+				message.reply?.({ kind: "settled" });
 				return { state };
 			}
 			if (!message.target) {
 				if (message.boot) {
 					// Nothing to open: land on what the alias scoped itself to —
 					// its Project home, or the Launcher for the root form.
-					message.reply?.({ ok: true });
+					message.reply?.({ kind: "settled" });
 					if (message.aliasProjectId !== null) {
 						return { state: { ...state, current: landProjectHome(message.aliasProjectId, deps.port) } };
 					}
 					deps.port.clearSession();
 					deps.port.writeRoute({ kind: "launcher" });
-					return { state: { ...state, current: { view: { kind: "launcher" }, sessionId: null } } };
+					return { state: { ...state, current: { view: { kind: "launcher" }, attachment: null } } };
 				}
 				// A user press with nothing to open: a silent no-op — but the
 				// caller still settles (an await that never resolves would strand
 				// a gesture, and a boot that never resolves would stall
 				// useConnection's connected handoff).
-				message.reply?.({ ok: true });
+				message.reply?.({ kind: "settled" });
 				return { state };
 			}
 			const view = { kind: "session", projectId: message.target.projectId, stem: message.target.stem } as const;
@@ -785,7 +787,7 @@ function applyMessage(
 				return {
 					state: {
 						...state,
-						current: { view: { kind: "project", projectId: message.projectId }, sessionId: null },
+						current: { view: { kind: "project", projectId: message.projectId }, attachment: null },
 						intentEpoch: context.epoch,
 					},
 				};
@@ -804,13 +806,13 @@ function applyMessage(
 				run: async () => {
 					const client = deps.getClient();
 					if (!client || !wasSession) {
-						return { kind: "projectSettled", epoch, projectId, result: { ok: true }, reply };
+						return { kind: "projectSettled", epoch, projectId, result: { kind: "settled" }, reply };
 					}
 					try {
 						const rpc = await client.detach();
 						const result: SessionResult = rpc?.ok
-							? { ok: true }
-							: { ok: false, error: errorMessage(rpc?.error, "detach failed") };
+							? { kind: "settled" }
+							: { kind: "failed", error: errorMessage(rpc?.error, "detach failed") };
 						return { kind: "projectSettled", epoch, projectId, result, reply };
 					} catch (error) {
 						// A failed detach reports to the caller, but the Project home
@@ -820,7 +822,7 @@ function applyMessage(
 							kind: "projectSettled",
 							epoch,
 							projectId,
-							result: { ok: false, error: errorText(error, "detach failed") },
+							result: { kind: "failed", error: errorText(error, "detach failed") },
 							reply,
 						};
 					}
@@ -836,7 +838,7 @@ function applyMessage(
 				return {
 					state: {
 						...state,
-						current: { view: { kind: "launcher" }, sessionId: null },
+						current: { view: { kind: "launcher" }, attachment: null },
 						intentEpoch: context.epoch,
 					},
 				};
@@ -870,18 +872,18 @@ function applyMessage(
 			deps.port.stageAddress(message.projectId, null);
 			deps.port.writeRoute({ kind: "project", projectId: message.projectId });
 			return {
-				state: { ...state, current: { view: { kind: "project", projectId: message.projectId }, sessionId: null } },
+				state: { ...state, current: { view: { kind: "project", projectId: message.projectId }, attachment: null } },
 			};
 		}
 
 		case "launcherSettled": {
 			message.reply?.(message.result);
 			if (state.intentEpoch !== message.epoch) return { state };
-			if (!message.result.ok) return { state };
+			if (message.result.kind !== "settled") return { state };
 			deps.port.setAddressViaAlias(false);
 			deps.port.clearSession();
 			deps.port.writeRoute({ kind: "launcher" });
-			return { state: { ...state, current: { view: { kind: "launcher" }, sessionId: null } } };
+			return { state: { ...state, current: { view: { kind: "launcher" }, attachment: null } } };
 		}
 
 		case "create": {
@@ -898,7 +900,7 @@ function applyMessage(
 			// initial sync can commit the view later.
 			const pending = state.pending;
 			if (pending !== null) {
-				pending.reply?.({ ok: false, error: "superseded", superseded: true });
+				pending.reply?.({ kind: "superseded" });
 			}
 			return {
 				state: {
@@ -929,7 +931,7 @@ function applyMessage(
 			// never resumes before the view it awaited is published.
 			creation.reply?.(message.result);
 			let current = state.current;
-			if (state.intentEpoch === creation.intentEpoch && message.result.ok && message.ref) {
+			if (state.intentEpoch === creation.intentEpoch && message.result.kind === "settled" && message.ref) {
 				// The push precedes the reply, so the attributed sync already
 				// committed; commit defensively only if it somehow did not —
 				// and never over an address that was closed meanwhile (the
@@ -942,10 +944,20 @@ function applyMessage(
 				) {
 					commitObservation(message.ref, deps);
 				}
-				current = {
-					view: { kind: "session", projectId: message.ref.projectId, stem: message.ref.stem },
-					sessionId: message.ref.sessionId,
-				};
+				// A committed sync already installed the attachment; otherwise
+				// the defensive commit publishes content without one.
+				const attached = state.current.attachment;
+				const sameAttachment =
+					attached !== null &&
+					attached.ref.projectId === message.ref.projectId &&
+					attached.ref.stem === message.ref.stem &&
+					attached.ref.sessionId === message.ref.sessionId;
+				if (!sameAttachment) {
+					current = {
+						view: { kind: "session", projectId: message.ref.projectId, stem: message.ref.stem },
+						attachment: null,
+					};
+				}
 			}
 			// The creation operation is over either way: its slot frees for
 			// the next creation intent.
@@ -977,13 +989,13 @@ function applyMessage(
 			// it targeted is gone), and its late sync and reply commit nothing.
 			let cancelledTarget = false;
 			if (pending !== null && sessionKey(pending.view) === key) {
-				pending.reply?.({ ok: false, error: "session closed" });
+				pending.reply?.({ kind: "failed", error: "session closed" });
 				cancelled.add(pending.id);
 				pending = null;
 				cancelledTarget = true;
 			}
 			const endsCommitted =
-				state.committedGeneration === message.generation &&
+				current.attachment?.generation === message.generation &&
 				current.view.kind === "session" &&
 				sessionKey(current.view) === key;
 			if (!cancelledTarget && !endsCommitted) {
@@ -1001,7 +1013,7 @@ function applyMessage(
 			) {
 				pending = {
 					...pending,
-					previous: { view: { kind: "project", projectId: message.projectId }, sessionId: null },
+					previous: { view: { kind: "project", projectId: message.projectId }, attachment: null },
 				};
 			}
 			const rendered = deps.port.renderedAddress();
@@ -1017,7 +1029,7 @@ function applyMessage(
 				} else {
 					deps.port.clearSession(message.projectId);
 					deps.port.writeRoute({ kind: "project", projectId: message.projectId });
-					current = { view: { kind: "project", projectId: message.projectId }, sessionId: null };
+					current = { view: { kind: "project", projectId: message.projectId }, attachment: null };
 				}
 			}
 			return { state: { ...state, pending, current, cancelled, abandoned: { key } } };
@@ -1035,7 +1047,7 @@ function applyMessage(
 			let pending = state.pending;
 			let cancelledTarget = false;
 			if (pending !== null && gone.has(pending.view.projectId)) {
-				pending.reply?.({ ok: false, error: "project removed" });
+				pending.reply?.({ kind: "failed", error: "project removed" });
 				state.cancelled.add(pending.id);
 				pending = null;
 				cancelledTarget = true;
@@ -1047,7 +1059,7 @@ function applyMessage(
 				pending.previous.view.kind !== "launcher" &&
 				gone.has(pending.previous.view.projectId)
 			) {
-				pending = { ...pending, previous: { view: { kind: "launcher" }, sessionId: null } };
+				pending = { ...pending, previous: { view: { kind: "launcher" }, attachment: null } };
 			}
 			const endsCommitted = state.current.view.kind !== "launcher" && gone.has(state.current.view.projectId);
 			if (!cancelledTarget && !endsCommitted) {
@@ -1062,15 +1074,14 @@ function applyMessage(
 			if (endsCommitted) {
 				current = landLauncher(deps.port);
 			} else if (cancelledTarget) {
-				deps.port.restoreView(current.view, current.sessionId, deps.getClient()?.mirror.document);
+				deps.port.restoreView(
+					current.view,
+					current.attachment?.ref.sessionId ?? null,
+					deps.getClient()?.mirror.document,
+				);
 			}
 			return {
-				state: {
-					...state,
-					pending,
-					current,
-					committedGeneration: endsCommitted ? null : state.committedGeneration,
-				},
+				state: { ...state, pending, current },
 			};
 		}
 
@@ -1105,10 +1116,12 @@ function applyMessage(
 				return {
 					state: {
 						...state,
-						current: { view: pending.view, sessionId: ref.sessionId },
+						current: {
+							view: pending.view,
+							attachment: { ref, generation: message.generation },
+						},
 						pending: { ...pending, synced: true },
 						candidate: null,
-						committedGeneration: message.generation,
 					},
 				};
 			}
@@ -1141,9 +1154,8 @@ function applyMessage(
 						...state,
 						current: {
 							view: { kind: "session", projectId: ref.projectId, stem: ref.stem },
-							sessionId: ref.sessionId,
+							attachment: { ref, generation: message.generation },
 						},
-						committedGeneration: message.generation,
 						abandoned: state.abandoned?.key === key ? null : state.abandoned,
 					},
 				};
@@ -1158,7 +1170,7 @@ function applyMessage(
 			// names the attachment the frame belongs to, so a mismatch — or a null
 			// committed generation, meaning no observation is committed — is a
 			// frame the view does not hold (ADR 19).
-			if (state.committedGeneration !== message.generation) {
+			if (state.current.attachment?.generation !== message.generation) {
 				return { state };
 			}
 			commitObservation(ref, deps);
@@ -1167,9 +1179,8 @@ function applyMessage(
 					...state,
 					current: {
 						view: { kind: "session", projectId: ref.projectId, stem: ref.stem },
-						sessionId: ref.sessionId,
+						attachment: { ref, generation: message.generation },
 					},
-					committedGeneration: message.generation,
 					abandoned: state.abandoned?.key === key ? null : state.abandoned,
 				},
 			};
@@ -1227,12 +1238,11 @@ let nextOperationId = 1;
  * it must not be shared between two controllers. */
 function initialState(): ControllerState {
 	return {
-		current: { view: { kind: "launcher" }, sessionId: null },
+		current: { view: { kind: "launcher" }, attachment: null },
 		pending: null,
 		candidate: null,
 		abandoned: null,
 		creation: null,
-		committedGeneration: null,
 		intentEpoch: 0,
 		cancelled: new Set<number>(),
 	};
@@ -1263,8 +1273,7 @@ function pendingOf(state: ControllerState): SessionSnapshot["pending"] {
 function snapshotOf(state: ControllerState): SessionSnapshot {
 	return {
 		view: state.current.view,
-		sessionId: state.current.sessionId,
-		generation: state.committedGeneration,
+		attachment: state.current.attachment,
 		pending: pendingOf(state),
 	};
 }
@@ -1662,8 +1671,7 @@ export function createSessionController(deps: SessionDeps): SessionController {
 			if (closed) return null;
 			const state = reactor.snapshot();
 			if (state.pending !== null) return null;
-			if (state.current.view.kind !== "session") return null;
-			if (state.committedGeneration === null) return null;
+			if (state.current.attachment === null) return null;
 			const client = deps.getClient();
 			if (client === null) return null;
 			return {
@@ -1706,8 +1714,8 @@ export function createSessionController(deps: SessionDeps): SessionController {
 			if (mode === "boot") {
 				// Commits synchronously in the step; the send resolves once applied.
 				return reactor.send({ kind: "project", projectId, mode }).then(
-					() => ({ ok: true }) as SessionResult,
-					() => ({ ok: false, error: "navigation closed" }),
+					() => ({ kind: "settled" }),
+					() => ({ kind: "failed", error: "navigation closed" }),
 				);
 			}
 			return request((reply) => ({ kind: "project", projectId, mode, reply }));
@@ -1717,8 +1725,8 @@ export function createSessionController(deps: SessionDeps): SessionController {
 			if (mode === "boot") {
 				// Commits synchronously in the step; the send resolves once applied.
 				return reactor.send({ kind: "launcher", mode }).then(
-					() => ({ ok: true }) as SessionResult,
-					() => ({ ok: false, error: "navigation closed" }),
+					() => ({ kind: "settled" }),
+					() => ({ kind: "failed", error: "navigation closed" }),
 				);
 			}
 			return request((reply) => ({ kind: "launcher", mode, reply }));

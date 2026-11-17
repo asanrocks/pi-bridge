@@ -13,9 +13,10 @@
 //   - the **requested target** — what an operation asked to show, carried by
 //     `pending` and never mistaken for a view;
 //   - the **displayed view** — `view`, the last decision published to the port;
-//   - the **committed attachment** — `generation` and `sessionId`, which exist
-//     only once an address-bearing initial sync has landed. Until then a
-//     pending open's content is provisional: a cache paint at best.
+//   - the **committed attachment** — one `attachment` pair (its `SessionRef`
+//     and the establishing frame's generation), which exists only once an
+//     address-bearing initial sync has landed. Until then a pending open's
+//     content is provisional: a cache paint at best.
 //
 // Command promises mean *the request settled*, not *the view committed*: an
 // open resolves with the RPC's outcome, and a commit is the step's decision
@@ -90,13 +91,18 @@ export interface SessionTarget {
 }
 
 /** The result a caller awaits: the request's outcome, not the commit
- * decision. `superseded` means a newer intent owned the view before this one
- * could send anything — nothing ran and nothing failed. */
-export interface SessionResult {
-	readonly ok: boolean;
-	readonly error?: string;
-	readonly superseded?: boolean;
-}
+ * decision. The tags are exclusive so a caller cannot read an error from a
+ * success or a supersession as a failure.
+ *
+ * - `settled` — the request completed; the view decision is the component's
+ *   and may still be provisional. It does not mean the attachment committed.
+ * - `failed` — the request was admitted and failed; `error` is displayable.
+ * - `superseded` — a newer intent owned the view before this request sent
+ *   anything: nothing ran and nothing failed. */
+export type SessionResult =
+	| { readonly kind: "settled" }
+	| { readonly kind: "failed"; readonly error: string }
+	| { readonly kind: "superseded" };
 
 // ---------------------------------------------------------------------------
 // Snapshot
@@ -121,15 +127,22 @@ export type PendingSessionTransition =
 			readonly operationId: string;
 	  };
 
+/** The committed attachment the view holds: its durable reference and the
+ * generation of the initial-sync frame that established it. The two exist
+ * together or not at all, so no consumer can pair one session's id with
+ * another attachment's generation. */
+export interface CommittedAttachment {
+	readonly ref: SessionRef;
+	readonly generation: number;
+}
+
 /** What a consumer reads. `view` is what the last decision published; `pending`
- * is what this intent asked for; `sessionId`/`generation` are the committed
- * attachment and are null before one. */
+ * is what this intent asked for; `attachment` is the committed observation and
+ * is null before one. A displayed session view without an attachment is a
+ * provisional paint, not a commit. */
 export interface SessionSnapshot {
 	readonly view: SessionView;
-	/** The durable session id of the committed observation, if one landed. */
-	readonly sessionId: string | null;
-	/** The attachment generation of the committed observation, if one landed. */
-	readonly generation: number | null;
+	readonly attachment: CommittedAttachment | null;
 	readonly pending: PendingSessionTransition | null;
 }
 

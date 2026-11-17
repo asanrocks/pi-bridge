@@ -296,15 +296,14 @@ describe("session controller: lifetime", () => {
 		expect(controller.phase).toBe("open");
 		expect(controller.snapshot()).toEqual({
 			view: { kind: "launcher" },
-			sessionId: null,
-			generation: null,
+			attachment: null,
 			pending: null,
 		});
 
 		await controller.close();
 		expect(controller.phase).toBe("closed");
-		await expect(controller.open({ projectId: "proj", stem: "a" })).resolves.toMatchObject({
-			ok: false,
+		await expect(controller.open({ projectId: "proj", stem: "a" })).resolves.toEqual({
+			kind: "failed",
 			error: "navigation closed",
 		});
 	});
@@ -339,7 +338,7 @@ describe("session controller: lifetime", () => {
 
 		// The caller still settles, the drain proves the lifetime ended, and
 		// nothing the drain decided reached the outside world.
-		await expect(opened).resolves.toMatchObject({ ok: false, error: "navigation closed" });
+		await expect(opened).resolves.toEqual({ kind: "failed", error: "navigation closed" });
 		expect(controller.phase).toBe("closed");
 		expect(port.writes.length).toBe(publishedBeforeClose);
 		expect(client.openCalls).toEqual([]);
@@ -359,8 +358,7 @@ describe("session controller: requested, displayed, committed", () => {
 		// The request is staged; the snapshot's view is still the committed one.
 		expect(controller.snapshot()).toMatchObject({
 			view: { kind: "launcher" },
-			sessionId: null,
-			generation: null,
+			attachment: null,
 			pending: { kind: "open", target: { projectId: "proj", stem: "a" }, committed: false },
 		});
 		expect(port.writes).toContain("stage:proj/a");
@@ -368,10 +366,11 @@ describe("session controller: requested, displayed, committed", () => {
 		held.resolve({ ok: true, session: REF } as unknown as RpcReply);
 		await opened;
 		await settle(controller);
-		// The reply confirms the view the server pushed.
+		// The reply confirms the view the server pushed; without an
+		// address-bearing frame there is no committed attachment yet.
 		expect(controller.snapshot()).toMatchObject({
 			view: { kind: "session", projectId: "proj", stem: "a" },
-			sessionId: "id-a",
+			attachment: null,
 			pending: null,
 		});
 	});
@@ -395,8 +394,7 @@ describe("session controller: requested, displayed, committed", () => {
 
 		expect(controller.snapshot()).toMatchObject({
 			view: { kind: "session", projectId: "proj", stem: "a" },
-			sessionId: "id-a",
-			generation: 7,
+			attachment: { ref: REF, generation: 7 },
 			pending: null,
 		});
 		expect(port.writes).toContain("commit:proj/a@0");
@@ -438,8 +436,7 @@ describe("session controller: instance isolation", () => {
 		// B never saw A's intent.
 		expect(b.snapshot()).toEqual({
 			view: { kind: "launcher" },
-			sessionId: null,
-			generation: null,
+			attachment: null,
 			pending: null,
 		});
 		expect(portB.writes).toEqual([]);
@@ -448,7 +445,7 @@ describe("session controller: instance isolation", () => {
 		b.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 3 });
 		await tick();
 		expect(b.snapshot().view).toEqual({ kind: "launcher" });
-		expect(b.snapshot().generation).toBeNull();
+		expect(b.snapshot().attachment).toBeNull();
 
 		heldA.resolve({ ok: true, session: REF } as unknown as RpcReply);
 		await openedA;
@@ -477,7 +474,7 @@ describe("session controller: instance isolation", () => {
 		// frame must not promote it into a view for B.
 		b.observe({ kind: "initial_sync", ref: REF, ops: [], generation: 4 });
 		await tick();
-		expect(b.snapshot()).toMatchObject({ view: { kind: "launcher" }, generation: null });
+		expect(b.snapshot()).toMatchObject({ view: { kind: "launcher" }, attachment: null });
 
 		heldA.resolve({ ok: true, session: REF } as unknown as RpcReply);
 		await openedA;
@@ -677,7 +674,7 @@ describe("session controller: cache coordination", () => {
 		await tick();
 		client.mirror.document = emptyDocument();
 		controller.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 1 });
-		opened.then((r) => expect(r.ok).toBe(true));
+		opened.then((r) => expect(r.kind).toBe("settled"));
 		// The replace repaired the cache and established the base.
 		await tick();
 		cache.writes.length = 0;
@@ -1217,6 +1214,50 @@ describe("session controller: failed pull requests", () => {
 });
 
 describe("session controller: commands of the committed attachment", () => {
+	it("drops the target on disconnect and on the committed attachment's close", async () => {
+		const port = recordingPort();
+		const fake = fakeClient();
+		let current: BridgeClient | null = fake.client;
+		const controller = createSessionController({
+			...deps(port, fake.client),
+			getClient: () => current,
+		});
+
+		const held = deferred<RpcReply>();
+		fake.replyOpen(held.promise);
+		const opening = controller.open({ projectId: REF.projectId, stem: REF.stem });
+		await tick();
+		// Requested, not committed: there is no attachment to address yet.
+		expect(controller.snapshot().attachment).toBeNull();
+		expect(controller.sessionCommands()).toBeNull();
+
+		fake.mirror.applyReplace(emptyDocument());
+		controller.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 3 });
+		held.resolve({ ok: true, session: REF } as unknown as RpcReply);
+		await opening;
+		expect(controller.snapshot().attachment).toEqual({ ref: REF, generation: 3 });
+		expect(controller.sessionCommands()).not.toBeNull();
+
+		// The transport vanished: the attachment is still committed, but no
+		// socket can carry its commands.
+		current = null;
+		expect(controller.snapshot().attachment).toEqual({ ref: REF, generation: 3 });
+		expect(controller.sessionCommands()).toBeNull();
+
+		// A reconnect restores the verbs for the same committed attachment.
+		current = fake.client;
+		expect(controller.sessionCommands()).not.toBeNull();
+
+		// The host ended that attachment: the view and its attachment go
+		// together, so no command can address the dead observation.
+		controller.observe({ kind: "session_closed", projectId: REF.projectId, stem: REF.stem, generation: 3 });
+		await tick();
+		expect(controller.snapshot().attachment).toBeNull();
+		expect(controller.snapshot().view).toEqual({ kind: "project", projectId: REF.projectId });
+		expect(controller.sessionCommands()).toBeNull();
+		await controller.close();
+	});
+
 	it("has no target while the view is provisional, and addresses the committed attachment afterwards", async () => {
 		const port = recordingPort();
 		const calls: string[] = [];
@@ -1255,7 +1296,7 @@ describe("session controller: commands of the committed attachment", () => {
 		// The address-bearing sync committed this attachment and the reply
 		// settled the transition: commands now name it.
 		expect(controller.snapshot().pending).toBeNull();
-		expect(controller.snapshot().sessionId).toBe(REF.sessionId);
+		expect(controller.snapshot().attachment?.ref.sessionId).toBe(REF.sessionId);
 		const commands = controller.sessionCommands();
 		expect(commands).not.toBeNull();
 		await commands?.prompt("hi");

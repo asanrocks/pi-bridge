@@ -470,8 +470,7 @@ one state machine — built on the core reactor primitive — whose state is the
 committed view (`current`), at most one in-flight session transition
 (`pending`), the candidate document seeded for that transition, the most
 recently superseded or closed target (`abandoned`), creation intents, the
-cancelled transitions, the committed attachment generation, and the cache
-base. All of it belongs to one controller instance: two instances share no
+cancelled transitions, the committed attachment, and the cache base. All of it belongs to one controller instance: two instances share no
 state, and a test builds one from injected dependencies. The component's
 public surface is `session/index.ts` and `session/contract.ts`; everything
 else in the directory is private (`scripts/check-bridge-boundaries.mjs`
@@ -480,11 +479,15 @@ enforces it).
 The contract keeps three facts apart. The **requested target** is `pending` —
 what an operation asked to show, never mistaken for a view. The **displayed
 view** is `view` — the last decision published to the port. The **committed
-attachment** is `sessionId` and `generation` — which exist only once an
-address-bearing initial sync landed, so a pending open's content is
-provisional until then. A command's promise settles from the step that owns
-the decision (confirm, rollback, fallback, supersession), so an await never
-resumes before the view it awaited has been published.
+attachment** is one `attachment` value pairing its `SessionRef` with the
+generation of the frame that established it; the two exist only together,
+and only once an address-bearing initial sync landed, so a pending open's
+content is provisional until then. A command's promise settles from the step
+that owns the decision (confirm, rollback, fallback, supersession), so an
+await never resumes before the view it awaited has been published. The result
+is a tagged union — `settled`, `failed` with its reason, or `superseded` —
+so a caller cannot read an error from a success or treat a supersession as a
+failure.
 
 Observation delivery is typed — the pipeline hands over
 `SessionObservation` values (initial sync, live patch, terminal close,

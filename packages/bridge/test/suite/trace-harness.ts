@@ -352,7 +352,8 @@ export async function openAndCommit(projectId: string, stem: string): Promise<Se
 	const opened = sessionOpen({ projectId, stem });
 	await waitFor(() => getStore().getState().currentStem === stem, `commit of ${stem}`);
 	const result = await opened;
-	expect(result.ok, result.error ?? "open failed").toBe(true);
+	const failure = result.kind === "failed" ? result.error : "open failed";
+	expect(result.kind, failure).toBe("settled");
 	const s = getStore().getState();
 	expect(s.currentProjectId).toBe(projectId);
 	expect(s.activeSessionId).not.toBeNull();

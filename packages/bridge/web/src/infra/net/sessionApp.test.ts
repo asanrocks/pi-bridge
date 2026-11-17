@@ -219,7 +219,7 @@ describe("Navigation", () => {
 
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		const result = await opened;
-		expect(result.ok).toBe(true);
+		expect(result.kind).toBe("settled");
 		const s = getStore().getState();
 		expect(s.currentProjectId).toBe("proj");
 		expect(s.currentStem).toBe("a");
@@ -243,7 +243,7 @@ describe("Navigation", () => {
 		fail.open({ id: "x", ok: false, error: "no such session" } as unknown as RpcReply);
 
 		const result = await opened;
-		expect(result.ok).toBe(false);
+		expect(result.kind).toBe("failed");
 		const s = getStore().getState();
 		// The server left the previous attachment untouched, so the client
 		// restores the previous address, id, and route.
@@ -265,14 +265,13 @@ describe("Navigation", () => {
 		const openedA = sessionOpen({ projectId: "proj", stem: "a" });
 		const openedB = sessionOpen({ projectId: "proj", stem: "b" });
 		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: null, generation: 1 });
-		expect((await openedB).ok).toBe(true);
+		expect((await openedB).kind).toBe("settled");
 		// A's cache read lands after B committed: no RPC was admitted, nothing
 		// was seeded, and the caller learns the transition never ran —
 		// superseded by a newer intent, not failed.
 		loadA.open({ records: recordsFor("id-a"), hint: null });
 		const result = await openedA;
-		expect(result.superseded).toBe(true);
-		expect(result.ok).toBe(false);
+		expect(result.kind).toBe("superseded");
 		expect(fake.openCalls.filter((c) => c.stem === "a")).toHaveLength(0);
 	});
 
@@ -304,7 +303,7 @@ describe("Navigation", () => {
 		openB.open({ ok: true, session: REF_B } as unknown as RpcReply);
 
 		const result = await openedB;
-		expect(result.ok).toBe(true);
+		expect(result.kind).toBe("settled");
 		const s = getStore().getState();
 		expect(s.currentStem).toBe("b");
 		expect(s.activeSessionId).toBe("id-b");
@@ -328,7 +327,7 @@ describe("Navigation", () => {
 		fail.open({ id: "x", ok: false, error: "no such session" } as unknown as RpcReply);
 
 		const result = await booted;
-		expect(result.ok).toBe(false);
+		expect(result.kind).toBe("failed");
 		const s = getStore().getState();
 		expect(s.currentProjectId).toBe("proj");
 		expect(s.currentStem).toBeNull();
@@ -345,7 +344,7 @@ describe("Navigation", () => {
 		});
 		const booted = sessionBoot({ projectId: "proj", stem: "a" });
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
-		expect((await booted).ok).toBe(true);
+		expect((await booted).kind).toBe("settled");
 		// The cache seed painted the store before the wire answered.
 		expect(Object.keys(getStore().getState().document.entries)).toEqual(["e0"]);
 		expect(sessionCacheBase()?.sessionId).toBe("id-a");
@@ -369,7 +368,7 @@ describe("Navigation", () => {
 		expect(fake.openCalls[0]!.cursor).toEqual(cursor);
 		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: [DELTA_OP], generation: 1 });
 		replyGate.open({ id: "x", ok: true, session: REF_B } as unknown as RpcReply);
-		expect((await opened).ok).toBe(true);
+		expect((await opened).kind).toBe("settled");
 		// The promoted candidate document replaced the mirror, and the cache
 		// base is the pre-promotion seed.
 		expect(fake.applyReplaces.length).toBe(1);
@@ -405,7 +404,7 @@ describe("Navigation", () => {
 
 		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: [DELTA_OP], generation: 1 });
 		replyGate.open({ id: "x", ok: true, session: REF_B } as unknown as RpcReply);
-		expect((await openedB).ok).toBe(true);
+		expect((await openedB).kind).toBe("settled");
 		const s = getStore().getState();
 		expect(Object.keys(s.document.entries)).toEqual(["e0"]);
 		expect(s.docAuthority).toBe("authoritative");
@@ -433,7 +432,7 @@ describe("Navigation", () => {
 		});
 		fail.open({ id: "x", ok: false, error: "no such session" } as unknown as RpcReply);
 
-		expect((await openedB).ok).toBe(false);
+		expect((await openedB).kind).toBe("failed");
 		const s = getStore().getState();
 		expect(s.currentStem).toBe("a");
 		expect(s.activeSessionId).toBe("id-a");
@@ -464,7 +463,7 @@ describe("Navigation", () => {
 		expect(mid.docAuthority).toBe("authoritative");
 
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
-		expect((await openedAgain).ok).toBe(true);
+		expect((await openedAgain).kind).toBe("settled");
 		expect(getStore().getState().document).toBe(docA);
 	});
 
@@ -482,7 +481,7 @@ describe("Navigation", () => {
 		// A creation's reply always carries its operation id: the decoder
 		// refuses one that does not.
 		reply.open({ ok: true, session: REF_A, operationId: op } as unknown as RpcReply);
-		expect((await created).ok).toBe(true);
+		expect((await created).kind).toBe("settled");
 		const s = getStore().getState();
 		expect(s.currentStem).toBe("a");
 		expect(s.activeSessionId).toBe("id-a");
@@ -519,7 +518,7 @@ describe("Navigation", () => {
 		await openedB;
 		expect(getStore().getState().currentStem).toBe("b");
 		reply.open({ ok: true, session: REF_A, operationId: fake.createCalls[0]!.operationId } as unknown as RpcReply);
-		expect((await created).ok).toBe(true); // the RPC itself succeeded
+		expect((await created).kind).toBe("settled"); // the RPC itself succeeded
 		// Its settlement committed nothing over the newer view.
 		const s = getStore().getState();
 		expect(s.currentStem).toBe("b");
@@ -539,9 +538,9 @@ describe("Navigation", () => {
 		// A's cache read lands after the creation superseded it: no open RPC.
 		loadA.open({ records: recordsFor("id-a"), hint: null });
 		const superseded = await openedA;
-		expect(superseded.superseded).toBe(true);
+		expect(superseded.kind).toBe("superseded");
 		expect(fake.openCalls).toHaveLength(0);
-		expect((await created).ok).toBe(true);
+		expect((await created).kind).toBe("settled");
 	});
 
 	it("an abandoned target's late sync commits nothing", async () => {
@@ -581,7 +580,7 @@ describe("Navigation", () => {
 		await vi.waitFor(() => expect(routeWritten()).toBe("/@latest"));
 		expect(getStore().getState().addressViaAlias).toBe(true);
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
-		expect((await opened).ok).toBe(true);
+		expect((await opened).kind).toBe("settled");
 		const calls = replaceState.mock.calls.filter((c) => c[2] === "/proj/a");
 		expect(calls).toHaveLength(0);
 		expect(getStore().getState().addressViaAlias).toBe(true);
@@ -598,7 +597,7 @@ describe("Navigation", () => {
 		expect(resolveLatest).toHaveBeenCalledWith(fake.client, "proj");
 		expect(fake.openCalls[0]).toMatchObject({ projectId: "proj", stem: "a" });
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
-		expect((await booted).ok).toBe(true);
+		expect((await booted).kind).toBe("settled");
 		expect(replaceState.mock.calls.filter((c) => c[2] === "/proj/a")).toHaveLength(0);
 		expect(getStore().getState().addressViaAlias).toBe(true);
 	});
@@ -612,7 +611,7 @@ describe("Navigation", () => {
 		const opened = sessionLatest("proj");
 		await vi.waitFor(() => expect(routeWritten()).toBe("/proj/@latest"));
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
-		expect((await opened).ok).toBe(true);
+		expect((await opened).kind).toBe("settled");
 		expect(getStore().getState().addressViaAlias).toBe(true);
 	});
 
@@ -620,7 +619,7 @@ describe("Navigation", () => {
 		const fake = fakeClient();
 		resetSessionAppForTests({ getClient: () => fake.client, resolveLatest: async () => null });
 		const booted = sessionBootLatest("proj");
-		expect((await booted).ok).toBe(true);
+		expect((await booted).kind).toBe("settled");
 		const s = getStore().getState();
 		expect(s.currentProjectId).toBe("proj");
 		expect(s.currentStem).toBeNull();
@@ -647,7 +646,7 @@ describe("Navigation", () => {
 		// open, no alias route, no address or id change.
 		resolve.open({ projectId: "proj", stem: "a", sessionId: "id-a" } as unknown as SessionInfo);
 		const result = await latest;
-		expect(result.ok).toBe(true);
+		expect(result.kind).toBe("settled");
 		const s = getStore().getState();
 		expect(s.currentStem).toBe("b");
 		expect(s.activeSessionId).toBe("id-b");
@@ -758,7 +757,7 @@ describe("Navigation", () => {
 			opened,
 			new Promise<SessionResult>((_, reject) => setTimeout(() => reject(new Error("hung")), 300)),
 		]);
-		expect(result.ok).toBe(false);
+		expect(result.kind).toBe("failed");
 		// The failure rolled back to the (empty) committed view.
 		expect(getStore().getState().currentStem).toBeNull();
 	});
@@ -825,7 +824,7 @@ describe("Navigation", () => {
 
 		sessionObserve({ kind: "projects_removed", projectIds: ["gone"] });
 		const result = await opening;
-		expect(result.ok).toBe(false);
+		expect(result.kind).toBe("failed");
 		await tick();
 
 		// The cancelled transition's caller settled, its prepare sent no RPC, and
@@ -855,7 +854,7 @@ describe("Navigation", () => {
 
 		sessionObserve({ kind: "projects_removed", projectIds: ["proj"] });
 		const result = await opening;
-		expect(result.ok).toBe(false);
+		expect(result.kind).toBe("failed");
 		await tick();
 
 		const s = getStore().getState();
@@ -926,8 +925,7 @@ describe("Navigation", () => {
 
 		sessionObserve({ kind: "session_closed", projectId: "proj", stem: "a", generation: 1 });
 		const result = await opened;
-		expect(result.ok).toBe(false);
-		expect(result.error).toBe("session closed");
+		expect(result).toEqual({ kind: "failed", error: "session closed" });
 		// The staged address went with the landing: the rendered Session's
 		// runtime ended, so the client shows the Project home.
 		const s = getStore().getState();
@@ -967,7 +965,7 @@ describe("Navigation", () => {
 		failC.open({ id: "x", ok: false, error: "no such session" } as unknown as RpcReply);
 
 		const result = await openedC;
-		expect(result.ok).toBe(false);
+		expect(result.kind).toBe("failed");
 		// The rollback cannot restore the closed B: it lands on the Project
 		// home (the same boundary the close used), not the dead session.
 		const s = getStore().getState();
@@ -989,7 +987,7 @@ describe("Navigation", () => {
 		await first;
 
 		const result = await sessionShowProject("proj");
-		expect(result.ok).toBe(true);
+		expect(result.kind).toBe("settled");
 		const s = getStore().getState();
 		expect(s.currentStem).toBeNull();
 		expect(s.activeSessionId).toBeNull();
