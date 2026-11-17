@@ -7,6 +7,7 @@ import {
 	computeCursor,
 	createProjectionView,
 	type Document,
+	entryForCache,
 	initFromEntries,
 	isEntrySealed,
 	type ProjectionView,
@@ -152,10 +153,10 @@ function midTurnDoc(): { doc: Document; piEntries: SessionEntry[]; driver: Proje
 
 function committedRecords(sessionId: string, doc: Document): CacheEntryRecord[] {
 	const records: CacheEntryRecord[] = [];
-	for (const [id, entry] of Object.entries(doc.entries)) {
-		if (!isEntrySealed(entry)) continue;
-		if (entry.ord === undefined) continue;
-		records.push({ sessionId, ord: entry.ord, entryId: id, entry });
+	for (const [id, entryInput] of Object.entries(doc.entries)) {
+		if (!isEntrySealed(entryInput)) continue;
+		const entry = entryForCache(entryInput);
+		records.push({ sessionId, ord: entryInput.ord, entryId: id, entry });
 	}
 	return records.sort((a, b) => a.ord - b.ord);
 }

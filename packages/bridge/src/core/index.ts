@@ -65,9 +65,7 @@ export {
 	createEntryProjection,
 	createProjectionView,
 	initFromEntries,
-	projectEntry,
 	type SessionLifecycleEvent,
-	toEntry,
 } from "./projection/index.ts";
 export { compareQueueRows } from "./queue-order.ts";
 export type {

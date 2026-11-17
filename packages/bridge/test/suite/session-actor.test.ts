@@ -364,7 +364,7 @@ describe("SessionCapability typed verbs", () => {
 		const capability = actorFor(manager).capability();
 		const entries = manager.document.entries as Record<string, unknown>;
 		entries.live = { id: "live", isSealed: false };
-		entries.sealed = { id: "sealed" };
+		entries.sealed = { id: "sealed", isSealed: true, ord: 0 };
 		const values = await capability.pull([
 			{ entryId: "live", fieldPath: "/entries/live/id" },
 			{ entryId: "sealed", fieldPath: "/entries/sealed/id" },

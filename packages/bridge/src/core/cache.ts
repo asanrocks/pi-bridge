@@ -17,6 +17,7 @@
 
 import { deriveStatus, stripLazyFields } from "./document.ts";
 import {
+	type Content,
 	type Document,
 	type Entry,
 	isEntrySealed,
@@ -25,10 +26,31 @@ import {
 	type Status,
 } from "./types.ts";
 
+/** A cached content block: text and images are eager; thinking and tool-call
+ * arguments are the stripped null forms. */
+type CacheContentBlock =
+	| Extract<Content, { type: "text" | "image" }>
+	| (Omit<Extract<Content, { type: "thinking" }>, "thinking"> & { thinking: null })
+	| (Omit<Extract<Content, { type: "toolCall" }>, "arguments"> & { arguments: null });
+
+type CacheMessageEntry = Omit<Extract<PersistedEntry, { kind: "message" }>, "content" | "sections"> & {
+	content: CacheContentBlock[];
+	sections?: null;
+};
+type CacheToolResultEntry = Omit<Extract<PersistedEntry, { kind: "tool_result" }>, "content" | "details"> & {
+	content: null;
+	details: null;
+};
+type CacheCustomMessageEntry = Omit<Extract<PersistedEntry, { kind: "custom_message" }>, "content"> & {
+	content: CacheContentBlock[] | null;
+};
+type CacheOtherEntry = Exclude<PersistedEntry, { kind: "message" | "tool_result" | "custom_message" }>;
+
 /** The cache's one representation of an entry: persisted lifecycle (sealed,
- * `ord`) with every lazy field stripped. It is a wire projection, never a
- * canonical entry, and a record is trusted only after `decodeCacheRecord`. */
-export type CacheEntry = PersistedEntry;
+ * `ord`) with every lazy field stripped. Unlike `PersistedEntry`, its types
+ * carry the stripped null forms, so a filled thinking/arguments/result value
+ * is not assignable. A record is trusted only after `decodeCacheRecord`. */
+export type CacheEntry = CacheMessageEntry | CacheToolResultEntry | CacheCustomMessageEntry | CacheOtherEntry;
 
 /** One cached entry. The storage key is `[sessionId, ord]`. */
 export interface CacheEntryRecord {
@@ -127,38 +149,117 @@ export function computeCursor(records: CacheEntryRecord[]): PrefixCursor | null 
 export function entryForCache(entry: PersistedEntry): CacheEntry {
 	// A cached record is authoritative by definition: only sealed entries are
 	// written, and the record says so rather than leaving the flag to the reader.
-	return { ...stripLazyFields(entry), isSealed: true, ord: entry.ord };
+	// `stripLazyFields` owns the null forms; this is the one construction cast
+	// that turns its result into the narrower cache representation.
+	return { ...stripLazyFields(entry), isSealed: true, ord: entry.ord } as CacheEntry;
 }
 
-const ENTRY_KINDS = new Set([
-	"message",
-	"tool_result",
-	"bash_execution",
-	"compaction",
-	"branch_summary",
-	"model_change",
-	"thinking_level_change",
-	"label",
-	"session_info",
-	"custom",
-	"custom_message",
-	"unknown",
-	"internal",
-]);
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+	value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+
+const isOptionalString = (value: unknown): boolean => value === undefined || typeof value === "string";
+const isNullableString = (value: unknown): boolean => value === null || typeof value === "string";
+
+/** Cache blocks are the stripped forms: thinking text and tool-call arguments
+ * must be null, not merely present. */
+function isCacheContentBlock(value: unknown): boolean {
+	const block = asRecord(value);
+	if (block === null || typeof block.type !== "string") return false;
+	switch (block.type) {
+		case "text":
+			return typeof block.text === "string";
+		case "image":
+			return typeof block.data === "string" && typeof block.mimeType === "string";
+		case "thinking":
+			return block.thinking === null && isOptionalString(block.thinkingSignature);
+		case "toolCall":
+			return typeof block.id === "string" && typeof block.name === "string" && block.arguments === null;
+		default:
+			return false;
+	}
+}
+
+function isCacheContent(value: unknown): boolean {
+	return Array.isArray(value) && value.every(isCacheContentBlock);
+}
+
+/** Every field a consumer reads, per kind. Structural only — it proves shape,
+ * not content, and never accepts the unfilled lazy form. */
+function isCacheKindShape(entry: Record<string, unknown>): boolean {
+	switch (entry.kind) {
+		case "message":
+			return (
+				(entry.role === "user" || entry.role === "assistant" || entry.role === "system") &&
+				isCacheContent(entry.content) &&
+				(entry.sections === undefined || entry.sections === null)
+			);
+		case "tool_result":
+			return (
+				typeof entry.toolCallId === "string" &&
+				typeof entry.toolName === "string" &&
+				entry.content === null &&
+				entry.details === null &&
+				typeof entry.isError === "boolean"
+			);
+		case "bash_execution":
+			return (
+				typeof entry.command === "string" &&
+				typeof entry.output === "string" &&
+				(entry.exitCode === null || typeof entry.exitCode === "number") &&
+				typeof entry.cancelled === "boolean" &&
+				typeof entry.truncated === "boolean" &&
+				isNullableString(entry.fullOutputPath) &&
+				typeof entry.excludeFromContext === "boolean"
+			);
+		case "compaction":
+			return (
+				typeof entry.summary === "string" &&
+				typeof entry.firstKeptEntryId === "string" &&
+				typeof entry.tokensBefore === "number" &&
+				typeof entry.fromHook === "boolean"
+			);
+		case "branch_summary":
+			return (
+				typeof entry.fromId === "string" && typeof entry.summary === "string" && typeof entry.fromHook === "boolean"
+			);
+		case "model_change":
+			return typeof entry.provider === "string" && typeof entry.modelId === "string";
+		case "thinking_level_change":
+			return typeof entry.thinkingLevel === "string";
+		case "label":
+			return typeof entry.targetId === "string" && isOptionalString(entry.label);
+		case "session_info":
+			return isOptionalString(entry.name);
+		case "custom":
+			return typeof entry.customType === "string";
+		case "custom_message":
+			return (
+				typeof entry.customType === "string" &&
+				(entry.content === null || isCacheContent(entry.content)) &&
+				typeof entry.display === "boolean"
+			);
+		case "unknown":
+			return typeof entry.sourceType === "string";
+		case "internal":
+			return typeof entry.sourceType === "string";
+		default:
+			return false;
+	}
+}
 
 /** Validate one entry read from persistent client storage. IndexedDB is a
  * trust boundary: an old or corrupt record is discarded, never cast into the
- * typed lifecycle. Structural only — it proves shape, not content. */
+ * typed lifecycle. The returned narrowing covers every field its consumers
+ * read, including the stripped lazy forms. */
 export function isCacheEntry(value: unknown): value is CacheEntry {
-	if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-	const entry = value as Record<string, unknown>;
+	const entry = asRecord(value);
+	if (entry === null) return false;
 	if (typeof entry.id !== "string") return false;
 	if (entry.parentId !== null && typeof entry.parentId !== "string") return false;
 	if (typeof entry.timestamp !== "string") return false;
-	if (typeof entry.kind !== "string" || !ENTRY_KINDS.has(entry.kind)) return false;
 	if (entry.isSealed !== true) return false;
 	if (!Number.isInteger(entry.ord) || (entry.ord as number) < 0) return false;
-	return true;
+	return isCacheKindShape(entry);
 }
 
 /** Validate one stored record and its key invariants. */

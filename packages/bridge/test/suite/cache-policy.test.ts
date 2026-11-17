@@ -2,16 +2,17 @@ import type { AgentSessionEvent, SessionEntry } from "@earendil-works/pi-coding-
 import { describe, expect, it } from "vitest";
 import {
 	applyPatch,
+	type CacheEntry,
 	type CacheEntryRecord,
 	cacheRecordsOfDocument,
 	computeCursor,
 	decodeCacheRecord,
 	entryForCache,
 	initFromEntries,
+	isCacheEntry,
 	type PersistedEntry,
 	planCacheWrites,
 	seedDocument,
-	toEntry,
 } from "../../src/core/index.ts";
 import { applyEvent, createDriver } from "./projection-driver.ts";
 
@@ -53,7 +54,7 @@ function record(sessionId: string, ord: number, entryId: string): CacheEntryReco
 		entryId,
 		// A real record's entry carries the file position the record keys it
 		// under; derivation selects by that position, not by map key order.
-		entry: { ...initFromEntries([userEntry(entryId)]).entries[entryId]!, ord } as PersistedEntry,
+		entry: entryForCache({ ...initFromEntries([userEntry(entryId)]).entries[entryId]!, ord } as PersistedEntry),
 	};
 }
 
@@ -354,7 +355,7 @@ describe("cache determinism", () => {
 		expect(doc.entries.a1).toBeDefined();
 		expect(doc.entries.u1).toBeDefined();
 		const fromStream = entryForCache(doc.entries.a1 as PersistedEntry);
-		const fromFile = entryForCache({ ...toEntry(assistantFile), isSealed: true, ord: 1 });
+		const fromFile = entryForCache({ ...initFromEntries([assistantFile]).entries.a1!, ord: 1 } as PersistedEntry);
 		expect(fromStream).toEqual(fromFile);
 	});
 });
@@ -370,11 +371,11 @@ describe("seedDocument", () => {
 			record("s", 1, "b"),
 			{
 				...record("s", 0, "a"),
-				entry: { ...initFromEntries([name, userEntry("a")]).entries.a!, ord: 0 } as PersistedEntry,
+				entry: entryForCache({ ...initFromEntries([name, userEntry("a")]).entries.a!, ord: 0 } as PersistedEntry),
 			},
 			{
 				...record("s", 2, "n1"),
-				entry: { ...initFromEntries([name, userEntry("a")]).entries.n1!, ord: 2 } as PersistedEntry,
+				entry: entryForCache({ ...initFromEntries([name, userEntry("a")]).entries.n1!, ord: 2 } as PersistedEntry),
 			},
 		];
 		const doc = seedDocument(records);
@@ -403,6 +404,16 @@ describe("cache trust boundary", () => {
 		expect(decodeCacheRecord("s", records[0])).toEqual(records[0]);
 	});
 
+	it("rejects a record whose message payload is missing", () => {
+		const bare = {
+			sessionId: "s",
+			ord: 0,
+			entryId: "x",
+			entry: { id: "x", parentId: null, timestamp: "", kind: "message", isSealed: true, ord: 0 },
+		};
+		expect(decodeCacheRecord("s", bare)).toBeNull();
+	});
+
 	it("drops records whose persisted lifecycle, key, or kind is not trusted", () => {
 		const valid = cacheRecordsOfDocument("s", initFromEntries([userEntry("a")]))[0]!;
 		const untrusted = [
@@ -413,5 +424,23 @@ describe("cache trust boundary", () => {
 			{ ...valid, entry: { ...valid.entry, kind: "bogus" } },
 		];
 		for (const value of untrusted) expect(decodeCacheRecord("s", value)).toBeNull();
+	});
+
+	it("types the cached representation with stripped lazy fields only", () => {
+		const cached: CacheEntry = {
+			kind: "message",
+			id: "m1",
+			parentId: null,
+			timestamp: "",
+			isSealed: true,
+			ord: 0,
+			role: "assistant",
+			content: [{ type: "thinking", thinking: null }],
+		};
+		expect(isCacheEntry(cached)).toBe(true);
+
+		// @ts-expect-error cached thinking text is stripped
+		const filledThinking: CacheEntry = { ...cached, content: [{ type: "thinking", thinking: "secret" }] };
+		expect(isCacheEntry(filledThinking)).toBe(false);
 	});
 });

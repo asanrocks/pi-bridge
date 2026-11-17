@@ -13,5 +13,4 @@ export type {
 	ProjectionView,
 	SessionLifecycleEvent,
 } from "./contract.ts";
-export { projectEntry, toEntry } from "./convert.ts";
 export { createEntryProjection, createProjectionView, initFromEntries } from "./projection.ts";

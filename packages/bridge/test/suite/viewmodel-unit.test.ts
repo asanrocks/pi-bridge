@@ -55,7 +55,12 @@ function makeEntry(
 }
 
 function appendEntry(doc: Document, entry: Record<string, unknown>): Document {
-	doc.entries[entry.id as string] = entry as unknown as Document["entries"][string];
+	// Fixtures are authoritative unless they say otherwise: the bridge treats an
+	// absent lifecycle as no longer valid, so assign the sealed form here.
+	const ord = Object.keys(doc.entries).length;
+	const next =
+		entry.isSealed === false ? entry : { ...entry, isSealed: true, ord: (entry.ord as number | undefined) ?? ord };
+	doc.entries[entry.id as string] = next as unknown as Document["entries"][string];
 	doc.status.leafId = entry.id as string;
 	return doc;
 }
@@ -950,6 +955,8 @@ describe("tool result join", () => {
 			id: "a1",
 			parentId: null,
 			timestamp: "2024-01-01T00:01:00Z",
+			isSealed: true,
+			ord: 0,
 			role: "assistant",
 			content: [{ type: "toolCall", id: "tc1", name: "read", arguments: '{"path":"a"}' }],
 		} as unknown as Document["entries"][string];
@@ -958,6 +965,8 @@ describe("tool result join", () => {
 			id: "tr1",
 			parentId: "a1",
 			timestamp: "2024-01-01T00:02:00Z",
+			isSealed: true,
+			ord: 1,
 			toolCallId: "tc1",
 			toolName: "read",
 			content: [{ type: "text", text: "file contents" }],
@@ -989,6 +998,8 @@ describe("tool result join", () => {
 			id: "a1",
 			parentId: null,
 			timestamp: "2024-01-01T00:01:00Z",
+			isSealed: true,
+			ord: 0,
 			role: "assistant",
 			content: [{ type: "toolCall", id: "tc1", name: "bash", arguments: '{"command":"fail"}' }],
 		} as unknown as Document["entries"][string];
@@ -997,6 +1008,8 @@ describe("tool result join", () => {
 			id: "tr1",
 			parentId: "a1",
 			timestamp: "2024-01-01T00:02:00Z",
+			isSealed: true,
+			ord: 1,
 			toolCallId: "tc1",
 			toolName: "bash",
 			content: [],
