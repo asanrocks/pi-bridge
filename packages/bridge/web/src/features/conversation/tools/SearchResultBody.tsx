@@ -5,7 +5,7 @@
 // tool_result `details` object — lazy-pulled, same as content).
 
 import { memo, useMemo } from "react";
-import type { JsonValue } from "../../../../../src/core/types.ts";
+import type { JsonValue } from "../../../../../src/core/document/contract.ts";
 import type { ToolActionVM } from "../../../../../src/viewmodel/index.ts";
 import type { ClientStore } from "../../../infra/state/index.ts";
 import { useStore } from "../../../infra/state/react.ts";

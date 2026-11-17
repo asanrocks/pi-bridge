@@ -20,7 +20,8 @@
 // Pure + browser-safe: no node:* imports, no DOM.
 // ============================================================================
 
-import type { Entry, MessageEntry, ModelInfo } from "../core/types.ts";
+import type { Entry, MessageEntry } from "../core/document/contract.ts";
+import type { ModelInfo } from "../core/types.ts";
 
 /** Cost/token rollup for one model. `key` is the grouping identity
  * (`provider/responseModel`); `provider`/`modelId` are carried separately so

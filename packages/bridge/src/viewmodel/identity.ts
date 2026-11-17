@@ -5,8 +5,8 @@
 // scroll decisions read these instead of re-walking the document.
 // ============================================================================
 
-import type { Document, Entry } from "../core/types.ts";
-import { isEntrySealed } from "../core/types.ts";
+import type { Document, Entry } from "../core/document/contract.ts";
+import { isEntrySealed } from "../core/document/index.ts";
 
 // ============================================================================
 // View-leaf override (web peek)

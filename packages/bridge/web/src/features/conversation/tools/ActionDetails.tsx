@@ -6,7 +6,7 @@
 
 import { type ComponentType, memo, useCallback, useMemo } from "react";
 import { isAgentTool } from "../../../../../src/core/agent-contract.ts";
-import type { ImageContent, JsonValue } from "../../../../../src/core/types.ts";
+import type { ImageContent, JsonValue } from "../../../../../src/core/document/contract.ts";
 import { actionPulls, type ToolActionVM } from "../../../../../src/viewmodel/index.ts";
 import { enqueuePulls, useRpc } from "../../../infra/net/index.ts";
 import { useStore } from "../../../infra/state/react.ts";

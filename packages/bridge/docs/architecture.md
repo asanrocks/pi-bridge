@@ -109,12 +109,16 @@ React web client: Session reading, steering, and rendering
 The layers are logically separate even though the daemon runs them in one
 Node process.
 
-**Core and ViewModel.** `core` is pure and browser-safe. It defines the
-Document and Entry types, JSON Patch plus `append`, event application,
-reconciliation, mirror operations, lazy-path filtering, and
-cache/sync policy. The ViewModel is also pure and maps the active Document
-branch into turns, actions, git observations, sibling navigation, and pull
-requests. Neither layer knows about WebSockets, the DOM, or the filesystem.
+**Core and ViewModel.** `core` is pure and browser-safe. Its Document component
+(`src/core/document/`) owns the canonical Document, Entry, and Patch model and
+the JSON-Pointer path grammar, exposing values through `index.ts` and types
+through a type-only `contract.ts`; it names no wire envelope, cache adapter,
+transport, or pi runtime type. The rest of core composes that model into event
+application and reconciliation (the projection component), mirror operations,
+lazy-path filtering, and cache/sync policy. The ViewModel is also pure and maps
+the active Document branch into turns, actions, git observations, sibling
+navigation, and pull requests. Neither layer knows about WebSockets, the DOM,
+or the filesystem.
 
 **Host.** One Session runtime component
 (`src/host/session-runtime/`) owns everything that executes for a Session: the

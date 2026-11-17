@@ -7,7 +7,8 @@
 // ============================================================================
 
 import type { StateCreator } from "zustand/vanilla";
-import type { Entry, SnapshotState } from "../../../../src/core/types.ts";
+import type { Entry } from "../../../../src/core/document/contract.ts";
+import type { SnapshotState } from "../../../../src/core/types.ts";
 import type { DiffWindow } from "../../../../src/viewmodel/index.ts";
 import { isHomePath, isUnder, parentDirectory, resolveAgainst } from "../lib/paths.ts";
 import type { ClientStore } from "./store.ts";

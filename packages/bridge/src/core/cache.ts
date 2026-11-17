@@ -15,16 +15,9 @@
 //     separate mutable metadata.
 // ============================================================================
 
-import { deriveStatus, stripLazyFields } from "./document.ts";
-import {
-	type Content,
-	type Document,
-	type Entry,
-	isEntrySealed,
-	type PersistedEntry,
-	type PrefixCursor,
-	type Status,
-} from "./types.ts";
+import type { Content, Document, Entry, PersistedEntry, Status } from "./document/contract.ts";
+import { deriveStatus, isEntrySealed, stripLazyFields } from "./document/index.ts";
+import type { PrefixCursor } from "./types.ts";
 
 /** A cached content block: text and images are eager; thinking and tool-call
  * arguments are the stripped null forms. */

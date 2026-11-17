@@ -26,7 +26,7 @@
 // exercised by scripts/browser-smoke-entry.ts.
 // ============================================================================
 
-import type { Document, Entry, LabelEntry, MessageEntry } from "../core/types.ts";
+import type { Document, Entry, LabelEntry, MessageEntry } from "../core/document/contract.ts";
 
 // ---------------------------------------------------------------------------
 // Pass 1 — History tree (logical structure)

@@ -7,8 +7,8 @@
 // ============================================================================
 
 import { CompactCodec } from "./compact-codec.ts";
-import { applyPatch, getAtPath, setAtPath } from "./document.ts";
-import { entryIdOf } from "./document-path.ts";
+import type { Document, ImageContent, JsonValue, ModelRef, PatchOp } from "./document/contract.ts";
+import { applyPatch, entryIdOf, getAtPath, setAtPath } from "./document/index.ts";
 import {
 	decodeAckReply,
 	decodeAsrCredentialsReply,
@@ -29,15 +29,10 @@ import {
 	decodeTextPolishReply,
 } from "./replies.ts";
 import type {
-	Document,
 	GitDiffState,
-	ImageContent,
-	JsonValue,
 	ListSessionsRequest,
-	ModelRef,
 	NewSessionReply,
 	OpenSessionReply,
-	PatchOp,
 	PinnedModelSelection,
 	PrefixCursor,
 	PromptRequest,

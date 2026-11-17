@@ -24,7 +24,7 @@ import type {
 	PersistedEntry,
 	ToolResultEntryBody,
 	Usage,
-} from "../types.ts";
+} from "../document/contract.ts";
 
 export function jsonValue(v: unknown): JsonValue {
 	try {

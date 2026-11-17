@@ -11,9 +11,9 @@
 
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
+import type { Entry } from "../../src/core/document/contract.ts";
 import type { Patch } from "../../src/core/index.ts";
 import { DocumentMirror, snapshotForWire } from "../../src/core/index.ts";
-import type { Entry } from "../../src/core/types.ts";
 import {
 	consumeSendAnchor,
 	lastUserEntryIdOnPath,

@@ -20,10 +20,15 @@
 // ============================================================================
 
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { applyPatch, deriveSessionName, deriveStatsForEntries, deriveStatus } from "../document.ts";
-import { entryPath } from "../document-path.ts";
-import type { Document, Entry, JsonValue, LiveEntry, PatchOp, PersistedEntry } from "../types.ts";
-import { isEntrySealed } from "../types.ts";
+import type { Document, Entry, JsonValue, LiveEntry, PatchOp, PersistedEntry } from "../document/contract.ts";
+import {
+	applyPatch,
+	deriveSessionName,
+	deriveStatsForEntries,
+	deriveStatus,
+	entryPath,
+	isEntrySealed,
+} from "../document/index.ts";
 import type {
 	EntryProjection,
 	EntrySnapshot,

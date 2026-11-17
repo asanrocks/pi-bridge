@@ -7,20 +7,20 @@
 // Browser-safe: no Node, no fs, no DOM.
 // ============================================================================
 
+import type {
+	CompactionEntryBody,
+	ContextUsage,
+	Document,
+	Entry,
+	JsonValue,
+	ModelRef,
+	PatchOp,
+	Stats,
+	Status,
+	Usage,
+} from "./contract.ts";
 import { entryIdOf, isContentBlockPath, isLazyFieldPath, isSubscribedPath, splitPath } from "./document-path.ts";
-import {
-	type CompactionEntryBody,
-	type ContextUsage,
-	type Document,
-	type Entry,
-	isEntrySealed,
-	type JsonValue,
-	type ModelRef,
-	type PatchOp,
-	type Stats,
-	type Status,
-	type Usage,
-} from "./types.ts";
+import { isEntrySealed } from "./entry.ts";
 
 type AnyRecord = Record<string, unknown>;
 

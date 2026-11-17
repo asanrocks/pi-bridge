@@ -5,8 +5,8 @@ import type { Context } from "@earendil-works/pi-ai/compat";
 import { fauxAssistantMessage, registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import { AuthStorage, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
+import type { LabelEntry } from "../../src/core/document/contract.ts";
 import type { Patch, PatchOp } from "../../src/core/index.ts";
-import type { LabelEntry } from "../../src/core/types.ts";
 import { createManager, type Manager } from "./runtime-stub.ts";
 
 const FIXTURE_URL = new URL("../../../coding-agent/test/fixtures/before-compaction.jsonl", import.meta.url);

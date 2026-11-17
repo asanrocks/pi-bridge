@@ -6,9 +6,8 @@
 // authoritative suffix and settle removes forms that never persisted.
 // ============================================================================
 
-import { computeObjectDiff, getAtPath } from "../document.ts";
-import { entryPath } from "../document-path.ts";
-import type { Document, JsonValue, LiveEntry, Patch, PatchOp } from "../types.ts";
+import type { Document, JsonValue, LiveEntry, Patch, PatchOp } from "../document/contract.ts";
+import { computeObjectDiff, entryPath, getAtPath } from "../document/index.ts";
 import type { SessionLifecycleEvent } from "./contract.ts";
 import { jsonValue, toContent } from "./convert.ts";
 

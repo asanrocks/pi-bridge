@@ -2,7 +2,7 @@
 // pulls — the action → lazy-field mapping components declare while rendering.
 // ============================================================================
 
-import { entryPath } from "../core/document-path.ts";
+import { entryPath } from "../core/document/index.ts";
 import type { PullRequestItem } from "../core/types.ts";
 import type { ActionVM } from "./contract.ts";
 

@@ -7,7 +7,7 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { type AssistantMessage, type FauxResponseStep, fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
-import { deriveStatus } from "../../src/core/document.ts";
+import { deriveStatus } from "../../src/core/document/index.ts";
 import {
 	type Content,
 	computeRecoverableTurn,

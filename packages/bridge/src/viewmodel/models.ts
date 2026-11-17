@@ -2,7 +2,7 @@
 // models — model cycling and path inheritance for the stateless send.
 // ============================================================================
 
-import type { Entry, ModelRef } from "../core/types.ts";
+import type { Entry, ModelRef } from "../core/document/contract.ts";
 import type { ModelRefLike } from "./contract.ts";
 
 // ---------------------------------------------------------------------------

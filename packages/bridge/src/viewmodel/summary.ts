@@ -6,7 +6,7 @@
 // ============================================================================
 
 import { isAgentTool } from "../core/agent-contract.ts";
-import type { JsonValue, ToolCallBlock } from "../core/types.ts";
+import type { JsonValue, ToolCallBlock } from "../core/document/contract.ts";
 import { applyPatchInput, extractApplyPatchPaths } from "./apply-patch.ts";
 import type { ActionHue, ActionKind } from "./contract.ts";
 import { displayPath } from "./paths.ts";

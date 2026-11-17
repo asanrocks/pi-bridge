@@ -14,6 +14,7 @@
 // browser ship together), so it throws and the caller's error path reports it.
 // ============================================================================
 
+import type { JsonValue, ModelRef } from "./document/contract.ts";
 import type {
 	AsrCredential,
 	AsrCredentialsReply,
@@ -26,13 +27,11 @@ import type {
 	GitDiffFileStatus,
 	GitDiffReply,
 	GitShowReply,
-	JsonValue,
 	ListDirectoryReply,
 	ListFilesReply,
 	ListQueueReply,
 	ListSessionsReply,
 	ModelInfo,
-	ModelRef,
 	NewSessionReply,
 	OpenSessionReply,
 	PinnedModelInfo,

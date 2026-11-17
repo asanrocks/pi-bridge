@@ -6,8 +6,6 @@
 // ============================================================================
 
 import { parseAgentMessageDetails } from "../core/agent-contract.ts";
-import { GIT_STAMP_CUSTOM_TYPE, type GitIdentity, parseGitStampEntry, sameGitIdentity } from "../core/git-stamp.ts";
-import { computeRecoverableTurn } from "../core/recovery.ts";
 import type {
 	BashExecutionEntry,
 	Content,
@@ -18,8 +16,10 @@ import type {
 	MessageEntry,
 	ToolResultEntry,
 	Usage,
-} from "../core/types.ts";
-import { isEntrySealed } from "../core/types.ts";
+} from "../core/document/contract.ts";
+import { isEntrySealed } from "../core/document/index.ts";
+import { GIT_STAMP_CUSTOM_TYPE, type GitIdentity, parseGitStampEntry, sameGitIdentity } from "../core/git-stamp.ts";
+import { computeRecoverableTurn } from "../core/recovery.ts";
 import type {
 	AgentMessageBlockVM,
 	AgentReplyVM,

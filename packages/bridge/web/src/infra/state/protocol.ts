@@ -9,10 +9,10 @@
 
 import type { StateCreator } from "zustand/vanilla";
 import type { BuildStamp } from "../../../../src/core/build-identity.ts";
+import type { Document } from "../../../../src/core/document/contract.ts";
 import { compareQueueRows } from "../../../../src/core/index.ts";
 import type {
 	DaemonInfo,
-	Document,
 	ModelInfo,
 	PinnedModelInfo,
 	ProjectInfo,

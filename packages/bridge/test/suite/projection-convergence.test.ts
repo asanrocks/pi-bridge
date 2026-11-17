@@ -12,8 +12,8 @@
 
 import type { AgentSessionEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
+import { isEntrySealed } from "../../src/core/document/index.ts";
 import { applyPatch, type Document, type Patch, type PatchOp } from "../../src/core/index.ts";
-import { isEntrySealed } from "../../src/core/types.ts";
 import { createDriver } from "./projection-driver.ts";
 
 // ---------------------------------------------------------------------------

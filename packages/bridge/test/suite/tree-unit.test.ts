@@ -6,7 +6,7 @@
 // ============================================================================
 
 import { describe, expect, it } from "vitest";
-import type { Document, Entry } from "../../src/core/types.ts";
+import type { Document, Entry } from "../../src/core/document/contract.ts";
 import {
 	collapseSuperseded,
 	computeActiveUserPath,

@@ -6,8 +6,8 @@
  */
 
 import { describe, expect, it } from "vitest";
+import type { Document } from "../../src/core/document/contract.ts";
 import { DocumentMirror, type PullRequestItem, planPull } from "../../src/core/index.ts";
-import type { Document } from "../../src/core/types.ts";
 import type { ThinkActionVM, ToolActionVM } from "../../src/viewmodel/index.ts";
 import { actionPulls } from "../../src/viewmodel/index.ts";
 

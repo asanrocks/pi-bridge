@@ -7,7 +7,7 @@
 // ============================================================================
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Entry, TextContent } from "../../../../src/core/types.ts";
+import type { Entry, TextContent } from "../../../../src/core/document/contract.ts";
 import {
 	collapseSuperseded,
 	computeActiveUserPath,

@@ -7,8 +7,16 @@
 // ============================================================================
 
 import type { AgentMessageKind } from "../core/agent-contract.ts";
+import type {
+	Document,
+	Entry,
+	ImageContent,
+	JsonValue,
+	RecoverableTurnKind,
+	Usage,
+} from "../core/document/contract.ts";
 import type { GitIdentity, GitStampAnchor } from "../core/git-stamp.ts";
-import type { Document, Entry, ImageContent, JsonValue, ModelInfo, RecoverableTurnKind, Usage } from "../core/types.ts";
+import type { ModelInfo } from "../core/types.ts";
 import type { ParsedProviderError } from "./provider-error.ts";
 
 export interface ViewModel {

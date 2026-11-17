@@ -22,6 +22,7 @@ const script = fileURLToPath(new URL("./check-bridge-boundaries.mjs", import.met
 /** Every fixture component exists with both of its public doors, so a case
  * asserts the rule it is about instead of the table's door check. */
 const fixtureComponents = [
+	"packages/bridge/src/core/document",
 	"packages/bridge/src/core/projection",
 	"packages/bridge/src/host/session-runtime",
 	"packages/bridge/src/host/repository",
@@ -92,6 +93,57 @@ test("rejects an outside private import", async (t) => {
 	assert.equal(found.length, 1);
 	assert.match(found[0], /src\/host\/consumer\.ts imports "\.\.\/core\/projection\/impl\.ts"/);
 	assert.match(found[0], /Entry projection internals are private/);
+});
+
+test("accepts an outside import of the Document public entry and contract", async (t) => {
+	const root = await fixture(t, {
+		"src/core/document/impl.ts": "export const value = 1;\n",
+		"src/core/document/index.ts": 'export { value } from "./impl.ts";\n',
+		"src/core/document/contract.ts": "export interface Contract {}\n",
+		"src/viewmodel/projection.ts": [
+			'import { value } from "../core/document/index.ts";',
+			'import type { Contract } from "../core/document/contract.ts";',
+			"export const project = value;",
+			"export type Projection = Contract;",
+		].join("\n"),
+	});
+	assert.deepEqual(violations(root), []);
+});
+
+test("rejects an outside private import or re-export of the Document component", async (t) => {
+	const imported = await fixture(t, {
+		"src/core/document/impl.ts": "export const value = 1;\n",
+		"src/viewmodel/projection.ts":
+			'import { value } from "../core/document/impl.ts";\nexport const project = value;\n',
+	});
+	const found = violations(imported);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /Document internals are private/);
+
+	// A re-export is the same crossing as an import.
+	const reexported = await fixture(t, {
+		"src/core/document/impl.ts": "export const value = 1;\n",
+		"src/viewmodel/projection.ts": 'export { value } from "../core/document/impl.ts";\n',
+	});
+	const reexportFailures = violations(reexported);
+	assert.equal(reexportFailures.length, 1);
+	assert.match(reexportFailures[0], /Document internals are private/);
+});
+
+test("rejects the Document component reaching wire types or the pi runtime", async (t) => {
+	const root = await fixture(t, {
+		"src/core/document/document.ts": [
+			'import type { SessionRef } from "../types.ts";',
+			'import type { SessionEntry } from "@earendil-works/pi-coding-agent";',
+			"export const value = 1;",
+		].join("\n"),
+		"src/core/types.ts": "export interface SessionRef {}\n",
+	});
+	// One failure per undeclared specifier: the model and its transformations
+	// name no outside world, so an RPC envelope or pi's entry type cannot enter.
+	const found = violations(root);
+	assert.equal(found.length, 2);
+	assert.ok(found.every((failure) => /Document may reach only: nothing/.test(failure)));
 });
 
 test("rejects a private import reached by a sibling-directory prefix", async (t) => {
@@ -217,12 +269,14 @@ test("rejects a repository read reaching Project configuration", async (t) => {
 test("accepts a declared relative dependency and its subpaths", async (t) => {
 	const root = await fixture(t, {
 		"src/core/projection/impl.ts": [
-			'import { helper } from "../document.ts";',
-			'import { sub } from "../document-path.ts";',
+			'import type { Shape } from "../document/contract.ts";',
+			'import { helper, sub } from "../document/index.ts";',
 			"export const value = helper + sub;",
+			"export type Value = Shape;",
 		].join("\n"),
-		"src/core/document.ts": "export const helper = 1;\n",
-		"src/core/document-path.ts": "export const sub = 1;\n",
+		"src/core/document/contract.ts": "export interface Shape {}\n",
+		"src/core/document/index.ts": 'export { helper, sub } from "./impl.ts";\n',
+		"src/core/document/impl.ts": "export const helper = 1;\nexport const sub = 1;\n",
 	});
 	assert.deepEqual(violations(root), []);
 });

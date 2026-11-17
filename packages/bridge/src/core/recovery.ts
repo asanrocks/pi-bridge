@@ -40,7 +40,7 @@ import type {
 	RecoverableTurnKind,
 	ToolCallBlock,
 	ToolResultEntry,
-} from "./types.ts";
+} from "./document/contract.ts";
 
 const MAX_RELAY_CHARS = 12_000;
 const MAX_TOOL_RECORDS = 8;

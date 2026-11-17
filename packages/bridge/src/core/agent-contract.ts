@@ -7,7 +7,7 @@
 // these names, the projection classifies by them, and the renderer labels them.
 // One definition keeps the three layers from drifting apart.
 
-import type { JsonValue } from "./types.ts";
+import type { JsonValue } from "./document/contract.ts";
 
 /** The collaboration tool names. Flat, because pi's tool registry has no
  * namespace to carry Codex's `collaboration.*` form; for providers without

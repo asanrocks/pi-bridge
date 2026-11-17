@@ -8,10 +8,10 @@
 // yields a full replace snapshot. Both carry the session reference.
 // ============================================================================
 
-import { stripLazyFields } from "./document.ts";
-import { entryPath } from "./document-path.ts";
+import type { Entry, JsonValue, PatchOp, PersistedEntry } from "./document/contract.ts";
+import { entryPath, stripLazyFields } from "./document/index.ts";
 import type { ProjectionView } from "./projection/index.ts";
-import type { Entry, InitialSyncFrame, JsonValue, PatchOp, PersistedEntry, PrefixCursor, SessionRef } from "./types.ts";
+import type { InitialSyncFrame, PrefixCursor, SessionRef } from "./types.ts";
 
 /**
  * Server-side cursor check (core/sync.md §PrefixCursor). The projection view is the

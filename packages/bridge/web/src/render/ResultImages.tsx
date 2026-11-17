@@ -7,7 +7,7 @@
 // don't reach into feature CSS modules.
 
 import { memo } from "react";
-import type { ImageContent } from "../../../src/core/types.ts";
+import type { ImageContent } from "../../../src/core/document/contract.ts";
 import styles from "./ResultImages.module.css";
 
 export const ResultImages = memo(function ResultImages({ images }: { images: ImageContent[] }) {

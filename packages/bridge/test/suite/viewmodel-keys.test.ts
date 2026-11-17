@@ -5,7 +5,7 @@
 // ============================================================================
 
 import { describe, expect, it } from "vitest";
-import type { Document } from "../../src/core/types.ts";
+import type { Document } from "../../src/core/document/contract.ts";
 import {
 	computeViewModel,
 	leafStreamingKey,

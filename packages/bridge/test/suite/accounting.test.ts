@@ -6,7 +6,7 @@
 // ============================================================================
 
 import { describe, expect, it } from "vitest";
-import type { Entry } from "../../src/core/types.ts";
+import type { Entry } from "../../src/core/document/contract.ts";
 import { sessionAccounting } from "../../src/viewmodel/index.ts";
 
 function makeAssistantEntry(id: string, extra: Partial<Record<string, unknown>>): Entry {

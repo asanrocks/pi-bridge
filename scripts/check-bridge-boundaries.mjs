@@ -48,18 +48,24 @@ export function createComponents(packageRoot) {
 
 	return [
 		{
+			name: "Document",
+			directory: join(sourceRoot, "core", "document"),
+			publicEntries: new Set(["index.ts", "contract.ts"]),
+			testDoors: new Set(),
+			// The canonical Document, its Entry and Patch model, the path grammar,
+			// and their pure transformations. It names no outside world at all: no
+			// wire envelope, cache adapter, transport, or pi runtime type.
+			allowedDependencies: [],
+			allowNodeBuiltins: false,
+		},
+		{
 			name: "Entry projection",
 			directory: join(sourceRoot, "core", "projection"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
 			testDoors: new Set(),
-			// The persisted conversion boundary and the generic Document tools it
-			// composes: no host, store, socket, cache, or feature module.
-			allowedDependencies: [
-				"../document.ts",
-				"../document-path.ts",
-				"../types.ts",
-				"@earendil-works/pi-coding-agent",
-			],
+			// The persisted conversion boundary and the Document model it composes:
+			// no host, store, socket, cache, or feature module.
+			allowedDependencies: ["../document/", "@earendil-works/pi-coding-agent"],
 			allowNodeBuiltins: false,
 		},
 		{

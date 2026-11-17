@@ -9,7 +9,10 @@ are described in [sync.md](sync.md). The vocabulary follows
 
 ## Document
 
-`Document` has two fields:
+The model and its pure transformations are the Document component
+(`src/core/document/`): `index.ts` exposes values and the type-only
+`contract.ts` exposes types. The wire envelopes that carry a Document live in
+`src/core/types.ts`. `Document` has two fields:
 
 ```ts
 interface Document {
@@ -209,10 +212,10 @@ its document effects arrive through pushes.
 
 ## Lazy values
 
-Paths are built and parsed only by `core/document-path.ts`: `entryPath(id, …)`
-composes `/entries/<id>` and its fields, `splitPath` parses, and entry ids are
-escaped (`~` → `~0`, `/` → `~1`, per JSON Pointer) so an opaque id survives the
-round trip. Nothing else pastes an id into a path.
+Paths are built and parsed only by `core/document/document-path.ts`:
+`entryPath(id, …)` composes `/entries/<id>` and its fields, `splitPath` parses,
+and entry ids are escaped (`~` → `~0`, `/` → `~1`, per JSON Pointer) so an
+opaque id survives the round trip. Nothing else pastes an id into a path.
 
 Laziness is a wire projection and delivery policy, not a property of the
 canonical document. `snapshotForWire` strips these fields from every entry:

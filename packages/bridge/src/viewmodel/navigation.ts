@@ -5,7 +5,7 @@
 // navigation. The ViewModel owns no group entity; grouping stays renderer-side.
 // ============================================================================
 
-import type { Entry } from "../core/types.ts";
+import type { Entry } from "../core/document/contract.ts";
 import type {
 	ActionVM,
 	ActivityPhase,

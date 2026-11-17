@@ -6,7 +6,7 @@
 // ============================================================================
 
 import type { AgentSessionEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
-import type { Document, LiveEntry, Patch, PersistedEntry } from "../types.ts";
+import type { Document, LiveEntry, Patch, PersistedEntry } from "../document/contract.ts";
 
 /** One lifecycle event for an item pi persists. `entryId` is the identity pi
  * reserved before the item became observable; a content event without it is
