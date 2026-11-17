@@ -30,7 +30,7 @@ import { getStore } from "../state/index.ts";
 import { createBrowserFlushScheduler } from "./browserScheduler.ts";
 import { resolveLatestSession } from "./latestSession.ts";
 import { type LocalSessionSeed, restoreLocalSession } from "./sessionBoot.ts";
-import { createNavigationViewPort } from "./viewPort.ts";
+import { createNavigationViewPort, currentSelection } from "./viewPort.ts";
 
 // ---------------------------------------------------------------------------
 // The socket holder
@@ -57,6 +57,9 @@ export function setSessionClient(next: BridgeClient | null): void {
 const productionDeps: SessionDeps = {
 	getClient: getSessionClient,
 	port: createNavigationViewPort(),
+	// A controller built against a page that already shows a Session takes the
+	// store's selection over once; every later change is its own publication.
+	initialSelection: currentSelection,
 	lookupSessionId,
 	entryCache: () => getEntryCache(),
 	scheduler: createBrowserFlushScheduler(),

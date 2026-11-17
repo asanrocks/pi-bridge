@@ -484,7 +484,7 @@ barrier is the Session component's. The component drops its buffered
 old-session operations before committing the frame (the barrier), then writes
 the cache records for the observation it committed — the delta write-through
 runs only under the committed session id, so a frame the controller ignored
-(superseded, abandoned, cancelled) persists nothing. A replace repairs the
+(superseded or cancelled) persists nothing. A replace repairs the
 entire session cache, including deleting stale suffix records, and establishes
 the new cache base.
 
@@ -493,13 +493,25 @@ the new cache base.
 `web/src/infra/session/` is the browser Session component (architecture.md §7):
 the one
 owner of browser Session selection. Opening a Session, showing a Project home,
-leaving to the Launcher, and resolving the `@latest` alias are transitions of
-one state machine — built on the core reactor primitive — whose state is the
-committed view (`current`), at most one in-flight session transition
-(`pending`), the candidate document seeded for that transition, the most
-recently superseded or closed target (`abandoned`), creation intents, the
-cancelled transitions, the committed attachment, and the cache base. All of it belongs to one controller instance: two instances share no
-state, and a test builds one from injected dependencies. The component's
+leaving to the Launcher, and resolving the `@latest` alias are intents of one
+state machine — built on the core reactor primitive — whose state is the
+committed view (`current`), **one intent slot** (`intent`), the address whose
+late frame must not commit (`superseded`), the committed attachment, and the
+cache base. All of it belongs to one controller instance: two instances share no
+state, and a test builds one from injected dependencies.
+
+The slot is the single answer to "which intent is current". An intent's
+identity is the reactor epoch of the message that admitted it — never reused, so
+it needs no counter beside it — and every completion is admitted by one
+comparison: its own captured id against the slot's. A newer intent replaces the
+slot, which is what makes a superseded completion harmless by construction
+rather than by a guard: it does not match, so it settles its caller and mutates
+nothing. The alternatives a slot makes unnecessary are gone with it: a second
+epoch to compare against, a per-transition cancellation set, and a creation
+field that outlived its own supersession. A caller settles once — the reply a
+transition carries is idempotent — so the two paths that can reach it (the step
+that cancels or supersedes it, and its own late completion) cannot resolve it
+twice. The component's
 public surface is `session/index.ts` and `session/contract.ts`; everything
 else in the directory is private (`scripts/check-bridge-boundaries.mjs`
 enforces it). The component is split by mechanism rather than by size: the step
@@ -510,11 +522,12 @@ through one narrow runtime surface. No file both decides a view and owns a
 schedule, so a change to a cadence cannot reach a selection rule.
 
 The contract keeps three facts apart. The **requested target** is `pending` —
-what an operation asked to show, never mistaken for a view. The **displayed
+what an operation asked to show (projected from the intent slot), never
+mistaken for a view. The **displayed
 view** is `view` — the last decision published to the port. The **committed
 attachment** is one `attachment` value pairing its `SessionRef` with the
 generation of the frame that established it; the two exist only together,
-and only once an address-bearing initial sync landed, so a pending open's
+and only once an address-bearing initial sync landed, so an open's
 content is provisional until then. A command's promise settles from the step
 that owns the decision (confirm, rollback, fallback, supersession), so an
 await never resumes before the view it awaited has been published. The result
@@ -560,13 +573,25 @@ the document, and `seeded` authority in one write; a commit requires its ref,
 document, and revision together. A clear names one destination — the view and
 the URL together — and a rollback's attachment carries only its durable id and
 generation, because the restored view names the address. A stage's alias stance
-and route agree on the form. Dependent setter sequences — stage address, then
-publish an id, then paint a document — are no longer expressible, so a
-subscriber cannot observe half an observation. The store, the history API, and
-the address index are one adapter's mechanics behind it
-(`createNavigationViewPort`), injectable through `SessionDeps.port`; the
-controller's steps never touch them directly, so the local-seed race guard and
-the close/rollback decisions read one owner's publication — their own. A live
+and route agree on the form, and its `sessionId` names the durable id the stage
+installs — the committed one when the address is unchanged, null when the view
+has no identity yet. Dependent setter sequences — stage address, then publish an
+id, then paint a document — are no longer expressible, so a subscriber cannot
+observe half an observation. The store, the history API, and the address index
+are one adapter's mechanics behind it (`createNavigationViewPort`), injectable
+through `SessionDeps.port`; the controller's steps never touch them directly.
+
+Selection is written through the port and read from the component's own record,
+never back through the port: every publication that changes selection carries it
+in full, so the component's record is the decision's output rather than a mirror
+of the store, and the store writes exactly what it was told. A controller built
+against a page that already shows a Session takes the store's selection over once
+(`SessionDeps.initialSelection`); after that only the component writes it, so
+there is one writer and no second mutable owner. The port still reads the two
+things the component does not author: the document (the replica applies frames)
+and the daemon's unavailable Projects. The local-seed race guard, the close
+decision, the creation's defensive commit, and the boot-seeding comparison
+therefore read their own publication record. A live
 flush is the `replica` decision; the pull tick remains its own notification
 because it changes no document state.
 
@@ -577,7 +602,7 @@ instance, and implements the boot policy (`sessionBootRoute`) and the local
 restore. React reaches it through `useConnection` (ownership and boot) and
 `useRpc` (selection operations and the committed attachment's commands).
 `sessionCommands()` returns the verbs only while the displayed Session is the
-committed attachment — no pending transition, no provisional cache paint, no
+committed attachment — no intent in flight, no provisional cache paint, no
 missing initial sync — so a command can never address the Session the view is
 leaving. One authority rule governs the component:
 
@@ -607,21 +632,22 @@ applies):
   reconnect, or alias resolution) seeds the live mirror and store from the
   cache. A superseded transition's prepare
   sends no RPC at all: the server serializes attachment transitions in
-  arrival order, so a late RPC from an abandoned intent could attach the
-  abandoned session after the successor's command ran, leaving the
+  arrival order, so a late RPC from a superseded intent could attach the
+  superseded session after the successor's command ran, leaving the
   connection attached to a session the UI no longer shows. Its caller
   settles client-side (superseded — nothing ran, nothing failed), and no
   settlement will arrive for it. An RPC admitted before the supersede runs
   to completion server-side, and its sync and settlement commit nothing. A
   transition cancelled by a terminal close admits no RPC either (the
-  runtime it targeted is gone).
+  runtime it targeted is gone; the caller settled at cancel time, so the
+  prepare's own settlement is the no-op its reply makes it).
 - The address-bearing initial-sync frame returns as a `sync` message and
   commits the view as one store write (`commitObservation`): address, durable
   id, document, revision, address-index entry, route (the alias view keeps
   the alias URL). A matching delta promotes the candidate and re-bases the
   cache base on its pre-promotion document. A sync for a superseded or
-  cancelled transition commits nothing — the pending-owner and intent-epoch
-  comparisons, one each.
+  cancelled intent commits nothing: it fails the one admission test, because
+  the slot no longer carries its id or its address.
 - The RPC reply returns as an `openSettled` message. It confirms (defensively
   committing the ref the server already pushed), rolls back to the last
   committed view, or lands on the Project home — but only while the
@@ -635,7 +661,7 @@ applies):
   open may already have its RPC on the wire (admitted while it owned the
   view), so the server can be attached — or about to attach — to a session
   the committed view does not name. Reading only `current` left the server
-  attached to the pending open's session while the UI showed the Project
+  attached to the open's session while the UI showed the Project
   home; the detach decision reads `pending ?? current`.
 - The `/@latest` resolution returns as a completion carrying the epoch of
   the intent that started it, and is checked against the current intent
@@ -644,13 +670,13 @@ applies):
   override the successor, and a stale "nothing to open" answer cannot clear
   a committed view.
 - Creating a Session is a navigation-owned transition too (`navigationCreate`):
-  it mints an `operationId`, supersedes any pending open (which settles
+  it mints an `operationId`, supersedes an open in flight (which settles
   superseded without sending), and sends the `newSession` RPC as an effect.
   The server carries the id onto the transition's initial-sync frame and the
   reply, so the frame commits the created address only while that creation is
-  still the newest intent — a stale or cancelled creation's sync selects
+  still the slot's intent — a stale or cancelled creation's sync selects
   nothing, and a newer intent blocks the reply's defensive commit. The
-  creation slot frees at settlement, ready for the next creation. An
+  creation leaves the slot at settlement, ready for the next intent. An
   unattributed initial-sync frame (no `operationId`) can no longer select a
   new address at all: it may only re-assert the already-rendered address,
   idempotently. The host's
@@ -658,12 +684,12 @@ applies):
   pinned scope (one absolute frame ordered by its daemon-info `revision`); a
   Project that left it is no longer routed, so a tab rendering that Project's
   home or one of its Sessions lands on the launcher — the Project home is the
-  address that stopped existing — and a pending transition to it is cancelled
+  address that stopped existing — and an open in flight to it is cancelled
   the way a closed target is, with the committed view (or the launcher, when
   that went too) republished so the store and the route never keep the staged
   address. A close whose Project is unavailable joins the launcher directly for
   the same reason. The host's
-  `session_closed` push cancels a pending transition targeting that address
+  `session_closed` push cancels an open in flight to that address
   (its caller settles, its prepare admits no RPC, its late sync and reply
   commit nothing), removes that address as a rollback target for a
   transition in flight to another session, and lands on the Project home
@@ -819,13 +845,13 @@ instead of a toast.
 A session switch can have old-session patches in flight until the target's
 initial sync arrives. The candidate document is the Session controller's
 *transition state*: the `prepared` step stages it from the cache records the
-prepare effect read (only for the transition that still owns the view), and
+prepare effect read (only for the intent that still holds the slot), and
 the promoting `sync` step consumes it atomically — `session/candidate.ts`
 holds the pure promotion function, keyed by `sessionId`, with no module
 state of its own. The old active mirror remains in service until promotion.
-A newer transition supersedes an in-flight one through the intent-epoch
-comparison; a superseded prepare seeds nothing; and settlement or a terminal
-close discards the candidate. This keeps old teardown patches from being
+The candidate lives in the intent slot, so a newer intent supersedes it by
+replacing the slot; a superseded prepare seeds nothing; and settlement
+discards it with the intent. This keeps old teardown patches from being
 applied to the target session and makes cache write-through compare against
 the target seed, not the old Document.
 

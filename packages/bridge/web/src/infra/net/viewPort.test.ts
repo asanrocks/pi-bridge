@@ -109,6 +109,7 @@ describe("viewPort", () => {
 		const port = createNavigationViewPort();
 		port.publish({
 			kind: "stage",
+			sessionId: null,
 			view: { kind: "session", projectId: "proj", stem: "a" },
 			alias: null,
 			route: null,
@@ -126,6 +127,7 @@ describe("viewPort", () => {
 		const seen = record(() =>
 			port.publish({
 				kind: "stage",
+				sessionId: null,
 				view: { kind: "session", projectId: "proj", stem: "next" },
 				alias: { projectId: "proj" },
 				route: { kind: "alias", alias: "latest", projectId: "proj" },
@@ -137,10 +139,36 @@ describe("viewPort", () => {
 		expect(replaceState).toHaveBeenCalledWith(null, "", "/proj/@latest");
 	});
 
+	it("a stage installs the selection it is given, never an inferred one", () => {
+		const port = createNavigationViewPort();
+		port.publish({ kind: "commit", ref: REF, document: emptyDocument(), revision: 1 });
+
+		// The decision names the id the stage keeps, so a re-navigate of the
+		// displayed address does not forget which Session is committed.
+		port.publish({
+			kind: "stage",
+			sessionId: "s1",
+			view: { kind: "session", projectId: "proj", stem: "a" },
+			alias: null,
+			route: null,
+		});
+		expect(publication()).toMatchObject({ projectId: "proj", stem: "a", sessionId: "s1" });
+
+		port.publish({
+			kind: "stage",
+			sessionId: null,
+			view: { kind: "session", projectId: "proj", stem: "b" },
+			alias: null,
+			route: null,
+		});
+		expect(publication()).toMatchObject({ projectId: "proj", stem: "b", sessionId: null });
+	});
+
 	it("a rollback republishes the view's address, id, document, and route together", () => {
 		const port = createNavigationViewPort();
 		port.publish({
 			kind: "stage",
+			sessionId: null,
 			view: { kind: "session", projectId: "proj", stem: "next" },
 			alias: null,
 			route: null,
@@ -206,6 +234,7 @@ describe("viewPort", () => {
 		const port = createNavigationViewPort();
 		port.publish({
 			kind: "stage",
+			sessionId: null,
 			view: { kind: "project", projectId: "proj" },
 			alias: null,
 			route: null,
@@ -217,6 +246,7 @@ describe("viewPort", () => {
 		const port = createNavigationViewPort();
 		port.publish({
 			kind: "stage",
+			sessionId: null,
 			view: { kind: "session", projectId: "proj", stem: "a" },
 			alias: { projectId: "proj" },
 			route: { kind: "alias", alias: "latest", projectId: "proj" },

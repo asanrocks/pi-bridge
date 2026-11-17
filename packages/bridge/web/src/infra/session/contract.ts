@@ -241,8 +241,11 @@ type StagePublication =
 export type SessionPublication =
 	/** Stage a view optimistically (a transition in flight). `route` is null
 	 * when the URL already names it (boot); a non-null `alias` keeps the alias
-	 * URL on a later commit (ADR 13). */
-	| ({ readonly kind: "stage" } & StagePublication)
+	 * URL on a later commit (ADR 13). `sessionId` is the durable id the stage
+	 * installs — the committed one when the address is unchanged, null when the
+	 * view has no identity yet — so the store writes a decision instead of
+	 * inferring one from what it already held. */
+	| ({ readonly kind: "stage"; readonly sessionId: string | null } & StagePublication)
 	/** Publish local cache content before the wire claims it. A `ref` sets the
 	 * address and durable id with the document in one write (a cache-first
 	 * restore); a null `ref` paints only the document of the already-staged
@@ -282,16 +285,20 @@ export type SessionPublication =
 			readonly revision: number;
 	  };
 
-/** The component's complete read/write surface for published state. The app
- * implements it over the store, the route, and the address index; the
- * controller never touches those directly. Writes are complete decisions, not
- * dependent setters: `publish` is the only mutation surface. */
+/** The component's complete write surface for published state, plus the reads it
+ * cannot author. The app implements it over the store, the route, and the
+ * address index; the controller never touches those directly. Writes are
+ * complete decisions, not dependent setters: `publish` is the only mutation
+ * surface.
+ *
+ * Selection is deliberately not readable here: every publication that changes it
+ * carries it in full (`stage.sessionId`, a seed's ref, a commit's ref, a
+ * rollback's attachment, a clear's destination), so the component records what
+ * it decided instead of asking the store what it rendered. What the component
+ * still reads is what it does not author: the document (the replica applies
+ * frames) and the daemon's unavailable Projects. */
 export interface SessionViewPort {
-	// Reads: what the last decision published.
-	renderedAddress(): PublishedAddress;
-	/** The durable session id the store published (null until an
-	 * address-bearing frame landed — the local-seed guard reads it). */
-	renderedSessionId(): string | null;
+	// Reads of state the controller does not own.
 	/** True when the rendered document holds no entries. */
 	renderedDocumentEmpty(): boolean;
 	/** The rendered document (the store's copy of the mirror). */
@@ -310,12 +317,26 @@ export interface SessionViewPort {
 // Dependencies and the controller
 // ---------------------------------------------------------------------------
 
+/** The selection a publication installs, and the record of it the component
+ * keeps: the address, the durable id the store holds for it, and whether the
+ * document it published is empty. The component is the only writer, so the
+ * record is authoritative for the lifetime of one instance; `initialSelection`
+ * hands it over at construction. */
+export interface SessionSelection extends PublishedAddress {
+	readonly sessionId: string | null;
+	readonly documentEmpty: boolean;
+}
+
 /** Everything the controller may reach outside itself. Values are injected, so
  * a test runs the component without the store, the socket, or IndexedDB. */
 export interface SessionDeps {
 	/** The browser's wire client, or null while disconnected. */
 	getClient(): BridgeClient | null;
 	port: SessionViewPort;
+	/** The store's selection when this instance is built. A controller created
+	 * against a page that already shows a Session takes over that record; every
+	 * later change is its own publication. Read once, never polled. */
+	initialSelection(): SessionSelection;
 	/** The address index's remembered durable id for an address. */
 	lookupSessionId(projectId: string, stem: string): string | undefined;
 	/** The disposable entry cache: a cached prefix read, write-through, and

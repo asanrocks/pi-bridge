@@ -8,17 +8,33 @@
 // the transport delivers becomes one; the effect that produced a completion
 // can therefore not mutate anything, and the step that receives it decides
 // every outcome. A completion carries the identity of the intent that admitted
-// it (`transition`, `operationId`, `epoch`), so the step can settle a
-// superseded straggler without asking which view is active now.
+// it (its `intent` epoch, or the creation's `operationId`), so the step settles
+// a superseded straggler without asking which view is active now.
+//
+// An intent's identity is the reactor epoch of the message that admitted it and
+// nothing else: no counter beside it, and no second epoch to compare against.
 // ============================================================================
 
 import type { ImageContent, ModelRef, PatchOp, SessionInfo, SessionRef } from "../../../../src/core/index.ts";
 import type { CachedPrefix, LocalSeed, SessionResult, SessionView } from "./contract.ts";
 
 /** Settles one caller from the step that decides its request's outcome. A
- * cancelled or superseded transition settles here too, so every operation
+ * cancelled or superseded intent settles here too, so every operation
  * resolves exactly once and never observes an unhandled rejection. */
 export type Reply = (result: SessionResult) => void;
+
+/** A caller settles once. A superseded or cancelled intent can reach two
+ * settlement paths — the step that supersedes it and its own late completion —
+ * and only the first describes what happened to it, so the second is a no-op
+ * instead of a second resolve. */
+export function once(reply: Reply): Reply {
+	let settled = false;
+	return (result) => {
+		if (settled) return;
+		settled = true;
+		reply(result);
+	};
+}
 
 /** No client is attached: the request never reached the wire. */
 export const NOT_CONNECTED: SessionResult = { kind: "failed", error: "not connected" };
@@ -42,7 +58,7 @@ export type ControllerMessage =
 	// Route/reconnect-driven open (the URL already names the target).
 	| { kind: "boot"; view: SessionView & { kind: "session" }; reply?: Reply }
 	// Alias resolution (user press / boot-reconnect). The completion of the
-	// lookup effect: it carries the epoch of the intent that started it, so
+	// lookup effect: it carries the id of the alias intent that started it, so
 	// a resolution that lands after a newer intent commits nothing. The alias's
 	// scope is part of the intent: the root form spans Projects, a Project's
 	// `@latest` resolves inside it.
@@ -50,20 +66,19 @@ export type ControllerMessage =
 	| { kind: "bootLatest"; aliasProjectId: string | null; reply?: Reply }
 	| {
 			kind: "latestResolved";
-			epoch: number;
+			intent: number;
 			boot: boolean;
 			aliasProjectId: string | null;
 			target: SessionInfo | null;
 			reply?: Reply;
 	  }
-	// Cache-prepare completion: carries the transition it belongs to, the
-	// target it captured at staging, and the cached prefix it read. The step
-	// seeds (or, when superseded, settles the caller and admits nothing —
-	// see the admission gate) and admits the open RPC for the owning
-	// transition only.
+	// Cache-prepare completion: carries the intent it belongs to, the target it
+	// captured at staging, and the cached prefix it read. The step seeds (or,
+	// when superseded, settles the caller and admits nothing — see the
+	// admission gate) and admits the open RPC for the owning intent only.
 	| {
 			kind: "prepared";
-			transition: number;
+			intent: number;
 			view: SessionView & { kind: "session" };
 			reply: Reply | undefined;
 			/** The cached prefix the prepare effect read; the seeding step, not
@@ -73,16 +88,16 @@ export type ControllerMessage =
 	// The open RPC's completion.
 	| {
 			kind: "openSettled";
-			transition: number;
+			intent: number;
 			result: SessionResult;
 			ref?: SessionRef;
 			/** Settles a superseded straggler's caller (its pending slot is gone). */
 			reply?: Reply;
 	  }
 	| { kind: "project"; projectId: string; mode: "navigate" | "boot"; reply?: Reply }
-	| { kind: "projectSettled"; epoch: number; projectId: string; result: SessionResult; reply?: Reply }
+	| { kind: "projectSettled"; intent: number; projectId: string; result: SessionResult; reply?: Reply }
 	| { kind: "launcher"; mode: "navigate" | "boot"; reply?: Reply }
-	| { kind: "launcherSettled"; epoch: number; result: SessionResult; reply?: Reply }
+	| { kind: "launcherSettled"; intent: number; result: SessionResult; reply?: Reply }
 	// A creation intent (the newSession verb): the operation id is minted
 	// here, recorded as the current creation, and carried by the RPC effect.
 	// The server's reply and the transition's initial-sync frame both carry

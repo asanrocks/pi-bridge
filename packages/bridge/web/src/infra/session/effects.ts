@@ -30,12 +30,12 @@ function errorText(error: unknown, fallback: string): string {
 /**
  * The cache-prepare effect for an opening transition: read the target's
  * cached prefix (records + status hint). Value-only — the seeding that uses
- * this data happens in the `prepared` step, where the epoch is available.
+ * this data happens in the `prepared` step, where the intent is known.
  */
 export function prepareEffect(
 	view: SessionView & { kind: "session" },
 	sessionIdHint: string | undefined,
-	transition: number,
+	intent: number,
 	reply: Reply | undefined,
 	deps: SessionDeps,
 ): ReactorEffect<ControllerMessage> {
@@ -52,13 +52,13 @@ export function prepareEffect(
 						seed = null; // cache read failure: plain open, full replace
 					}
 				}
-				return { kind: "prepared", transition, view, reply, seed };
+				return { kind: "prepared", intent, view, reply, seed };
 			} catch (error) {
 				// Effect bug: fail the transition — the step rolls back (or lands
 				// on the Project home) and settles the caller there.
 				return {
 					kind: "openSettled",
-					transition,
+					intent,
 					result: { kind: "failed", error: errorText(error, "navigation failed") },
 				};
 			}
@@ -74,7 +74,7 @@ export function openRpcEffect(
 	client: BridgeClient,
 	view: SessionView & { kind: "session" },
 	cursor: PrefixCursor | undefined,
-	transition: number,
+	intent: number,
 	reply: Reply | undefined,
 ): ReactorEffect<ControllerMessage> {
 	return {
@@ -82,18 +82,18 @@ export function openRpcEffect(
 			try {
 				const rpc = await client.openSession(view.projectId, view.stem, cursor);
 				if (rpc?.ok) {
-					return { kind: "openSettled", transition, result: { kind: "settled" }, ref: rpc.session, reply };
+					return { kind: "openSettled", intent, result: { kind: "settled" }, ref: rpc.session, reply };
 				}
 				return {
 					kind: "openSettled",
-					transition,
+					intent,
 					result: { kind: "failed", error: errorMessage(rpc?.error, "open session failed") },
 					reply,
 				};
 			} catch (error) {
 				return {
 					kind: "openSettled",
-					transition,
+					intent,
 					result: { kind: "failed", error: errorText(error, "open session failed") },
 					reply,
 				};
@@ -139,13 +139,13 @@ export function createRpcEffect(
 /** Resolve the `@latest` alias target (web/architecture.md §Session selection)
  * inside its scope: the most recently active live Session in scope, else the
  * most recent durable Session there. Value-only: the resolution returns as a
- * completion carrying the epoch of the intent that started it, so a lookup that
- * lands after a newer intent is ignored by one comparison — it cannot re-enter
- * as a fresh intent. */
+ * completion carrying the alias intent's id, so a lookup that lands after a
+ * newer intent is ignored by one comparison — it cannot re-enter as a fresh
+ * intent. */
 export function latestEffect(
 	boot: boolean,
 	aliasProjectId: string | null,
-	epoch: number,
+	intent: number,
 	reply: Reply | undefined,
 	deps: SessionDeps,
 ): ReactorEffect<ControllerMessage> {
@@ -155,12 +155,12 @@ export function latestEffect(
 			// it means (stage the target, land on the alias's scope, or settle a
 			// silent no-op) and settles the caller there.
 			const client = deps.getClient();
-			if (!client) return { kind: "latestResolved", epoch, boot, aliasProjectId, target: null, reply };
+			if (!client) return { kind: "latestResolved", intent, boot, aliasProjectId, target: null, reply };
 			try {
 				const row = await deps.resolveLatest(client, aliasProjectId);
-				return { kind: "latestResolved", epoch, boot, aliasProjectId, target: row, reply };
+				return { kind: "latestResolved", intent, boot, aliasProjectId, target: row, reply };
 			} catch {
-				return { kind: "latestResolved", epoch, boot, aliasProjectId, target: null, reply };
+				return { kind: "latestResolved", intent, boot, aliasProjectId, target: null, reply };
 			}
 		},
 	};
@@ -169,24 +169,24 @@ export function latestEffect(
 /** Release the server-side attachment (the Launcher transition). Value-only:
  * the outcome settles the caller; the commit decision is the step's. */
 export function detachEffect(
-	epoch: number,
+	intent: number,
 	reply: Reply | undefined,
 	deps: SessionDeps,
 ): ReactorEffect<ControllerMessage> {
 	return {
 		run: async () => {
 			const client = deps.getClient();
-			if (!client) return { kind: "launcherSettled", epoch, result: NOT_CONNECTED, reply };
+			if (!client) return { kind: "launcherSettled", intent, result: NOT_CONNECTED, reply };
 			try {
 				const rpc = await client.detach();
 				const result: SessionResult = rpc?.ok
 					? { kind: "settled" }
 					: { kind: "failed", error: errorMessage(rpc?.error, "detach failed") };
-				return { kind: "launcherSettled", epoch, result, reply };
+				return { kind: "launcherSettled", intent, result, reply };
 			} catch (error) {
 				return {
 					kind: "launcherSettled",
-					epoch,
+					intent,
 					result: { kind: "failed", error: errorText(error, "detach failed") },
 					reply,
 				};
@@ -199,12 +199,12 @@ export function detachEffect(
  * completion still travels through the mailbox, so the view is published by
  * the step like every other decision. */
 export function projectSettleEffect(
-	epoch: number,
+	intent: number,
 	projectId: string,
 	result: SessionResult,
 	reply: Reply | undefined,
 ): ReactorEffect<ControllerMessage> {
-	return { run: async () => ({ kind: "projectSettled", epoch, projectId, result, reply }) };
+	return { run: async () => ({ kind: "projectSettled", intent, projectId, result, reply }) };
 }
 
 /** Release the attachment the staged intent owns before landing on a Project
@@ -212,7 +212,7 @@ export function projectSettleEffect(
  * as if it had released one — the address change is not conditional on the
  * detach (`projectSettled`'s step publishes regardless). */
 export function projectDetachEffect(
-	epoch: number,
+	intent: number,
 	projectId: string,
 	reply: Reply | undefined,
 	deps: SessionDeps,
@@ -221,21 +221,21 @@ export function projectDetachEffect(
 		run: async () => {
 			const client = deps.getClient();
 			if (!client) {
-				return { kind: "projectSettled", epoch, projectId, result: { kind: "settled" }, reply };
+				return { kind: "projectSettled", intent, projectId, result: { kind: "settled" }, reply };
 			}
 			try {
 				const rpc = await client.detach();
 				const result: SessionResult = rpc?.ok
 					? { kind: "settled" }
 					: { kind: "failed", error: errorMessage(rpc?.error, "detach failed") };
-				return { kind: "projectSettled", epoch, projectId, result, reply };
+				return { kind: "projectSettled", intent, projectId, result, reply };
 			} catch (error) {
 				// A failed detach reports to the caller, but the Project home
 				// commits regardless (the address change is not conditional on
 				// it).
 				return {
 					kind: "projectSettled",
-					epoch,
+					intent,
 					projectId,
 					result: { kind: "failed", error: errorText(error, "detach failed") },
 					reply,

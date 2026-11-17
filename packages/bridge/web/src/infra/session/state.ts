@@ -2,127 +2,217 @@
 // The carried state of one controller instance, and the snapshot consumers
 // read.
 //
-// The state is what the reactor owns: the displayed view and the attachment
-// that established it, at most one in-flight transition, the candidate that
-// transition seeded, the last abandoned target whose late frame may still
-// arrive, creation intents, the newest intent's epoch, and the transitions a
-// terminal close cancelled. It is transition state only — the replica, the
-// cache base, the pulled demand, and the publication buffer are instance
-// state beside it, because they decide nothing about selection.
+// One navigation intent at a time owns view mutation: an opening transition, a
+// creation, an alias lookup, or a departure. The slot is the single answer to
+// "which intent is current", so every completion is admitted by one identity
+// comparison — its own `id` against the slot's — rather than by comparing
+// epochs, pending slots, and cancellation marks that can disagree.
 //
-// Two things are deliberately not state: the cached prefix a prepare read
-// (message-carried, so an effect cannot write the view) and the reply callbacks
-// (they settle a caller, not the machine). `snapshotOf` is the only read
-// surface, so the contract's three facts — requested target, displayed view,
-// committed attachment — cannot be assembled differently by two callers.
+// The intent's `id` is the reactor epoch of the message that admitted it: the
+// reactor never reuses one, so it needs no counter beside it. A replaced intent
+// is not remembered; the one thing that outlives it is the target whose late
+// frame must not commit (`superseded`), because server ordering means only the
+// latest lost target can still deliver.
+//
+// Not state: the cached prefix a prepare read (message-carried, so an effect
+// cannot write the view) and the reply callbacks (they settle a caller, not the
+// machine). `snapshotOf` is the only read surface, so the contract's three
+// facts — requested target, displayed view, committed attachment — cannot be
+// assembled differently by two callers.
+//
+// Selection also lives outside this state, in the instance's publication record
+// (`selectionAfter`): a live flush publishes content without entering the
+// reactor, so the record cannot be reactor state. It is the decision's own
+// output, not a mirror of the store.
 // ============================================================================
 
+import type { Document } from "../../../../src/core/index.ts";
 import type { SessionCandidate } from "./candidate.ts";
-import type { CommittedAttachment, SessionSnapshot, SessionView } from "./contract.ts";
+import type {
+	CommittedAttachment,
+	SessionPublication,
+	SessionSelection,
+	SessionSnapshot,
+	SessionView,
+} from "./contract.ts";
 import type { Reply } from "./messages.ts";
 
-/** The transition in flight. Holds the capture taken when the intent was
- * admitted: its target, the mode that picks the failure fallback, the view to
- * restore when a navigate fails, and the epoch of the intent that staged it —
- * the transition may mutate the committed view only while it is still the
- * newest intent. */
-export interface PendingTransition {
-	/** Identity for completion matching (`prepared`/`openSettled` name it). */
-	id: number;
-	/** Epoch of the intent message that staged this transition. The
-	 * transition may mutate the committed view only while it is still the
-	 * newest intent (`state.intentEpoch === intentEpoch`). */
-	intentEpoch: number;
-	/** Epoch of the `prepared` message that admitted the open RPC; null
-	 * while the prepare effect is still in flight. */
-	openEpoch: number | null;
-	view: SessionView & { kind: "session" };
-	mode: "navigate" | "boot";
-	viaAlias: boolean;
-	/** The last committed view, restored when a navigate-mode open fails. */
-	previous: { view: SessionView; attachment: CommittedAttachment | null };
-	/** Settles the caller from the step that decides this transition's
-	 * outcome (a cancel that settles first wins; a later fire is a no-op). */
-	reply: Reply | undefined;
-	synced: boolean;
+/** A Session being opened. Two phases: staged (the prepare effect is reading the
+ * cache), then admitted (the open RPC is on the wire, `synced` still false), then
+ * committed (an address-bearing initial sync installed the attachment). */
+export interface SessionOpening {
+	readonly kind: "session";
+	/** Identity: the epoch of the message that admitted this intent. A
+	 * completion carries it back, so supersession is one comparison. */
+	readonly id: number;
+	readonly view: SessionView & { kind: "session" };
+	/** Picks the failure fallback: navigate restores `previous`, boot lands on
+	 * the Project home. */
+	readonly mode: "navigate" | "boot";
+	/** The committed view this intent replaced; restored when its open fails. */
+	readonly previous: { readonly view: SessionView; readonly attachment: CommittedAttachment | null };
+	/** Settles the caller from the step that decides this intent's outcome. */
+	readonly reply: Reply | undefined;
+	/** True once an address-bearing initial sync committed this intent's target. */
+	readonly synced: boolean;
+	/** The document the prepare seeded (`core/sync.md`), promoted by the delta
+	 * commit that follows and discarded with the intent. */
+	readonly candidate: SessionCandidate | null;
 }
+
+/** A Session being created: its address does not exist until the server
+ * allocates the file, so nothing is staged optimistically. The operation id is
+ * the wire-visible identity — the server stamps it onto the reply and onto the
+ * transition's initial-sync frame, so both can be attributed to this intent. */
+export interface CreationIntent {
+	readonly kind: "creation";
+	readonly id: number;
+	readonly projectId: string;
+	readonly operationId: string;
+	readonly reply: Reply | undefined;
+}
+
+/** An `@latest` lookup in flight: it owns the view until its resolution lands,
+ * and stages the target as a new opening when it does. */
+export interface AliasIntent {
+	readonly kind: "alias";
+	readonly id: number;
+}
+
+/** A departure in flight (the detach RPC): it owns the view until it settles,
+ * so a resolution or completion that lands behind it changes nothing. */
+export interface LeavingIntent {
+	readonly kind: "leaving";
+	readonly id: number;
+}
+
+export type Intent = SessionOpening | CreationIntent | AliasIntent | LeavingIntent;
 
 export interface ControllerState {
 	/** The displayed view and, when an address-bearing initial sync committed
 	 * it, the attachment that established it. A session view with a null
 	 * attachment is a provisional paint, never a command target. */
-	current: { view: SessionView; attachment: CommittedAttachment | null };
-	/** At most one session-opening transition in flight. */
-	pending: PendingTransition | null;
-	/** The candidate document seeded for the pending transition (core/sync.md).
-	 * Transition state, written only by steps — seeded by `prepared`,
-	 * consumed by the promoting `sync`, discarded at settlement. */
-	candidate: SessionCandidate | null;
-	/** The most recently superseded or closed target whose late initial sync
-	 * may still arrive; it must not commit over the successor. Server
-	 * ordering means only the latest abandoned target can still deliver. */
-	abandoned: { key: string } | null;
-	/** The current creation intent, if any: the operation id of the newest
-	 * `newSession` transition and the epoch it was admitted under. A
-	 * creation's initial sync carries its operation id, so the sync commits
-	 * only while this intent is still the newest one. */
-	creation: {
-		projectId: string;
-		operationId: string;
-		intentEpoch: number;
-		/** Settles the creation's caller from the completion step. */
-		reply: Reply | undefined;
-	} | null;
-	/** The epoch of the last applied navigation intent (open, boot, latest,
-	 * bootLatest, project, launcher). The newest intent owns view mutations:
-	 * every commit point compares against it. */
-	intentEpoch: number;
-	/** Transitions cancelled by a terminal close: the caller settled at
-	 * cancel time, and the transition's prepare must not admit an RPC (the
-	 * server runtime it targeted is gone). Pruned when the transition's own
-	 * completion arrives. */
-	cancelled: Set<number>;
+	readonly current: { readonly view: SessionView; readonly attachment: CommittedAttachment | null };
+	/** The one intent that may still decide the view. */
+	readonly intent: Intent | null;
+	/** The address whose late observation must not commit: the target the last
+	 * Session intent lost before committing, or the address a terminal close
+	 * ended. Committing the address again clears it. */
+	readonly superseded: string | null;
 }
 
-/** A fresh state per instance: the cancelled set is the one mutable value, so
- * it must not be shared between two controllers. */
+/** A fresh state per instance: nothing here is shared between two controllers. */
 export function initialState(): ControllerState {
 	return {
 		current: { view: { kind: "launcher" }, attachment: null },
-		pending: null,
-		candidate: null,
-		abandoned: null,
-		creation: null,
-		intentEpoch: 0,
-		cancelled: new Set<number>(),
+		intent: null,
+		superseded: null,
 	};
 }
 
-/** The address a view names, as the one string the intent checks compare. */
+/** The address a view names. The store adapter uses the same projection, so a
+ * decision and its store write cannot disagree about an address. */
+export function addressOf(view: SessionView): { projectId: string | null; stem: string | null } {
+	if (view.kind === "session") return { projectId: view.projectId, stem: view.stem };
+	if (view.kind === "project") return { projectId: view.projectId, stem: null };
+	return { projectId: null, stem: null };
+}
+
+/** The address a view names as one string, for the comparisons that ask whether
+ * two views are the same address. */
 export function sessionKey(view: SessionView): string {
 	return view.kind === "session" ? `${view.projectId}/${view.stem}` : "";
 }
 
-/** The requested target, when one is in flight. A superseded creation keeps
- * its slot until its own completion; the newer open wins the snapshot, which
- * is the same rule the step applies to commits. */
+/** The opening intent `id` names, or null when a newer intent holds the slot. */
+export function openingOf(state: ControllerState, id: number): SessionOpening | null {
+	const intent = state.intent;
+	return intent !== null && intent.kind === "session" && intent.id === id ? intent : null;
+}
+
+/** The creation intent `operationId` names, or null when a newer intent holds
+ * the slot (or another creation does). */
+export function creationOf(state: ControllerState, operationId: string): CreationIntent | null {
+	const intent = state.intent;
+	return intent !== null && intent.kind === "creation" && intent.operationId === operationId ? intent : null;
+}
+
+/** The requested target, when one is in flight. A creation is its own kind: its
+ * address does not exist yet, so it is never mistaken for a staged view. */
 function pendingOf(state: ControllerState): SessionSnapshot["pending"] {
-	if (state.pending !== null) {
+	const intent = state.intent;
+	if (intent === null) return null;
+	if (intent.kind === "session") {
 		return {
 			kind: "open",
-			target: { projectId: state.pending.view.projectId, stem: state.pending.view.stem },
-			mode: state.pending.mode,
-			committed: state.pending.synced,
+			target: { projectId: intent.view.projectId, stem: intent.view.stem },
+			mode: intent.mode,
+			committed: intent.synced,
 		};
 	}
-	if (state.creation !== null) {
-		return {
-			kind: "create",
-			projectId: state.creation.projectId,
-			operationId: state.creation.operationId,
-		};
+	if (intent.kind === "creation") {
+		return { kind: "create", projectId: intent.projectId, operationId: intent.operationId };
 	}
+	// A lookup or a departure requests no Session, so it reports no pending
+	// target; it still owns the view, which is what `sessionCommands` reads.
 	return null;
+}
+
+/** The selection a publication installs: a projection of the decision's own
+ * fields, never a re-derivation of the store's rules. Every kind that changes
+ * selection carries it in full. */
+export function selectionAfter(publication: SessionPublication, previous: SessionSelection): SessionSelection {
+	const empty = (document: Document): boolean => Object.keys(document.entries).length === 0;
+	switch (publication.kind) {
+		case "stage":
+			return {
+				...addressOf(publication.view),
+				sessionId: publication.sessionId,
+				// A stage paints no document: the view keeps the one it shows.
+				documentEmpty: previous.documentEmpty,
+			};
+		case "seed":
+			if (publication.ref === null) {
+				// Boot seeding paints the already-staged address; there is no
+				// second identity to install.
+				return { ...previous, documentEmpty: empty(publication.document) };
+			}
+			return {
+				projectId: publication.ref.projectId,
+				stem: publication.ref.stem,
+				sessionId: publication.ref.sessionId,
+				documentEmpty: empty(publication.document),
+			};
+		case "commit":
+			return {
+				projectId: publication.ref.projectId,
+				stem: publication.ref.stem,
+				sessionId: publication.ref.sessionId,
+				documentEmpty: empty(publication.document),
+			};
+		case "rollback":
+			return {
+				...addressOf(publication.view),
+				sessionId: publication.attachment?.sessionId ?? null,
+				documentEmpty: publication.document === undefined ? previous.documentEmpty : empty(publication.document),
+			};
+		case "clear":
+			return {
+				projectId: publication.destination.kind === "project" ? publication.destination.projectId : null,
+				stem: null,
+				sessionId: null,
+				documentEmpty: true,
+			};
+		case "replica":
+			// A live flush extends the committed document: content moves, the
+			// address and its identity do not.
+			return { ...previous, documentEmpty: empty(publication.document) };
+		default: {
+			// Every kind is handled above; a new publication kind fails here.
+			const unhandled: never = publication;
+			return unhandled;
+		}
+	}
 }
 
 export function snapshotOf(state: ControllerState): SessionSnapshot {

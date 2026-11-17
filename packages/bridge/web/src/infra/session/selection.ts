@@ -5,8 +5,8 @@
 // fallback landing), committing an address-bearing observation, and restoring a
 // view after a failure all live here, because they are one question: which view
 // does this instance show, and may this message still decide it? The admission
-// test is the same everywhere — the message's captured identity must still be
-// the newest intent — so a superseded straggler settles its caller and mutates
+// test is the same everywhere — the message's captured id must still name the
+// intent in the slot — so a superseded straggler settles its caller and mutates
 // nothing.
 //
 // The two halves of a transition are deliberately apart: `stageOpen` runs on the
@@ -37,8 +37,8 @@ import {
 } from "./effects.ts";
 import type { ControllerMessage, Reply } from "./messages.ts";
 import { CLOSED, NOT_CONNECTED } from "./messages.ts";
-import type { ControllerState, PendingTransition } from "./state.ts";
-import { sessionKey } from "./state.ts";
+import type { ControllerState, CreationIntent, SessionOpening } from "./state.ts";
+import { addressOf, creationOf, openingOf, sessionKey } from "./state.ts";
 import type { StepContext, StepOutcome, StepRuntime } from "./step.ts";
 
 // ---------------------------------------------------------------------------
@@ -111,9 +111,9 @@ export function landLauncher(port: SessionViewPort): {
 // ---------------------------------------------------------------------------
 
 /** Stage an opening transition: optimistic address (and, for user actions,
- * route), supersede the previous pending transition, and admit the
- * value-only prepare effect. Shared by `open`, `boot`, and a resolved
- * `/@latest` target. */
+ * route), take the intent slot, and admit the value-only prepare effect. Shared
+ * by `open`, `boot`, and a resolved `/@latest` target. The intent's id is the
+ * epoch of the message that admitted it. */
 export function stageOpen(
 	state: ControllerState,
 	view: SessionView & { kind: "session" },
@@ -130,24 +130,29 @@ export function stageOpen(
 		sessionIdHint?: string;
 		reply?: Reply;
 	},
-	epoch: number,
-	transitionId: number,
+	id: number,
 	runtime: StepRuntime,
 ): StepOutcome {
 	const port = runtime.deps.port;
-	// A superseded transition never committed; remember its target so its
-	// late initial sync cannot commit over the successor.
-	const abandoned = state.pending ? { key: sessionKey(state.pending.view) } : state.abandoned;
-	const pending: PendingTransition = {
-		id: transitionId,
-		intentEpoch: epoch,
-		openEpoch: null,
+	const published = runtime.publishedSelection();
+	const address = addressOf(view);
+	// A stage of the address already shown keeps its durable id (a re-navigate
+	// must not forget which Session is committed); any other stage has none yet.
+	const sessionId =
+		published.projectId === address.projectId && published.stem === address.stem ? published.sessionId : null;
+	// A replaced Session intent never committed; remember its target so its late
+	// initial sync cannot commit over the successor.
+	const replaced = state.intent?.kind === "session" ? state.intent : null;
+	const superseded = replaced !== null ? sessionKey(replaced.view) : state.superseded;
+	const opening: SessionOpening = {
+		kind: "session",
+		id,
 		view,
 		mode: options.mode,
-		viaAlias: options.alias !== null,
 		previous: state.current,
 		reply: options.reply,
 		synced: false,
+		candidate: null,
 	};
 	const aliasRoute =
 		options.alias === null
@@ -156,6 +161,7 @@ export function stageOpen(
 	if (options.alias === null) {
 		port.publish({
 			kind: "stage",
+			sessionId,
 			view,
 			alias: null,
 			route: options.writesRoute ? { kind: "session", projectId: view.projectId, stem: view.stem } : null,
@@ -163,61 +169,59 @@ export function stageOpen(
 	} else {
 		port.publish({
 			kind: "stage",
+			sessionId,
 			view,
 			alias: { projectId: options.alias.projectId },
 			route: aliasRoute,
 		});
 	}
 	return {
-		state: { ...state, pending, abandoned, intentEpoch: epoch },
-		effects: [prepareEffect(view, options.sessionIdHint, transitionId, options.reply, runtime.deps)],
+		state: { ...state, intent: opening, superseded },
+		effects: [prepareEffect(view, options.sessionIdHint, id, options.reply, runtime.deps)],
 	};
 }
 
 /** Settle an opening transition: confirm (defensively committing the ref the
  * server already pushed), roll back to the previous view, or land on the
- * Project home — but only while the transition is still the newest intent;
- * a superseded transition settles its caller and commits nothing. Clears the
- * pending slot and the candidate either way: the transition is over. */
+ * Project home. The caller settles first, then the slot frees — the transition
+ * is over either way, and its candidate goes with it. */
 export function settleOpen(
 	state: ControllerState,
-	pending: PendingTransition,
+	opening: SessionOpening,
 	result: SessionResult,
 	ref: SessionRef | undefined,
 	deps: SessionDeps,
 ): ControllerState {
 	// Every settlement path (confirm, rollback, Project-home fallback, a
 	// cancelled straggler) settles the caller exactly once, here.
-	pending.reply?.(result);
+	opening.reply?.(result);
 	let current = state.current;
-	let abandoned = state.abandoned;
-	if (state.intentEpoch === pending.intentEpoch) {
-		if (result.kind === "settled") {
-			// The push precedes the reply, so the sync already committed and
-			// installed the attachment. A defensive commit has no generation to
-			// pair with the ref, so it publishes content without claiming an
-			// attachment (commands stay closed until a real frame commits).
-			if (!pending.synced) {
-				if (ref) commitObservation(ref, deps);
-				current = { view: pending.view, attachment: null };
-			}
-			// This address is live again: a stale abandoned marker for it
-			// must not swallow a later legitimate sync.
-			abandoned = abandoned?.key === sessionKey(pending.view) ? null : abandoned;
-		} else if (pending.mode === "boot") {
-			current = landProjectHome(pending.view.projectId, deps.port);
-		} else {
-			// A navigate failure restores the last committed view: the server
-			// left the previous attachment untouched, so the client must not
-			// claim the new address either. The previous view's document is
-			// repainted from the mirror — it holds the last committed view's
-			// root (candidates promote only at commit), so the instant-switch
-			// paint's snapshot goes with the address change.
-			restoreView(pending.previous, deps.port, deps.getClient()?.mirror.document);
-			current = pending.previous;
+	let superseded = state.superseded;
+	if (result.kind === "settled") {
+		// The push precedes the reply, so the sync already committed and
+		// installed the attachment. A defensive commit has no generation to
+		// pair with the ref, so it publishes content without claiming an
+		// attachment (commands stay closed until a real frame commits).
+		if (!opening.synced) {
+			if (ref) commitObservation(ref, deps);
+			current = { view: opening.view, attachment: null };
 		}
+		// This address is live again: a stale superseded marker for it must not
+		// swallow a later legitimate sync.
+		superseded = superseded === sessionKey(opening.view) ? null : superseded;
+	} else if (opening.mode === "boot") {
+		current = landProjectHome(opening.view.projectId, deps.port);
+	} else {
+		// A navigate failure restores the last committed view: the server left the
+		// previous attachment untouched, so the client must not claim the new
+		// address either. The previous view's document is repainted from the
+		// mirror — it holds the last committed view's root (candidates promote only
+		// at commit), so the instant-switch paint's snapshot goes with the address
+		// change.
+		restoreView(opening.previous, deps.port, deps.getClient()?.mirror.document);
+		current = opening.previous;
 	}
-	return { ...state, current, pending: null, candidate: null };
+	return { ...state, current, intent: null, superseded };
 }
 
 // ---------------------------------------------------------------------------
@@ -248,70 +252,55 @@ export function onOpen(
 			reply: message.reply,
 		},
 		context.epoch,
-		runtime.nextTransitionId(),
 		runtime,
 	);
 }
 
 /** The cache-prepare completion: seed what the effect read, then admit the open
- * RPC — but only for the transition that still owns the intent. A cancelled
- * transition prunes its marker and admits nothing (its runtime is gone); a
- * superseded one settles `superseded` client-side, because no RPC was admitted
- * and so no settlement will ever arrive for it. */
+ * RPC — but only for the intent that still owns the slot. A superseded intent
+ * settles `superseded` client-side, because no RPC was admitted and so no
+ * settlement will ever arrive for it. A cancelled one already settled at cancel
+ * time, so the same reply call is a no-op. */
 export function onPrepared(
 	state: ControllerState,
 	message: Extract<ControllerMessage, { kind: "prepared" }>,
-	context: StepContext,
 	runtime: StepRuntime,
 ): StepOutcome {
 	const { deps } = runtime;
-	// Cancelled by a terminal close: the caller settled at cancel time,
-	// and the runtime it targeted is gone — no RPC, no seeding. Prune.
-	if (state.cancelled.delete(message.transition)) return { state };
+	const opening = openingOf(state, message.intent);
 	if (runtime.isClosed()) {
 		// The owner closed while its cache read was in flight: a closed
 		// instance starts no new work, so this completion sends no RPC
 		// and publishes nothing. It still settles its caller.
-		if (state.pending !== null && state.pending.id === message.transition) {
-			return { state: settleOpen(state, state.pending, CLOSED, undefined, deps) };
-		}
+		if (opening !== null) return { state: settleOpen(state, opening, CLOSED, undefined, deps) };
 		message.reply?.(CLOSED);
 		return { state };
 	}
-	const pending = state.pending;
-	if (pending === null || pending.id !== message.transition || state.intentEpoch !== pending.intentEpoch) {
-		// Admission gate: a superseded transition sends nothing. The server
+	if (opening === null) {
+		// Admission gate: a superseded intent sends nothing. The server
 		// serializes attachment transitions in arrival order, so a late open
-		// RPC from an abandoned intent could attach the abandoned session
+		// RPC from a replaced intent could attach the superseded session
 		// after the successor's command — the connection would end up
 		// attached to a session the UI no longer shows. The caller settles
 		// client-side: nothing ran, nothing failed. No RPC was admitted, so
-		// no settlement will arrive for it — the slot it still holds is
-		// cleared here.
-		const result: SessionResult = { kind: "superseded" };
-		message.reply?.(result);
-		if (pending !== null && pending.id === message.transition) {
-			return { state: { ...state, pending: null, candidate: null } };
-		}
+		// no settlement will arrive for it.
+		message.reply?.({ kind: "superseded" });
 		return { state };
 	}
 	// The owner's cache read seeds before the RPC leaves: the candidate
 	// (navigate) or the live mirror and store (boot). A superseded
 	// transition's late cache read seeds nothing — the gate above returned.
-	let working = state;
+	let intent = opening;
 	let cursor: PrefixCursor | undefined;
 	if (message.seed !== null) {
 		const seed = message.seed;
 		cursor = computeCursor(seed.records) ?? undefined;
-		if (pending.mode === "navigate") {
+		if (opening.mode === "navigate") {
 			const doc = seedDocument(seed.records, seed.hint ?? undefined);
 			// Candidate seeding (core/sync.md): the delta initial sync
 			// applies to the candidate, not the live mirror.
 			if (cursor !== undefined) {
-				working = {
-					...working,
-					candidate: { sessionId: seed.sessionId, doc },
-				};
+				intent = { ...intent, candidate: { sessionId: seed.sessionId, doc } };
 			}
 			// Instant switch: paint the target's cached prefix over the
 			// previous view's document, so the switch reads as immediate —
@@ -319,7 +308,7 @@ export function onPrepared(
 			// the committed view is already this address (a re-navigate
 			// must not downgrade the live authoritative document to a
 			// cache snapshot) or the cache holds nothing.
-			if (sessionKey(working.current.view) !== sessionKey(pending.view) && seed.records.length > 0) {
+			if (sessionKey(state.current.view) !== sessionKey(opening.view) && seed.records.length > 0) {
 				deps.port.publish({ kind: "seed", ref: null, document: doc });
 			}
 		} else {
@@ -327,7 +316,8 @@ export function onPrepared(
 			// content, the store) hold the cached prefix before the
 			// initial sync applies. A reconnect reuses the richer
 			// in-memory document over the cache.
-			const sameSession = deps.port.renderedSessionId() === seed.sessionId && !deps.port.renderedDocumentEmpty();
+			const shown = runtime.publishedSelection();
+			const sameSession = shown.sessionId === seed.sessionId && !shown.documentEmpty;
 			const doc = sameSession ? deps.port.renderedDocument() : seedDocument(seed.records, seed.hint ?? undefined);
 			deps.getClient()?.mirror.applyReplace(doc);
 			runtime.adoptCacheBase(seed.sessionId, doc);
@@ -340,17 +330,17 @@ export function onPrepared(
 	if (!client) {
 		// The connection vanished mid-preparation: settle like a
 		// failed RPC (the caller learns the transition never ran).
-		return { state: settleOpen(working, pending, NOT_CONNECTED, undefined, deps) };
+		return { state: settleOpen(state, intent, NOT_CONNECTED, undefined, deps) };
 	}
 	return {
-		state: { ...working, pending: { ...pending, openEpoch: context.epoch } },
-		effects: [openRpcEffect(client, message.view, cursor, message.transition, message.reply)],
+		state: { ...state, intent },
+		effects: [openRpcEffect(client, message.view, cursor, message.intent, message.reply)],
 	};
 }
 
 /** `latest` (a user press) and `bootLatest` (the route's alias at boot). Both
- * record the intent's epoch before the lookup leaves, so a resolution that
- * lands after a newer intent commits nothing. */
+ * take the slot before the lookup leaves, so a resolution that lands after a
+ * newer intent commits nothing. */
 export function onLatest(
 	state: ControllerState,
 	message: Extract<ControllerMessage, { kind: "latest" } | { kind: "bootLatest" }>,
@@ -359,7 +349,7 @@ export function onLatest(
 ): StepOutcome {
 	const boot = message.kind === "bootLatest";
 	return {
-		state: { ...state, intentEpoch: context.epoch },
+		state: { ...state, intent: { kind: "alias", id: context.epoch } },
 		effects: [latestEffect(boot, message.aliasProjectId, context.epoch, message.reply, runtime.deps)],
 	};
 }
@@ -379,10 +369,10 @@ export function onLatestResolved(
 		message.reply?.(CLOSED);
 		return { state };
 	}
-	// A resolution that lands after a newer intent commits nothing —
-	// it cannot re-enter as a fresh intent over the successor's view.
-	// The caller still settles: silently, like the old no-target press.
-	if (state.intentEpoch !== message.epoch) {
+	if (state.intent === null || state.intent.kind !== "alias" || state.intent.id !== message.intent) {
+		// A resolution that lands after a newer intent commits nothing —
+		// it cannot re-enter as a fresh intent over the successor's view.
+		// The caller still settles: silently, like a no-target press.
 		message.reply?.({ kind: "settled" });
 		return { state };
 	}
@@ -392,17 +382,19 @@ export function onLatestResolved(
 			// its Project home, or the Launcher for the root form.
 			message.reply?.({ kind: "settled" });
 			if (message.aliasProjectId !== null) {
-				return { state: { ...state, current: landProjectHome(message.aliasProjectId, deps.port) } };
+				return {
+					state: { ...state, current: landProjectHome(message.aliasProjectId, deps.port), intent: null },
+				};
 			}
 			deps.port.publish({ kind: "clear", destination: { kind: "launcher" } });
-			return { state: { ...state, current: { view: { kind: "launcher" }, attachment: null } } };
+			return { state: { ...state, current: { view: { kind: "launcher" }, attachment: null }, intent: null } };
 		}
 		// A user press with nothing to open: a silent no-op — but the
 		// caller still settles (an await that never resolves would strand
 		// a gesture, and a boot that never resolves would stall
-		// useConnection's connected handoff).
+		// useConnection's connected handoff). The lookup's intent is over.
 		message.reply?.({ kind: "settled" });
-		return { state };
+		return { state: { ...state, intent: null } };
 	}
 	const view = { kind: "session", projectId: message.target.projectId, stem: message.target.stem } as const;
 	return stageOpen(
@@ -415,16 +407,16 @@ export function onLatestResolved(
 			reply: message.reply,
 		},
 		context.epoch,
-		runtime.nextTransitionId(),
 		runtime,
 	);
 }
 
 /** Show a Project home. A boot's URL already names it, so it commits in the
- * step; a navigation must release the attachment. The detach is decided by the
- * staged intent, not the committed view alone: a pending open may already have
- * its RPC on the wire, so the server can be attached — or about to attach — to
- * a session the committed view does not name. */
+ * step and leaves the slot free; a navigation must release the attachment, so it
+ * holds the slot (as a departure) until the detach settles. The detach is
+ * decided by the staged intent, not the committed view alone: a pending open may
+ * already have its RPC on the wire, so the server can be attached — or about to
+ * attach — to a session the committed view does not name. */
 export function onProject(
 	state: ControllerState,
 	message: Extract<ControllerMessage, { kind: "project" }>,
@@ -436,6 +428,7 @@ export function onProject(
 		// The URL already names the Project home; nothing to detach.
 		deps.port.publish({
 			kind: "stage",
+			sessionId: null,
 			view: { kind: "project", projectId: message.projectId },
 			alias: null,
 			route: null,
@@ -444,19 +437,21 @@ export function onProject(
 			state: {
 				...state,
 				current: { view: { kind: "project", projectId: message.projectId }, attachment: null },
-				intentEpoch: context.epoch,
+				intent: null,
 			},
 		};
 	}
-	const wasSession = (state.pending ?? state.current).view.kind === "session";
+	const staged = state.intent?.kind === "session" ? state.intent : null;
+	const wasSession = (staged?.view ?? state.current.view).kind === "session";
 	const effect = wasSession
 		? projectDetachEffect(context.epoch, message.projectId, message.reply, deps)
 		: projectSettleEffect(context.epoch, message.projectId, { kind: "settled" }, message.reply);
-	return { state: { ...state, intentEpoch: context.epoch }, effects: [effect] };
+	return { state: { ...state, intent: { kind: "leaving", id: context.epoch } }, effects: [effect] };
 }
 
-/** Leave to the Launcher. A boot's URL already names it; a navigation must
- * release the attachment first. */
+/** Leave to the Launcher. A boot's URL already names it and commits in the step;
+ * a navigation must release the attachment first, so it holds the slot until the
+ * detach settles. */
 export function onLauncher(
 	state: ControllerState,
 	message: Extract<ControllerMessage, { kind: "launcher" }>,
@@ -470,12 +465,12 @@ export function onLauncher(
 			state: {
 				...state,
 				current: { view: { kind: "launcher" }, attachment: null },
-				intentEpoch: context.epoch,
+				intent: null,
 			},
 		};
 	}
 	return {
-		state: { ...state, intentEpoch: context.epoch },
+		state: { ...state, intent: { kind: "leaving", id: context.epoch } },
 		effects: [detachEffect(context.epoch, message.reply, deps)],
 	};
 }
@@ -484,26 +479,21 @@ export function onLauncher(
 // Transition completions
 // ---------------------------------------------------------------------------
 
-/** The open RPC's completion. A cancelled transition's stray completion settles
- * nothing (its caller settled at cancel time) and commits nothing; a superseded
- * one settles its caller with the RPC's own outcome and commits nothing. */
+/** The open RPC's completion. A superseded or cancelled transition settles
+ * nothing (it settled at supersession or cancel time) and commits nothing. */
 export function onOpenSettled(
 	state: ControllerState,
 	message: Extract<ControllerMessage, { kind: "openSettled" }>,
 	runtime: StepRuntime,
 ): StepOutcome {
-	const { deps } = runtime;
-	const pending = state.pending;
-	// A cancelled transition's stray RPC completion: the caller settled
-	// at cancel time; prune and commit nothing.
-	const cancelled = state.cancelled.delete(message.transition);
-	if (pending === null || pending.id !== message.transition) {
-		// A superseded transition whose RPC was already admitted: it commits
-		// nothing, but its caller still settles with the RPC's outcome.
-		if (!cancelled) message.reply?.(message.result);
+	const opening = openingOf(state, message.intent);
+	if (opening === null) {
+		// A superseded or cancelled intent whose RPC was already admitted: it
+		// commits nothing, but its caller still settles with the RPC's outcome.
+		message.reply?.(message.result);
 		return { state };
 	}
-	return { state: settleOpen(state, pending, message.result, message.ref, deps) };
+	return { state: settleOpen(state, opening, message.result, message.ref, runtime.deps) };
 }
 
 /** The Project-home completion: the caller settles from the step, so its await
@@ -515,9 +505,11 @@ export function onProjectSettled(
 	runtime: StepRuntime,
 ): StepOutcome {
 	message.reply?.(message.result);
-	if (state.intentEpoch !== message.epoch) return { state };
+	const intent = state.intent;
+	if (intent === null || intent.kind !== "leaving" || intent.id !== message.intent) return { state };
 	runtime.deps.port.publish({
 		kind: "stage",
+		sessionId: null,
 		view: { kind: "project", projectId: message.projectId },
 		alias: null,
 		route: { kind: "project", projectId: message.projectId },
@@ -526,6 +518,7 @@ export function onProjectSettled(
 		state: {
 			...state,
 			current: { view: { kind: "project", projectId: message.projectId }, attachment: null },
+			intent: null,
 		},
 	};
 }
@@ -538,17 +531,18 @@ export function onLauncherSettled(
 	runtime: StepRuntime,
 ): StepOutcome {
 	message.reply?.(message.result);
-	if (state.intentEpoch !== message.epoch) return { state };
+	const intent = state.intent;
+	if (intent === null || intent.kind !== "leaving" || intent.id !== message.intent) return { state };
 	if (message.result.kind !== "settled") return { state };
 	runtime.deps.port.publish({ kind: "clear", destination: { kind: "launcher" } });
-	return { state: { ...state, current: { view: { kind: "launcher" }, attachment: null } } };
+	return { state: { ...state, current: { view: { kind: "launcher" }, attachment: null }, intent: null } };
 }
 
-/** A creation intent (the newSession verb). It supersedes a pending open, which
- * settles without sending (or, its RPC already having left, commits nothing on
- * settlement). Nothing is staged optimistically — the address does not exist
- * until the server allocates the file — but the creation records itself, so its
- * attributed initial sync can commit the view later. */
+/** A creation intent (the newSession verb). It takes the slot, so a staged open
+ * is superseded: its caller settles without sending (or, its RPC already having
+ * left, commits nothing on settlement). Nothing is staged optimistically — the
+ * address does not exist until the server allocates the file — but the creation
+ * records itself, so its attributed initial sync can commit the view later. */
 export function onCreate(
 	state: ControllerState,
 	message: Extract<ControllerMessage, { kind: "create" }>,
@@ -560,25 +554,16 @@ export function onCreate(
 		message.reply?.(NOT_CONNECTED);
 		return { state };
 	}
-	const pending = state.pending;
-	if (pending !== null) {
-		pending.reply?.({ kind: "superseded" });
-	}
-	return {
-		state: {
-			...state,
-			pending: null,
-			candidate: null,
-			creation: {
-				projectId: message.projectId,
-				operationId: message.operationId,
-				intentEpoch: context.epoch,
-				reply: message.reply,
-			},
-			intentEpoch: context.epoch,
-		},
-		effects: [createRpcEffect(client, message)],
+	const replaced = state.intent?.kind === "session" ? state.intent : null;
+	replaced?.reply?.({ kind: "superseded" });
+	const creation: CreationIntent = {
+		kind: "creation",
+		id: context.epoch,
+		projectId: message.projectId,
+		operationId: message.operationId,
+		reply: message.reply,
 	};
+	return { state: { ...state, intent: creation }, effects: [createRpcEffect(client, message)] };
 }
 
 /** The creation RPC's completion. The push precedes the reply, so the
@@ -590,10 +575,10 @@ export function onCreateSettled(
 	runtime: StepRuntime,
 ): StepOutcome {
 	const { deps } = runtime;
-	const creation = state.creation;
-	// A stray completion (a stale or unknown operation): the slot a
-	// newer creation overwrote is not this one's to clear.
-	if (creation === null || creation.operationId !== message.operationId) {
+	const creation = creationOf(state, message.operationId);
+	// A stray completion (a stale or unknown operation): the slot a newer intent
+	// took is not this one's to clear.
+	if (creation === null) {
 		message.reply?.(message.result);
 		return { state };
 	}
@@ -601,19 +586,15 @@ export function onCreateSettled(
 	// never resumes before the view it awaited is published.
 	creation.reply?.(message.result);
 	let current = state.current;
-	if (state.intentEpoch === creation.intentEpoch && message.result.kind === "settled" && message.ref) {
+	if (message.result.kind === "settled" && message.ref) {
 		// The push precedes the reply, so the attributed sync already
 		// committed; commit defensively only if it somehow did not —
 		// and never over an address that was closed meanwhile (the
-		// abandoned marker records it).
+		// superseded marker records it).
 		const key = `${message.ref.projectId}/${message.ref.stem}`;
-		const rendered = deps.port.renderedAddress();
-		if (
-			state.abandoned?.key !== key &&
-			(rendered.projectId !== message.ref.projectId || rendered.stem !== message.ref.stem)
-		) {
-			commitObservation(message.ref, deps);
-		}
+		const shown = runtime.publishedSelection();
+		const rendered = shown.projectId === message.ref.projectId && shown.stem === message.ref.stem;
+		if (state.superseded !== key && !rendered) commitObservation(message.ref, deps);
 		// A committed sync already installed the attachment; otherwise
 		// the defensive commit publishes content without one.
 		const attached = state.current.attachment;
@@ -629,7 +610,6 @@ export function onCreateSettled(
 			};
 		}
 	}
-	// The creation operation is over either way: its slot frees for
-	// the next creation intent.
-	return { state: { ...state, current, creation: null } };
+	// The creation is over either way: the slot frees for the next intent.
+	return { state: { ...state, current, intent: null } };
 }

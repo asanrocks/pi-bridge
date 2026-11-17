@@ -10,14 +10,14 @@
 // makes a new kind a compile error until it has a home.
 //
 // `StepRuntime` is what a step may reach outside the state it is handed: the
-// injected world, the instance's transition counter, its cache base, whether it
-// has closed, and the consequence an accepted sync carries. Nothing here decides
-// when to publish, pull, or persist — those are instance mechanisms beside the
-// machine, invoked through this narrow surface.
+// injected world, the instance's publication record, its cache base, whether it
+// has closed, and the consequence an accepted sync carries. Nothing here decides when to publish,
+// pull, or persist — those are instance mechanisms beside the machine, invoked
+// through this narrow surface.
 // ============================================================================
 
 import type { Document, PatchOp, ReactorEffect, ReactorStepContext, SessionRef } from "../../../../src/core/index.ts";
-import type { SessionDeps } from "./contract.ts";
+import type { SessionDeps, SessionSelection } from "./contract.ts";
 import type { ControllerMessage } from "./messages.ts";
 import { onClosed, onLocalSeed, onProjectsRemoved, onSync } from "./observations.ts";
 import {
@@ -35,11 +35,14 @@ import {
 } from "./selection.ts";
 import type { ControllerState } from "./state.ts";
 
-/** What one instance's step may reach: the injected world, the instance's
- * transition counter and cache base, and whether the instance has closed. */
+/** What one instance's step may reach: the injected world, the record of what its
+ * own publications installed, the instance's cache base, and whether the
+ * instance has closed. */
 export interface StepRuntime {
 	readonly deps: SessionDeps;
-	nextTransitionId(): number;
+	/** What this instance's publications installed as selection: its own write,
+	 * so its own record — not a read back through the port. */
+	publishedSelection(): SessionSelection;
 	/** Install the pre-promotion document as the cache write base. */
 	adoptCacheBase(sessionId: string, doc: Document): void;
 	/** A closed instance admits no new externally visible work. */
@@ -51,9 +54,9 @@ export interface StepRuntime {
 }
 
 /** What a step may read about the message it is applying. Only its epoch: an
- * intent records the epoch it was admitted under, and a completion carries it
- * back, so one comparison settles ordering. A step never re-enters the mailbox
- * — a completion is an effect's return value, not a reentrant send. */
+ * intent message takes the slot under that id, and its completion carries it
+ * back. A step never re-enters the mailbox — a completion is an effect's return
+ * value, not a reentrant send. */
 export interface StepContext {
 	readonly epoch: number;
 }
@@ -78,7 +81,7 @@ export function applyMessage(
 		case "boot":
 			return onOpen(state, message, context, runtime);
 		case "prepared":
-			return onPrepared(state, message, context, runtime);
+			return onPrepared(state, message, runtime);
 		case "latest":
 		case "bootLatest":
 			return onLatest(state, message, context, runtime);

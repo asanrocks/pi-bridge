@@ -128,12 +128,14 @@ describe("SessionPublication", () => {
 	it("ties a stage's alias stance to its view and route", () => {
 		const staged: SessionPublication = {
 			kind: "stage",
+			sessionId: null,
 			view: { kind: "session", projectId: "proj", stem: "a" },
 			alias: null,
 			route: { kind: "session", projectId: "proj", stem: "a" },
 		};
 		const aliasWithoutAliasRoute: SessionPublication = {
 			kind: "stage",
+			sessionId: null,
 			view: { kind: "session", projectId: "proj", stem: "a" },
 			alias: { projectId: "proj" },
 			// @ts-expect-error an alias stance cannot ride a session route
@@ -141,6 +143,7 @@ describe("SessionPublication", () => {
 		};
 		const projectAlias: SessionPublication = {
 			kind: "stage",
+			sessionId: null,
 			// @ts-expect-error a Project home is not addressed through an alias
 			view: { kind: "project", projectId: "proj" },
 			alias: { projectId: "proj" },

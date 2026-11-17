@@ -22,13 +22,12 @@ import type {
 } from "../../../../src/core/index.ts";
 import { initFromEntries, BridgeClient as RealBridgeClient } from "../../../../src/core/index.ts";
 import {
+	addressOf,
 	createSessionController,
 	type FlushScheduler,
 	type LocalSeed,
-	type PublishedAddress,
 	type SessionController,
 	type SessionDeps,
-	type SessionView,
 	type SessionViewPort,
 } from "./index.ts";
 
@@ -63,35 +62,23 @@ interface RecordingPort extends SessionViewPort {
 
 function recordingPort(): RecordingPort {
 	const writes: string[] = [];
-	let address: PublishedAddress = { projectId: null, stem: null };
-	let sessionId: string | null = null;
 	let doc: Document = emptyDocument();
-	const addressOf = (view: SessionView): { projectId: string | null; stem: string | null } => {
-		if (view.kind === "session") return { projectId: view.projectId, stem: view.stem };
-		if (view.kind === "project") return { projectId: view.projectId, stem: null };
-		return { projectId: null, stem: null };
-	};
 	return {
 		writes,
-		renderedAddress: () => address,
-		renderedSessionId: () => sessionId,
 		renderedDocumentEmpty: () => Object.keys(doc.entries).length === 0,
 		renderedDocument: () => doc,
 		projectUnavailable: () => false,
 		publish(publication) {
 			switch (publication.kind) {
 				case "stage": {
-					address = addressOf(publication.view);
-					sessionId = null;
-					writes.push(`stage:${address.projectId ?? ""}/${address.stem ?? ""}`);
+					const staged = addressOf(publication.view);
+					writes.push(`stage:${staged.projectId ?? ""}/${staged.stem ?? ""}:${publication.sessionId ?? ""}`);
 					writes.push(`alias:${String(publication.alias !== null)}`);
 					if (publication.route !== null) writes.push(`route:${publication.route.kind}`);
 					return;
 				}
 				case "seed": {
 					if (publication.ref !== null) {
-						address = { projectId: publication.ref.projectId, stem: publication.ref.stem };
-						sessionId = publication.ref.sessionId;
 						writes.push(`seed:${publication.ref.projectId}/${publication.ref.stem}:${publication.ref.sessionId}`);
 					} else {
 						writes.push("paint");
@@ -100,15 +87,11 @@ function recordingPort(): RecordingPort {
 					return;
 				}
 				case "commit": {
-					address = { projectId: publication.ref.projectId, stem: publication.ref.stem };
-					sessionId = publication.ref.sessionId;
 					doc = publication.document;
 					writes.push(`commit:${publication.ref.projectId}/${publication.ref.stem}@${publication.revision}`);
 					return;
 				}
 				case "rollback": {
-					address = addressOf(publication.view);
-					sessionId = publication.attachment?.sessionId ?? null;
 					if (publication.document !== undefined) doc = publication.document;
 					writes.push(`restore:${publication.view.kind}`);
 					writes.push(`route:${publication.view.kind}`);
@@ -116,11 +99,6 @@ function recordingPort(): RecordingPort {
 				}
 				case "clear": {
 					const destination = publication.destination;
-					address = {
-						projectId: destination.kind === "project" ? destination.projectId : null,
-						stem: null,
-					};
-					sessionId = null;
 					doc = emptyDocument();
 					writes.push(`clear:${destination.kind === "project" ? destination.projectId : ""}`);
 					writes.push(`route:${destination.kind}`);
@@ -211,6 +189,7 @@ function deps(
 	return {
 		getClient: () => client,
 		port,
+		initialSelection: () => ({ projectId: null, stem: null, sessionId: null, documentEmpty: true }),
 		lookupSessionId: () => undefined,
 		entryCache: cacheStoreFor(async () => ({ records: [], hint: null })),
 		scheduler,
@@ -402,7 +381,7 @@ describe("session controller: requested, displayed, committed", () => {
 			attachment: null,
 			pending: { kind: "open", target: { projectId: "proj", stem: "a" }, committed: false },
 		});
-		expect(port.writes).toContain("stage:proj/a");
+		expect(port.writes).toContain("stage:proj/a:");
 
 		held.resolve({ ok: true, session: REF } as unknown as RpcReply);
 		await opened;
@@ -1372,6 +1351,137 @@ describe("session controller: failed pull requests", () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+});
+
+describe("session controller: one intent owns the view", () => {
+	it("cancelling an opening admits no RPC and settles its caller once", async () => {
+		const port = recordingPort();
+		const fake = fakeClient();
+		const cacheRead = deferred<{ records: CacheEntryRecord[]; hint: null }>();
+		const controller = createSessionController({
+			...deps(port, fake.client),
+			// A known address is what makes the prepare await the cache read.
+			lookupSessionId: () => REF.sessionId,
+			entryCache: async () => ({
+				loadSession: () => cacheRead.promise,
+				writeEntries: async () => {},
+				replaceSession: async () => {},
+			}),
+		});
+
+		const opened = controller.open({ projectId: REF.projectId, stem: REF.stem });
+		await tick();
+		// The runtime ends for the target while its cache read is still in flight:
+		// the intent is cancelled and its caller settles at cancel time.
+		controller.observe({ kind: "session_closed", projectId: REF.projectId, stem: REF.stem, generation: 1 });
+		expect(await opened).toEqual({ kind: "failed", error: "session closed" });
+
+		// The prepare lands afterwards. It admits nothing (no RPC, no publish) and
+		// its own settlement is the no-op a second resolve would be: the caller
+		// keeps the outcome it was given.
+		cacheRead.resolve({ records: [], hint: null });
+		await tick();
+		expect(fake.openCalls).toEqual([]);
+		expect(controller.snapshot()).toEqual({
+			view: { kind: "project", projectId: REF.projectId },
+			attachment: null,
+			pending: null,
+		});
+		await controller.close();
+	});
+
+	it("holds the slot for a departure, so its commands close until it settles", async () => {
+		const port = recordingPort();
+		const fake = fakeClient();
+		const detach = deferred<RpcReply>();
+		Object.assign(fake.client, { detach: async () => detach.promise });
+		const controller = createSessionController(deps(port, fake.client));
+
+		const held = deferred<RpcReply>();
+		fake.replyOpen(held.promise);
+		const opening = controller.open({ projectId: REF.projectId, stem: REF.stem });
+		await tick();
+		fake.mirror.applyReplace(emptyDocument());
+		controller.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 4 });
+		held.resolve({ ok: true, session: REF } as unknown as RpcReply);
+		await opening;
+		expect(controller.sessionCommands()).not.toBeNull();
+
+		// The detach is on the wire: the socket is no longer reliably attached to
+		// the Session on screen, so a command would address the wrong one.
+		const leaving = controller.showProject(REF.projectId);
+		await tick();
+		expect(controller.sessionCommands()).toBeNull();
+
+		detach.resolve({ ok: true } as unknown as RpcReply);
+		await leaving;
+		expect(controller.snapshot().view).toEqual({ kind: "project", projectId: REF.projectId });
+		expect(controller.sessionCommands()).toBeNull();
+		await controller.close();
+	});
+
+	it("a lookup supersedes a creation: no pending target, no settlement, no commit", async () => {
+		const port = recordingPort();
+		const fake = fakeClient();
+		const created = deferred<RpcReply>();
+		fake.replyCreate(created.promise);
+		const controller = createSessionController({
+			...deps(port, fake.client),
+			resolveLatest: async () => null,
+		});
+
+		const creating = controller.create(REF.projectId, "first prompt");
+		await tick();
+		expect(controller.snapshot().pending).toMatchObject({ kind: "create" });
+
+		// A lookup takes the slot: it requests no Session, so nothing is pending,
+		// and the creation it replaced is no longer current.
+		const lookup = controller.latest();
+		await tick();
+		expect(controller.snapshot().pending).toBeNull();
+		await lookup;
+
+		// The creation RPC still completes, and its caller learns the RPC's own
+		// outcome — the lookup did not settle it.
+		created.resolve({ ok: true, session: REF } as unknown as RpcReply);
+		expect(await creating).toEqual({ kind: "settled" });
+
+		// Its late frame names an address nothing admitted: it selects nothing.
+		controller.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 9 });
+		await tick();
+		expect(controller.snapshot()).toEqual({ view: { kind: "launcher" }, attachment: null, pending: null });
+		expect(port.writes.some((write) => write.startsWith("commit:"))).toBe(false);
+		await controller.close();
+	});
+});
+
+describe("session controller: the publication record", () => {
+	it("stages the selection it installs: a re-stage keeps the id, another address drops it", async () => {
+		const port = recordingPort();
+		const fake = fakeClient();
+		const controller = createSessionController(deps(port, fake.client));
+
+		const opening = controller.open({ projectId: REF.projectId, stem: REF.stem });
+		await tick();
+		fake.mirror.applyReplace(emptyDocument());
+		controller.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 2 });
+		await opening;
+
+		// Re-navigating the address already shown keeps its durable id: the
+		// decision says so, so the store never has to infer it.
+		const again = controller.open({ projectId: REF.projectId, stem: REF.stem });
+		await tick();
+		expect(port.writes).toContain(`stage:${REF.projectId}/${REF.stem}:${REF.sessionId}`);
+		await again;
+
+		// Another address has no identity yet.
+		const other = controller.open({ projectId: REF.projectId, stem: "b" });
+		await tick();
+		expect(port.writes).toContain(`stage:${REF.projectId}/b:`);
+		await other;
+
+		await controller.close();
 	});
 });
 

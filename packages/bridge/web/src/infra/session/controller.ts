@@ -4,7 +4,7 @@
 //
 // Opening a Session, creating one, resolving the /@latest alias, showing a
 // Project home, and leaving a view are *transitions*, not free-standing RPCs.
-// A transition captures its target when it starts; its continuations use that
+// A transition takes the intent slot when it starts; its continuations use that
 // capture instead of asking "which view is active now", so an older operation
 // can never publish into a newer one's view.
 //
@@ -18,9 +18,14 @@
 // This file owns no decision of its own. It builds the four instance mechanisms
 // beside the machine — the replica publication and its schedule, the lazy demand
 // and its retry cadence, the cache write-through, and the publication gate — and
-// it wires them to the step's narrow runtime surface. Selection decisions live in
-// `selection.ts` and `observations.ts`, the awaiting in `effects.ts`, the carried
-// state in `state.ts`, and the message alphabet in `messages.ts`.
+// it wires them to the step's narrow runtime surface, and it keeps the record of
+// what its own publications installed: the component is the only writer of the
+// published address, durable id, and document, so a decision about selection
+// reads that record instead of asking the store what it rendered.
+//
+// Selection decisions live in `selection.ts` and `observations.ts`, the awaiting
+// in `effects.ts`, the carried state in `state.ts`, and the message alphabet in
+// `messages.ts`.
 //
 // `contract.ts` is the component's public surface and `index.ts` its entry.
 // Nothing outside `session/` may import this file (enforced by
@@ -37,15 +42,17 @@ import type {
 	SessionController,
 	SessionDeps,
 	SessionObservation,
+	SessionPublication,
 	SessionResult,
+	SessionSelection,
 	SessionTarget,
 	SessionViewPort,
 } from "./contract.ts";
 import type { ControllerMessage } from "./messages.ts";
-import { CLOSED } from "./messages.ts";
+import { CLOSED, once } from "./messages.ts";
 import { createReplicaPublication } from "./publication.ts";
 import { createPullDemand } from "./pulls.ts";
-import { type ControllerState, initialState, snapshotOf } from "./state.ts";
+import { type ControllerState, initialState, selectionAfter, snapshotOf } from "./state.ts";
 import { applyMessage } from "./step.ts";
 
 /** Creation operation ids are unique for the process, not per instance: an
@@ -54,19 +61,25 @@ import { applyMessage } from "./step.ts";
  * that rebuilds its connection). A counter is not ownership state. */
 let nextOperationId = 1;
 
-/** The publication gate. A closed instance still drains its admitted work —
- * effects settle, callers settle — but nothing it decides afterwards may reach
- * the store, the route, or the address index: those belong to the successor or
- * to a page that is going away. Reads pass through; only writes are gated. */
-function publishingPort(port: SessionViewPort, isClosed: () => boolean): SessionViewPort {
+/** The publication gate and the instance's publication record. A closed instance
+ * still drains its admitted work — effects settle, callers settle — but nothing
+ * it decides afterwards may reach the store, the route, or the address index:
+ * those belong to the successor or to a page that is going away. Reads pass
+ * through; only writes are gated, and only a write that happened moves the
+ * record, so the record and the store cannot diverge on a dropped publication. */
+function publishingPort(
+	port: SessionViewPort,
+	isClosed: () => boolean,
+	record: (publication: SessionPublication) => void,
+): SessionViewPort {
 	return {
-		renderedAddress: () => port.renderedAddress(),
-		renderedSessionId: () => port.renderedSessionId(),
 		renderedDocumentEmpty: () => port.renderedDocumentEmpty(),
 		renderedDocument: () => port.renderedDocument(),
 		projectUnavailable: (projectId) => port.projectUnavailable(projectId),
 		publish: (publication) => {
-			if (!isClosed()) port.publish(publication);
+			if (isClosed()) return;
+			record(publication);
+			port.publish(publication);
 		},
 		publishPullActivity: () => {
 			if (!isClosed()) port.publishPullActivity();
@@ -93,31 +106,40 @@ function observationMessage(event: SessionObservation): ControllerMessage | null
 	return { kind: "projectsRemoved", projectIds: [...event.projectIds] };
 }
 
-/** Build one controller. All state — the reactor, transition ids, the candidate,
- * creation slots, the committed generation, the cache base, the buffered live
- * operations, the pending demand, and their schedules — belongs to this instance
- * and is discarded by `close`. */
+/** Build one controller. All state — the reactor, the intent slot, the
+ * superseded target, the cache base, the buffered live operations, the pending
+ * demand, and their schedules — belongs to this instance and is discarded by
+ * `close`. */
 export function createSessionController(deps: SessionDeps): SessionController {
-	let nextTransitionId = 1;
 	let closed = false;
 	const isClosed = (): boolean => closed;
-	const stepDeps: SessionDeps = { ...deps, port: publishingPort(deps.port, isClosed) };
+	/** What this instance's own publications installed. Taken over from the store
+	 * at construction (a page that already shows a Session), then written only by
+	 * `publish` through `selectionAfter`. */
+	let published: SessionSelection = deps.initialSelection();
+	const stepDeps: SessionDeps = {
+		...deps,
+		port: publishingPort(deps.port, isClosed, (publication) => {
+			published = selectionAfter(publication, published);
+		}),
+	};
 
 	const cache = createCacheWriter({ deps, isClosed });
 	const publication = createReplicaPublication({
 		deps,
 		isClosed,
-		onPublished: (doc) => cache.writeThrough(deps.port.renderedSessionId(), doc),
+		onPublished: (doc) => cache.writeThrough(published.sessionId, doc),
 	});
 	const pulls = createPullDemand({ deps, isClosed });
 
 	/** Send one intent and resolve when its request settles. The step settles
 	 * the caller through the reply; a refused admission (a closed controller)
-	 * settles here instead, so every operation resolves exactly once and a
-	 * caller never observes an unhandled rejection. */
+	 * settles here instead. The reply itself settles once, so a superseded or
+	 * cancelled intent whose completion also carries it cannot resolve twice. */
 	function request(build: (reply: (result: SessionResult) => void) => ControllerMessage): Promise<SessionResult> {
 		return new Promise<SessionResult>((resolve) => {
-			reactor.send(build(resolve)).catch(() => resolve(CLOSED));
+			const reply = once(resolve);
+			reactor.send(build(reply)).catch(() => reply(CLOSED));
 		});
 	}
 
@@ -126,7 +148,7 @@ export function createSessionController(deps: SessionDeps): SessionController {
 		step: (state, message, context) =>
 			applyMessage(state, message, context, {
 				deps: stepDeps,
-				nextTransitionId: () => nextTransitionId++,
+				publishedSelection: () => published,
 				adoptCacheBase: (sessionId, doc) => cache.adopt(sessionId, doc),
 				isClosed,
 				onSyncCommitted: (ref, ops) => {
@@ -149,14 +171,15 @@ export function createSessionController(deps: SessionDeps): SessionController {
 
 		snapshot: () => snapshotOf(reactor.snapshot()),
 
-		/** The verbs of the committed attachment. A pending transition means the
-		 * displayed target is provisional — a cache paint at best — and its
-		 * commands would address the attachment this view is leaving. A null
-		 * generation means no initial sync committed the observation yet. */
+		/** The verbs of the committed attachment. An intent in flight means the
+		 * displayed Session is not settled — a cache paint at best, a detach
+		 * possibly on the wire — and its commands would address an attachment the
+		 * view is leaving. A null generation means no initial sync committed the
+		 * observation yet. */
 		sessionCommands(): SessionCommands | null {
 			if (closed) return null;
 			const state = reactor.snapshot();
-			if (state.pending !== null) return null;
+			if (state.intent !== null) return null;
 			if (state.current.attachment === null) return null;
 			const client = deps.getClient();
 			if (client === null) return null;
@@ -201,8 +224,8 @@ export function createSessionController(deps: SessionDeps): SessionController {
 			if (mode === "boot") {
 				// Commits synchronously in the step; the send resolves once applied.
 				return reactor.send({ kind: "project", projectId, mode }).then(
-					() => ({ kind: "settled" }),
-					() => ({ kind: "failed", error: "navigation closed" }),
+					() => ({ kind: "settled" as const }),
+					() => ({ kind: "failed" as const, error: "navigation closed" }),
 				);
 			}
 			return request((reply) => ({ kind: "project", projectId, mode, reply }));
@@ -212,8 +235,8 @@ export function createSessionController(deps: SessionDeps): SessionController {
 			if (mode === "boot") {
 				// Commits synchronously in the step; the send resolves once applied.
 				return reactor.send({ kind: "launcher", mode }).then(
-					() => ({ kind: "settled" }),
-					() => ({ kind: "failed", error: "navigation closed" }),
+					() => ({ kind: "settled" as const }),
+					() => ({ kind: "failed" as const, error: "navigation closed" }),
 				);
 			}
 			return request((reply) => ({ kind: "launcher", mode, reply }));

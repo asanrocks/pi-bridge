@@ -398,13 +398,18 @@ These are the load-bearing rules for changes across layers:
     rolls back or falls back per transition; no other module writes the
     current address, the session id, the navigation route, or the candidate
     mirror. Its state belongs to one controller instance, and its public
-    surface is the component contract. Every read and write of published
-    state goes through the view port (`SessionViewPort`, implemented by
+    surface is the component contract. Every write of published state goes
+    through the view port (`SessionViewPort`, implemented by
     `web/src/infra/net/viewPort.ts`) — the typed seam that is the
-    controller's complete input/output surface — so the store, the route, and
-    the address index are one adapter's mechanics (architecture.md §7). Session
-    verbs exist only for the committed attachment: a pending transition, a
-    provisional cache paint, and a missing initial sync all have none.
+    controller's output surface — so the store, the route, and the address
+    index are one adapter's mechanics (architecture.md §7). Selection is
+    written, never read back: each publication carries it in full, so the
+    component holds the record and the store writes what it was told, taking
+    the store's selection over once when an instance is built. Session
+    verbs exist only for the committed attachment: an intent in flight, a
+    provisional cache paint, and a missing initial sync all have none. The
+    component holds one intent at a time, identified by the reactor epoch that
+    admitted it, so "is this completion still current" is one comparison.
 16. **The cache is disposable derived state.** Server validation and
     authoritative initial sync determine correctness, not IndexedDB contents.
 17. **Async work is admitted by a named owner.** Every asynchronous

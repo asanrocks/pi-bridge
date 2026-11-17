@@ -237,10 +237,13 @@ export interface ProtocolSlice {
 	 * published document `staged` (it belongs to the session being left); a
 	 * rollback commits the restored pair through `commitAddress`. */
 	setCurrentSession: (projectId: string | null, stem: string | null) => void;
-	/** Stage a view and its alias stance in one store write: an address change
-	 * still closes the session-scoped portals and unbinds the durable id, but a
-	 * subscriber never sees the new address under the previous alias flag. */
-	stageSession: (projectId: string | null, stem: string | null, viaAlias: boolean) => void;
+	/** Stage a view, its durable id, and its alias stance in one store write. The
+	 * caller names the id the selection installs (the committed one when the
+	 * address is unchanged, null when the view has no identity yet), so the store
+	 * writes a decision instead of inferring one. A changed selection still
+	 * closes the session-scoped portals, and a subscriber never sees the new
+	 * address under the previous alias flag. */
+	stageSession: (projectId: string | null, stem: string | null, sessionId: string | null, viaAlias: boolean) => void;
 	/** Publish a cache-first restore in one store write: the address, the
 	 * durable session id, the document, and `seeded` authority become visible
 	 * together, so no subscriber can pair one session's id with another's
@@ -548,15 +551,18 @@ export const createProtocolSlice: StateCreator<ClientStore, [], [], ProtocolSlic
 
 	clearCurrentSession: (projectId = null) => set({ ...clearedSessionState(), currentProjectId: projectId }),
 
-	stageSession: (projectId, stem, viaAlias) =>
+	stageSession: (projectId, stem, sessionId, viaAlias) =>
 		set((s) => {
-			const addressChanged = s.currentProjectId !== projectId || s.currentStem !== stem;
-			if (!addressChanged) return s.addressViaAlias === viaAlias ? s : { addressViaAlias: viaAlias };
+			// The caller (the Session component) names the selection the stage
+			// installs, so the store writes a decision instead of inferring one.
+			const unchanged =
+				s.currentProjectId === projectId && s.currentStem === stem && s.activeSessionId === sessionId;
+			if (unchanged) return s.addressViaAlias === viaAlias ? s : { addressViaAlias: viaAlias };
 			return {
 				addressViaAlias: viaAlias,
 				currentProjectId: projectId,
 				currentStem: stem,
-				activeSessionId: null,
+				activeSessionId: sessionId,
 				docAuthority: "staged" as const,
 				browser: null,
 				renderLeafId: null,

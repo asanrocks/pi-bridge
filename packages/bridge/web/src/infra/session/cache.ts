@@ -12,8 +12,8 @@
 //     records and drops stale suffixes.
 //
 // Both run only under a committed session id. A frame the controller ignored —
-// superseded, abandoned, cancelled — never reaches these calls, because the step
-// invokes them from the branch that accepted the frame.
+// superseded or cancelled — never reaches these calls, because the step invokes
+// them from the branch that accepted the frame.
 // ============================================================================
 
 import type { Document } from "../../../../src/core/index.ts";

@@ -29,9 +29,13 @@ export type {
 	SessionPublication,
 	SessionResult,
 	SessionRoute,
+	SessionSelection,
 	SessionSnapshot,
 	SessionTarget,
 	SessionView,
 	SessionViewPort,
 } from "./contract.ts";
 export { createSessionController } from "./controller.ts";
+/** The address a view names: the component records it and the store adapter
+ * writes it, so both use this one projection rather than one each. */
+export { addressOf } from "./state.ts";

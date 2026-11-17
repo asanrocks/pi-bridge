@@ -3,8 +3,10 @@
 // value-only (architecture.md §7): it returns the seed, and the view actor's `localSeed`
 // step decides whether the values become visible — these tests drive both
 // halves of that flow and pin the race guards (a stale cache read can never
-// overwrite wire data). The wire half's transitions are covered by
-// navigation.test.ts.
+// overwrite wire data). A guard reads the instance's own publication record, so
+// a test that stages wire state in the store first builds the instance after it
+// (`resetSessionAppForTests`), the way a page that already shows a Session does.
+// The wire half's transitions are covered by navigation.test.ts.
 // ============================================================================
 
 import { beforeEach, describe, expect, it } from "vitest";
@@ -169,6 +171,9 @@ describe("restoreLocalSession", () => {
 
 	it("never overwrites wire data: address claimed by another address", async () => {
 		getStore().setState({ currentProjectId: "other", currentStem: "other-stem" });
+		// The controller takes the store's selection over at construction
+		// (`initialSelection`), so a wire write precedes the instance that guards it.
+		await resetSessionAppForTests();
 		const seed = await restoreLocalSession("proj", "stem", deps([msgRecord("s1", 0, "a")]));
 		// Value-only restore (architecture.md §7): the actor decides visibility.
 		if (seed !== null) await sessionLocalSeed(seed);
@@ -186,6 +191,7 @@ describe("restoreLocalSession", () => {
 			activeSessionId: "s1",
 			document: wireDoc,
 		});
+		await resetSessionAppForTests();
 		const seed = await restoreLocalSession("proj", "stem", deps([msgRecord("s1", 0, "cache")]));
 		// Value-only restore (architecture.md §7): the actor decides visibility.
 		if (seed !== null) await sessionLocalSeed(seed);
@@ -197,6 +203,7 @@ describe("restoreLocalSession", () => {
 
 	it("never overwrites wire data: an empty session already synced (activeSessionId set)", async () => {
 		getStore().setState({ currentProjectId: "proj", currentStem: "stem", activeSessionId: "s1" });
+		await resetSessionAppForTests();
 		const seed = await restoreLocalSession("proj", "stem", deps([msgRecord("s1", 0, "a")]));
 		// Value-only restore (architecture.md §7): the actor decides visibility.
 		if (seed !== null) await sessionLocalSeed(seed);
@@ -210,6 +217,7 @@ describe("restoreLocalSession", () => {
 		// Navigation stages the address before its RPC resolves; the local
 		// restore may land in that window and must still paint.
 		getStore().setState({ currentProjectId: "proj", currentStem: "stem" });
+		await resetSessionAppForTests();
 		const seed = await restoreLocalSession("proj", "stem", deps([msgRecord("s1", 0, "a")]));
 		// Value-only restore (architecture.md §7): the actor decides visibility.
 		if (seed !== null) await sessionLocalSeed(seed);

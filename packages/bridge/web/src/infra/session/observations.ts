@@ -21,11 +21,12 @@ import type { ControllerState } from "./state.ts";
 import { sessionKey } from "./state.ts";
 import type { StepOutcome, StepRuntime } from "./step.ts";
 
-/** An address-bearing initial sync. With a transition in flight it commits only
- * for that transition's own address and only while the transition still owns
- * the newest intent; the candidate is promoted for a delta frame, and the
- * consequence (cache write or repair) runs here, inside the step, so an ignored
- * frame can neither publish nor persist. */
+/** An address-bearing initial sync. With an opening intent it commits only for
+ * that intent's own address — the slot always holds the newest intent, so a
+ * match is the whole admission test — and the candidate is promoted for a delta
+ * frame. Without one, only a creation's attributed frame or a re-assert of the
+ * committed attachment may commit. The consequence (cache write or repair) runs
+ * here, inside the step, so an ignored frame can neither publish nor persist. */
 export function onSync(
 	state: ControllerState,
 	message: Extract<ControllerMessage, { kind: "sync" }>,
@@ -33,18 +34,13 @@ export function onSync(
 ): StepOutcome {
 	const { deps } = runtime;
 	const ref = message.ref;
-	const pending = state.pending;
-	if (pending !== null) {
-		const matches = pending.view.projectId === ref.projectId && pending.view.stem === ref.stem;
-		if (!matches) {
+	const key = `${ref.projectId}/${ref.stem}`;
+	const intent = state.intent;
+	if (intent !== null && intent.kind === "session") {
+		if (sessionKey(intent.view) !== key) {
 			// A superseded transition's initial sync: the server
 			// serialized both opens, and this one lost. It commits
 			// nothing; the successor's sync follows on the wire.
-			return { state };
-		}
-		if (state.intentEpoch !== pending.intentEpoch) {
-			// A newer intent owns the view; the pending transition's
-			// sync commits nothing.
 			return { state };
 		}
 		if (message.ops !== null) {
@@ -52,7 +48,7 @@ export function onSync(
 			// application of this delta ran against the old-session
 			// base and is discarded (core/sync.md).
 			const promoted =
-				state.candidate !== null ? promoteCandidate(state.candidate, ref.sessionId, message.ops) : null;
+				intent.candidate !== null ? promoteCandidate(intent.candidate, ref.sessionId, message.ops) : null;
 			if (promoted) {
 				deps.getClient()?.mirror.applyReplace(promoted.doc);
 				runtime.adoptCacheBase(ref.sessionId, promoted.before);
@@ -64,37 +60,14 @@ export function onSync(
 			state: {
 				...state,
 				current: {
-					view: pending.view,
+					view: intent.view,
 					attachment: { ref, generation: message.generation },
 				},
-				pending: { ...pending, synced: true },
-				candidate: null,
+				intent: { ...intent, synced: true, candidate: null },
 			},
 		};
 	}
-	// No pending transition: a creation's initial sync (attributed), or a
-	// re-assert of the already-rendered address. Both are admission-gated,
-	// not exclusion-guarded: an unattributed frame may only re-assert (a
-	// new address has no identity to prove its intent, so it commits
-	// nothing), and an attributed frame commits only while its creation
-	// is still the newest intent. A superseded or closed target's late
-	// sync therefore cannot commit over the successor — unless it
-	// re-asserts the already-rendered address, which is idempotent by
-	// definition and never a takeover.
-	const key = `${ref.projectId}/${ref.stem}`;
-	const reasserts = state.current.view.kind === "session" && sessionKey(state.current.view) === key;
-	if (message.operationId !== undefined) {
-		const creation = state.creation;
-		if (
-			creation === null ||
-			creation.operationId !== message.operationId ||
-			state.intentEpoch !== creation.intentEpoch ||
-			state.abandoned?.key === key
-		) {
-			// A superseded or cancelled creation (or one whose address was
-			// closed while it was in flight): its sync selects nothing.
-			return { state };
-		}
+	if (intent !== null && intent.kind === "creation" && intent.operationId === message.operationId) {
 		commitObservation(ref, deps);
 		runtime.onSyncCommitted(ref, message.ops);
 		return {
@@ -104,19 +77,24 @@ export function onSync(
 					view: { kind: "session", projectId: ref.projectId, stem: ref.stem },
 					attachment: { ref, generation: message.generation },
 				},
-				abandoned: state.abandoned?.key === key ? null : state.abandoned,
+				superseded: state.superseded === key ? null : state.superseded,
 			},
 		};
 	}
-	if (!reasserts) {
-		// Unattributed and not a re-assert: it names a view nothing
-		// admitted. (The abandoned marker's check is subsumed — a
-		// non-reasserting frame never commits.)
+	if (message.operationId !== undefined) {
+		// An attributed frame no intent here owns: a superseded or closed
+		// creation's sync selects nothing.
 		return { state };
 	}
-	// A re-assert must come from the committed attachment: the generation
-	// names the attachment the frame belongs to, so a mismatch — or a null
-	// committed generation, meaning no observation is committed — is a
+	// No opening or creation intent: a re-assert of the already-rendered address
+	// is the only frame left that may commit. It is idempotent by definition and
+	// never a takeover, because it must come from the committed attachment.
+	if (state.current.view.kind !== "session" || sessionKey(state.current.view) !== key) {
+		// It names a view nothing admitted.
+		return { state };
+	}
+	// The generation names the attachment the frame belongs to, so a mismatch —
+	// or a null committed generation, meaning no observation is committed — is a
 	// frame the view does not hold (architecture.md §7).
 	if (state.current.attachment?.generation !== message.generation) {
 		return { state };
@@ -130,18 +108,17 @@ export function onSync(
 				view: { kind: "session", projectId: ref.projectId, stem: ref.stem },
 				attachment: { ref, generation: message.generation },
 			},
-			abandoned: state.abandoned?.key === key ? null : state.abandoned,
+			superseded: state.superseded === key ? null : state.superseded,
 		},
 	};
 }
 
 /** The host's terminal ownership push for an address. Two paths process it, and
- * only the second is gated: a pending transition targeting the address is
- * cancelled unconditionally (the close may name the attachment that transition
- * is still acquiring — the attach and the close crossed on the wire — and the
- * runtime is gone whatever the close names), while the committed view may be
- * ended only when the close names the committed attachment
- * (architecture.md §7). */
+ * only the second is gated: an opening intent targeting the address is cancelled
+ * unconditionally (the close may name the attachment that transition is still
+ * acquiring — the attach and the close crossed on the wire — and the runtime is
+ * gone whatever the close names), while the committed view may be ended only
+ * when the close names the committed attachment (architecture.md §7). */
 export function onClosed(
 	state: ControllerState,
 	message: Extract<ControllerMessage, { kind: "closed" }>,
@@ -149,17 +126,15 @@ export function onClosed(
 ): StepOutcome {
 	const { deps } = runtime;
 	const key = `${message.projectId}/${message.stem}`;
-	let pending = state.pending;
+	let intent = state.intent;
 	let current = state.current;
-	const cancelled = state.cancelled;
-	// A pending transition targeting the closed address is cancelled:
-	// its caller settles here, its prepare admits no RPC (the runtime
-	// it targeted is gone), and its late sync and reply commit nothing.
+	// An opening intent targeting the closed address is cancelled: its caller
+	// settles here, its prepare admits no RPC (the runtime it targeted is gone),
+	// and its late sync and reply commit nothing.
 	let cancelledTarget = false;
-	if (pending !== null && sessionKey(pending.view) === key) {
-		pending.reply?.({ kind: "failed", error: "session closed" });
-		cancelled.add(pending.id);
-		pending = null;
+	if (intent !== null && intent.kind === "session" && sessionKey(intent.view) === key) {
+		intent.reply?.({ kind: "failed", error: "session closed" });
+		intent = null;
 		cancelledTarget = true;
 	}
 	const endsCommitted =
@@ -174,14 +149,16 @@ export function onClosed(
 	// The closed address must not survive as a rollback target either:
 	// a transition in flight to another address would otherwise
 	// "restore" the dead session on failure.
-	if (pending !== null && pending.previous.view.kind === "session" && sessionKey(pending.previous.view) === key) {
-		pending = {
-			...pending,
-			previous: { view: { kind: "project", projectId: message.projectId }, attachment: null },
-		};
+	if (intent !== null && intent.kind === "session" && intent.previous.view.kind === "session") {
+		if (sessionKey(intent.previous.view) === key) {
+			intent = {
+				...intent,
+				previous: { view: { kind: "project", projectId: message.projectId }, attachment: null },
+			};
+		}
 	}
-	const rendered = deps.port.renderedAddress();
-	if (rendered.projectId === message.projectId && rendered.stem === message.stem) {
+	const shown = runtime.publishedSelection();
+	if (shown.projectId === message.projectId && shown.stem === message.stem) {
 		// The rendered Session's runtime ended: the document can never
 		// progress again, so the address, the session id, and the route all
 		// go. The Project home is the fallback only while the Project is still
@@ -195,7 +172,7 @@ export function onClosed(
 			current = { view: { kind: "project", projectId: message.projectId }, attachment: null };
 		}
 	}
-	return { state: { ...state, pending, current, cancelled, abandoned: { key } } };
+	return { state: { ...state, intent, current, superseded: key } };
 }
 
 /** A Worker withdrew, so the Daemon routes none of its Projects: their homes and
@@ -209,22 +186,23 @@ export function onProjectsRemoved(
 ): StepOutcome {
 	const { deps } = runtime;
 	const gone = new Set(message.projectIds);
-	let pending = state.pending;
+	let intent = state.intent;
 	let cancelledTarget = false;
-	if (pending !== null && gone.has(pending.view.projectId)) {
-		pending.reply?.({ kind: "failed", error: "project removed" });
-		state.cancelled.add(pending.id);
-		pending = null;
+	if (intent !== null && intent.kind === "session" && gone.has(intent.view.projectId)) {
+		intent.reply?.({ kind: "failed", error: "project removed" });
+		intent = null;
 		cancelledTarget = true;
 	}
 	// A rollback target that stopped existing must not be restored when
 	// the in-flight transition fails.
-	if (pending !== null && pending.previous.view.kind !== "launcher" && gone.has(pending.previous.view.projectId)) {
-		pending = { ...pending, previous: { view: { kind: "launcher" }, attachment: null } };
+	if (intent !== null && intent.kind === "session" && intent.previous.view.kind !== "launcher") {
+		if (gone.has(intent.previous.view.projectId)) {
+			intent = { ...intent, previous: { view: { kind: "launcher" }, attachment: null } };
+		}
 	}
 	const endsCommitted = state.current.view.kind !== "launcher" && gone.has(state.current.view.projectId);
 	if (!cancelledTarget && !endsCommitted) {
-		return pending === state.pending ? { state } : { state: { ...state, pending } };
+		return intent === state.intent ? { state } : { state: { ...state, intent } };
 	}
 	// A cancelled transition had staged its target's address and route, so
 	// the store names an address no view holds. Republish the committed one
@@ -237,17 +215,14 @@ export function onProjectsRemoved(
 	} else if (cancelledTarget) {
 		restoreView(current, deps.port, deps.getClient()?.mirror.document);
 	}
-	return {
-		state: { ...state, pending, current },
-	};
+	return { state: { ...state, intent, current } };
 }
 
 /** A cache-first restore's values arrived (core/sync.md); the controller decides
- * whether they become visible (architecture.md §7). The guard reads the port's
- * own publications on purpose: the controller maintains exactly the invariants
- * it reads — the address is staged before the RPC resolves, and the durable
- * session id lands only with an address-bearing initial sync — so a stale cache
- * read can never overwrite wire data. */
+ * whether they become visible (architecture.md §7). The guard reads the record of
+ * the instance's own publications: the address is staged before the RPC resolves
+ * and the durable session id lands only with an address-bearing frame, so a
+ * stale cache read can never overwrite wire data. */
 export function onLocalSeed(
 	state: ControllerState,
 	message: Extract<ControllerMessage, { kind: "localSeed" }>,
@@ -255,12 +230,12 @@ export function onLocalSeed(
 ): StepOutcome {
 	const { deps } = runtime;
 	const { projectId, stem, sessionId, doc } = message.seed;
-	const rendered = deps.port.renderedAddress();
-	const unclaimed = rendered.projectId === null && rendered.stem === null;
-	const matchesEmpty = rendered.projectId === projectId && rendered.stem === stem && deps.port.renderedDocumentEmpty();
+	const shown = runtime.publishedSelection();
+	const unclaimed = shown.projectId === null && shown.stem === null;
+	const matchesEmpty = shown.projectId === projectId && shown.stem === stem && shown.documentEmpty;
 	// A published session id means an address-bearing frame already landed
 	// — even for an empty session — so the wire is authoritative.
-	if ((!unclaimed && !matchesEmpty) || deps.port.renderedSessionId() !== null) return { state };
+	if ((!unclaimed && !matchesEmpty) || shown.sessionId !== null) return { state };
 	// One seed write installs the address, the durable id, the document,
 	// and seeded authority together: the pair cannot be observed split.
 	deps.port.publish({ kind: "seed", ref: { projectId, stem, sessionId }, document: doc });

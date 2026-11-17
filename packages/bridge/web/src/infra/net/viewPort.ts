@@ -1,7 +1,7 @@
 import type { Route } from "../lib/routes.ts";
 import { writeRoute as writeRouteToUrl } from "../lib/routes.ts";
 import { rememberAddress } from "../persist/index.ts";
-import type { SessionRoute, SessionView, SessionViewPort } from "../session/index.ts";
+import { addressOf, type SessionRoute, type SessionSelection, type SessionViewPort } from "../session/index.ts";
 import { getStore } from "../state/index.ts";
 
 /** The URL route the port writes is the route module's own type; the
@@ -10,25 +10,26 @@ function routeOf(route: SessionRoute): Route {
 	return route;
 }
 
-/** The address a view publishes. */
-function addressOf(view: SessionView): { projectId: string | null; stem: string | null } {
-	if (view.kind === "session") return { projectId: view.projectId, stem: view.stem };
-	if (view.kind === "project") return { projectId: view.projectId, stem: null };
-	return { projectId: null, stem: null };
+/** The store's selection as it stands: what a replaced controller takes over. It
+ * is the one place selection is read out, because the store is the projection the
+ * component writes, not a second owner of it. */
+export function currentSelection(): SessionSelection {
+	const s = getStore().getState();
+	return {
+		projectId: s.currentProjectId,
+		stem: s.currentStem,
+		sessionId: s.activeSessionId,
+		documentEmpty: Object.keys(s.document.entries).length === 0,
+	};
 }
 
 /** The production port: the store, the route, and the address index. One
  * subscription-visible write per publication; the route and the address index
- * follow it, so their effects never precede the state they describe. */
+ * follow it, so their effects never precede the state they describe. Selection
+ * is written, never read back: every publication that changes it carries it in
+ * full. */
 export function createNavigationViewPort(): SessionViewPort {
 	return {
-		renderedAddress() {
-			const s = getStore().getState();
-			return { projectId: s.currentProjectId, stem: s.currentStem };
-		},
-		renderedSessionId() {
-			return getStore().getState().activeSessionId;
-		},
 		renderedDocumentEmpty() {
 			return Object.keys(getStore().getState().document.entries).length === 0;
 		},
@@ -46,7 +47,7 @@ export function createNavigationViewPort(): SessionViewPort {
 					const address = addressOf(publication.view);
 					getStore()
 						.getState()
-						.stageSession(address.projectId, address.stem, publication.alias !== null);
+						.stageSession(address.projectId, address.stem, publication.sessionId, publication.alias !== null);
 					if (publication.route !== null) writeRouteToUrl(routeOf(publication.route));
 					return;
 				}
