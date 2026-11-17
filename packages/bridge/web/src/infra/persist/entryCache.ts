@@ -19,7 +19,7 @@
 // ============================================================================
 
 import type { CacheEntryRecord, EntryCacheStore, SessionStatusHint } from "../../../../src/core/index.ts";
-import { InMemoryEntryCacheStore } from "../../../../src/core/index.ts";
+import { decodeCacheRecords, InMemoryEntryCacheStore } from "../../../../src/core/index.ts";
 
 const DB_NAME = "pi-bridge-cache";
 const ENTRIES_STORE = "entries";
@@ -53,11 +53,15 @@ class IdbEntryCacheStore implements EntryCacheStore {
 		await this.run("readonly", [ENTRIES_STORE, SESSIONS_STORE], (tx) => {
 			const getAll = tx.objectStore(ENTRIES_STORE).getAll(sessionKeyRange(sessionId));
 			getAll.onsuccess = () => {
-				records = ((getAll.result as CacheEntryRecord[]) ?? []).slice();
+				// IndexedDB is a trust boundary. Past writes, other tabs, or storage
+				// corruption may not match the current typed cache; keep only records
+				// whose keys and persisted lifecycle validate.
+				records = decodeCacheRecords(sessionId, (getAll.result as unknown[]) ?? []);
 			};
 			const getSession = tx.objectStore(SESSIONS_STORE).get(sessionId);
 			getSession.onsuccess = () => {
-				hint = (getSession.result as SessionRecord | undefined)?.hint ?? null;
+				const stored = getSession.result as SessionRecord | undefined;
+				hint = stored?.formatVersion === FORMAT_VERSION ? stored.hint : null;
 			};
 		});
 		records.sort((a, b) => a.ord - b.ord);

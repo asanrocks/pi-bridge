@@ -3,8 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
 	applyPatch,
 	type CacheEntryRecord,
+	cacheRecordsOfDocument,
 	computeCursor,
-	type Entry,
+	decodeCacheRecord,
 	entryForCache,
 	initFromEntries,
 	type PersistedEntry,
@@ -52,7 +53,7 @@ function record(sessionId: string, ord: number, entryId: string): CacheEntryReco
 		entryId,
 		// A real record's entry carries the file position the record keys it
 		// under; derivation selects by that position, not by map key order.
-		entry: { ...initFromEntries([userEntry(entryId)]).entries[entryId]!, ord } as Entry,
+		entry: { ...initFromEntries([userEntry(entryId)]).entries[entryId]!, ord } as PersistedEntry,
 	};
 }
 
@@ -367,10 +368,13 @@ describe("seedDocument", () => {
 		const name = se("session_info", { id: "n1", name: "my session" });
 		const records: CacheEntryRecord[] = [
 			record("s", 1, "b"),
-			{ ...record("s", 0, "a"), entry: { ...initFromEntries([name, userEntry("a")]).entries.a!, ord: 0 } as Entry },
+			{
+				...record("s", 0, "a"),
+				entry: { ...initFromEntries([name, userEntry("a")]).entries.a!, ord: 0 } as PersistedEntry,
+			},
 			{
 				...record("s", 2, "n1"),
-				entry: { ...initFromEntries([name, userEntry("a")]).entries.n1!, ord: 2 } as Entry,
+				entry: { ...initFromEntries([name, userEntry("a")]).entries.n1!, ord: 2 } as PersistedEntry,
 			},
 		];
 		const doc = seedDocument(records);
@@ -390,5 +394,24 @@ describe("seedDocument", () => {
 		expect(hinted.status.leafId).toBe("a");
 		expect(hinted.status.model).toEqual({ provider: "anthropic", modelId: "claude" });
 		expect(hinted.status.name).toBe(derived.status.name);
+	});
+});
+
+describe("cache trust boundary", () => {
+	it("accepts a record written by the cache policy", () => {
+		const records = cacheRecordsOfDocument("s", initFromEntries([userEntry("a")]));
+		expect(decodeCacheRecord("s", records[0])).toEqual(records[0]);
+	});
+
+	it("drops records whose persisted lifecycle, key, or kind is not trusted", () => {
+		const valid = cacheRecordsOfDocument("s", initFromEntries([userEntry("a")]))[0]!;
+		const untrusted = [
+			{ ...valid, sessionId: "other" },
+			{ ...valid, ord: 1 },
+			{ ...valid, entry: { ...valid.entry, isSealed: false } },
+			{ ...valid, entry: { ...valid.entry, id: "other" } },
+			{ ...valid, entry: { ...valid.entry, kind: "bogus" } },
+		];
+		for (const value of untrusted) expect(decodeCacheRecord("s", value)).toBeNull();
 	});
 });

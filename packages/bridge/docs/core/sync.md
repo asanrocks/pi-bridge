@@ -113,9 +113,15 @@ The pure policy lives in core. Its storage interface is `EntryCacheStore`, with
 an in-memory implementation for tests and environments without browser
 storage.
 
-- `entryForCache(entry)` applies the deterministic lazy-stripped projection.
-  Thinking, tool-call arguments, tool-result content, and tool-result details
-  are always `null`; pull responses are never persisted.
+- `entryForCache(entry)` accepts only the persisted lifecycle and returns the
+  cache's own representation: `isSealed: true`, its `ord`, and every lazy field
+  null. Thinking, tool-call arguments, tool-result content, and tool-result
+  details are always `null`; pull responses are never persisted.
+- `decodeCacheRecord`/`decodeCacheRecords` validate stored records at the
+  IndexedDB boundary (session key, integer ord, entry id/ord agreement, known
+  kind, persisted lifecycle). A stored record is never cast into the typed
+  representation: a record that fails validation is dropped, which at worst
+  costs a cursor and yields a full replacement.
 - `planCacheWrites(sessionId, before, after)` selects changed or new sealed
   entries with an `ord`, excludes every unsealed entry, strips lazy fields,
   and returns records ordered by `ord`. It uses structural sharing to skip
@@ -148,10 +154,11 @@ inserts the replacement set in one transaction, so failure leaves the old
 state rather than a partially repaired prefix.
 
 The adapter loads a session's records and hint together, sorts records by
-`ord`, and falls back to an in-memory store when IndexedDB is unavailable or
-cannot open. A missing, failed, or invalid cache read simply omits the cursor;
-the server then sends a full replacement. Cache availability never changes
-server behavior or correctness.
+`ord`, validates every stored record through the core decoder, and falls back
+to an in-memory store when IndexedDB is unavailable or cannot open. A missing,
+failed, or invalid cache read simply omits the cursor; the server then sends a
+full replacement. Cache availability never changes server behavior or
+correctness.
 
 ## Cache trust, version, and retention
 

@@ -25,6 +25,11 @@ import {
 	type Status,
 } from "./types.ts";
 
+/** The cache's one representation of an entry: persisted lifecycle (sealed,
+ * `ord`) with every lazy field stripped. It is a wire projection, never a
+ * canonical entry, and a record is trusted only after `decodeCacheRecord`. */
+export type CacheEntry = PersistedEntry;
+
 /** One cached entry. The storage key is `[sessionId, ord]`. */
 export interface CacheEntryRecord {
 	sessionId: string;
@@ -33,7 +38,7 @@ export interface CacheEntryRecord {
 	/** Entry id. Key part 2 — also stored inside `entry` for direct reads. */
 	entryId: string;
 	/** Deterministic lazy-stripped projection. Immutable once written. */
-	entry: Entry;
+	entry: CacheEntry;
 }
 
 /** Cached status hint — a paint hint only, never authoritative. Every
@@ -119,10 +124,69 @@ export function computeCursor(records: CacheEntryRecord[]): PrefixCursor | null 
  * Cached thinking, tool arguments, tool result content, and tool result
  * details are always null; pull responses are never persisted.
  */
-export function entryForCache(entry: PersistedEntry): PersistedEntry {
+export function entryForCache(entry: PersistedEntry): CacheEntry {
 	// A cached record is authoritative by definition: only sealed entries are
 	// written, and the record says so rather than leaving the flag to the reader.
 	return { ...stripLazyFields(entry), isSealed: true, ord: entry.ord };
+}
+
+const ENTRY_KINDS = new Set([
+	"message",
+	"tool_result",
+	"bash_execution",
+	"compaction",
+	"branch_summary",
+	"model_change",
+	"thinking_level_change",
+	"label",
+	"session_info",
+	"custom",
+	"custom_message",
+	"unknown",
+	"internal",
+]);
+
+/** Validate one entry read from persistent client storage. IndexedDB is a
+ * trust boundary: an old or corrupt record is discarded, never cast into the
+ * typed lifecycle. Structural only — it proves shape, not content. */
+export function isCacheEntry(value: unknown): value is CacheEntry {
+	if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+	const entry = value as Record<string, unknown>;
+	if (typeof entry.id !== "string") return false;
+	if (entry.parentId !== null && typeof entry.parentId !== "string") return false;
+	if (typeof entry.timestamp !== "string") return false;
+	if (typeof entry.kind !== "string" || !ENTRY_KINDS.has(entry.kind)) return false;
+	if (entry.isSealed !== true) return false;
+	if (!Number.isInteger(entry.ord) || (entry.ord as number) < 0) return false;
+	return true;
+}
+
+/** Validate one stored record and its key invariants. */
+export function decodeCacheRecord(sessionId: string, value: unknown): CacheEntryRecord | null {
+	if (value === null || typeof value !== "object") return null;
+	const record = value as Record<string, unknown>;
+	if (record.sessionId !== sessionId) return null;
+	if (!Number.isInteger(record.ord) || (record.ord as number) < 0) return null;
+	if (typeof record.entryId !== "string") return null;
+	if (!isCacheEntry(record.entry)) return null;
+	if (record.entry.id !== record.entryId) return null;
+	if (record.entry.ord !== record.ord) return null;
+	return {
+		sessionId,
+		ord: record.ord as number,
+		entryId: record.entryId,
+		entry: record.entry,
+	};
+}
+
+/** Decode a session's records, dropping every shape that cannot be trusted. */
+export function decodeCacheRecords(sessionId: string, values: readonly unknown[]): CacheEntryRecord[] {
+	const records: CacheEntryRecord[] = [];
+	for (const value of values) {
+		const record = decodeCacheRecord(sessionId, value);
+		if (record !== null) records.push(record);
+	}
+	return records;
 }
 
 /**

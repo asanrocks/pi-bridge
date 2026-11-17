@@ -13,12 +13,15 @@ export {
 } from "./agent-contract.ts";
 export type { BuildMismatch, BuildStamp } from "./build-identity.ts";
 export { buildLabel, DEV_BUILD, isReleaseBuild, parseBuildStamp, sameBuild } from "./build-identity.ts";
-export type { CacheEntryRecord, EntryCacheStore, SessionStatusHint } from "./cache.ts";
+export type { CacheEntry, CacheEntryRecord, EntryCacheStore, SessionStatusHint } from "./cache.ts";
 export {
 	cacheRecordsOfDocument,
 	computeCursor,
+	decodeCacheRecord,
+	decodeCacheRecords,
 	entryForCache,
 	InMemoryEntryCacheStore,
+	isCacheEntry,
 	planCacheWrites,
 	seedDocument,
 	statusHintOfDocument,
