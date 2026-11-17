@@ -18,7 +18,7 @@ import {
 	readFileAtSnapshot,
 	resolveGitBase,
 	runGitDiff,
-} from "../../src/host/repository.ts";
+} from "../../src/host/repository/index.ts";
 import type { BridgeHarness } from "./harness.ts";
 import { createBridgeHarness } from "./harness.ts";
 

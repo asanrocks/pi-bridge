@@ -84,7 +84,14 @@ import {
 	subtreeStemsUnder,
 	trashStemFile,
 } from "../projects.ts";
-import { listDirectory, listFiles, readFileAtSnapshot, resolveGitBase, runGitDiff, runGitShow } from "../repository.ts";
+import {
+	listDirectory,
+	listFiles,
+	readFileAtSnapshot,
+	resolveGitBase,
+	runGitDiff,
+	runGitShow,
+} from "../repository/index.ts";
 import {
 	DEFAULT_IDLE_GC_MS,
 	DEFAULT_UNFLUSHED_IDLE_GC_MS,

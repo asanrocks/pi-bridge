@@ -97,6 +97,17 @@ export function createComponents(packageRoot) {
 			allowNodeBuiltins: true,
 		},
 		{
+			name: "Repository reads",
+			directory: join(sourceRoot, "host", "repository"),
+			publicEntries: new Set(["index.ts", "contract.ts"]),
+			testDoors: new Set(),
+			// The read surface behind the attachment-free verbs: the pure wire
+			// model, Node's filesystem and process APIs, and nothing that owns a
+			// Session, a listing, a Connection, or Project configuration.
+			allowedDependencies: ["../../core/"],
+			allowNodeBuiltins: true,
+		},
+		{
 			name: "Transport",
 			directory: join(sourceRoot, "host", "transport"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
@@ -142,7 +153,7 @@ export function createComponents(packageRoot) {
 				"../model-visibility.ts",
 				"../process-title.ts",
 				"../projects.ts",
-				"../repository.ts",
+				"../repository/",
 				"../session-commands.ts",
 				"../session-runtime/",
 				"../settings.ts",

@@ -17,7 +17,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { WebSocket } from "ws";
-import { MAX_UNTRACKED_FILES, readFileAtSnapshot, runGitDiff } from "../../src/host/repository.ts";
+import { MAX_UNTRACKED_FILES, readFileAtSnapshot, runGitDiff } from "../../src/host/repository/index.ts";
 import type { DaemonVerbs } from "../../src/host/transport/index.ts";
 import { Connection } from "../../src/host/transport/index.ts";
 import {

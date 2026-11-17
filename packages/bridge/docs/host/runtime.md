@@ -64,10 +64,11 @@ and the Worker's materialized queue with its versioned publications. The
 Daemon holds no
 Activation state and never sees a Manager: it resolves a Project, asks the
 Worker for an observation, and stamps the frames the observation delivers.
-The repository read surface (`src/host/repository.ts`: snapshot reads,
-directory listings, the review diff directive, `git show`, path completion of
-the Project home) is its own module, shared by whichever side serves the
-request.
+The repository read surface (`src/host/repository/`: snapshot reads,
+directory listings, the review diff directive, `git show`, the comparison
+base, and path completion of the Project home) is its own component, shared by
+whichever side serves the request. Its entry is the declared surface; the
+state parser, the spawn runner, and the per-mechanism helpers are private.
 
 An observation is installed as one unit: one actor capability (the counted
 liveness signal that keeps the Activation alive) plus one observer handle over

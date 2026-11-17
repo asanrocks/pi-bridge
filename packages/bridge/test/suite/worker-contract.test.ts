@@ -110,7 +110,7 @@ describe("worker contract boundary", () => {
 			"./daemon.ts",
 			"../daemon.ts",
 			"../projects.ts",
-			"../repository.ts",
+			"../repository/index.ts",
 			"../session-runtime/index.ts",
 			"../transport/index.ts",
 			"node:fs",

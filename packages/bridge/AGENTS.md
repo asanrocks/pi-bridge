@@ -25,9 +25,10 @@ Then read the docs for the area being changed:
   `host`, and the web client. Neither pure layer may depend on filesystem,
   network, DOM, terminal, or Node runtime APIs.
 - A component directory (`src/core/projection/`, `src/viewmodel/`,
-  `src/host/session-runtime/`, `src/host/listings/`, `src/host/transport/`,
-  `src/host/worker/`, `web/src/infra/session/`, `web/src/infra/net/`,
-  `web/src/infra/state/`, `web/src/infra/persist/`) exposes only its declared
+  `src/host/session-runtime/`, `src/host/listings/`, `src/host/repository/`,
+  `src/host/transport/`, `src/host/worker/`, `web/src/infra/session/`,
+  `web/src/infra/net/`, `web/src/infra/state/`, `web/src/infra/persist/`)
+  exposes only its declared
   entries: `index.ts`, a type-only `contract.ts` where the component has one,
   and `react.ts` for the state component's React bindings.
   Importing any other file in it is an error:

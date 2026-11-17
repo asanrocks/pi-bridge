@@ -137,9 +137,15 @@ against (`DaemonVerbs`, `VerbContext`), so the handler tables stay private and
 the daemon implements a value surface. Lazy demand and the filtering
 it implies belong to the observation (the Worker), so a Connection holds no
 subscription set: `pull` reads through its observation, which also decides
-which later patches that stream receives. The Daemon owns Connection
-registration, the browser attachment stream, delivery, HTTP serving, and two
-daemon-global credential services (dictation, text polish). Everything that
+which later patches that stream receives. A third component, the repository
+reads (`src/host/repository/`), owns the bounded filesystem and git surface
+behind the attachment-free verbs: snapshot content and listings at one
+repository state, the review diff directive, `git show`, the comparison base,
+and Project-cwd completion. It validates the wire path and state once, parses
+the state into the three trees a read can address, and bounds every spawn; it
+owns no Session, listing, Connection, or Project configuration. The Daemon
+owns Connection registration, the browser attachment stream, delivery, HTTP
+serving, and two daemon-global credential services (dictation, text polish). Everything that
 executes — Projects, Session storage, the Activation registry, Manager
 creation, pi runtimes, the model catalogue, settings, and the repository read
 surface — belongs to the Worker component (`src/host/worker/`) behind one seam

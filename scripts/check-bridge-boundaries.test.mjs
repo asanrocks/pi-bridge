@@ -24,6 +24,7 @@ const script = fileURLToPath(new URL("./check-bridge-boundaries.mjs", import.met
 const fixtureComponents = [
 	"packages/bridge/src/core/projection",
 	"packages/bridge/src/host/session-runtime",
+	"packages/bridge/src/host/repository",
 	"packages/bridge/src/host/listings",
 	"packages/bridge/src/host/transport",
 	"packages/bridge/src/host/worker",
@@ -197,6 +198,20 @@ test("rejects an undeclared relative dependency", async (t) => {
 	const found = violations(root);
 	assert.equal(found.length, 1);
 	assert.match(found[0], /Entry projection may reach only:/);
+});
+
+test("rejects a repository read reaching Project configuration", async (t) => {
+	// The read surface is the bounded process/filesystem half: a dependency on
+	// Projects would put address validation and storage policy in the same
+	// component that spawns git.
+	const root = await fixture(t, {
+		"src/host/repository/snapshot.ts":
+			'import { normalizeStem } from "../projects.ts";\nexport const stem = normalizeStem("a");\n',
+		"src/host/projects.ts": "export const normalizeStem = (value: string) => value;\n",
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /Repository reads may reach only:/);
 });
 
 test("accepts a declared relative dependency and its subpaths", async (t) => {
