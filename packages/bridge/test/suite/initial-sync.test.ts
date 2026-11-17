@@ -2,20 +2,51 @@ import type { AgentSessionEvent, SessionEntry } from "@earendil-works/pi-coding-
 import { describe, expect, it } from "vitest";
 import {
 	applyPatch,
-	buildInitialSync,
+	buildInitialSync as buildProjectionSync,
 	type CacheEntryRecord,
 	computeCursor,
+	createProjectionView,
 	type Document,
 	initFromEntries,
 	isEntrySealed,
+	type ProjectionView,
 	type SessionRef,
 	seedDocument,
-	validateCursor,
+	validateCursor as validateProjectionCursor,
 } from "../../src/core/index.ts";
 import { applyEvent, createDriver, type ProjectionDriver } from "./projection-driver.ts";
 
 /** Synthetic session address for the initial-sync frames. */
 const REF: SessionRef = { projectId: "p", sessionId: "s", stem: "2026-01-01_s" };
+
+/** Drive the projection first, then hand sync its typed view: the production
+ * order (refresh, then attach). */
+function syncedView(document: Document, piEntries: SessionEntry[]): ProjectionView {
+	const driver = createDriver(document);
+	driver.refresh(piEntries);
+	const view = createProjectionView(driver.document);
+	// Tests hand in a Document whose live leaf extends pi's selection; the
+	// synthetic driver starts without that live history, so keep the canonical
+	// status the caller supplied (production refreshes before it has one).
+	return { ...view, document: { ...view.document, status: document.status } };
+}
+
+function buildInitialSync(
+	document: Document,
+	piEntries: SessionEntry[],
+	session: SessionRef,
+	cursor: Parameters<typeof buildProjectionSync>[2],
+) {
+	return buildProjectionSync(syncedView(document, piEntries), session, cursor);
+}
+
+function validateCursor(
+	piEntries: SessionEntry[],
+	cursor: Parameters<typeof validateProjectionCursor>[1],
+	sessionId: string,
+) {
+	return validateProjectionCursor(createProjectionView(initFromEntries(piEntries)).persisted, cursor, sessionId);
+}
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -222,27 +253,26 @@ describe("buildInitialSync: full replacement", () => {
 	});
 
 	it("strips lazy values from committed content", () => {
-		const doc = initFromEntries([
-			{
-				type: "message",
-				id: "a1",
-				parentId: null,
-				timestamp: "2024-01-01T00:00:00Z",
-				message: {
-					role: "assistant",
-					content: [
-						{ type: "thinking", thinking: "reasoning", timestamp: 0 },
-						{ type: "text", text: "answer", timestamp: 0 },
-					],
-					api: "anthropic",
-					provider: "anthropic",
-					model: "claude",
-					stopReason: "stop",
-					timestamp: 0,
-				},
-			} as unknown as SessionEntry,
-		]);
-		const frame = buildInitialSync(doc, [se("message", { id: "a1", role: "assistant" })], REF, null);
+		const entry = {
+			type: "message",
+			id: "a1",
+			parentId: null,
+			timestamp: "2024-01-01T00:00:00Z",
+			message: {
+				role: "assistant",
+				content: [
+					{ type: "thinking", thinking: "reasoning", timestamp: 0 },
+					{ type: "text", text: "answer", timestamp: 0 },
+				],
+				api: "anthropic",
+				provider: "anthropic",
+				model: "claude",
+				stopReason: "stop",
+				timestamp: 0,
+			},
+		} as unknown as SessionEntry;
+		const doc = initFromEntries([entry]);
+		const frame = buildInitialSync(doc, [entry], REF, null);
 		if (frame.kind !== "replace") throw new Error("expected replace");
 		const content = frame.document.entries.a1 as unknown as { content: Array<Record<string, unknown>> };
 		expect(content.content[0]?.thinking).toBeNull();
@@ -408,5 +438,25 @@ describe("initial sync convergence", () => {
 		expect(records.map((r) => r.entryId)).toEqual(["a", "b", "u3", "c4"]);
 		const cursor = computeCursor(records);
 		expect(cursor?.entryCount).toBe(4);
+	});
+
+	it("a wholesale rewrite replaces the old list before sync builds a frame", () => {
+		const before = [userEntry("u1", null), userEntry("a1", "u1")];
+		const after = [userEntry("u1", null), userEntry("b2", "u1")];
+		const driver = createDriver(initFromEntries([]));
+		driver.refresh(before, "a1");
+		driver.rewrite(after, "b2");
+		const view = createProjectionView(driver.document);
+
+		const full = buildProjectionSync(view, REF, null);
+		if (full.kind !== "replace") throw new Error("expected replace");
+		expect(Object.keys(full.document.entries).sort()).toEqual(["b2", "u1"]);
+
+		// A cursor over the shared prefix stays valid; the delta adds only the
+		// rewritten suffix and never resurrects the removed entry.
+		const delta = buildProjectionSync(view, REF, { sessionId: "s", lastKnownId: "u1", entryCount: 1 });
+		if (delta.kind !== "patch") throw new Error("expected patch");
+		const added = delta.ops.filter((op) => op.op === "add").map((op) => op.path);
+		expect(added).toEqual(["/entries/b2"]);
 	});
 });

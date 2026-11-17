@@ -53,11 +53,15 @@ The records must have one `sessionId`, integer non-negative ords, no duplicate
 ord, and every position from zero through the final record. Empty, gapped,
 duplicated, or mixed-session records return `null`, which means full replace.
 
-`validateCursor(piEntries, cursor, sessionId)` accepts only when:
+`validateCursor(persisted, cursor, sessionId)` accepts only when:
 
 - `cursor.sessionId` is the current durable session id;
-- `entryCount` is a positive integer no greater than `piEntries.length`; and
-- `piEntries[entryCount - 1].id` equals `lastKnownId`.
+- `entryCount` is a positive integer no greater than `persisted.length`; and
+- `persisted[entryCount - 1].id` equals `lastKnownId`.
+
+`persisted` is the projection view's file-ordered persisted entries, the
+server's only order authority for sync; a partially refreshed pi read never
+reaches this check.
 
 This catches the normal wrong-session, stale-length, and missing-anchor cases.
 It is a consistency check, not authentication and not proof that a client has
@@ -65,8 +69,10 @@ not altered its local record contents.
 
 ## Initial-sync construction
 
-`buildInitialSync(doc, piEntries, session, cursor)` emits exactly one
-address-bearing frame.
+`buildInitialSync(view, session, cursor)` consumes the projection's typed
+view — the canonical Document, persisted entries in file order, and live forms
+— and emits exactly one address-bearing frame. It never re-projects pi's entry
+list, so an uninstalled or stale read cannot invent an entry.
 
 With a valid cursor it emits a `patch` whose `session` is the supplied
 `SessionRef`. The operations are, in order:

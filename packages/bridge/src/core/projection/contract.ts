@@ -6,7 +6,7 @@
 // ============================================================================
 
 import type { AgentSessionEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
-import type { Document, Patch } from "../types.ts";
+import type { Document, LiveEntry, Patch, PersistedEntry } from "../types.ts";
 
 /** One lifecycle event for an item pi persists. `entryId` is the identity pi
  * reserved before the item became observable; a content event without it is
@@ -33,6 +33,14 @@ export interface ProjectionTransition {
 	document: Document;
 	/** Null when the step changed nothing. */
 	patch: Patch | null;
+}
+
+/** A Document partitioned by lifecycle, in file order for persisted entries.
+ * Sync and cache consume this typed view; they never re-project pi entries. */
+export interface ProjectionView {
+	document: Document;
+	persisted: PersistedEntry[];
+	live: LiveEntry[];
 }
 
 export interface EntryProjection {

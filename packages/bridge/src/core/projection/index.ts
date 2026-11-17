@@ -6,6 +6,12 @@
 // assign a lifecycle form.
 // ============================================================================
 
-export type { EntryProjection, EntrySnapshot, ProjectionTransition, SessionLifecycleEvent } from "./contract.ts";
+export type {
+	EntryProjection,
+	EntrySnapshot,
+	ProjectionTransition,
+	ProjectionView,
+	SessionLifecycleEvent,
+} from "./contract.ts";
 export { projectEntry, toEntry } from "./convert.ts";
-export { createEntryProjection, initFromEntries } from "./projection.ts";
+export { createEntryProjection, createProjectionView, initFromEntries } from "./projection.ts";

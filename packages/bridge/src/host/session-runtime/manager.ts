@@ -21,6 +21,7 @@ import {
 	type ContextUsage,
 	computeRecoverableTurn,
 	createEntryProjection,
+	createProjectionView,
 	type Document,
 	GIT_STAMP_CUSTOM_TYPE,
 	type ImageContent,
@@ -781,7 +782,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			// before any later live patch (ADR 09 invariant 7).
 			refresh({ usage: true });
 			connectionHandles.add(handle);
-			handle.onInitialSync(buildInitialSync(state.document, sessionManager.getEntries(), sessionRef, cursor));
+			handle.onInitialSync(buildInitialSync(createProjectionView(state.document), sessionRef, cursor));
 		},
 		removeConnection(handle) {
 			connectionHandles.delete(handle);

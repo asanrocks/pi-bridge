@@ -57,9 +57,10 @@ export {
 	parseGitStampEntry,
 	sameGitIdentity,
 } from "./git-stamp.ts";
-export type { EntryProjection, EntrySnapshot, ProjectionTransition } from "./projection/index.ts";
+export type { EntryProjection, EntrySnapshot, ProjectionTransition, ProjectionView } from "./projection/index.ts";
 export {
 	createEntryProjection,
+	createProjectionView,
 	initFromEntries,
 	projectEntry,
 	type SessionLifecycleEvent,

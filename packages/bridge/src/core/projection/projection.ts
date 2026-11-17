@@ -22,9 +22,15 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { applyPatch, deriveSessionName, deriveStatsForEntries, deriveStatus } from "../document.ts";
 import { entryPath } from "../document-path.ts";
-import type { Document, Entry, JsonValue, PatchOp, PersistedEntry } from "../types.ts";
+import type { Document, Entry, JsonValue, LiveEntry, PatchOp, PersistedEntry } from "../types.ts";
 import { isEntrySealed } from "../types.ts";
-import type { EntryProjection, EntrySnapshot, ProjectionTransition, SessionLifecycleEvent } from "./contract.ts";
+import type {
+	EntryProjection,
+	EntrySnapshot,
+	ProjectionTransition,
+	ProjectionView,
+	SessionLifecycleEvent,
+} from "./contract.ts";
 import { projectEntry } from "./convert.ts";
 import { applyEvent as applyLiveEvent } from "./live.ts";
 
@@ -266,6 +272,19 @@ export function createEntryProjection(): EntryProjection {
 			return position;
 		},
 	};
+}
+
+/** Partition a Document by lifecycle for sync and cache consumers. Persisted
+ * entries are ordered by their file position, the only order authority. */
+export function createProjectionView(document: Document): ProjectionView {
+	const persisted: PersistedEntry[] = [];
+	const live: LiveEntry[] = [];
+	for (const entry of Object.values(document.entries)) {
+		if (isEntrySealed(entry)) persisted.push(entry);
+		else live.push(entry);
+	}
+	persisted.sort((a, b) => a.ord - b.ord);
+	return { document, persisted, live };
 }
 
 /** Bootstrap a full-fidelity Document from pi's durable entry list. */
