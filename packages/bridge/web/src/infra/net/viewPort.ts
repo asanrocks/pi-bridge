@@ -1,7 +1,7 @@
 import type { Route } from "../lib/routes.ts";
 import { writeRoute as writeRouteToUrl } from "../lib/routes.ts";
 import { rememberAddress } from "../persist/addressIndex.ts";
-import type { SessionRoute, SessionViewPort } from "../session/index.ts";
+import type { SessionRoute, SessionView, SessionViewPort } from "../session/index.ts";
 import { getStore } from "../state/store.ts";
 
 /** The URL route the port writes is the route module's own type; the
@@ -10,7 +10,16 @@ function routeOf(route: SessionRoute): Route {
 	return route;
 }
 
-/** The production port: the store, the route, and the address index. */
+/** The address a view publishes. */
+function addressOf(view: SessionView): { projectId: string | null; stem: string | null } {
+	if (view.kind === "session") return { projectId: view.projectId, stem: view.stem };
+	if (view.kind === "project") return { projectId: view.projectId, stem: null };
+	return { projectId: null, stem: null };
+}
+
+/** The production port: the store, the route, and the address index. One
+ * subscription-visible write per publication; the route and the address index
+ * follow it, so their effects never precede the state they describe. */
 export function createNavigationViewPort(): SessionViewPort {
 	return {
 		renderedAddress() {
@@ -31,61 +40,69 @@ export function createNavigationViewPort(): SessionViewPort {
 				.getState()
 				.unavailableProjects.some((entry) => entry.projectId === projectId);
 		},
-		setAddressViaAlias(viaAlias) {
-			getStore().getState().setAddressViaAlias(viaAlias);
-		},
-		stageAddress(projectId, stem) {
-			getStore().getState().setCurrentSession(projectId, stem);
-		},
-		commitObservation(ref, doc, revision) {
-			rememberAddress(ref.projectId, ref.stem, ref.sessionId);
-			getStore().getState().commitObservation(ref, doc, revision);
-			if (!getStore().getState().addressViaAlias) {
-				writeRouteToUrl({ kind: "session", projectId: ref.projectId, stem: ref.stem });
+		publish(publication) {
+			switch (publication.kind) {
+				case "stage": {
+					const address = addressOf(publication.view);
+					getStore().getState().stageSession(address.projectId, address.stem, publication.viaAlias);
+					if (publication.route !== null) writeRouteToUrl(routeOf(publication.route));
+					return;
+				}
+				case "seed": {
+					if (publication.ref !== null) {
+						getStore().getState().publishSeed(publication.ref, publication.document);
+					} else {
+						// Boot seeding publishes into the address the stage
+						// already installed; there is no second identity to add.
+						getStore().getState().paintLocalDocument(publication.document);
+					}
+					return;
+				}
+				case "commit": {
+					rememberAddress(publication.ref.projectId, publication.ref.stem, publication.ref.sessionId);
+					getStore().getState().commitObservation(publication.ref, publication.document, publication.revision);
+					if (!getStore().getState().addressViaAlias) {
+						writeRouteToUrl({
+							kind: "session",
+							projectId: publication.ref.projectId,
+							stem: publication.ref.stem,
+						});
+					}
+					return;
+				}
+				case "rollback": {
+					// The rollback re-publishes a committed view: the document still
+					// published belongs to the restored address, so the commit path
+					// (not staging) applies — and a replaced document returns with it.
+					const address = addressOf(publication.view);
+					getStore()
+						.getState()
+						.commitAddress(
+							address.projectId,
+							address.stem,
+							publication.attachment?.ref.sessionId ?? null,
+							publication.document,
+						);
+					writeRouteToUrl(routeOf(publication.view));
+					return;
+				}
+				case "clear": {
+					const address = addressOf(publication.view);
+					getStore().getState().clearCurrentSession(address.projectId);
+					writeRouteToUrl(routeOf(publication.route));
+					return;
+				}
+				case "replica": {
+					// A live flush extends the committed document: the address and
+					// its authority are unchanged, only the content and its
+					// revision move.
+					getStore().getState().applyReplace(publication.document, publication.revision);
+					return;
+				}
 			}
-		},
-		commitAddress(projectId, stem, sessionId) {
-			rememberAddress(projectId ?? "", stem ?? "", sessionId ?? "");
-			getStore().getState().commitAddress(projectId, stem, sessionId);
-			if (projectId !== null && stem !== null && !getStore().getState().addressViaAlias) {
-				writeRouteToUrl({ kind: "session", projectId, stem });
-			}
-		},
-		publishSessionId(sessionId) {
-			getStore().getState().setActiveSessionId(sessionId);
-		},
-		publishDocument(doc, revision) {
-			// A live flush extends the committed document: the address and its
-			// authority are unchanged, only the content and its revision move.
-			getStore().getState().applyReplace(doc, revision);
 		},
 		publishPullActivity() {
 			getStore().getState().bumpPullTick();
-		},
-		paintLocalDocument(doc) {
-			// A local paint is a publication outside the mirror: the store's
-			// own revision counter advances, exactly like a cache restore, and
-			// the document is unconfirmed until the initial sync commits.
-			getStore().getState().paintLocalDocument(doc);
-		},
-		restoreView(view, sessionId, doc) {
-			// The rollback re-publishes a committed view: the document still
-			// published belongs to the restored address, so the commit path
-			// (not staging) applies — and a replaced document returns with it.
-			if (view.kind === "session") {
-				getStore().getState().commitAddress(view.projectId, view.stem, sessionId, doc);
-			} else if (view.kind === "project") {
-				getStore().getState().commitAddress(view.projectId, null, sessionId, doc);
-			} else {
-				getStore().getState().commitAddress(null, null, sessionId, doc);
-			}
-			writeRouteToUrl(routeOf(view));
-		},
-		clearSession(retainProjectId) {
-			getStore().getState().clearCurrentSession(retainProjectId);
-		},
-		writeRoute(route) {
-			writeRouteToUrl(routeOf(route));
 		},
 	};
 }

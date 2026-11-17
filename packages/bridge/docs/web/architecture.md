@@ -518,13 +518,19 @@ correctness; a closed instance publishes nothing and persists nothing.
 
 Every read and write of published state goes through the **view port** — the
 component's `SessionViewPort`, implemented by `viewPort.ts` (ADR 19). The port
-is the complete inventory of the controller's inputs (the rendered address,
-the published session id, the rendered document facts) and outputs (stage,
-commit, restore, clear, paint, route, alias flag). The store, the history API,
-and the address index are one adapter's mechanics behind it
+has one write surface: `publish` takes a `SessionPublication` tagged decision
+(`stage`, `seed`, `commit`, `rollback`, `clear`, or `replica`), each carrying
+everything its store write needs. A seed installs the address, the durable id,
+the document, and `seeded` authority in one write; a commit requires its ref,
+document, and revision together. Dependent setter sequences — stage address,
+then publish an id, then paint a document — are no longer expressible, so a
+subscriber cannot observe half an observation. The store, the history API, and
+the address index are one adapter's mechanics behind it
 (`createNavigationViewPort`), injectable through `SessionDeps.port`; the
 controller's steps never touch them directly, so the local-seed race guard and
-the close/rollback decisions read one owner's publication — their own.
+the close/rollback decisions read one owner's publication — their own. A live
+flush is the `replica` decision; the pull tick remains its own notification
+because it changes no document state.
 
 `sessionApp.ts` is the app's wiring of the component: it holds the current
 socket and the production dependencies (the store-backed port, the address

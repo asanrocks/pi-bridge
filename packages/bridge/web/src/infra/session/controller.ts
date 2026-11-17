@@ -442,13 +442,10 @@ function sessionKey(view: SessionView): string {
  * the frame the pipeline just applied (promoted, for a delta). */
 function commitObservation(ref: SessionRef, deps: SessionDeps): void {
 	const mirror = deps.getClient()?.mirror;
-	if (mirror !== undefined) {
-		deps.port.commitObservation(ref, mirror.document, mirror.revision);
-	} else {
-		// No client (tests without a mirror): the address pair alone — the
-		// document will be published with the next frame.
-		deps.port.commitAddress(ref.projectId, ref.stem, ref.sessionId);
-	}
+	// Without a replica there is no document to pair with the ref; publishing
+	// the identity alone would be the split state this port exists to forbid.
+	if (mirror === undefined) return;
+	deps.port.publish({ kind: "commit", ref, document: mirror.document, revision: mirror.revision });
 }
 
 /** Restore a committed view after a failed navigate-mode open: the address,
@@ -461,7 +458,7 @@ function restoreView(
 	port: SessionViewPort,
 	doc?: Document,
 ): void {
-	port.restoreView(previous.view, previous.attachment?.ref.sessionId ?? null, doc);
+	port.publish({ kind: "rollback", view: previous.view, attachment: previous.attachment, document: doc });
 }
 
 /** Land a boot-mode failure on the Project home (ADR 11): the stem no longer
@@ -471,9 +468,7 @@ function landProjectHome(
 	projectId: string,
 	port: SessionViewPort,
 ): { view: SessionView; attachment: CommittedAttachment | null } {
-	port.setAddressViaAlias(false);
-	port.clearSession(projectId);
-	port.writeRoute({ kind: "project", projectId });
+	port.publish({ kind: "clear", view: { kind: "project", projectId }, route: { kind: "project", projectId } });
 	return { view: { kind: "project", projectId }, attachment: null };
 }
 
@@ -481,9 +476,7 @@ function landProjectHome(
  * alias flag all go, because no Project is left to retain — the Project home is
  * exactly the address that stopped existing. */
 function landLauncher(port: SessionViewPort): { view: SessionView; attachment: CommittedAttachment | null } {
-	port.setAddressViaAlias(false);
-	port.clearSession();
-	port.writeRoute({ kind: "launcher" });
+	port.publish({ kind: "clear", view: { kind: "launcher" }, route: { kind: "launcher" } });
 	return { view: { kind: "launcher" }, attachment: null };
 }
 
@@ -529,15 +522,16 @@ function stageOpen(
 		reply: options.reply,
 		synced: false,
 	};
-	port.setAddressViaAlias(options.alias !== null);
-	port.stageAddress(view.projectId, view.stem);
-	if (options.writesRoute) {
-		if (options.alias !== null) {
-			port.writeRoute({ kind: "alias", alias: "latest", projectId: options.alias.projectId });
-		} else {
-			port.writeRoute({ kind: "session", projectId: view.projectId, stem: view.stem });
-		}
-	}
+	port.publish({
+		kind: "stage",
+		view,
+		viaAlias: options.alias !== null,
+		route: options.writesRoute
+			? options.alias !== null
+				? { kind: "alias", alias: "latest", projectId: options.alias.projectId }
+				: { kind: "session", projectId: view.projectId, stem: view.stem }
+			: null,
+	});
 	return {
 		state: { ...state, pending, abandoned, intentEpoch: epoch },
 		effects: [prepareEffect(view, options.sessionIdHint, transitionId, options.reply, runtime.deps)],
@@ -691,7 +685,7 @@ function applyMessage(
 					// must not downgrade the live authoritative document to a
 					// cache snapshot) or the cache holds nothing.
 					if (sessionKey(state.current.view) !== sessionKey(pending.view) && seed.records.length > 0) {
-						deps.port.paintLocalDocument(doc);
+						deps.port.publish({ kind: "seed", ref: null, document: doc });
 					}
 				} else {
 					// Boot seeding: the live mirror (and, when the cache has
@@ -706,7 +700,7 @@ function applyMessage(
 					deps.getClient()?.mirror.applyReplace(doc);
 					runtime.adoptCacheBase(seed.sessionId, doc);
 					if (!sameSession && seed.records.length > 0) {
-						deps.port.paintLocalDocument(doc);
+						deps.port.publish({ kind: "seed", ref: null, document: doc });
 					}
 				}
 			}
@@ -753,8 +747,7 @@ function applyMessage(
 					if (message.aliasProjectId !== null) {
 						return { state: { ...state, current: landProjectHome(message.aliasProjectId, deps.port) } };
 					}
-					deps.port.clearSession();
-					deps.port.writeRoute({ kind: "launcher" });
+					deps.port.publish({ kind: "clear", view: { kind: "launcher" }, route: { kind: "launcher" } });
 					return { state: { ...state, current: { view: { kind: "launcher" }, attachment: null } } };
 				}
 				// A user press with nothing to open: a silent no-op — but the
@@ -783,7 +776,12 @@ function applyMessage(
 		case "project": {
 			if (message.mode === "boot") {
 				// The URL already names the Project home; nothing to detach.
-				deps.port.stageAddress(message.projectId, null);
+				deps.port.publish({
+					kind: "stage",
+					view: { kind: "project", projectId: message.projectId },
+					viaAlias: false,
+					route: null,
+				});
 				return {
 					state: {
 						...state,
@@ -833,8 +831,7 @@ function applyMessage(
 
 		case "launcher": {
 			if (message.mode === "boot") {
-				deps.port.clearSession();
-				deps.port.writeRoute({ kind: "launcher" });
+				deps.port.publish({ kind: "clear", view: { kind: "launcher" }, route: { kind: "launcher" } });
 				return {
 					state: {
 						...state,
@@ -868,9 +865,12 @@ function applyMessage(
 			// view decision (or its supersession) is applied.
 			message.reply?.(message.result);
 			if (state.intentEpoch !== message.epoch) return { state };
-			deps.port.setAddressViaAlias(false);
-			deps.port.stageAddress(message.projectId, null);
-			deps.port.writeRoute({ kind: "project", projectId: message.projectId });
+			deps.port.publish({
+				kind: "stage",
+				view: { kind: "project", projectId: message.projectId },
+				viaAlias: false,
+				route: { kind: "project", projectId: message.projectId },
+			});
 			return {
 				state: { ...state, current: { view: { kind: "project", projectId: message.projectId }, attachment: null } },
 			};
@@ -880,9 +880,7 @@ function applyMessage(
 			message.reply?.(message.result);
 			if (state.intentEpoch !== message.epoch) return { state };
 			if (message.result.kind !== "settled") return { state };
-			deps.port.setAddressViaAlias(false);
-			deps.port.clearSession();
-			deps.port.writeRoute({ kind: "launcher" });
+			deps.port.publish({ kind: "clear", view: { kind: "launcher" }, route: { kind: "launcher" } });
 			return { state: { ...state, current: { view: { kind: "launcher" }, attachment: null } } };
 		}
 
@@ -1027,8 +1025,11 @@ function applyMessage(
 				if (deps.port.projectUnavailable(message.projectId)) {
 					current = landLauncher(deps.port);
 				} else {
-					deps.port.clearSession(message.projectId);
-					deps.port.writeRoute({ kind: "project", projectId: message.projectId });
+					deps.port.publish({
+						kind: "clear",
+						view: { kind: "project", projectId: message.projectId },
+						route: { kind: "project", projectId: message.projectId },
+					});
 					current = { view: { kind: "project", projectId: message.projectId }, attachment: null };
 				}
 			}
@@ -1074,11 +1075,12 @@ function applyMessage(
 			if (endsCommitted) {
 				current = landLauncher(deps.port);
 			} else if (cancelledTarget) {
-				deps.port.restoreView(
-					current.view,
-					current.attachment?.ref.sessionId ?? null,
-					deps.getClient()?.mirror.document,
-				);
+				deps.port.publish({
+					kind: "rollback",
+					view: current.view,
+					attachment: current.attachment,
+					document: deps.getClient()?.mirror.document,
+				});
 			}
 			return {
 				state: { ...state, pending, current },
@@ -1202,14 +1204,9 @@ function applyMessage(
 			// A published session id means an address-bearing frame already landed
 			// — even for an empty session — so the wire is authoritative.
 			if ((!unclaimed && !matchesEmpty) || deps.port.renderedSessionId() !== null) return { state };
-			// Address first, then the id (the pipeline's ordering rule):
-			// staging unbinds a stale id on an address change, so the pair must
-			// land in this order.
-			deps.port.stageAddress(projectId, stem);
-			deps.port.publishSessionId(sessionId);
-			// A local paint is a publication outside the mirror: the store's own
-			// revision counter advances, exactly like the restore path it replaces.
-			deps.port.paintLocalDocument(doc);
+			// One seed write installs the address, the durable id, the document,
+			// and seeded authority together: the pair cannot be observed split.
+			deps.port.publish({ kind: "seed", ref: { projectId, stem, sessionId }, document: doc });
 			return { state };
 		}
 	}
@@ -1289,38 +1286,11 @@ function publishingPort(port: SessionViewPort, isClosed: () => boolean): Session
 		renderedDocumentEmpty: () => port.renderedDocumentEmpty(),
 		renderedDocument: () => port.renderedDocument(),
 		projectUnavailable: (projectId) => port.projectUnavailable(projectId),
-		setAddressViaAlias: (viaAlias) => {
-			if (!isClosed()) port.setAddressViaAlias(viaAlias);
-		},
-		stageAddress: (projectId, stem) => {
-			if (!isClosed()) port.stageAddress(projectId, stem);
-		},
-		commitObservation: (ref, doc, revision) => {
-			if (!isClosed()) port.commitObservation(ref, doc, revision);
-		},
-		commitAddress: (projectId, stem, sessionId) => {
-			if (!isClosed()) port.commitAddress(projectId, stem, sessionId);
-		},
-		publishSessionId: (sessionId) => {
-			if (!isClosed()) port.publishSessionId(sessionId);
-		},
-		publishDocument: (doc, revision) => {
-			if (!isClosed()) port.publishDocument(doc, revision);
+		publish: (publication) => {
+			if (!isClosed()) port.publish(publication);
 		},
 		publishPullActivity: () => {
 			if (!isClosed()) port.publishPullActivity();
-		},
-		paintLocalDocument: (doc) => {
-			if (!isClosed()) port.paintLocalDocument(doc);
-		},
-		restoreView: (view, sessionId, doc) => {
-			if (!isClosed()) port.restoreView(view, sessionId, doc);
-		},
-		clearSession: (retainProjectId) => {
-			if (!isClosed()) port.clearSession(retainProjectId);
-		},
-		writeRoute: (route) => {
-			if (!isClosed()) port.writeRoute(route);
 		},
 	};
 }
@@ -1371,7 +1341,7 @@ export function createSessionController(deps: SessionDeps): SessionController {
 		const mirror = deps.getClient()?.mirror;
 		if (mirror === undefined) return;
 		const doc = mirror.document;
-		deps.port.publishDocument(doc, mirror.revision);
+		deps.port.publish({ kind: "replica", document: doc, revision: mirror.revision });
 		writeThrough(deps.port.renderedSessionId(), doc);
 	};
 
@@ -1602,7 +1572,7 @@ export function createSessionController(deps: SessionDeps): SessionController {
 
 			if (filled.length > 0) {
 				mirror.ingestPullResponse(filled);
-				deps.port.publishDocument(mirror.document, mirror.revision);
+				deps.port.publish({ kind: "replica", document: mirror.document, revision: mirror.revision });
 				// Progress resets the backoff; the fields still waiting retry at the
 				// base delay.
 				pullRetryDelay = PULL_RETRY_BASE_MS;

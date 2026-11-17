@@ -1,14 +1,13 @@
-// viewPort — the adapter behind the browser view actor's decisions (ADR 19).
-// These tests pin the adapter's publication semantics: an observation commit
-// is one store write (a subscriber never sees a new address paired with the
-// previous document or session id), a restore republishes the trio together,
-// a clear retains the Project it lands on, and a null-stem stage is the
-// Project home.
+// viewPort — the adapter behind the browser Session component's publication
+// decisions (ADR 19). These tests pin one subscription-visible store write per
+// decision: a commit carries address, id, document, and authority together; a
+// seed installs a cache-first restore without a split address/id paint; a
+// rollback republishes the restored view; a clear retains the Project it lands
+// on. The route and the alias URL stay adapter effects.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Document, SessionRef } from "../../../../src/core/index.ts";
 import { initFromEntries } from "../../../../src/core/index.ts";
-import type { SessionViewPort } from "../session/index.ts";
 import { getStore } from "../state/store.tsx";
 import { createNavigationViewPort } from "./viewPort.ts";
 
@@ -21,20 +20,47 @@ function emptyDocument(): Document {
 	return initFromEntries([]);
 }
 
-/** Snapshot of everything an observation publication touches. */
-function publication(): {
+function oneEntryDocument(): Document {
+	const doc = emptyDocument();
+	doc.entries.e1 = {
+		kind: "message",
+		id: "e1",
+		parentId: null,
+		timestamp: "2026-01-01T00:00:00Z",
+		role: "user",
+		content: [{ type: "text", text: "hello" }],
+	} as Document["entries"][string];
+	return doc;
+}
+
+interface Publication {
 	projectId: string | null;
 	stem: string | null;
 	sessionId: string | null;
 	entryCount: number;
-} {
+	authority: string;
+	viaAlias: boolean;
+}
+
+function publication(): Publication {
 	const s = getStore().getState();
 	return {
 		projectId: s.currentProjectId,
 		stem: s.currentStem,
 		sessionId: s.activeSessionId,
 		entryCount: Object.keys(s.document.entries).length,
+		authority: s.docAuthority,
+		viaAlias: s.addressViaAlias,
 	};
+}
+
+/** Record every store notification for the duration of one publication. */
+function record(publish: () => void): Publication[] {
+	const seen: Publication[] = [];
+	const unsub = getStore().subscribe(() => seen.push(publication()));
+	publish();
+	unsub();
+	return seen;
 }
 
 beforeEach(() => {
@@ -55,75 +81,152 @@ afterEach(() => {
 });
 
 describe("viewPort", () => {
-	it("an observation commit publishes address, id, and document in one store write", () => {
+	it("a commit publishes address, id, document, and authority in one store write", () => {
 		const port = createNavigationViewPort();
-		const doc = initFromEntries([]);
-		doc.entries.e1 = {
-			kind: "message",
-			id: "e1",
-			parentId: null,
-			timestamp: "2026-01-01T00:00:00Z",
-			role: "user",
-			content: [{ type: "text", text: "hello" }],
-		} as Document["entries"][string];
+		const doc = oneEntryDocument();
+		const seen = record(() => port.publish({ kind: "commit", ref: REF, document: doc, revision: 7 }));
 
-		const seen: ReturnType<typeof publication>[] = [];
-		const unsub = getStore().subscribe((s) => {
-			seen.push({
-				projectId: s.currentProjectId,
-				stem: s.currentStem,
-				sessionId: s.activeSessionId,
-				entryCount: Object.keys(s.document.entries).length,
-			});
-		});
-
-		port.commitObservation(REF, doc, 7);
-
-		unsub();
-		// One notification, carrying the whole observation: a subscriber never
-		// observes the new address under the old document or session id.
-		expect(seen).toHaveLength(1);
-		expect(seen[0]).toEqual({ projectId: "proj", stem: "a", sessionId: "s1", entryCount: 1 });
-		expect(publication()).toEqual({ projectId: "proj", stem: "a", sessionId: "s1", entryCount: 1 });
+		expect(seen).toEqual([
+			{ projectId: "proj", stem: "a", sessionId: "s1", entryCount: 1, authority: "authoritative", viaAlias: false },
+		]);
 		expect(replaceState).toHaveBeenCalledWith(null, "", "/proj/a");
 	});
 
-	it("a restore republishes the view's address, id, and route together", () => {
+	it("a seed installs the cache-first address, id, and document together", () => {
 		const port = createNavigationViewPort();
-		port.stageAddress("proj", "next");
-		port.publishSessionId("s2");
+		const doc = oneEntryDocument();
+		const seen = record(() => port.publish({ kind: "seed", ref: REF, document: doc }));
 
-		port.restoreView({ kind: "session", projectId: "proj", stem: "a" }, "s1");
+		// One notification: no subscriber can pair the address with the previous
+		// id or the previous document.
+		expect(seen).toEqual([
+			{ projectId: "proj", stem: "a", sessionId: "s1", entryCount: 1, authority: "seeded", viaAlias: false },
+		]);
+		expect(replaceState).not.toHaveBeenCalled();
+	});
 
-		expect(publication()).toEqual({ projectId: "proj", stem: "a", sessionId: "s1", entryCount: 0 });
+	it("a ref-less seed paints the staged view's document only", () => {
+		const port = createNavigationViewPort();
+		port.publish({
+			kind: "stage",
+			view: { kind: "session", projectId: "proj", stem: "a" },
+			viaAlias: false,
+			route: null,
+		});
+		const doc = oneEntryDocument();
+		const seen = record(() => port.publish({ kind: "seed", ref: null, document: doc }));
+
+		expect(seen).toEqual([
+			{ projectId: "proj", stem: "a", sessionId: null, entryCount: 1, authority: "seeded", viaAlias: false },
+		]);
+	});
+
+	it("a stage publishes address and alias stance in one store write", () => {
+		const port = createNavigationViewPort();
+		const seen = record(() =>
+			port.publish({
+				kind: "stage",
+				view: { kind: "session", projectId: "proj", stem: "next" },
+				viaAlias: true,
+				route: { kind: "alias", alias: "latest", projectId: "proj" },
+			}),
+		);
+
+		expect(seen).toHaveLength(1);
+		expect(seen[0]).toMatchObject({ projectId: "proj", stem: "next", viaAlias: true, authority: "staged" });
+		expect(replaceState).toHaveBeenCalledWith(null, "", "/proj/@latest");
+	});
+
+	it("a rollback republishes the view's address, id, document, and route together", () => {
+		const port = createNavigationViewPort();
+		port.publish({
+			kind: "stage",
+			view: { kind: "session", projectId: "proj", stem: "next" },
+			viaAlias: false,
+			route: null,
+		});
+		const doc = oneEntryDocument();
+		const seen = record(() =>
+			port.publish({
+				kind: "rollback",
+				view: { kind: "session", projectId: "proj", stem: "a" },
+				attachment: { ref: REF, generation: 4 },
+				document: doc,
+			}),
+		);
+
+		expect(seen).toEqual([
+			{ projectId: "proj", stem: "a", sessionId: "s1", entryCount: 1, authority: "authoritative", viaAlias: false },
+		]);
 		expect(replaceState).toHaveBeenLastCalledWith(null, "", "/proj/a");
+	});
 
-		port.restoreView({ kind: "project", projectId: "other" }, null);
-		expect(publication()).toEqual({ projectId: "other", stem: null, sessionId: null, entryCount: 0 });
+	it("a rollback to a Project home drops the session identity", () => {
+		const port = createNavigationViewPort();
+		port.publish({ kind: "seed", ref: REF, document: oneEntryDocument() });
+		const seen = record(() =>
+			port.publish({
+				kind: "rollback",
+				view: { kind: "project", projectId: "other" },
+				attachment: null,
+				document: emptyDocument(),
+			}),
+		);
+
+		expect(seen).toEqual([
+			{
+				projectId: "other",
+				stem: null,
+				sessionId: null,
+				entryCount: 0,
+				authority: "authoritative",
+				viaAlias: false,
+			},
+		]);
 		expect(replaceState).toHaveBeenLastCalledWith(null, "", "/other");
 	});
 
-	it("a clear retains the Project it lands on, and drops the session state", () => {
-		const port: SessionViewPort = createNavigationViewPort();
-		port.commitAddress(REF.projectId, REF.stem, REF.sessionId);
+	it("a clear retains the Project it lands on and drops the session state", () => {
+		const port = createNavigationViewPort();
+		port.publish({ kind: "commit", ref: REF, document: emptyDocument(), revision: 1 });
+		const seen = record(() =>
+			port.publish({
+				kind: "clear",
+				view: { kind: "project", projectId: "proj" },
+				route: { kind: "project", projectId: "proj" },
+			}),
+		);
 
-		port.clearSession("proj");
-
-		expect(publication()).toEqual({ projectId: "proj", stem: null, sessionId: null, entryCount: 0 });
+		expect(seen).toHaveLength(1);
+		expect(seen[0]).toMatchObject({ projectId: "proj", stem: null, sessionId: null, viaAlias: false });
 		expect(getStore().getState().renderLeafId).toBeNull();
+		expect(replaceState).toHaveBeenLastCalledWith(null, "", "/proj");
 	});
 
 	it("a null-stem stage is the Project home", () => {
 		const port = createNavigationViewPort();
-		port.stageAddress("proj", null);
-		expect(publication()).toEqual({ projectId: "proj", stem: null, sessionId: null, entryCount: 0 });
+		port.publish({
+			kind: "stage",
+			view: { kind: "project", projectId: "proj" },
+			viaAlias: false,
+			route: null,
+		});
+		expect(publication()).toMatchObject({ projectId: "proj", stem: null, sessionId: null });
 	});
 
-	it("the alias flag keeps the URL in alias form across an observation commit", () => {
+	it("the alias flag keeps the URL in alias form across a commit", () => {
 		const port = createNavigationViewPort();
-		port.setAddressViaAlias(true);
-		port.commitAddress(REF.projectId, REF.stem, REF.sessionId);
-		expect(publication()).toEqual({ projectId: "proj", stem: "a", sessionId: "s1", entryCount: 0 });
+		port.publish({
+			kind: "stage",
+			view: { kind: "session", projectId: "proj", stem: "a" },
+			viaAlias: true,
+			route: { kind: "alias", alias: "latest", projectId: "proj" },
+		});
+		replaceState.mockClear();
+
+		port.publish({ kind: "commit", ref: REF, document: emptyDocument(), revision: 1 });
+
+		expect(publication()).toMatchObject({ projectId: "proj", stem: "a", sessionId: "s1" });
 		// The URL keeps the alias form (ADR 13): no route write happened.
 		expect(replaceState).not.toHaveBeenCalled();
 	});

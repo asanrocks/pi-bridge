@@ -28,7 +28,6 @@ import {
 	type PublishedAddress,
 	type SessionController,
 	type SessionDeps,
-	type SessionRoute,
 	type SessionView,
 	type SessionViewPort,
 } from "./index.ts";
@@ -67,6 +66,11 @@ function recordingPort(): RecordingPort {
 	let address: PublishedAddress = { projectId: null, stem: null };
 	let sessionId: string | null = null;
 	let doc: Document = emptyDocument();
+	const addressOf = (view: SessionView): { projectId: string | null; stem: string | null } => {
+		if (view.kind === "session") return { projectId: view.projectId, stem: view.stem };
+		if (view.kind === "project") return { projectId: view.projectId, stem: null };
+		return { projectId: null, stem: null };
+	};
 	return {
 		writes,
 		renderedAddress: () => address,
@@ -74,47 +78,61 @@ function recordingPort(): RecordingPort {
 		renderedDocumentEmpty: () => Object.keys(doc.entries).length === 0,
 		renderedDocument: () => doc,
 		projectUnavailable: () => false,
-		setAddressViaAlias: (viaAlias) => writes.push(`alias:${String(viaAlias)}`),
-		stageAddress: (projectId, stem) => {
-			address = { projectId, stem };
-			writes.push(`stage:${projectId ?? ""}/${stem ?? ""}`);
-		},
-		commitObservation: (ref, committed, revision) => {
-			address = { projectId: ref.projectId, stem: ref.stem };
-			sessionId = ref.sessionId;
-			doc = committed;
-			writes.push(`commit:${ref.projectId}/${ref.stem}@${revision}`);
-		},
-		commitAddress: (projectId, stem, committed) => {
-			address = { projectId, stem };
-			sessionId = committed;
-			writes.push(`commit-address:${projectId ?? ""}/${stem ?? ""}`);
-		},
-		publishSessionId: (committed) => {
-			sessionId = committed;
-			writes.push(`session-id:${committed ?? ""}`);
-		},
-		publishDocument: (published, revision) => {
-			doc = published;
-			writes.push(`publish@${revision}`);
+		publish(publication) {
+			switch (publication.kind) {
+				case "stage": {
+					address = addressOf(publication.view);
+					sessionId = null;
+					writes.push(`stage:${address.projectId ?? ""}/${address.stem ?? ""}`);
+					writes.push(`alias:${String(publication.viaAlias)}`);
+					if (publication.route !== null) writes.push(`route:${publication.route.kind}`);
+					return;
+				}
+				case "seed": {
+					if (publication.ref !== null) {
+						address = { projectId: publication.ref.projectId, stem: publication.ref.stem };
+						sessionId = publication.ref.sessionId;
+						writes.push(`seed:${publication.ref.projectId}/${publication.ref.stem}:${publication.ref.sessionId}`);
+					} else {
+						writes.push("paint");
+					}
+					doc = publication.document;
+					return;
+				}
+				case "commit": {
+					address = { projectId: publication.ref.projectId, stem: publication.ref.stem };
+					sessionId = publication.ref.sessionId;
+					doc = publication.document;
+					writes.push(`commit:${publication.ref.projectId}/${publication.ref.stem}@${publication.revision}`);
+					return;
+				}
+				case "rollback": {
+					address = addressOf(publication.view);
+					sessionId = publication.attachment?.ref.sessionId ?? null;
+					if (publication.document !== undefined) doc = publication.document;
+					writes.push(`restore:${publication.view.kind}`);
+					writes.push(`route:${publication.view.kind}`);
+					return;
+				}
+				case "clear": {
+					address = {
+						projectId: publication.view.kind === "project" ? publication.view.projectId : null,
+						stem: null,
+					};
+					sessionId = null;
+					doc = emptyDocument();
+					writes.push(`clear:${publication.view.kind === "project" ? publication.view.projectId : ""}`);
+					writes.push(`route:${publication.route.kind}`);
+					return;
+				}
+				case "replica": {
+					doc = publication.document;
+					writes.push(`publish@${publication.revision}`);
+					return;
+				}
+			}
 		},
 		publishPullActivity: () => writes.push("pull-activity"),
-		paintLocalDocument: (painted) => {
-			doc = painted;
-			writes.push("paint");
-		},
-		restoreView: (view: SessionView, committed) => {
-			address =
-				view.kind === "session" ? { projectId: view.projectId, stem: view.stem } : { projectId: null, stem: null };
-			sessionId = committed;
-			writes.push(`restore:${view.kind}`);
-		},
-		clearSession: (retained) => {
-			address = { projectId: retained ?? null, stem: null };
-			sessionId = null;
-			writes.push(`clear:${retained ?? ""}`);
-		},
-		writeRoute: (route: SessionRoute) => writes.push(`route:${route.kind}`),
 	};
 }
 
@@ -306,6 +324,28 @@ describe("session controller: lifetime", () => {
 			kind: "failed",
 			error: "navigation closed",
 		});
+	});
+
+	it("ignores a late RPC completion and frame once close began", async () => {
+		const port = recordingPort();
+		const client = fakeClient();
+		const held = deferred<RpcReply>();
+		client.replyOpen(held.promise);
+		const controller = createSessionController(deps(port, client.client));
+
+		const opened = controller.open({ projectId: REF.projectId, stem: REF.stem });
+		await tick();
+		const published = port.writes.length;
+		const closing = controller.close();
+		held.resolve({ ok: true, session: REF } as unknown as RpcReply);
+		controller.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 9 });
+		await closing;
+
+		// The drain settles the caller but the closed instance publishes no
+		// view, attachment, or document from the late completion.
+		await expect(opened).resolves.toBeDefined();
+		expect(port.writes.length).toBe(published);
+		expect(controller.snapshot().attachment).toBeNull();
 	});
 
 	it("closing is idempotent and drains admitted effects", async () => {
@@ -525,13 +565,77 @@ describe("session controller: instance isolation", () => {
 });
 
 describe("session controller: local seed", () => {
+	it("a superseded open already on the wire commits nothing when its successor fails", async () => {
+		const port = recordingPort();
+		const fake = fakeClient();
+		const replies: Array<Promise<RpcReply>> = [];
+		const openA = deferred<RpcReply>();
+		const openB = deferred<RpcReply>();
+		replies.push(openA.promise, openB.promise);
+		Object.assign(fake.client, { openSession: async () => replies.shift() ?? ({ ok: false } as RpcReply) });
+		const controller = createSessionController(deps(port, fake.client));
+
+		const openedA = controller.open({ projectId: "proj", stem: "a" });
+		await vi.waitFor(() => expect(replies).toHaveLength(1));
+		const openedB = controller.open({ projectId: "proj", stem: "b" });
+		await vi.waitFor(() => expect(replies).toHaveLength(0));
+
+		// B fails; its rollback target is the view before either open (the
+		// launcher), because A never committed.
+		openB.resolve({ ok: false, error: "no such session" } as unknown as RpcReply);
+		await openedB;
+		await tick();
+
+		// A's RPC was admitted (so its caller sees the RPC outcome, not
+		// `superseded`), but its late success and frame cannot claim the view.
+		openA.resolve({ ok: true, session: REF } as unknown as RpcReply);
+		controller.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 11 });
+		await openedA;
+		await tick();
+
+		expect(await openedA).toEqual({ kind: "settled" });
+		expect(controller.snapshot()).toEqual({
+			view: { kind: "launcher" },
+			attachment: null,
+			pending: null,
+		});
+		expect(port.writes.some((write) => write.startsWith("commit:proj/a"))).toBe(false);
+	});
+
+	it("a late local seed cannot overwrite an authoritative commit", async () => {
+		const port = recordingPort();
+		const fake = fakeClient();
+		const held = deferred<RpcReply>();
+		fake.replyOpen(held.promise);
+		const controller = createSessionController(deps(port, fake.client));
+
+		const opening = controller.open({ projectId: "proj", stem: "a" });
+		await tick();
+		fake.mirror.applyReplace(emptyDocument());
+		controller.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 2 });
+		held.resolve({ ok: true, session: REF } as unknown as RpcReply);
+		await opening;
+		const writesBefore = port.writes.length;
+
+		await controller.localSeed({
+			projectId: "proj",
+			stem: "a",
+			sessionId: REF.sessionId,
+			doc: sealedDocument(),
+		});
+
+		expect(port.writes.length).toBe(writesBefore);
+		expect(controller.snapshot().attachment).toEqual({ ref: REF, generation: 2 });
+		expect(controller.currentCacheBase()?.sessionId).toBe(REF.sessionId);
+	});
+
 	it("paints a cached document only while the wire has not claimed the view", async () => {
 		const port = recordingPort();
 		const controller = createSessionController(deps(port, fakeClient().client));
 		const seed: LocalSeed = { projectId: "proj", stem: "a", sessionId: "id-a", doc: emptyDocument() };
 
 		await controller.localSeed(seed);
-		expect(port.writes).toEqual(["stage:proj/a", "session-id:id-a", "paint"]);
+		expect(port.writes).toEqual(["seed:proj/a:id-a"]);
 		await controller.close();
 	});
 });

@@ -237,6 +237,15 @@ export interface ProtocolSlice {
 	 * published document `staged` (it belongs to the session being left); a
 	 * rollback commits the restored pair through `commitAddress`. */
 	setCurrentSession: (projectId: string | null, stem: string | null) => void;
+	/** Stage a view and its alias stance in one store write: an address change
+	 * still closes the session-scoped portals and unbinds the durable id, but a
+	 * subscriber never sees the new address under the previous alias flag. */
+	stageSession: (projectId: string | null, stem: string | null, viaAlias: boolean) => void;
+	/** Publish a cache-first restore in one store write: the address, the
+	 * durable session id, the document, and `seeded` authority become visible
+	 * together, so no subscriber can pair one session's id with another's
+	 * document. */
+	publishSeed: (ref: SessionRef, doc: Document) => void;
 	/** Unbind from the current Project/session (Launcher, open failure). Pass a
 	 * `projectId` to land on that Project's home instead of the launcher. */
 	clearCurrentSession: (projectId?: string | null) => void;
@@ -538,6 +547,42 @@ export const createProtocolSlice: StateCreator<ClientStore, [], [], ProtocolSlic
 		),
 
 	clearCurrentSession: (projectId = null) => set({ ...clearedSessionState(), currentProjectId: projectId }),
+
+	stageSession: (projectId, stem, viaAlias) =>
+		set((s) => {
+			const addressChanged = s.currentProjectId !== projectId || s.currentStem !== stem;
+			if (!addressChanged) return s.addressViaAlias === viaAlias ? s : { addressViaAlias: viaAlias };
+			return {
+				addressViaAlias: viaAlias,
+				currentProjectId: projectId,
+				currentStem: stem,
+				activeSessionId: null,
+				docAuthority: "staged" as const,
+				browser: null,
+				renderLeafId: null,
+				selectionPick: null,
+				unreadCompletions: readUnread(s.unreadCompletions, null),
+			};
+		}),
+
+	publishSeed: (ref, doc) =>
+		set((s) => {
+			const addressChanged = s.currentProjectId !== ref.projectId || s.currentStem !== ref.stem;
+			const idChanged = s.activeSessionId !== ref.sessionId;
+			return {
+				addressViaAlias: false,
+				currentProjectId: ref.projectId,
+				currentStem: ref.stem,
+				activeSessionId: ref.sessionId,
+				document: doc,
+				docRevision: s.docRevision + 1,
+				docAuthority: "seeded" as const,
+				browser: addressChanged ? null : s.browser,
+				renderLeafId: idChanged ? null : s.renderLeafId,
+				selectionPick: addressChanged || idChanged ? null : s.selectionPick,
+				unreadCompletions: readUnread(s.unreadCompletions, { projectId: ref.projectId, stem: ref.stem }),
+			};
+		}),
 
 	beginSessionPage: (projectId) =>
 		set((s) => ({ sessionPages: { ...s.sessionPages, [projectId]: { kind: "loading" } } })),

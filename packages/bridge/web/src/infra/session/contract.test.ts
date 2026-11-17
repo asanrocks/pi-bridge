@@ -9,7 +9,8 @@
 
 import { describe, expect, it } from "vitest";
 import type { SessionRef } from "../../../../src/core/index.ts";
-import type { CommittedAttachment, SessionResult, SessionSnapshot } from "./contract.ts";
+import { initFromEntries } from "../../../../src/core/index.ts";
+import type { CommittedAttachment, SessionPublication, SessionResult, SessionSnapshot } from "./contract.ts";
 
 const REF: SessionRef = { projectId: "proj", stem: "a", sessionId: "id-a" };
 
@@ -71,5 +72,27 @@ describe("committed attachment", () => {
 		};
 
 		expect([snapshot.attachment?.ref.sessionId, "sessionId" in split]).toEqual(["id-a", true]);
+	});
+});
+
+describe("SessionPublication", () => {
+	it("requires a commit to carry its ref, document, and revision together", () => {
+		const document = initFromEntries([]);
+		const commit: SessionPublication = { kind: "commit", ref: REF, document, revision: 7 };
+
+		// @ts-expect-error a commit without its document is not expressible
+		const withoutDocument: SessionPublication = { kind: "commit", ref: REF, revision: 7 };
+		// @ts-expect-error a commit without its revision is not expressible
+		const withoutRevision: SessionPublication = { kind: "commit", ref: REF, document };
+		// @ts-expect-error a commit without its ref is not expressible
+		const withoutReference: SessionPublication = { kind: "commit", document, revision: 7 };
+
+		expect([commit.kind, commit.revision, "document" in withoutDocument, "revision" in withoutRevision]).toEqual([
+			"commit",
+			7,
+			false,
+			false,
+		]);
+		expect("ref" in withoutReference).toBe(false);
 	});
 });

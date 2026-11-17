@@ -21,6 +21,7 @@ export type {
 	SessionController,
 	SessionDeps,
 	SessionObservation,
+	SessionPublication,
 	SessionResult,
 	SessionRoute,
 	SessionSnapshot,

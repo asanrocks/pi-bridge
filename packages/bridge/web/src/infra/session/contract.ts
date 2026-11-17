@@ -204,9 +204,62 @@ export interface PublishedAddress {
 	readonly stem: string | null;
 }
 
+/** One complete publication decision. Each tag carries everything its store
+ * write needs, so no caller can publish an address, id, document, and
+ * authority as a sequence of dependent setter calls. */
+export type SessionPublication =
+	/** Stage a view optimistically (a transition in flight). `route` is null
+	 * when the URL already names it (boot); `viaAlias` keeps the alias URL on
+	 * a later commit (ADR 13). */
+	| {
+			readonly kind: "stage";
+			readonly view: SessionView;
+			readonly viaAlias: boolean;
+			readonly route: SessionRoute | null;
+	  }
+	/** Publish local cache content before the wire claims it. A `ref` sets the
+	 * address and durable id with the document in one write (a cache-first
+	 * restore); a null `ref` paints only the document of the already-staged
+	 * view (boot seeding). `docAuthority` becomes `seeded` either way. */
+	| {
+			readonly kind: "seed";
+			readonly ref: SessionRef | null;
+			readonly document: Document;
+	  }
+	/** Install an address-bearing initial sync. The ref, document, and revision
+	 * are required together, so a commit cannot publish half an observation. */
+	| {
+			readonly kind: "commit";
+			readonly ref: SessionRef;
+			readonly document: Document;
+			readonly revision: number;
+	  }
+	/** Restore a committed view after a failed navigate, with the document it
+	 * republishes (the rollback's repaint). */
+	| {
+			readonly kind: "rollback";
+			readonly view: SessionView;
+			readonly attachment: CommittedAttachment | null;
+			readonly document?: Document;
+	  }
+	/** Leave the Session for a Project home or the Launcher. */
+	| {
+			readonly kind: "clear";
+			readonly view: Extract<SessionView, { kind: "project" | "launcher" }>;
+			readonly route: SessionRoute;
+	  }
+	/** Publish the replica's current document and revision (a live flush). The
+	 * address and authority are unchanged. */
+	| {
+			readonly kind: "replica";
+			readonly document: Document;
+			readonly revision: number;
+	  };
+
 /** The component's complete read/write surface for published state. The app
  * implements it over the store, the route, and the address index; the
- * controller never touches those directly. */
+ * controller never touches those directly. Writes are complete decisions, not
+ * dependent setters: `publish` is the only mutation surface. */
 export interface SessionViewPort {
 	// Reads: what the last decision published.
 	renderedAddress(): PublishedAddress;
@@ -221,37 +274,10 @@ export interface SessionViewPort {
 	 * aggregate has served the id since. */
 	projectUnavailable(projectId: string): boolean;
 
-	// Writes: the decisions themselves.
-	/** The alias flag (ADR 13): while set, address-bearing commits keep the
-	 * alias URL instead of writing the resolved address. */
-	setAddressViaAlias(viaAlias: boolean): void;
-	/** Stage an address optimistically (a transition in flight), or a Project
-	 * home when the stem is null. */
-	stageAddress(projectId: string, stem: string | null): void;
-	/** Commit an observation: remember the address, and publish the address,
-	 * the durable session id, the document, and its revision as one write (no
-	 * subscriber sees a new document under an old address or the reverse). */
-	commitObservation(ref: SessionRef, doc: Document, revision: number): void;
-	/** Commit an observation's identity without a document (no mirror). Also
-	 * the navigate rollback's restore. */
-	commitAddress(projectId: string | null, stem: string | null, sessionId: string | null): void;
-	/** Publish the durable session id alone (the address is staged first). */
-	publishSessionId(sessionId: string | null): void;
-	/** Publish the replica's document with the revision it was read at, as ONE
-	 * write. Authoritative state is unchanged: a live flush extends the
-	 * committed document, and only an address-bearing commit changes authority. */
-	publishDocument(doc: Document, revision: number): void;
+	// The one write surface.
+	publish(publication: SessionPublication): void;
 	/** Invalidate projections that read content a pull filled (the pull tick). */
 	publishPullActivity(): void;
-	/** Paint a locally restored document: a publication outside the mirror. */
-	paintLocalDocument(doc: Document): void;
-	/** Restore a previously committed view after a failed navigate. */
-	restoreView(view: SessionView, sessionId: string | null, doc?: Document): void;
-	/** Clear the rendered Session, optionally retaining a Project to land on
-	 * its home. */
-	clearSession(retainProjectId?: string): void;
-	/** Write the URL route (the navigation source of truth). */
-	writeRoute(route: SessionRoute): void;
 }
 
 // ---------------------------------------------------------------------------
