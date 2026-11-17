@@ -351,7 +351,9 @@ These are the load-bearing rules for changes across layers:
    domain-valid Document; a seal installs content and metadata in one
    transaction.
 4. **Core and ViewModel are pure and browser-safe.** They have no filesystem,
-   network, DOM, or Node runtime dependency.
+   network, DOM, or Node runtime dependency. The layer gate holds this for every
+   file, not only inside a declared component: `core` imports nothing above it,
+   `viewmodel` only `core`, and the browser client never the host.
 5. **The pi event loop is serial.** The bridge observes event order and adds
    no competing turn lifecycle.
 6. **A Manager serves exactly one Session.** An Activation is never rebound;

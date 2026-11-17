@@ -1,4 +1,5 @@
-// Enforce every component's public entry points and dependency direction.
+// Enforce every component's public entry points, the layer order, and the
+// dependency direction.
 //
 // A component boundary that only prose protects is not a boundary. Outside a
 // component's directory, production code may import its public entry
@@ -7,6 +8,15 @@
 // outside world names it: `allowedDependencies` is the exhaustive list of
 // non-relative imports its files may reach, so a component cannot quietly
 // grow a dependency on the store, the socket, or a feature module.
+//
+// Components only cover the directories the table names, so two coarser rules
+// make the table authoritative over the rest of the tree. `createLayers` orders
+// the built-in layers: a file may import the layers its own entry names, which
+// keeps `core` and `viewmodel` pure, keeps the host out of the browser client,
+// and refuses Node builtins everywhere but the host. `createComponentRoots`
+// names the directories whose immediate subdirectories are all components, so a
+// new one cannot appear without a table entry. `createEntryPoints` closes the
+// one bypass path resolution cannot see: the barrels that re-export layers.
 //
 // Tests are covered by the same rule so a cross-component test cannot grow a
 // private dependency on an implementation. Each component names its sanctioned
@@ -22,7 +32,7 @@
 // The check is exported so `check-bridge-boundaries.test.mjs` can run fixture
 // trees through the same code path the repository uses.
 
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -107,6 +117,53 @@ export function createComponents(packageRoot) {
 			allowNodeBuiltins: false,
 		},
 	];
+}
+
+/** The built-in layers, each naming the layers it may import. Order is
+ * incidental: `host` and `web` are siblings that both see the pure layers, and
+ * neither sees the other, because the browser client must not reach Node code.
+ * A file outside every layer (an entry point at `src/`, a package) is not a
+ * layer crossing. */
+export function createLayers(packageRoot) {
+	const sourceRoot = join(packageRoot, "src");
+	return [
+		{ name: "core", directory: join(sourceRoot, "core"), mayImport: [], allowNodeBuiltins: false },
+		{
+			name: "viewmodel",
+			directory: join(sourceRoot, "viewmodel"),
+			mayImport: ["core"],
+			allowNodeBuiltins: false,
+		},
+		{
+			name: "host",
+			directory: join(sourceRoot, "host"),
+			mayImport: ["core", "viewmodel"],
+			allowNodeBuiltins: true,
+		},
+		{
+			name: "web",
+			directory: join(packageRoot, "web", "src"),
+			mayImport: ["core", "viewmodel"],
+			allowNodeBuiltins: false,
+		},
+	];
+}
+
+/** Directories whose immediate subdirectories are all components. Adding a
+ * component is a decision, so a new directory here fails until the table names
+ * it. A directory that is not a root may hold plain modules. */
+export function createComponentRoots(packageRoot) {
+	const sourceRoot = join(packageRoot, "src");
+	return [join(sourceRoot, "core"), join(sourceRoot, "host")];
+}
+
+/** The package entry points re-export whole layers, so a layer file that
+ * imported one would reach every layer through it — the one bypass the
+ * direction rule cannot see by resolving paths. Shared leaves such as
+ * `src/version.ts` are not entry points and stay reachable. */
+export function createEntryPoints(packageRoot) {
+	const sourceRoot = join(packageRoot, "src");
+	return [join(sourceRoot, "index.ts"), join(sourceRoot, "node.ts")];
 }
 
 function collect(directory) {
@@ -487,7 +544,13 @@ const isWithin = (path, directory) => path === directory || path.startsWith(`${d
 
 /** All violations in one package root. Empty means every component boundary
  * holds. */
-export function checkBoundaries({ packageRoot = defaultPackageRoot, components = createComponents(packageRoot) } = {}) {
+export function checkBoundaries({
+	packageRoot = defaultPackageRoot,
+	components = createComponents(packageRoot),
+	layers = createLayers(packageRoot),
+	componentRoots = createComponentRoots(packageRoot),
+	entryPoints = createEntryPoints(packageRoot),
+} = {}) {
 	const sourceRoot = join(packageRoot, "src");
 	const testRoot = join(packageRoot, "test");
 	const webRoot = join(packageRoot, "web", "src");
@@ -503,6 +566,31 @@ export function checkBoundaries({ packageRoot = defaultPackageRoot, components =
 			throw new Error(`${component.name}: component directory is missing (${component.directory})`, {
 				cause: error,
 			});
+		}
+	}
+
+	// A component promises a public door: an entry the table names but the disk
+	// does not have would advertise a surface nothing can import.
+	for (const component of components) {
+		for (const entry of component.publicEntries) {
+			if (existsSync(join(component.directory, entry))) continue;
+			failures.push(
+				`${relative(packageRoot, component.directory)}/${entry} is missing — ${component.name} declares it as a public entry`,
+			);
+		}
+	}
+
+	// Every subdirectory of a component root must be a component, so the tree
+	// cannot grow one the table does not name.
+	for (const root of componentRoots) {
+		for (const entry of readdirSync(root, { withFileTypes: true })) {
+			if (!entry.isDirectory() || entry.name === "node_modules" || entry.name === "dist") continue;
+			const directory = join(root, entry.name);
+			if (components.some((component) => isWithin(directory, component.directory))) continue;
+			failures.push(
+				`${relative(packageRoot, directory)} is not a declared component — name it in ` +
+					"scripts/check-bridge-boundaries.mjs with index.ts and contract.ts as its public entries",
+			);
 		}
 	}
 
@@ -560,6 +648,43 @@ export function checkBoundaries({ packageRoot = defaultPackageRoot, components =
 				failures.push(
 					`${relative(packageRoot, file)} imports "${specifier}" — ${component.name} may reach only: ` +
 						`${declared.join(", ") || "nothing"}`,
+				);
+			}
+		}
+	}
+
+	// Layer direction: the two pure layers stay pure and Node-free, and the
+	// browser client stays out of the host. This covers the files no component
+	// owns, which is most of `src/host` and `web/src`. An unknown name in
+	// `mayImport` is a table bug and fails closed.
+	const layersByName = new Map(layers.map((layer) => [layer.name, layer]));
+	for (const layer of layers) {
+		const mayImport = layer.mayImport.map((name) => {
+			const target = layersByName.get(name);
+			if (target === undefined) throw new Error(`${layer.name}: unknown layer in mayImport (${name})`);
+			return target;
+		});
+		for (const file of collect(layer.directory)) {
+			for (const specifier of importSpecifiers(readFileSync(file, "utf8"))) {
+				if (specifier.startsWith("node:")) {
+					if (layer.allowNodeBuiltins === true) continue;
+					failures.push(
+						`${relative(packageRoot, file)} imports "${specifier}" — the ${layer.name} layer is browser-safe and may not reach Node builtins`,
+					);
+					continue;
+				}
+				if (!specifier.startsWith(".")) continue;
+				const target = resolve(join(file, ".."), specifier);
+				if (entryPoints.includes(target)) {
+					failures.push(
+						`${relative(packageRoot, file)} imports "${specifier}" — the ${layer.name} layer may not import a package entry point, which re-exports every layer`,
+					);
+					continue;
+				}
+				const reached = layers.find((candidate) => isWithin(target, candidate.directory));
+				if (reached === undefined || reached === layer || mayImport.includes(reached)) continue;
+				failures.push(
+					`${relative(packageRoot, file)} imports "${specifier}" — the ${layer.name} layer may not reach the ${reached.name} layer`,
 				);
 			}
 		}

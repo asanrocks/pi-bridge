@@ -3,8 +3,10 @@
 // Each case builds a package tree in a temp directory and runs the same
 // `checkBoundaries` the repository gate runs. The fixtures pin both directions:
 // private imports from outside a component, and a component reaching an
-// undeclared dependency. A scanner case pins that comments, strings, and
-// regexes cannot manufacture an import.
+// undeclared dependency. The coarser rules are pinned too: the layer order, the
+// component-root coverage, and a declared public door that does not exist. A
+// scanner case pins that comments, strings, and regexes cannot manufacture an
+// import.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -17,6 +19,16 @@ import { checkBoundaries, createComponents, importSpecifiers } from "./check-bri
 
 const script = fileURLToPath(new URL("./check-bridge-boundaries.mjs", import.meta.url));
 
+/** Every fixture component exists with both of its public doors, so a case
+ * asserts the rule it is about instead of the table's door check. */
+const fixtureComponents = [
+	"packages/bridge/src/core/projection",
+	"packages/bridge/src/host/session-runtime",
+	"packages/bridge/src/host/listings",
+	"packages/bridge/src/viewmodel",
+	"packages/bridge/web/src/infra/session",
+];
+
 async function fixture(t, files) {
 	const root = await mkdtemp(join(tmpdir(), "pi-bridge-boundaries-"));
 	t.after(() => rm(root, { recursive: true, force: true }));
@@ -28,13 +40,16 @@ async function fixture(t, files) {
 		"packages/bridge/web/src",
 		// Every table entry must exist; the checker refuses to silently ignore
 		// a component whose directory was renamed or removed.
-		"packages/bridge/src/core/projection",
-		"packages/bridge/src/host/session-runtime",
-		"packages/bridge/src/host/listings",
-		"packages/bridge/src/viewmodel",
-		"packages/bridge/web/src/infra/session",
+		...fixtureComponents,
 	]) {
 		await mkdir(join(root, directory), { recursive: true });
+	}
+	for (const directory of fixtureComponents) {
+		// An empty door is enough for the rule that the door exists; a case that
+		// cares about its contents writes its own.
+		for (const entry of ["index.ts", "contract.ts"]) {
+			await writeFile(join(root, directory, entry), "export {};\n");
+		}
 	}
 	for (const [path, content] of Object.entries(files)) {
 		const target = join(root, "packages", "bridge", path);
@@ -74,12 +89,14 @@ test("rejects an outside private import", async (t) => {
 });
 
 test("rejects a private import reached by a sibling-directory prefix", async (t) => {
-	// `projection-extra` shares the component directory's prefix but is not part
-	// of it; a string prefix check would either block it or let it through.
+	// `session-extra` shares a component directory's prefix but is not part of
+	// it; a string prefix check would either block it or let it through. The
+	// consumer lives in `web/src/infra`, which is not a component root, so the
+	// only rule in play is the component one.
 	const root = await fixture(t, {
-		"src/core/projection-extra/impl.ts": "export const value = 1;\n",
-		"src/host/consumer.ts":
-			'import { value } from "../core/projection-extra/impl.ts";\nexport const consumer = value;\n',
+		"web/src/infra/session-extra/impl.ts": "export const value = 1;\n",
+		"web/src/features/Consumer.tsx":
+			'import { value } from "../infra/session-extra/impl.ts";\nexport const Consumer = () => value;\n',
 	});
 	assert.deepEqual(violations(root), []);
 });
@@ -182,9 +199,12 @@ test("rejects Node builtins in a browser-safe component", async (t) => {
 	const root = await fixture(t, {
 		"src/core/projection/impl.ts": 'import { join } from "node:path";\nexport const path = join("a", "b");\n',
 	});
+	// The component table and the layer table both refuse it; the two gates
+	// overlap on purpose, because either one alone would have a hole.
 	const found = violations(root);
-	assert.equal(found.length, 1);
-	assert.match(found[0], /browser-safe and may not reach Node builtins/);
+	assert.equal(found.length, 2);
+	assert.ok(found.some((failure) => /browser-safe and may not reach Node builtins/.test(failure)));
+	assert.ok(found.some((failure) => /the core layer is browser-safe/.test(failure)));
 });
 
 test("allows Node builtins only where the component opts in", async (t) => {
@@ -366,6 +386,112 @@ test("decodes hexadecimal and line-continuation escapes", () => {
 	assert.deepEqual(importSpecifiers('import { a } from "./a\\x2Ets";'), ["./a.ts"]);
 	assert.deepEqual(importSpecifiers('import { b } from "./b\\\nts";'), ["./bts"]);
 	assert.deepEqual(importSpecifiers('import { c } from "./c\\u{2E}ts";'), ["./c.ts"]);
+});
+
+test("rejects an upward layer import", async (t) => {
+	const coreToHost = await fixture(t, {
+		"src/core/bad.ts": 'import { socket } from "../host/daemon-socket.ts";\nexport const value = socket;\n',
+		"src/host/daemon-socket.ts": "export const socket = 1;\n",
+	});
+	const found = violations(coreToHost);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /the core layer may not reach the host layer/);
+
+	// `core` names no importable layer, so the ViewModel is out of reach too.
+	const coreToViewmodel = await fixture(t, {
+		"src/core/bad.ts": 'import { project } from "../viewmodel/index.ts";\nexport const value = project;\n',
+	});
+	assert.match(violations(coreToViewmodel)[0], /the core layer may not reach the viewmodel layer/);
+});
+
+test("rejects the browser client reaching the host layer", async (t) => {
+	const root = await fixture(t, {
+		"src/host/daemon.ts": "export const daemon = 1;\n",
+		"web/src/features/Consumer.tsx":
+			'import { daemon } from "../../../src/host/daemon.ts";\nexport const Consumer = () => daemon;\n',
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /the web layer may not reach the host layer/);
+});
+
+test("accepts the host layer and the browser client reaching the pure layers", async (t) => {
+	const root = await fixture(t, {
+		"src/core/document.ts": "export const document = 1;\n",
+		"src/viewmodel/index.ts": 'export { document as projection } from "../core/document.ts";\n',
+		"src/host/worker.ts": [
+			'import { document } from "../core/document.ts";',
+			'import { projection } from "../viewmodel/index.ts";',
+			"export const worker = document + projection;",
+		].join("\n"),
+		"web/src/features/Consumer.tsx": [
+			'import { document } from "../../../src/core/document.ts";',
+			'import { projection } from "../../../src/viewmodel/index.ts";',
+			"export const Consumer = () => document + projection;",
+		].join("\n"),
+	});
+	assert.deepEqual(violations(root), []);
+});
+
+test("rejects Node builtins in a pure layer, wherever the file is", async (t) => {
+	const root = await fixture(t, {
+		"src/core/paths.ts": 'import { join } from "node:path";\nexport const path = join("a", "b");\n',
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /the core layer is browser-safe and may not reach Node builtins/);
+});
+
+test("allows Node builtins in the host layer", async (t) => {
+	const root = await fixture(t, {
+		"src/host/worker.ts": 'import { join } from "node:path";\nexport const path = join("a", "b");\n',
+	});
+	assert.deepEqual(violations(root), []);
+});
+
+test("rejects an undeclared directory in a component root", async (t) => {
+	const root = await fixture(t, {
+		"src/host/widgets/impl.ts": "export const widget = 1;\n",
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /src\/host\/widgets is not a declared component/);
+});
+
+test("accepts plain files in a component root and modules outside one", async (t) => {
+	const root = await fixture(t, {
+		"src/host/worker.ts": "export const worker = 1;\n",
+		"web/src/render/markdown.ts": "export const markdown = 1;\n",
+	});
+	assert.deepEqual(violations(root), []);
+});
+
+test("rejects a component whose declared door is missing", async (t) => {
+	const root = await fixture(t, { "src/host/worker.ts": "export const worker = 1;\n" });
+	await rm(join(root, "src", "viewmodel", "index.ts"));
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /src\/viewmodel\/index\.ts is missing — ViewModel declares it as a public entry/);
+});
+
+test("rejects a layer importing a package entry point", async (t) => {
+	// Resolving the path lands on `src/index.ts`, outside every layer, so only a
+	// named entry point can catch the barrel that re-exports the ViewModel.
+	const root = await fixture(t, {
+		"src/index.ts": 'export * from "./viewmodel/index.ts";\n',
+		"src/core/bad.ts": 'import { project } from "../index.ts";\nexport const value = project;\n',
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /the core layer may not import a package entry point/);
+});
+
+test("accepts a shared leaf outside every layer", async (t) => {
+	const root = await fixture(t, {
+		"src/version.ts": "export const version = 1;\n",
+		"src/host/worker.ts": 'import { version } from "../version.ts";\nexport const worker = version;\n',
+	});
+	assert.deepEqual(violations(root), []);
 });
 
 test("the CLI reports the fixture failures and exits non-zero", async (t) => {

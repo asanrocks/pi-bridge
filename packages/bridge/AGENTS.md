@@ -34,7 +34,12 @@ Then read the docs for the area being changed:
   outside world: its files may import only the dependencies listed in
   `scripts/check-bridge-boundaries.mjs`. Inside a component, state belongs to
   the instance: no module-level mutable state, and dependencies enter through
-  the contract's injected seams.
+  the contract's injected seams. The same gate orders the layers for the files
+  no component owns: `core` imports nothing above it, `viewmodel` only `core`,
+  `host` both, and the web client both but never `host`; `node:*` is the host's
+  alone. `src/core/` and `src/host/` are component roots — every immediate
+  subdirectory is a declared component, so a new directory there is a table
+  entry, not an accident.
 - The browser Session component owns selection, the replica, lazy demand, and
   cache consequences. `web/src/infra/net/sessionApp.ts` is its only production
   wiring: it holds the current socket, owns the application instance (released
