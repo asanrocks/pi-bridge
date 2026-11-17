@@ -154,8 +154,13 @@ would never settle away. The one exception is a nested tool call
 the result of the call that issued it.
 
 `createEntryProjection` is the authoritative half, and the only entry
-lifecycle: `refresh(snapshot)` installs pi's appended suffix, and `settle()`
-removes live forms that never persisted. For every entry a refresh installs,
+lifecycle. Every step takes the current Document and returns the next Document
+with its Patch in one transition: `refresh(snapshot)` installs pi's appended
+suffix, and `settle()` removes live forms that never persisted. Runtime status
+that is not derived from entries — streaming and compaction flags, model,
+thinking level, context usage, in-flight tool anchors, pending steer, and the
+recovery kind — belongs to the Manager, which merges its operations with the
+projection's transition before publishing. For every entry a refresh installs,
 the persisted projection replaces whatever the document had under that id —
 content, parent, timestamp, `isSealed: true`, and the file `ord` — or is added
 when no event announced it (silent appends such as a label). A wholesale list

@@ -1,8 +1,6 @@
 import type { AgentSessionEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
-import { toEntry } from "../../src/core/document.ts";
 import {
-	applyEvent,
 	applyPatch,
 	type CacheEntryRecord,
 	computeCursor,
@@ -12,8 +10,9 @@ import {
 	type PersistedEntry,
 	planCacheWrites,
 	seedDocument,
+	toEntry,
 } from "../../src/core/index.ts";
-import { createDriver } from "./projection-driver.ts";
+import { applyEvent, createDriver } from "./projection-driver.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures

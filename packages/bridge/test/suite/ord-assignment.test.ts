@@ -1,7 +1,7 @@
 import type { AgentSessionEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
-import { applyEvent, type Document, initFromEntries, isEntrySealed } from "../../src/core/index.ts";
-import { createDriver } from "./projection-driver.ts";
+import { type Document, initFromEntries, isEntrySealed } from "../../src/core/index.ts";
+import { applyEvent, createDriver } from "./projection-driver.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures

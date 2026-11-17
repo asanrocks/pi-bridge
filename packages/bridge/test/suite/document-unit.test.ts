@@ -1,7 +1,6 @@
 import type { AgentSessionEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import {
-	applyEvent,
 	applyPatch,
 	type Content,
 	computeObjectDiff,
@@ -15,7 +14,7 @@ import {
 	setAtPath,
 	snapshotForWire,
 } from "../../src/core/index.ts";
-import { createDriver } from "./projection-driver.ts";
+import { applyEvent, createDriver } from "./projection-driver.ts";
 
 // For tests: cast Entry to a loose shape for property access.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -399,56 +398,24 @@ describe("initFromEntries", () => {
 // ---------------------------------------------------------------------------
 
 describe("applyEvent", () => {
-	describe("agent lifecycle", () => {
-		it("agent_start sets isStreaming", () => {
-			let doc = emptyDoc();
-			const patch = applyEvent(doc, { type: "agent_start" } as AgentSessionEvent);
-			expect(patch).not.toBeNull();
-			doc = applyPatch(doc, patch!.ops);
-			expect(doc.status.isStreaming).toBe(true);
-		});
-
-		it("agent_settled clears isStreaming", () => {
-			let doc = emptyDoc();
-			doc = applyPatch(doc, applyEvent(doc, { type: "agent_start" } as AgentSessionEvent)!.ops);
-			const patch = applyEvent(doc, { type: "agent_settled" } as AgentSessionEvent);
-			doc = applyPatch(doc, patch!.ops);
+	describe("runtime status belongs to the Manager", () => {
+		it("projects no entry patch for agent, compaction, level, name, or queue events", () => {
+			const doc = emptyDoc();
+			const events = [
+				{ type: "agent_start" },
+				{ type: "agent_settled" },
+				{ type: "compaction_start", reason: "manual" },
+				{ type: "compaction_end", reason: "manual", result: undefined, aborted: false, willRetry: false },
+				{ type: "thinking_level_changed", level: "high" },
+				{ type: "session_info_changed", name: "renamed" },
+				{ type: "queue_update", steering: ["next"], followUp: [] },
+			] as unknown as AgentSessionEvent[];
+			for (const event of events) {
+				expect(applyEvent(doc, event)).toBeNull();
+			}
 			expect(doc.status.isStreaming).toBe(false);
-		});
-	});
-
-	describe("compaction lifecycle", () => {
-		it("compaction_start sets isCompacting", () => {
-			let doc = emptyDoc();
-			const patch = applyEvent(doc, { type: "compaction_start", reason: "manual" } as AgentSessionEvent);
-			doc = applyPatch(doc, patch!.ops);
-			expect(doc.status.isCompacting).toBe(true);
-		});
-
-		it("compaction_end clears isCompacting", () => {
-			let doc = emptyDoc();
-			doc = applyPatch(
-				doc,
-				applyEvent(doc, { type: "compaction_start", reason: "manual" } as AgentSessionEvent)!.ops,
-			);
-			const patch = applyEvent(doc, {
-				type: "compaction_end",
-				reason: "manual",
-				result: undefined,
-				aborted: false,
-				willRetry: false,
-			} as AgentSessionEvent);
-			doc = applyPatch(doc, patch!.ops);
 			expect(doc.status.isCompacting).toBe(false);
-		});
-	});
-
-	describe("thinking_level_changed", () => {
-		it("updates status.thinkingLevel", () => {
-			let doc = emptyDoc();
-			const patch = applyEvent(doc, { type: "thinking_level_changed", level: "high" } as AgentSessionEvent);
-			doc = applyPatch(doc, patch!.ops);
-			expect(doc.status.thinkingLevel).toBe("high");
+			expect(doc.status.pendingSteer).toEqual([]);
 		});
 	});
 
@@ -948,17 +915,14 @@ describe("applyEvent", () => {
 
 	describe("message_end", () => {
 		it("updates assistant metadata and leafId", () => {
-			let doc = emptyDoc();
-			doc = applyPatch(
-				doc,
-				applyEvent(doc, {
-					type: "message_start",
-					entryId: "a1",
-					message: msg("assistant", ""),
-				} as unknown as AgentSessionEvent)!.ops,
-			);
+			const driver = createDriver(emptyDoc());
+			driver.applyEvent({
+				type: "message_start",
+				entryId: "a1",
+				message: msg("assistant", ""),
+			} as unknown as AgentSessionEvent);
 
-			const patch = applyEvent(doc, {
+			driver.applyEvent({
 				type: "message_end",
 				entryId: "a1",
 				message: {
@@ -979,8 +943,8 @@ describe("applyEvent", () => {
 					timestamp: 0,
 				},
 			} as unknown as AgentSessionEvent);
-			doc = applyPatch(doc, patch!.ops);
 
+			const doc = driver.document;
 			const e = lo(doc.entries.a1) as Extract<Entry, { kind: "message" }>;
 			expect(e.api).toBe("anthropic");
 			expect(e.stopReason).toBe("stop");
@@ -1000,20 +964,17 @@ describe("applyEvent", () => {
 		});
 
 		it("updates leafId to the tool result's own entry for toolResult role", () => {
-			let doc = emptyDoc();
+			const driver = createDriver(emptyDoc());
 			// Add the tool result's live form under the id pi reserved for it.
-			doc = applyPatch(
-				doc,
-				applyEvent(doc, {
-					type: "tool_execution_start",
-					toolCallId: "tc1",
-					toolName: "read",
-					args: {},
-					entryId: "tr1",
-				} as unknown as AgentSessionEvent)!.ops,
-			);
+			driver.applyEvent({
+				type: "tool_execution_start",
+				toolCallId: "tc1",
+				toolName: "read",
+				args: {},
+				entryId: "tr1",
+			} as unknown as AgentSessionEvent);
 
-			const patch = applyEvent(doc, {
+			driver.applyEvent({
 				type: "message_end",
 				entryId: "tr1",
 				message: {
@@ -1025,23 +986,19 @@ describe("applyEvent", () => {
 					timestamp: 0,
 				},
 			} as unknown as AgentSessionEvent);
-			doc = applyPatch(doc, patch!.ops);
 
-			expect(doc.status.leafId).toBe("tr1");
+			expect(driver.document.status.leafId).toBe("tr1");
 		});
 
 		it("updates leafId to the user entry's own id for user role", () => {
-			let doc = emptyDoc();
-			doc = applyPatch(
-				doc,
-				applyEvent(doc, {
-					type: "message_start",
-					entryId: "u1",
-					message: msg("user", "hello"),
-				} as unknown as AgentSessionEvent)!.ops,
-			);
+			const driver = createDriver(emptyDoc());
+			driver.applyEvent({
+				type: "message_start",
+				entryId: "u1",
+				message: msg("user", "hello"),
+			} as unknown as AgentSessionEvent);
 
-			const patch = applyEvent(doc, {
+			driver.applyEvent({
 				type: "message_end",
 				entryId: "u1",
 				message: {
@@ -1050,9 +1007,8 @@ describe("applyEvent", () => {
 					timestamp: 0,
 				},
 			} as unknown as AgentSessionEvent);
-			doc = applyPatch(doc, patch!.ops);
 
-			expect(doc.status.leafId).toBe("u1");
+			expect(driver.document.status.leafId).toBe("u1");
 		});
 	});
 
@@ -1112,18 +1068,15 @@ describe("applyEvent", () => {
 			// replace — the skeleton's content is null); every progressive
 			// update after it is a lazy-marked append of the new suffix, so
 			// the wire cost of a streamed tool result is linear in the body.
-			let doc = emptyDoc();
-			doc = applyPatch(
-				doc,
-				applyEvent(doc, {
-					type: "tool_execution_start",
-					entryId: "tr1",
-					toolCallId: "tc1",
-					toolName: "read",
-					args: {},
-				} as AgentSessionEvent)!.ops,
-			);
-			const first = applyEvent(doc, {
+			const driver = createDriver(emptyDoc());
+			driver.applyEvent({
+				type: "tool_execution_start",
+				entryId: "tr1",
+				toolCallId: "tc1",
+				toolName: "read",
+				args: {},
+			} as AgentSessionEvent);
+			const first = driver.applyEvent({
 				type: "tool_execution_update",
 				entryId: "tr1",
 				toolCallId: "tc1",
@@ -1134,9 +1087,9 @@ describe("applyEvent", () => {
 			expect(first).toEqual([
 				{ op: "replace", path: "/entries/tr1/content", value: [{ type: "text", text: "chunk-1" }] },
 			]);
-			doc = applyPatch(doc, first);
 
-			const second = applyEvent(doc, {
+			const beforeSecond = driver.document;
+			const second = driver.applyEvent({
 				type: "tool_execution_update",
 				entryId: "tr1",
 				toolCallId: "tc1",
@@ -1147,8 +1100,8 @@ describe("applyEvent", () => {
 			expect(second).toEqual([{ op: "append", path: "/entries/tr1/content/0/text", value: "chunk-2", lazy: true }]);
 			// Convergence: applying the suffix append yields exactly the
 			// wholesale replace's result.
-			const appended = applyPatch(doc, second);
-			const replaced = applyPatch(doc, [
+			const appended = driver.document;
+			const replaced = applyPatch(beforeSecond, [
 				{ op: "replace", path: "/entries/tr1/content", value: [{ type: "text", text: "chunk-1chunk-2" }] },
 			]);
 			expect((lo(appended.entries.tr1) as { content: Array<{ text: string }> }).content).toEqual(
@@ -1298,50 +1251,6 @@ describe("applyEvent", () => {
 			expect(driver.document.entries.cu1.kind).toBe("custom");
 			expect((driver.document.entries.cu1 as Extract<Entry, { kind: "custom" }>).customType).toBe("my-plugin");
 			expect(driver.document.status.leafId).toBe("cu1");
-		});
-	});
-
-	describe("queue_update", () => {
-		it("surfaces steering as a /status/pendingSteer replace patch", () => {
-			let doc = emptyDoc();
-			const patch = applyEvent(doc, {
-				type: "queue_update",
-				steering: ["actually use Python"],
-				followUp: [],
-			});
-			expect(patch).not.toBeNull();
-			expect(patch!.ops).toEqual([{ op: "replace", path: "/status/pendingSteer", value: ["actually use Python"] }]);
-			doc = applyPatch(doc, patch!.ops);
-			expect(doc.status.pendingSteer).toEqual(["actually use Python"]);
-		});
-
-		it("clears pendingSteer when the queue drains to empty", () => {
-			let doc: Document = setAtPath(emptyDoc(), "/status/pendingSteer", ["stale"]);
-			const patch = applyEvent(doc, { type: "queue_update", steering: [], followUp: [] });
-			expect(patch).not.toBeNull();
-			doc = applyPatch(doc, patch!.ops);
-			expect(doc.status.pendingSteer).toEqual([]);
-		});
-
-		it("does not surface followUp (steer-only MVP)", () => {
-			let doc = emptyDoc();
-			const patch = applyEvent(doc, {
-				type: "queue_update",
-				steering: ["do X"],
-				followUp: ["then do Y"],
-			});
-			doc = applyPatch(doc, patch!.ops);
-			expect(doc.status.pendingSteer).toEqual(["do X"]);
-		});
-
-		it("preserves order across sequential queue_update events (native FIFO)", () => {
-			let doc = emptyDoc();
-			doc = applyPatch(doc, applyEvent(doc, { type: "queue_update", steering: ["first"], followUp: [] })!.ops);
-			doc = applyPatch(
-				doc,
-				applyEvent(doc, { type: "queue_update", steering: ["first", "second"], followUp: [] })!.ops,
-			);
-			expect(doc.status.pendingSteer).toEqual(["first", "second"]);
 		});
 	});
 });

@@ -7,14 +7,46 @@ import type { AgentSessionEvent, SessionEntry } from "@earendil-works/pi-coding-
 import { describe, expect, it } from "vitest";
 import {
 	applyPatch,
-	createEntryProjection,
+	createEntryProjection as createCoreProjection,
 	type Document,
 	type Entry,
 	type EntrySnapshot,
 	initFromEntries,
 	isEntrySealed,
+	type Patch,
 	type PatchOp,
 } from "../../src/core/index.ts";
+
+/** Keep the fixtures' holder-shaped drive while exercising the transition API:
+ * each step installs the returned Document and hands back its Patch. */
+function createEntryProjection(holder: { document: Document }) {
+	const projection = createCoreProjection();
+	return {
+		get position() {
+			return projection.position;
+		},
+		applyEvent(event: AgentSessionEvent): Patch | null {
+			const transition = projection.applyEvent(holder.document, event);
+			holder.document = transition.document;
+			return transition.patch;
+		},
+		refresh(snapshot: EntrySnapshot): Patch | null {
+			const transition = projection.refresh(holder.document, snapshot);
+			holder.document = transition.document;
+			return transition.patch;
+		},
+		refreshFrom(read: (from: number) => EntrySnapshot): Patch | null {
+			const transition = projection.refreshFrom(holder.document, read);
+			holder.document = transition.document;
+			return transition.patch;
+		},
+		settle(): Patch | null {
+			const transition = projection.settle(holder.document);
+			holder.document = transition.document;
+			return transition.patch;
+		},
+	};
+}
 
 function emptyDoc(): Document {
 	return {
@@ -69,6 +101,22 @@ function snapshot(entries: SessionEntry[], from: number, leafId: string | null):
 function apply(doc: Document, ops: PatchOp[] | undefined): Document {
 	return ops ? applyPatch(doc, ops) : doc;
 }
+
+describe("projection transitions", () => {
+	it("keeps the next document and its patch together", () => {
+		const projection = createCoreProjection();
+		const start = emptyDoc();
+		const entries = [userEntry("u1", null, "hi"), assistantEntry("a1", "u1", "hello")];
+
+		const changed = projection.refresh(start, snapshot(entries, 0, "a1"));
+		if (changed.patch === null) throw new Error("expected a patch");
+		expect(applyPatch(start, changed.patch.ops)).toEqual(changed.document);
+
+		const same = projection.refresh(changed.document, snapshot(entries, projection.position, "a1"));
+		expect(same.patch).toBeNull();
+		expect(same.document).toBe(changed.document);
+	});
+});
 
 describe("entry projection", () => {
 	it("installs silent appends without individual entry events", () => {

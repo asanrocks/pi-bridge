@@ -1,7 +1,6 @@
 import type { AgentSessionEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import {
-	applyEvent,
 	applyPatch,
 	buildInitialSync,
 	type CacheEntryRecord,
@@ -13,7 +12,7 @@ import {
 	seedDocument,
 	validateCursor,
 } from "../../src/core/index.ts";
-import { createDriver, type ProjectionDriver } from "./projection-driver.ts";
+import { applyEvent, createDriver, type ProjectionDriver } from "./projection-driver.ts";
 
 /** Synthetic session address for the initial-sync frames. */
 const REF: SessionRef = { projectId: "p", sessionId: "s", stem: "2026-01-01_s" };

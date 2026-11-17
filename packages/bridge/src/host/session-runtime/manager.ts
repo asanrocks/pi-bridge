@@ -439,6 +439,29 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		}
 	};
 
+	const runtimeStatusOps = (event: AgentSessionEvent): PatchOp[] => {
+		switch (event.type) {
+			case "agent_start":
+				return [{ op: "replace", path: "/status/isStreaming", value: true }];
+			case "agent_settled":
+				return [{ op: "replace", path: "/status/isStreaming", value: false }];
+			case "compaction_start":
+				return [{ op: "replace", path: "/status/isCompacting", value: true }];
+			case "compaction_end":
+				return [{ op: "replace", path: "/status/isCompacting", value: false }];
+			case "thinking_level_changed":
+				return [{ op: "replace", path: "/status/thinkingLevel", value: event.level }];
+			case "session_info_changed":
+				return event.name === undefined ? [] : [{ op: "replace", path: "/status/name", value: event.name }];
+			case "queue_update":
+				// Wire-eager steer state: a client renders pending draft chips.
+				// followUp is not surfaced (steer-only MVP).
+				return [{ op: "replace", path: "/status/pendingSteer", value: [...event.steering] }];
+			default:
+				return [];
+		}
+	};
+
 	const processEvent = (event: AgentSessionEvent) => {
 		// Ephemeral in-flight anchor — bridge-only, never persisted. A whole-object
 		// replace avoids toolCallId path escaping (ids are opaque). The client
@@ -456,10 +479,12 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		// The live half: create or update the form of the item in flight. The
 		// persistent half is discovered below from pi's entry list, so an event
 		// payload is never treated as proof that an entry exists.
-		const livePatch = projection.applyEvent(event);
+		const statusOps = runtimeStatusOps(event);
+		const transition = projection.applyEvent(state.document, event);
+		state.document = transition.document;
 		{
-			// The projection already applied its ops to the canonical Document.
-			const ops = [...(livePatch?.ops ?? []), ...inFlightOps];
+			const ops = [...(transition.patch?.ops ?? []), ...statusOps, ...inFlightOps];
+			if (statusOps.length > 0) state.document = applyPatch(state.document, statusOps);
 			if (inFlightOps.length > 0) state.document = applyPatch(state.document, inFlightOps);
 			// After this event's Document state, so a listener reading `activity()`
 			// sees the phase and the liveness anchors it is reconciled against
@@ -556,8 +581,8 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	// Bootstrap the canonical Document from pi's entry list. The projection owns
 	// every later merge of live forms and persisted entries.
 	const state: { document: Document } = { document: initFromEntries([]) };
-	const projection = createEntryProjection(state);
-	projection.refresh(sessionManager.readEntries(0));
+	const projection = createEntryProjection();
+	state.document = projection.refresh(state.document, sessionManager.readEntries(0)).document;
 	if (session.model) {
 		state.document = setAtPath(state.document, "/status/model", {
 			provider: session.model.provider,
@@ -610,11 +635,13 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		const ops: PatchOp[] = [];
 		const settling = options.settle === true && recoveryRun === null;
 		if (settling) {
-			const settled = projection.settle();
-			if (settled) ops.push(...settled.ops);
+			const settled = projection.settle(state.document);
+			state.document = settled.document;
+			if (settled.patch) ops.push(...settled.patch.ops);
 		}
-		const refreshed = projection.refreshFrom((from) => sessionManager.readEntries(from));
-		if (refreshed) ops.push(...refreshed.ops);
+		const refreshed = projection.refreshFrom(state.document, (from) => sessionManager.readEntries(from));
+		state.document = refreshed.document;
+		if (refreshed.patch) ops.push(...refreshed.patch.ops);
 
 		// Status fields the entry list cannot supply.
 		const modelRef = session?.model ? { provider: session.model.provider, modelId: session.model.id } : undefined;

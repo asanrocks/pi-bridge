@@ -28,14 +28,11 @@ export { BridgeClient, DocumentMirror, planPull } from "./client.ts";
 export { CompactCodec } from "./compact-codec.ts";
 export {
 	__enableInvariantChecks,
-	applyEvent,
 	applyPatch,
 	computeObjectDiff,
 	deriveStatsForEntries,
 	filterPatchForSocket,
 	getAtPath,
-	initFromEntries,
-	projectEntry,
 	setAtPath,
 	snapshotForWire,
 } from "./document.ts";
@@ -60,8 +57,14 @@ export {
 	parseGitStampEntry,
 	sameGitIdentity,
 } from "./git-stamp.ts";
-export type { EntryProjection, EntrySnapshot } from "./projection.ts";
-export { createEntryProjection } from "./projection.ts";
+export type { EntryProjection, EntrySnapshot, ProjectionTransition } from "./projection/index.ts";
+export {
+	createEntryProjection,
+	initFromEntries,
+	projectEntry,
+	type SessionLifecycleEvent,
+	toEntry,
+} from "./projection/index.ts";
 export { compareQueueRows } from "./queue-order.ts";
 export type {
 	Reactor,

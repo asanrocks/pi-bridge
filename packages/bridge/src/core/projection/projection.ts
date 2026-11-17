@@ -20,55 +20,25 @@
 // ============================================================================
 
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import {
-	applyEvent as applyLiveEvent,
-	applyPatch,
-	deriveSessionName,
-	deriveStatsForEntries,
-	projectEntry,
-	type SessionLifecycleEvent,
-	setAtPath,
-} from "./document.ts";
-import { entryPath } from "./document-path.ts";
-import type { Document, Entry, JsonValue, Patch, PatchOp } from "./types.ts";
-import { isEntrySealed } from "./types.ts";
-
-/** One synchronous read of pi's entry list: see `SessionManager.readEntries`. */
-export interface EntrySnapshot {
-	/** The appended authoritative entries, in file order, starting at `from`. */
-	entries: SessionEntry[];
-	/** The position to read from next. */
-	next: number;
-	/** The leaf pi currently selects. */
-	leafId: string | null;
-	/** Changes when the ordered list is replaced wholesale. */
-	version: number;
-}
-
-export interface EntryProjection {
-	/** Apply a live event. Never writes an entry that already sealed. */
-	applyEvent(event: SessionLifecycleEvent): Patch | null;
-	/** Install authoritative entries, derive status, and select pi's leaf. */
-	refresh(snapshot: EntrySnapshot): Patch | null;
-	/** Read through `read` and refresh. A version change re-reads from zero,
-	 * because a suffix read from the old position describes a list that no
-	 * longer exists. */
-	refreshFrom(read: (from: number) => EntrySnapshot): Patch | null;
-	/** Remove live forms that have no authoritative entry. */
-	settle(): Patch | null;
-	/** The position the next refresh must read from. */
-	readonly position: number;
-}
+import { applyPatch, deriveSessionName, deriveStatsForEntries, deriveStatus } from "../document.ts";
+import { entryPath } from "../document-path.ts";
+import type { Document, Entry, JsonValue, PatchOp, PersistedEntry } from "../types.ts";
+import { isEntrySealed } from "../types.ts";
+import type { EntryProjection, EntrySnapshot, ProjectionTransition, SessionLifecycleEvent } from "./contract.ts";
+import { projectEntry } from "./convert.ts";
+import { applyEvent as applyLiveEvent } from "./live.ts";
 
 /** Entry lookup that may include entries a Patch has not been applied for. */
 type Lookup = (id: string) => Entry | undefined;
 
+const unchanged = (document: Document): ProjectionTransition => ({ document, patch: null });
+
 /**
- * Build a projection over `holder.document`. The holder is mutated in place, so
- * the caller keeps the Document in one place while the projection owns how it
- * changes.
+ * Build a projection. Every step takes the current canonical Document and
+ * returns the next one with its Patch: the projection owns its live-form set,
+ * read position, and list version, never the Document root.
  */
-export function createEntryProjection(holder: { document: Document }): EntryProjection {
+export function createEntryProjection(): EntryProjection {
 	/** Live forms by id, in creation order. */
 	const live = new Set<string>();
 	// pi's leaf as of the last refresh. Live forms may extend it; events never
@@ -76,12 +46,6 @@ export function createEntryProjection(holder: { document: Document }): EntryProj
 	let piLeaf: string | null = null;
 	let position = 0;
 	let version: number | null = null;
-
-	const emit = (ops: PatchOp[]): Patch | null => {
-		if (ops.length === 0) return null;
-		holder.document = applyPatch(holder.document, ops);
-		return { ops };
-	};
 
 	/** pi's selected path (its leaf and ancestors), cached per leaf. Sealed
 	 * entries are immutable, so the ancestor chain of one leaf only changes
@@ -117,19 +81,24 @@ export function createEntryProjection(holder: { document: Document }): EntryProj
 			while (cursor !== null && live.has(cursor)) {
 				cursor = lookup(cursor)?.parentId ?? null;
 			}
-			// `cursor` is the first sealed ancestor (null for a live root).
-			if (cursor !== null && selected.has(cursor)) return id;
+			// `cursor` is the first sealed ancestor (null for a live root). A live
+			// root is the selected continuation when pi has no leaf yet: it is the
+			// branch the user just started.
+			if (cursor === null ? piLeaf === null : selected.has(cursor)) return id;
 		}
 		return piLeaf;
 	};
 
-	const leafOp = (leaf: string | null): PatchOp | null =>
-		(holder.document.status.leafId ?? null) === leaf
+	const leafOp = (
+		document: Document,
+		leaf: string | null,
+	): { op: "replace"; path: string; value: JsonValue } | null =>
+		(document.status.leafId ?? null) === leaf
 			? null
 			: { op: "replace", path: "/status/leafId", value: (leaf ?? null) as unknown as JsonValue };
 
-	const refresh = (snapshot: EntrySnapshot): Patch | null => {
-		const doc = holder.document;
+	const refresh = (starting: Document, snapshot: EntrySnapshot): ProjectionTransition => {
+		const doc = starting;
 		const ops: PatchOp[] = [];
 		let base = position;
 		let rewrite = false;
@@ -206,20 +175,19 @@ export function createEntryProjection(holder: { document: Document }): EntryProj
 			ops.push({ op: "replace", path: "/status/leafId", value: (leaf ?? null) as unknown as JsonValue });
 			status = { ...status, leafId: leaf };
 		}
-		if (ops.length === 0) return null;
-		holder.document = { status, entries: after };
-		return { ops };
+		if (ops.length === 0) return unchanged(doc);
+		return { document: { status, entries: after }, patch: { ops } };
 	};
 
 	/** True when the event's target entry is already authoritative. */
-	const targetsSealed = (event: SessionLifecycleEvent): boolean => {
+	const targetsSealed = (document: Document, event: SessionLifecycleEvent): boolean => {
 		const entryId = (event as { entryId?: string }).entryId;
 		if (entryId === undefined) return false;
-		const entry = holder.document.entries[entryId];
+		const entry = document.entries[entryId];
 		return entry !== undefined && isEntrySealed(entry);
 	};
 
-	const applyEvent = (event: SessionLifecycleEvent): Patch | null => {
+	const applyEvent = (starting: Document, event: SessionLifecycleEvent): ProjectionTransition => {
 		// A delayed stream for an entry that already sealed must not overwrite
 		// persisted content, and must not recreate a live form.
 		const contentEvent =
@@ -229,11 +197,12 @@ export function createEntryProjection(holder: { document: Document }): EntryProj
 			event.type === "tool_execution_start" ||
 			event.type === "tool_execution_update" ||
 			event.type === "tool_execution_end";
-		if (contentEvent && targetsSealed(event)) return null;
+		if (contentEvent && targetsSealed(starting, event)) return unchanged(starting);
 
-		const patch = applyLiveEvent(holder.document, event);
-		if (!patch) return null;
+		const patch = applyLiveEvent(starting, event);
+		if (!patch) return unchanged(starting);
 
+		let document = applyPatch(starting, patch.ops);
 		const entryId = (event as { entryId?: string }).entryId;
 		const created = patch.ops.some(
 			(op) => op.op === "add" && entryId !== undefined && op.path === entryPath(entryId),
@@ -241,24 +210,30 @@ export function createEntryProjection(holder: { document: Document }): EntryProj
 		if (created && entryId !== undefined) live.add(entryId);
 
 		const ops = [...patch.ops];
-		const leafChange = leafOp(effectiveLeaf((id) => holder.document.entries[id]));
-		if (leafChange) ops.push(leafChange);
-		return emit(ops);
+		const leafChange = leafOp(
+			document,
+			effectiveLeaf((id) => document.entries[id]),
+		);
+		if (leafChange) {
+			document = applyPatch(document, [leafChange]);
+			ops.push(leafChange);
+		}
+		return { document, patch: { ops } };
 	};
 
 	/** Read through `read` and refresh, re-reading from zero when the entry
 	 * list was replaced wholesale: the suffix the old position selects belongs
 	 * to a list this projection no longer holds. */
-	const refreshFrom = (read: (from: number) => EntrySnapshot): Patch | null => {
+	const refreshFrom = (document: Document, read: (from: number) => EntrySnapshot): ProjectionTransition => {
 		let snapshot = read(position);
 		if (version !== null && snapshot.version !== version) {
 			snapshot = read(0);
 		}
-		return refresh(snapshot);
+		return refresh(document, snapshot);
 	};
 
-	const settle = (): Patch | null => {
-		const doc = holder.document;
+	const settle = (starting: Document): ProjectionTransition => {
+		const doc = starting;
 		const ops: PatchOp[] = [];
 		const after: Record<string, Entry> = { ...doc.entries };
 		for (const id of [...live]) {
@@ -267,15 +242,19 @@ export function createEntryProjection(holder: { document: Document }): EntryProj
 			delete after[id];
 			ops.push({ op: "remove", path: entryPath(id) });
 		}
-		if (ops.length === 0) return null;
+		if (ops.length === 0) return unchanged(doc);
 
 		const leaf = effectiveLeaf((id) => after[id]);
 		const stats = deriveStatsForEntries(after, leaf);
 		ops.push({ op: "replace", path: "/status/stats", value: stats as unknown as JsonValue });
+		const status = {
+			...doc.status,
+			...((doc.status.leafId ?? null) === leaf ? {} : { leafId: leaf }),
+		};
 		if ((doc.status.leafId ?? null) !== leaf) {
 			ops.push({ op: "replace", path: "/status/leafId", value: (leaf ?? null) as unknown as JsonValue });
 		}
-		return emit(ops);
+		return { document: { status, entries: after }, patch: { ops } };
 	};
 
 	return {
@@ -289,20 +268,17 @@ export function createEntryProjection(holder: { document: Document }): EntryProj
 	};
 }
 
-/** Set one status field, returning the op only when the value changed. */
-export function statusOp(doc: Document, path: string, value: unknown): PatchOp | null {
-	const current = getStatusAt(doc, path);
-	if (JSON.stringify(current) === JSON.stringify(value)) return null;
-	return { op: "replace", path, value: (value ?? null) as unknown as JsonValue };
-}
-
-function getStatusAt(doc: Document, path: string): unknown {
-	let cursor: unknown = doc;
-	for (const key of path.split("/").filter((part) => part !== "")) {
-		if (cursor === null || typeof cursor !== "object") return undefined;
-		cursor = (cursor as Record<string, unknown>)[key];
+/** Bootstrap a full-fidelity Document from pi's durable entry list. */
+export function initFromEntries(entries: SessionEntry[]): Document {
+	const entryMap: Record<string, PersistedEntry> = {};
+	for (let i = 0; i < entries.length; i++) {
+		// ADR 09: bootstrapped entries are authoritative, so they are sealed and
+		// carry their file position immediately.
+		const projected = projectEntry(entries[i], i);
+		entryMap[entries[i].id] = projected;
 	}
-	return cursor;
+	return {
+		status: deriveStatus(entryMap),
+		entries: entryMap,
+	};
 }
-
-export { setAtPath };

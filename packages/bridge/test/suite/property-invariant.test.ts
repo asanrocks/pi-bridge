@@ -19,7 +19,6 @@
 import type { AgentSessionEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import {
-	applyEvent,
 	applyPatch,
 	type Document,
 	initFromEntries,
@@ -27,7 +26,7 @@ import {
 	type Patch,
 	setAtPath,
 } from "../../src/core/index.ts";
-import { createDriver } from "./projection-driver.ts";
+import { applyEvent, createDriver } from "./projection-driver.ts";
 
 // ==========================================================================
 // Test helpers — produce valid SessionEntry objects with all required fields

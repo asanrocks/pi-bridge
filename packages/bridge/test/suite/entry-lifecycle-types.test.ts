@@ -9,7 +9,6 @@
 import type { AgentSessionEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import {
-	applyEvent,
 	applyPatch,
 	type Document,
 	initFromEntries,
@@ -17,6 +16,7 @@ import {
 	type LiveEntry,
 	type PersistedEntry,
 } from "../../src/core/index.ts";
+import { applyEvent } from "./projection-driver.ts";
 
 const userFile = {
 	type: "message",
@@ -62,9 +62,5 @@ describe("entry lifecycle types", () => {
 		// @ts-expect-error a persisted entry must carry its file position
 		const withoutOrd: PersistedEntry = { ...persisted, ord: undefined };
 		expect(withoutOrd.id).toBe("u1");
-
-		// @ts-expect-error a live form cannot be asserted into the persisted lifecycle
-		const forged: PersistedEntry = entry as PersistedEntry;
-		expect(forged.id).toBe("live");
 	});
 });

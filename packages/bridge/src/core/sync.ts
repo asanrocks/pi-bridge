@@ -13,8 +13,9 @@
 // ============================================================================
 
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { projectEntry, stripLazyFields } from "./document.ts";
+import { stripLazyFields } from "./document.ts";
 import { entryPath } from "./document-path.ts";
+import { projectEntry } from "./projection/index.ts";
 import type { Document, Entry, InitialSyncFrame, JsonValue, PatchOp, PrefixCursor, SessionRef } from "./types.ts";
 import { isEntrySealed } from "./types.ts";
 

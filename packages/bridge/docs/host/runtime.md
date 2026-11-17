@@ -500,10 +500,18 @@ existing Activation.
 
 The Manager applies pi events to its Document and emits patches to registered
 listeners. pi is an asynchronous machine: an event describes the item in
-flight, while pi's entry list is authoritative. The Manager therefore merges
-two inputs through one refresh boundary — `SessionManager.readEntries(from)`
-returns the appended entries, the next position, the selected leaf, and a list
-version — and never treats an event payload as proof that an entry exists.
+flight, while pi's entry list is authoritative. The entry-projection component
+(`src/core/projection/`) owns that merge: each transition returns the next
+Document and the Patch that produced it together, so installing state and
+publishing the patch cannot diverge. The Manager owns runtime status — the
+streaming/compaction flags, model, thinking level, context usage, in-flight
+tool anchors, pending steer, and recovery kind — and merges those operations
+with the projection's transition.
+
+The Manager merges two inputs through one refresh boundary —
+`SessionManager.readEntries(from)` returns the appended entries, the next
+position, the selected leaf, and a list version — and never treats an event
+payload as proof that an entry exists.
 
 A refresh installs each persisted entry under its own id (content, parent,
 timestamp, `isSealed: true`, and `ord`), including entries no event announced,

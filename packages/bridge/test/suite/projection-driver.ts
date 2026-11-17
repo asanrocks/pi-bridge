@@ -7,6 +7,12 @@
 import type { AgentSessionEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { createEntryProjection, type Document, type Patch } from "../../src/core/index.ts";
 
+/** One isolated live-event step: tests that do not exercise projection state
+ * still go through the production transition, never a second event reducer. */
+export function applyEvent(document: Document, event: AgentSessionEvent): Patch | null {
+	return createEntryProjection().applyEvent(document, event).patch;
+}
+
 export interface ProjectionDriver {
 	/** The canonical document the projection mutates in place. */
 	readonly document: Document;
@@ -23,8 +29,8 @@ export interface ProjectionDriver {
 }
 
 export function createDriver(initial: Document): ProjectionDriver {
-	const holder = { document: initial };
-	const projection = createEntryProjection(holder);
+	let document = initial;
+	const projection = createEntryProjection();
 	let version = 1;
 
 	const leafOf = (entries: SessionEntry[], leafId?: string | null): string | null =>
@@ -32,26 +38,39 @@ export function createDriver(initial: Document): ProjectionDriver {
 
 	return {
 		get document() {
-			return holder.document;
+			return document;
 		},
-		applyEvent: (event) => projection.applyEvent(event),
-		refresh: (entries, leafId) =>
-			projection.refresh({
+		applyEvent: (event) => {
+			const transition = projection.applyEvent(document, event);
+			document = transition.document;
+			return transition.patch;
+		},
+		refresh: (entries, leafId) => {
+			const transition = projection.refresh(document, {
 				entries: entries.slice(projection.position),
 				next: entries.length,
 				leafId: leafOf(entries, leafId),
 				version,
-			}),
+			});
+			document = transition.document;
+			return transition.patch;
+		},
 		rewrite: (entries, leafId) => {
 			version += 1;
-			return projection.refresh({
+			const transition = projection.refresh(document, {
 				entries: [...entries],
 				next: entries.length,
 				leafId: leafOf(entries, leafId),
 				version,
 			});
+			document = transition.document;
+			return transition.patch;
 		},
-		settle: () => projection.settle(),
+		settle: () => {
+			const transition = projection.settle(document);
+			document = transition.document;
+			return transition.patch;
+		},
 		get position() {
 			return projection.position;
 		},
