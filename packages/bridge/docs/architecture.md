@@ -167,7 +167,13 @@ address reservation, the trash move with its subtree, and the per-directory
 exclusion lock. Its public entry is the declared operations, and its
 `contract.ts` is the validated `ProjectConfig` a caller addresses — never a
 bare directory — so the canonical path resolution and the reserved namespaces
-stay private. The Daemon
+stay private. The agent control component (`src/host/agent-control/`) owns the
+collaboration tool surface over Sessions: the live agent tree with its turn
+capacity, wait, and residency policies, the canonical task-path grammar, the
+inter-agent envelope, and the role briefs. Creation, delivery, probing, and the
+path/stem mapping are the Worker's, injected as `AgentControlDeps`; a Session
+runtime is given only the component's type-only `AgentToolProvider`, so the
+tree stays behind the tools. The Daemon
 owns Connection registration, the browser attachment stream, delivery, HTTP
 serving, and two daemon-global credential services (dictation, text polish). Everything that
 executes — Projects, Session storage, the Activation registry, Manager
@@ -478,7 +484,7 @@ guarded against.
 | Browser Session component (`web/src/infra/session/`) | Navigation transitions, replica ingestion, live publication, cache write-through, and lazy-demand pulls | Steps apply in mailbox order; buffered live operations are dropped by an initial-sync barrier and by `close`; cache writes gate on the committed session id and on the instance's lifetime | `close()` — stops publication synchronously, drops the schedule, drains admitted work |
 | Connection pipeline | Push routing; listing and daemon frame application | `disposed` freezes writes; a queue revision gap replaces the socket | `cleanup()` — frozen; drops the Session component's pending publication for that socket |
 | Worker service (`host/worker/contract.ts`) | Observations and target-addressed commands across the Daemon → Worker boundary | Address-keyed reservations; a command names its target's activation and is refused once it ended; an observation is released independently | `dispose()` — stop admission, drain observations and admitted work, dispose every runtime |
-| Agent control (`host/agent-control.ts`) | Spawned-agent records, per-agent mailbox activity counters, one `wait_agent` timer per waiting tool call, and the residency high-water; the agent tree itself is read from Session stems, not stored | A settlement is pushed to the spawner's mailbox and resolves waiters; a record whose runtime was unloaded is loaded from its address when addressed; the storage layout is the tree, so a spawn's directory decides its parent and its name is claimed by creating the file exclusively | Timer cleared when the wait resolves (mailbox activity, steered input, or the deadline); settled runtimes past the high-water are unloaded with their status kept; the Worker's runtime disposal ends every agent. The path/stem mapping is the Worker's (`stemForAgentPath`, reached through `AgentControlDeps.addressOf`); the tool names and mail payload are `core/agent-contract.ts` |
+| Agent control (`host/agent-control/`) | Spawned-agent records, per-agent mailbox activity counters, one `wait_agent` timer per waiting tool call, and the residency high-water; the agent tree itself is read from Session stems, not stored | A settlement is pushed to the spawner's mailbox and resolves waiters; a record whose runtime was unloaded is loaded from its address when addressed; the storage layout is the tree, so a spawn's directory decides its parent and its name is claimed by creating the file exclusively | Timer cleared when the wait resolves (mailbox activity, steered input, or the deadline); settled runtimes past the high-water are unloaded with their status kept; the Worker's runtime disposal ends every agent. The path/stem mapping is the Worker's (`stemForAgentPath`, reached through `AgentControlDeps.addressOf`); the tool names and mail payload are `core/agent-contract.ts` |
 
 ## 8. Test design
 

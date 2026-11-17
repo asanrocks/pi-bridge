@@ -37,7 +37,7 @@ import {
 	setAtPath,
 } from "../../core/index.ts";
 import { buildInterruptedToolsRelay } from "../../core/recovery.ts";
-import type { AgentControlService } from "../agent-control.ts";
+import type { AgentToolProvider } from "../agent-control/contract.ts";
 import { createGitStampExtensionWithTrigger, type GitStampDeps, type GitStampTrigger } from "../git-stamp-extension.ts";
 import { resolveActivity } from "../process-title.ts";
 import type { ContextMail, SessionActivity, SessionObserver, SessionPhase, Settlement } from "./contract.ts";
@@ -103,10 +103,11 @@ export interface CreateManagerOptions {
 	model?: Model<string>;
 	/** Custom tools to register. */
 	customTools?: ToolDefinition[];
-	/** Codex-style agent-control tools for this Session. `parent` resolves the
-	 * Session's own address; it is read at tool-call time, after registration. */
-	agentControl?: {
-		readonly service: AgentControlService;
+	/** Codex-style collaboration tools for this Session, through the one surface
+	 * the runtime is given. `parent` resolves the Session's own address; it is
+	 * read at tool-call time, after registration. */
+	agentTools?: {
+		readonly provider: AgentToolProvider;
 		readonly parent: () => SessionRef;
 	};
 	/** Write git identity stamps (host/git-stamps.md). Default: true. Test seam. */
@@ -533,7 +534,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	};
 
 	const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd: runtimeCwd, sessionManager: sm }) => {
-		const agentControlTools = options.agentControl?.service.toolsFor(options.agentControl.parent) ?? [];
+		const agentTools = options.agentTools?.provider.toolsFor(options.agentTools.parent) ?? [];
 		const services: AgentSessionServices = await createAgentSessionServices({
 			cwd: runtimeCwd,
 			agentDir,
@@ -558,7 +559,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			services,
 			sessionManager: sm,
 			model: options.model,
-			customTools: [...(options.customTools ?? []), ...agentControlTools],
+			customTools: [...(options.customTools ?? []), ...agentTools],
 		});
 		return {
 			...result,

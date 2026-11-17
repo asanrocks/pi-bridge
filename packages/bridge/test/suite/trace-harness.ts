@@ -123,11 +123,11 @@ export async function startTraceDaemon(
 	const runtimeFactory = async (factoryOpts: SessionRuntimeOptions) => {
 		const manager = await createManager({
 			...factoryOpts,
-			agentControl:
-				factoryOpts.agentControl === undefined
+			agentTools:
+				factoryOpts.agentTools === undefined
 					? undefined
 					: {
-							service: factoryOpts.agentControl,
+							provider: factoryOpts.agentTools,
 							parent: () => {
 								throw new Error("agent control is not wired in the trace harness");
 							},

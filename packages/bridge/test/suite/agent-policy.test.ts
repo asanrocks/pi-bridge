@@ -5,7 +5,8 @@
 // ============================================================================
 
 import { describe, expect, it } from "vitest";
-import { rootAgentPolicy, subAgentPolicy } from "../../src/host/agent-policy.ts";
+import { subAgentPolicy } from "../../src/host/agent-control/index.ts";
+import { rootAgentPolicy } from "../../src/host/agent-control/policy.ts";
 
 describe("subAgentPolicy", () => {
 	it("names the envelope, the tree, and where the final answer goes", () => {

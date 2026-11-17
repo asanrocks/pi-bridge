@@ -27,6 +27,7 @@ const fixtureComponents = [
 	"packages/bridge/src/core/replication",
 	"packages/bridge/src/core/projection",
 	"packages/bridge/src/host/session-runtime",
+	"packages/bridge/src/host/agent-control",
 	"packages/bridge/src/host/repository",
 	"packages/bridge/src/host/storage",
 	"packages/bridge/src/host/listings",
@@ -425,6 +426,48 @@ test("rejects Session storage reaching execution, listings, or the wire", async 
 	const found = violations(root);
 	assert.equal(found.length, 2);
 	assert.ok(found.every((failure) => /Session storage may reach only:/.test(failure)));
+});
+
+test("rejects an outside private import of Agent control", async (t) => {
+	// The live tree, capacity claims, and delivery are the component's: a caller
+	// uses the tool surface and the dependency seam, never a record operation.
+	const root = await fixture(t, {
+		"src/host/agent-control/control.ts": "export const createAgentControl = 1;\n",
+		"src/host/daemon.ts":
+			'import { createAgentControl } from "./agent-control/control.ts";\nexport const control = createAgentControl;\n',
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /Agent control internals are private/);
+});
+
+test("rejects the Session runtime reaching the Agent control service", async (t) => {
+	// A runtime is given the tool provider (contract.ts) and nothing else: the
+	// component entry would put the tree, delivery, and the Worker's deps behind
+	// the Session's execution.
+	const root = await fixture(t, {
+		"src/host/session-runtime/manager.ts":
+			'import { createAgentControl } from "../agent-control/index.ts";\nexport const control = createAgentControl;\n',
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /Session runtime may reach only:/);
+});
+
+test("rejects Agent control reaching the Worker or a runtime", async (t) => {
+	// The dependency direction is the ownership rule: creation and collection are
+	// injected by the Worker, so the component must not name a runtime, a listing,
+	// or the Worker's own door.
+	const root = await fixture(t, {
+		"src/host/agent-control/control.ts": [
+			'import { createLocalWorker } from "../worker/index.ts";',
+			'import { createSessionRuntime } from "../session-runtime/index.ts";',
+			"export const value = [createLocalWorker, createSessionRuntime];",
+		].join("\n"),
+	});
+	const found = violations(root);
+	assert.equal(found.length, 2);
+	assert.ok(found.every((failure) => /Agent control may reach only:/.test(failure)));
 });
 
 test("accepts a declared relative dependency and its subpaths", async (t) => {

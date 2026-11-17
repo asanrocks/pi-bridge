@@ -1,15 +1,18 @@
+// ============================================================================
 // Agent policy — the role brief Codex gives each Session in a tree.
 //
 // Codex injects a developer-role fragment per Session: a root brief or a
 // subagent brief, both naming the collaboration tools, the message envelope, the
-// concurrency bound, the model-override guidance, and the delegation policy. The tools alone do not carry that:
-// a model that only reads tool descriptions knows how to call `spawn_agent` but
-// not whether it should, nor that its final answer reaches its parent.
+// concurrency bound, the model-override guidance, and the delegation policy. The
+// tools alone do not carry that: a model that only reads tool descriptions knows
+// how to call `spawn_agent` but not whether it should, nor that its final answer
+// reaches its parent.
 //
 // Bridge has no per-turn injection point, so these are one-shot context
 // fragments: the child is briefed at spawn, before its `NEW_TASK` envelope, and a
 // Session is briefed as root the first time it spawns. A Session that never
 // spawns never carries a brief.
+// ============================================================================
 
 /** Codex's content kind for the same fragment. */
 export const POLICY_CUSTOM_TYPE = "multi_agent.role_instructions";

@@ -5,13 +5,23 @@ Codex MultiAgentV2 multi-agent tools over bridge Sessions. One Agent is one
 unchanged. The tools are one presentation of that Session to another agent; they
 add no second kind of runtime.
 
-Source: `src/host/agent-control.ts` (tool surface, live tree, activity signals),
-`src/host/agent-policy.ts` (the role briefs), the `spawnControlledAgent` path in
-`src/host/worker/worker-local.ts` (Session creation, context fragments, the path/stem
-mapping), and `src/core/agent-contract.ts` (the tool names and the mail payload
-the host writes and the browser reads). Tool behaviour is specified against
-Codex's v2 surface, because the model's policy — when to delegate, when to wait,
-how to read a status — is part of that contract, not an implementation detail.
+Source: `src/host/agent-control/` (`control.ts` the live tree, capacity, waits,
+and residency; `tools.ts` the pi tool surface and its Codex parameter rules;
+`mail.ts` the inter-agent envelope and settlement payloads; `addressing.ts` the
+canonical task-path grammar; `policy.ts` the role briefs), the
+`spawnControlledAgent` path in `src/host/worker/worker-local.ts` (Session
+creation, context fragments, the path/stem mapping), and
+`src/core/agent-contract.ts` (the tool names and the mail payload the host
+writes and the browser reads). Tool behaviour is specified against Codex's v2
+surface, because the model's policy — when to delegate, when to wait, how to
+read a status — is part of that contract, not an implementation detail.
+
+The component is the whole of what a Session runtime knows about the
+collaboration surface: `createSessionRuntime` takes an `AgentToolProvider` —
+the tools bound to the calling Session — and the Worker wires the concrete
+control plane in when it builds each runtime. The tree, delivery, probing, and
+the storage layout enter the component as `AgentControlDeps`; nothing above the
+runtime reaches a record operation.
 
 ## Shape
 

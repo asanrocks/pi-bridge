@@ -25,18 +25,18 @@ import { describe, expect, it } from "vitest";
 import type { SessionOutcome, SessionRef } from "../../src/core/index.ts";
 import {
 	type AgentAddress,
-	type AgentControlService,
 	type AgentFragment,
 	type AgentResumeContext,
 	type AgentSpawnContext,
 	type AgentStatus,
+	type AgentToolProvider,
 	type ControlledAgent,
 	createAgentControl,
+	POLICY_CUSTOM_TYPE,
 	ROOT_PATH,
 	type SpawnAgentRequest,
 	settledStatus,
-} from "../../src/host/agent-control.ts";
-import { POLICY_CUSTOM_TYPE } from "../../src/host/agent-policy.ts";
+} from "../../src/host/agent-control/index.ts";
 
 interface FakeAgent extends ControlledAgent {
 	readonly promptCalls: string[];
@@ -58,7 +58,7 @@ function refFor(id: string): SessionRef {
 type AgentIdentity = Pick<AgentResumeContext, "parentId" | "rootId" | "depth" | "path" | "ancestry">;
 
 interface Harness {
-	control: AgentControlService;
+	control: AgentToolProvider;
 	toolsFor: (parent: SessionRef) => ToolDefinition[];
 	spawned: FakeAgent[];
 	/** Runtimes loaded by `resume`, in call order. */

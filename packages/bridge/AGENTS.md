@@ -26,8 +26,9 @@ Then read the docs for the area being changed:
   network, DOM, terminal, or Node runtime APIs.
 - A component directory (`src/core/document/`, `src/core/projection/`,
   `src/core/replication/`, `src/core/protocol/`, `src/viewmodel/`, `src/host/session-runtime/`,
-  `src/host/listings/`, `src/host/repository/`, `src/host/storage/`,
-  `src/host/transport/`, `src/host/worker/`, `web/src/infra/session/`,
+  `src/host/agent-control/`, `src/host/listings/`, `src/host/repository/`,
+  `src/host/storage/`, `src/host/transport/`, `src/host/worker/`,
+  `web/src/infra/session/`,
   `web/src/infra/net/`, `web/src/infra/state/`, `web/src/infra/persist/`)
   exposes only its declared
   entries: `index.ts`, a type-only `contract.ts` where the component has one, and `react.ts` for the
@@ -52,6 +53,13 @@ Then read the docs for the area being changed:
   The server half of the same contract — refusing a client frame — stays the
   transport's socket boundary (`host/transport/decode.ts`): a refusal is
   Connection policy, and a handler runs only on an admitted payload.
+- Agent control (`src/host/agent-control/`) owns the collaboration tools, the
+  live agent tree with its capacity, wait, and residency policies, the task-path
+  grammar, the inter-agent envelope, and the role briefs. Creation, delivery,
+  probing, and the path-to-stem mapping are the Worker's, injected as
+  `AgentControlDeps`; a Session runtime receives only the type-only
+  `AgentToolProvider` contract from `contract.ts`, never the component entry or
+  a concrete service.
 - The browser Session component owns selection, the replica, lazy demand, and
   cache consequences. `web/src/infra/net/sessionApp.ts` is its only production
   wiring: it holds the current socket, owns the application instance (released

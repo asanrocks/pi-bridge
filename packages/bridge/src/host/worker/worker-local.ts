@@ -51,19 +51,20 @@ import {
 } from "../../core/index.ts";
 import {
 	type AgentAddress,
-	type AgentControlService,
 	type AgentResumeContext,
 	type AgentSpawnContext,
 	type AgentStatus,
+	type AgentToolProvider,
 	type ControlledAgent,
 	createAgentControl,
 	interAgentBody,
 	MAX_CONCURRENT_TURNS,
+	POLICY_CUSTOM_TYPE,
 	ROOT_PATH,
 	type SpawnAgentRequest,
 	settledStatus,
-} from "../agent-control.ts";
-import { POLICY_CUSTOM_TYPE, subAgentPolicy } from "../agent-policy.ts";
+	subAgentPolicy,
+} from "../agent-control/index.ts";
 import { createLifecycleScope } from "../lifecycle-scope.ts";
 import {
 	createSessionListings,
@@ -383,7 +384,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 				agentDir: options.agentDir,
 				modelRuntime: options.modelRuntime,
 				sessionPath: abs,
-				agentControl: control,
+				agentTools: control,
 			}),
 		idleGcMs,
 		unflushedIdleGcMs,
@@ -608,7 +609,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 					// `setSessionFile` fills the claim — writing the header, or reloading what
 					// the fork already wrote — instead of allocating a generated leaf.
 					sessionPath: childPath,
-					agentControl: control,
+					agentTools: control,
 				});
 			} catch (error) {
 				// Nothing was registered, so the claim goes with the failure and a retry can
@@ -686,7 +687,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		return runtimeFor(record.ref.sessionId);
 	};
 
-	const control: AgentControlService = createAgentControl({
+	const control: AgentToolProvider = createAgentControl({
 		spawn: spawnControlledAgent,
 		// A dormant child is loaded from the address the tree names: the file is the
 		// identity, so a Worker restart or idle collection cannot make a known agent
@@ -819,7 +820,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 					cwd: project.cwd,
 					agentDir: options.agentDir,
 					modelRuntime: options.modelRuntime,
-					agentControl: control,
+					agentTools: control,
 				});
 				let stem: string;
 				try {

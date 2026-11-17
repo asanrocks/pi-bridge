@@ -10,7 +10,7 @@
 // ============================================================================
 
 import type { SessionRef } from "../../core/index.ts";
-import type { AgentControlService } from "../agent-control.ts";
+import type { AgentToolProvider } from "../agent-control/contract.ts";
 import { createSessionActor, type SessionActor } from "./actor.ts";
 import type {
 	ActivationAuthorization,
@@ -20,26 +20,26 @@ import type {
 } from "./contract.ts";
 import { type CreateManagerOptions, createManager, type Manager } from "./manager.ts";
 
-/** The services and seams one runtime is built with. `agentControl` is the
- * tool service alone: the runtime resolves its own address at call time, so a
- * caller cannot hand it a stale one. */
-export type SessionRuntimeOptions = Omit<CreateManagerOptions, "agentControl"> & {
-	readonly agentControl?: AgentControlService;
+/** The services and seams one runtime is built with. `agentTools` is the tool
+ * provider alone: the runtime resolves its own address at call time, so a
+ * caller cannot hand it a stale one, and it sees no part of the agent tree. */
+export type SessionRuntimeOptions = Omit<CreateManagerOptions, "agentTools"> & {
+	readonly agentTools?: AgentToolProvider;
 };
 
 export async function createSessionRuntime(options: SessionRuntimeOptions): Promise<SessionRuntimeBuilder> {
-	const { agentControl, ...managerOptions } = options;
+	const { agentTools, ...managerOptions } = options;
 	/** The registration this runtime serves. Resolved by the owner before
 	 * binding; tool calls read it at call time. */
 	let boundRef: SessionRef | null = null;
 
 	const manager = await createManager({
 		...managerOptions,
-		...(agentControl === undefined
+		...(agentTools === undefined
 			? {}
 			: {
-					agentControl: {
-						service: agentControl,
+					agentTools: {
+						provider: agentTools,
 						parent: (): SessionRef => {
 							if (boundRef === null) throw new Error("Session is not bound yet");
 							return boundRef;

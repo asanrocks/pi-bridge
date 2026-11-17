@@ -102,18 +102,35 @@ export function createComponents(packageRoot) {
 			publicEntries: new Set(["index.ts", "contract.ts"]),
 			testDoors: new Set([join(testRoot, "suite", "runtime-stub.ts")]),
 			// Execution and the wire-safe model, plus the host seams it composes
-			// today: the tool service, the observation scope, listing previews, the
-			// git-stamp writer, and the process-title formatter.
+			// today: the observation scope, listing previews, the git-stamp writer,
+			// and the process-title formatter. The collaboration tools enter as the
+			// type-only tool provider: the runtime cannot reach the agent-control
+			// entry, its records, or its delivery.
 			allowedDependencies: [
 				"../../core/",
 				"@earendil-works/pi-ai",
 				"@earendil-works/pi-coding-agent",
-				"../agent-control.ts",
+				"../agent-control/contract.ts",
 				"../lifecycle-scope.ts",
 				"../preview.ts",
 				"../git-stamp-extension.ts",
 				"../process-title.ts",
 			],
+			allowNodeBuiltins: true,
+		},
+		{
+			name: "Agent control",
+			directory: join(sourceRoot, "host", "agent-control"),
+			publicEntries: new Set(["index.ts", "contract.ts"]),
+			// The role briefs are text with one consumer — the spawn path — and a
+			// unit test of their wording; the test is the door.
+			testDoors: new Set([join(testRoot, "suite", "agent-policy.test.ts")]),
+			// The collaboration tool surface, the live tree with its capacity, wait,
+			// and residency policy, the task-path grammar, the inter-agent envelope,
+			// and the role briefs. Creation, delivery, probing, and the path/stem
+			// mapping enter as `AgentControlDeps` from the Worker; no runtime, listing,
+			// Connection, or wire type may be reached from here.
+			allowedDependencies: ["../../core/", "@earendil-works/pi-coding-agent", "typebox"],
 			allowNodeBuiltins: true,
 		},
 		{
@@ -194,8 +211,7 @@ export function createComponents(packageRoot) {
 			allowedDependencies: [
 				"../../core/",
 				"../../version.ts",
-				"../agent-control.ts",
-				"../agent-policy.ts",
+				"../agent-control/",
 				"../lifecycle-scope.ts",
 				"../listings/",
 				"../model-visibility.ts",

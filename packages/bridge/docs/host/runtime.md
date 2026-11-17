@@ -52,10 +52,11 @@ attach and stamps the frames it forwards, which is the rule in
 `src/host/worker/worker-local.ts` is that contract's in-process implementation. It
 owns the Activation registry, the per-session choreography (Manager creation,
 registration, the pre-attach model/thinking choices, first-prompt admission),
-the agent-control tools (`src/host/agent-control.ts`: the tree, the tool
-semantics, and the residency high-water; the spawn chooses the child's
-SessionManager directory, which is what makes the tree the storage layout, and
-`stemForAgentPath` is the one place that path/stem mapping is computed),
+the agent-control tools (`src/host/agent-control/`: the live tree, the tool
+semantics, the capacity, wait, and residency policies, and the role briefs; the
+spawn chooses the child's SessionManager directory, which is what makes the
+tree the storage layout, and `stemForAgentPath` is the one place that path/stem
+mapping is computed),
 and delegates the observation table to `src/host/worker/observation-table.ts`. The
 listings component (`src/host/listings/`) owns what a Session is in a listing:
 the durable placement store, the Project's history rows
@@ -482,7 +483,10 @@ The component exposes:
   `SessionRuntimeBuilder`: the session id, file, cwd, and creation timestamp
   the Worker needs to resolve an address, `applySelection` for the pre-session
   model/thinking choices, `bind(ref, authorization, hooks)` to start the
-  runtime's lifetime, and `discard()` for a creation that never binds.
+  runtime's lifetime, and `discard()` for a creation that never binds. Its only
+  collaboration seam is `agentTools`, an `AgentToolProvider` whose tools are
+  bound to the calling Session: the runtime never sees the agent tree, its
+  delivery, or the Worker dependency it is built from.
 - `SessionRuntime` (bound) exposes listing `metadata()`, `activity()`,
   `commands()`, `capability()`, lifecycle subscriptions
   (`onSettled`/`onCompacted`/`onInput`, `inputSequence`), `armIdle()`, and a
