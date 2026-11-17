@@ -24,7 +24,8 @@ Then read the docs for the area being changed:
 - Keep bridge as one package with browser-safe `core` and `viewmodel`, Node-only
   `host`, and the web client. Neither pure layer may depend on filesystem,
   network, DOM, terminal, or Node runtime APIs.
-- A component directory (`src/host/session-runtime/`, `src/host/listings/`,
+- A component directory (`src/core/projection/`, `src/viewmodel/`,
+  `src/host/session-runtime/`, `src/host/listings/`,
   `web/src/infra/session/`) exposes only `index.ts` and `contract.ts`.
   Importing any other file in it is an error:
   `scripts/check-bridge-boundaries.mjs` (part of the root `npm run check`)

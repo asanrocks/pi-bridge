@@ -193,7 +193,16 @@ connection and event paths.
 ## ViewModel Projection
 
 `src/viewmodel/` is the pure projection boundary from a Document to renderable
-data. `useViewModel` selects the Document, model catalog, current stem,
+data, and it is one component: `index.ts` is the only public entry (thin value
+re-exports), `contract.ts` is its type-only contract, and the implementation
+modules (`projection`, `identity`, `navigation`, `summary`, `pulls`, `models`,
+and the sibling parsers) are private. `scripts/check-bridge-boundaries.mjs`
+enforces both directions — an outside import may reach only the entry or the
+contract, and the component may import only browser-safe `core` — so React,
+the store, the transport, persistence, and Node cannot enter the projection.
+`ViewModelInput` names its inputs explicitly: the Document, the model
+catalogue, the rendered-leaf override, wire authority, and expanded thinking
+keys. `useViewModel` selects the Document, model catalog, current stem,
 `pullTick`, the document revision, the document-confirmation flag
 (`docAuthority` — see the protocol slice), the UI slice's rendered-leaf override,
 and the expanded thinking-block keys on the rendered leaf entry,

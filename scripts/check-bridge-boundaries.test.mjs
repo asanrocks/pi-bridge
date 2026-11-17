@@ -31,6 +31,7 @@ async function fixture(t, files) {
 		"packages/bridge/src/core/projection",
 		"packages/bridge/src/host/session-runtime",
 		"packages/bridge/src/host/listings",
+		"packages/bridge/src/viewmodel",
 		"packages/bridge/web/src/infra/session",
 	]) {
 		await mkdir(join(root, directory), { recursive: true });
@@ -191,6 +192,26 @@ test("allows Node builtins only where the component opts in", async (t) => {
 		"src/host/session-runtime/manager.ts": 'import { join } from "node:path";\nexport const path = join("a", "b");\n',
 	});
 	assert.deepEqual(violations(root), []);
+});
+
+test("gates the ViewModel component: public entry, core-only world", async (t) => {
+	const privateRoot = await fixture(t, {
+		"src/viewmodel/projection.ts": "export const project = 1;\n",
+		"web/src/features/Consumer.tsx":
+			'import { project } from "../../../src/viewmodel/projection.ts";\nexport const Consumer = () => project;\n',
+	});
+	assert.match(violations(privateRoot)[0], /ViewModel internals are private/);
+
+	const reactRoot = await fixture(t, {
+		"src/viewmodel/projection.ts": 'import { useState } from "react";\nexport const project = useState;\n',
+	});
+	assert.match(violations(reactRoot)[0], /ViewModel may reach only/);
+
+	const coreRoot = await fixture(t, {
+		"src/viewmodel/index.ts": 'import type { Document } from "../core/types.ts";\nexport type D = Document;\n',
+		"src/viewmodel/projection.ts": 'import type { Document } from "../core/types.ts";\nexport const project = (d: Document) => d;\n',
+	});
+	assert.deepEqual(violations(coreRoot), []);
 });
 
 test("rejects a private import from a .tsx consumer", async (t) => {

@@ -87,6 +87,16 @@ export function createComponents(packageRoot) {
 			allowNodeBuiltins: true,
 		},
 		{
+			name: "ViewModel",
+			directory: join(sourceRoot, "viewmodel"),
+			publicEntries: new Set(["index.ts", "contract.ts"]),
+			testDoors: new Set(),
+			// The pure Document projection: browser-safe core types and helpers,
+			// nothing from the host, store, transport, persistence, or Node.
+			allowedDependencies: ["../core/"],
+			allowNodeBuiltins: false,
+		},
+		{
 			name: "Browser Session",
 			directory: join(webRoot, "infra", "session"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
