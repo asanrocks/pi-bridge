@@ -17,6 +17,7 @@ export type {
 	LocalSeed,
 	PendingSessionTransition,
 	PublishedAddress,
+	RestoredAttachment,
 	SessionCommands,
 	SessionController,
 	SessionDeps,

@@ -95,4 +95,58 @@ describe("SessionPublication", () => {
 		]);
 		expect("ref" in withoutReference).toBe(false);
 	});
+
+	it("ties a clear's view and URL to one destination", () => {
+		const clear: SessionPublication = { kind: "clear", destination: { kind: "project", projectId: "proj" } };
+		const split: SessionPublication = {
+			kind: "clear",
+			// @ts-expect-error a clear has no separate view and route to disagree
+			view: { kind: "project", projectId: "proj" },
+			route: { kind: "project", projectId: "other" },
+		};
+
+		expect([clear.destination.kind, split.kind]).toEqual(["project", "clear"]);
+	});
+
+	it("keeps a rollback's attachment address-free", () => {
+		const rollback: SessionPublication = {
+			kind: "rollback",
+			view: { kind: "session", projectId: "proj", stem: "a" },
+			attachment: { sessionId: "id-a", generation: 4 },
+		};
+		const withRef: SessionPublication = {
+			kind: "rollback",
+			view: { kind: "session", projectId: "proj", stem: "a" },
+			// @ts-expect-error the restored view names the address; the attachment has none
+			attachment: { ref: REF, generation: 4 },
+		};
+
+		const refCarried = withRef.kind === "rollback" && withRef.attachment !== null && "ref" in withRef.attachment;
+		expect([rollback.kind, rollback.attachment?.sessionId, refCarried]).toEqual(["rollback", "id-a", true]);
+	});
+
+	it("ties a stage's alias stance to its view and route", () => {
+		const staged: SessionPublication = {
+			kind: "stage",
+			view: { kind: "session", projectId: "proj", stem: "a" },
+			alias: null,
+			route: { kind: "session", projectId: "proj", stem: "a" },
+		};
+		const aliasWithoutAliasRoute: SessionPublication = {
+			kind: "stage",
+			view: { kind: "session", projectId: "proj", stem: "a" },
+			alias: { projectId: "proj" },
+			// @ts-expect-error an alias stance cannot ride a session route
+			route: { kind: "session", projectId: "proj", stem: "a" },
+		};
+		const projectAlias: SessionPublication = {
+			kind: "stage",
+			// @ts-expect-error a Project home is not addressed through an alias
+			view: { kind: "project", projectId: "proj" },
+			alias: { projectId: "proj" },
+			route: null,
+		};
+
+		expect([staged.kind, aliasWithoutAliasRoute.kind, projectAlias.kind]).toEqual(["stage", "stage", "stage"]);
+	});
 });

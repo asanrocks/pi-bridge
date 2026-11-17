@@ -531,8 +531,11 @@ has one write surface: `publish` takes a `SessionPublication` tagged decision
 (`stage`, `seed`, `commit`, `rollback`, `clear`, or `replica`), each carrying
 everything its store write needs. A seed installs the address, the durable id,
 the document, and `seeded` authority in one write; a commit requires its ref,
-document, and revision together. Dependent setter sequences — stage address,
-then publish an id, then paint a document — are no longer expressible, so a
+document, and revision together. A clear names one destination — the view and
+the URL together — and a rollback's attachment carries only its durable id and
+generation, because the restored view names the address. A stage's alias stance
+and route agree on the form. Dependent setter sequences — stage address, then
+publish an id, then paint a document — are no longer expressible, so a
 subscriber cannot observe half an observation. The store, the history API, and
 the address index are one adapter's mechanics behind it
 (`createNavigationViewPort`), injectable through `SessionDeps.port`; the

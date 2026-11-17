@@ -84,7 +84,7 @@ function recordingPort(): RecordingPort {
 					address = addressOf(publication.view);
 					sessionId = null;
 					writes.push(`stage:${address.projectId ?? ""}/${address.stem ?? ""}`);
-					writes.push(`alias:${String(publication.viaAlias)}`);
+					writes.push(`alias:${String(publication.alias !== null)}`);
 					if (publication.route !== null) writes.push(`route:${publication.route.kind}`);
 					return;
 				}
@@ -108,21 +108,22 @@ function recordingPort(): RecordingPort {
 				}
 				case "rollback": {
 					address = addressOf(publication.view);
-					sessionId = publication.attachment?.ref.sessionId ?? null;
+					sessionId = publication.attachment?.sessionId ?? null;
 					if (publication.document !== undefined) doc = publication.document;
 					writes.push(`restore:${publication.view.kind}`);
 					writes.push(`route:${publication.view.kind}`);
 					return;
 				}
 				case "clear": {
+					const destination = publication.destination;
 					address = {
-						projectId: publication.view.kind === "project" ? publication.view.projectId : null,
+						projectId: destination.kind === "project" ? destination.projectId : null,
 						stem: null,
 					};
 					sessionId = null;
 					doc = emptyDocument();
-					writes.push(`clear:${publication.view.kind === "project" ? publication.view.projectId : ""}`);
-					writes.push(`route:${publication.route.kind}`);
+					writes.push(`clear:${destination.kind === "project" ? destination.projectId : ""}`);
+					writes.push(`route:${destination.kind}`);
 					return;
 				}
 				case "replica": {
@@ -602,6 +603,42 @@ describe("session controller: local seed", () => {
 		expect(port.writes.some((write) => write.startsWith("commit:proj/a"))).toBe(false);
 	});
 
+	it("a superseded initial sync persists nothing", async () => {
+		const port = recordingPort();
+		const fake = fakeClient();
+		const cache = recordingCache();
+		const openA = deferred<RpcReply>();
+		const openB = deferred<RpcReply>();
+		const replies: Array<Promise<RpcReply>> = [openA.promise, openB.promise];
+		Object.assign(fake.client, { openSession: async () => replies.shift() ?? ({ ok: false } as RpcReply) });
+		const controller = createSessionController({
+			...deps(port, fake.client),
+			entryCache: async () => cache.store,
+		});
+
+		const openedA = controller.open({ projectId: "proj", stem: "a" });
+		await vi.waitFor(() => expect(replies).toHaveLength(1));
+		const openedB = controller.open({ projectId: "proj", stem: "b" });
+		await vi.waitFor(() => expect(replies).toHaveLength(0));
+
+		// A's frame reaches the mirror, but the controller ignores it: B owns the
+		// pending transition. An ignored frame must not touch A's cache or the
+		// base the next write-through reads.
+		fake.mirror.applyReplace(sealedDocument());
+		controller.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 3 });
+		await tick();
+
+		expect(cache.repairs).toHaveLength(0);
+		expect(cache.writes).toHaveLength(0);
+		expect(controller.currentCacheBase()).toBeNull();
+		expect(port.writes).not.toContain("pull-activity");
+
+		openB.resolve({ ok: false, error: "no such session" } as unknown as RpcReply);
+		openA.resolve({ ok: true, session: REF } as unknown as RpcReply);
+		await Promise.all([openedA, openedB]);
+		await controller.close();
+	});
+
 	it("a late local seed cannot overwrite an authoritative commit", async () => {
 		const port = recordingPort();
 		const fake = fakeClient();
@@ -808,6 +845,10 @@ describe("session controller: cache coordination", () => {
 		const client = fakeClient();
 		const cache = recordingCache();
 		const controller = createSessionController({ ...deps(port, client.client), entryCache: async () => cache.store });
+		const held = deferred<RpcReply>();
+		client.replyOpen(held.promise);
+		const opened = controller.open({ projectId: "proj", stem: "a" });
+		await tick();
 		const doc = sealedDocument();
 		client.mirror.document = doc;
 		controller.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 1 });
@@ -817,6 +858,8 @@ describe("session controller: cache coordination", () => {
 		expect(cache.repairs[0]?.sessionId).toBe("id-a");
 		expect(controller.currentCacheBase()).toEqual({ sessionId: "id-a", doc });
 		expect(port.writes).toContain("pull-activity");
+		held.resolve({ ok: true, session: REF } as unknown as RpcReply);
+		await opened;
 		await controller.close();
 	});
 
@@ -829,12 +872,18 @@ describe("session controller: cache coordination", () => {
 				throw new Error("cache unavailable");
 			},
 		});
+		const held = deferred<RpcReply>();
+		client.replyOpen(held.promise);
+		const opened = controller.open({ projectId: "proj", stem: "a" });
+		await tick();
 		client.mirror.document = sealedDocument();
 		controller.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 1 });
 		await tick();
 		// The cache read failed, but the cache base (the replica's committed
 		// prefix) still advanced; nothing surfaced as an error.
 		expect(controller.currentCacheBase()?.sessionId).toBe("id-a");
+		held.resolve({ ok: true, session: REF } as unknown as RpcReply);
+		await opened;
 		await controller.close();
 	});
 
@@ -844,10 +893,19 @@ describe("session controller: cache coordination", () => {
 		const cache = recordingCache();
 		const held = deferred<EntryCacheStore>();
 		const controller = createSessionController({ ...deps(port, client.client), entryCache: () => held.promise });
+		const reply = deferred<RpcReply>();
+		client.replyOpen(reply.promise);
+		const opened = controller.open({ projectId: "proj", stem: "a" });
+		await tick();
 		client.mirror.document = sealedDocument();
 		controller.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 1 });
 
-		await controller.close();
+		// Close drains admitted work, so the held reply must settle for the drain
+		// to finish; the cache read lands after the instance is closed.
+		const closing = controller.close();
+		reply.resolve({ ok: true, session: REF } as unknown as RpcReply);
+		await closing;
+		await opened;
 		held.resolve(cache.store);
 		await tick();
 

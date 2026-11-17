@@ -204,19 +204,45 @@ export interface PublishedAddress {
 	readonly stem: string | null;
 }
 
+/** The attachment a rollback restores: the durable id and the generation of
+ * the frame that established it. It carries no address of its own — the
+ * restored view names it — so a rollback cannot republish one session's id
+ * under another session's address. */
+export interface RestoredAttachment {
+	readonly sessionId: string;
+	readonly generation: number;
+}
+
+/** A stage's view and route agree on what they name: a Project home stages a
+ * Project route (or none, at boot), a session stages its own address, and the
+ * alias stance is carried only with an alias route. */
+type StagePublication =
+	| {
+			readonly view: Extract<SessionView, { kind: "project" }>;
+			readonly alias: null;
+			readonly route: { readonly kind: "project"; readonly projectId: string } | null;
+	  }
+	| {
+			readonly view: Extract<SessionView, { kind: "session" }>;
+			readonly alias: null;
+			readonly route: { readonly kind: "session"; readonly projectId: string; readonly stem: string } | null;
+	  }
+	| {
+			readonly view: Extract<SessionView, { kind: "session" }>;
+			readonly alias: { readonly projectId: string | null };
+			readonly route: { readonly kind: "alias"; readonly alias: "latest"; readonly projectId: string | null } | null;
+	  };
+
 /** One complete publication decision. Each tag carries everything its store
  * write needs, so no caller can publish an address, id, document, and
- * authority as a sequence of dependent setter calls. */
+ * authority as a sequence of dependent setter calls. The two destinations a
+ * view and its URL both name (a clear, a rollback) are one value, not two
+ * fields a caller can disagree about. */
 export type SessionPublication =
 	/** Stage a view optimistically (a transition in flight). `route` is null
-	 * when the URL already names it (boot); `viaAlias` keeps the alias URL on
-	 * a later commit (ADR 13). */
-	| {
-			readonly kind: "stage";
-			readonly view: SessionView;
-			readonly viaAlias: boolean;
-			readonly route: SessionRoute | null;
-	  }
+	 * when the URL already names it (boot); a non-null `alias` keeps the alias
+	 * URL on a later commit (ADR 13). */
+	| ({ readonly kind: "stage" } & StagePublication)
 	/** Publish local cache content before the wire claims it. A `ref` sets the
 	 * address and durable id with the document in one write (a cache-first
 	 * restore); a null `ref` paints only the document of the already-staged
@@ -239,14 +265,14 @@ export type SessionPublication =
 	| {
 			readonly kind: "rollback";
 			readonly view: SessionView;
-			readonly attachment: CommittedAttachment | null;
+			readonly attachment: RestoredAttachment | null;
 			readonly document?: Document;
 	  }
-	/** Leave the Session for a Project home or the Launcher. */
+	/** Leave the Session for a Project home or the Launcher: the destination
+	 * names both the view and the URL. */
 	| {
 			readonly kind: "clear";
-			readonly view: Extract<SessionView, { kind: "project" | "launcher" }>;
-			readonly route: SessionRoute;
+			readonly destination: { readonly kind: "project"; readonly projectId: string } | { readonly kind: "launcher" };
 	  }
 	/** Publish the replica's current document and revision (a live flush). The
 	 * address and authority are unchanged. */

@@ -110,7 +110,7 @@ describe("viewPort", () => {
 		port.publish({
 			kind: "stage",
 			view: { kind: "session", projectId: "proj", stem: "a" },
-			viaAlias: false,
+			alias: null,
 			route: null,
 		});
 		const doc = oneEntryDocument();
@@ -127,7 +127,7 @@ describe("viewPort", () => {
 			port.publish({
 				kind: "stage",
 				view: { kind: "session", projectId: "proj", stem: "next" },
-				viaAlias: true,
+				alias: { projectId: "proj" },
 				route: { kind: "alias", alias: "latest", projectId: "proj" },
 			}),
 		);
@@ -142,7 +142,7 @@ describe("viewPort", () => {
 		port.publish({
 			kind: "stage",
 			view: { kind: "session", projectId: "proj", stem: "next" },
-			viaAlias: false,
+			alias: null,
 			route: null,
 		});
 		const doc = oneEntryDocument();
@@ -150,7 +150,7 @@ describe("viewPort", () => {
 			port.publish({
 				kind: "rollback",
 				view: { kind: "session", projectId: "proj", stem: "a" },
-				attachment: { ref: REF, generation: 4 },
+				attachment: { sessionId: "s1", generation: 4 },
 				document: doc,
 			}),
 		);
@@ -192,8 +192,7 @@ describe("viewPort", () => {
 		const seen = record(() =>
 			port.publish({
 				kind: "clear",
-				view: { kind: "project", projectId: "proj" },
-				route: { kind: "project", projectId: "proj" },
+				destination: { kind: "project", projectId: "proj" },
 			}),
 		);
 
@@ -208,7 +207,7 @@ describe("viewPort", () => {
 		port.publish({
 			kind: "stage",
 			view: { kind: "project", projectId: "proj" },
-			viaAlias: false,
+			alias: null,
 			route: null,
 		});
 		expect(publication()).toMatchObject({ projectId: "proj", stem: null, sessionId: null });
@@ -219,7 +218,7 @@ describe("viewPort", () => {
 		port.publish({
 			kind: "stage",
 			view: { kind: "session", projectId: "proj", stem: "a" },
-			viaAlias: true,
+			alias: { projectId: "proj" },
 			route: { kind: "alias", alias: "latest", projectId: "proj" },
 		});
 		replaceState.mockClear();

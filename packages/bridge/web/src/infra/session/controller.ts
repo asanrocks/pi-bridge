@@ -62,6 +62,7 @@ import type {
 	CachedPrefix,
 	CommittedAttachment,
 	LocalSeed,
+	RestoredAttachment,
 	SessionCommands,
 	SessionController,
 	SessionDeps,
@@ -453,12 +454,26 @@ function commitObservation(ref: SessionRef, deps: SessionDeps): void {
  * holds server-side. `doc` republishes the view's document — the mirror
  * holds the last committed view's root, so the instant-switch paint's
  * snapshot must not survive the rollback. */
+function restoredAttachment(attachment: CommittedAttachment | null): RestoredAttachment | null {
+	if (attachment === null) return null;
+	return { sessionId: attachment.ref.sessionId, generation: attachment.generation };
+}
+
+/** Restore a committed view after a failed navigate-mode open: the address,
+ * the durable id, and the document the view held. The mirror's root is
+ * unchanged by the failed open, so a replaced document is repainted only when
+ * the caller has one to restore. */
 function restoreView(
 	previous: { view: SessionView; attachment: CommittedAttachment | null },
 	port: SessionViewPort,
 	doc?: Document,
 ): void {
-	port.publish({ kind: "rollback", view: previous.view, attachment: previous.attachment, document: doc });
+	port.publish({
+		kind: "rollback",
+		view: previous.view,
+		attachment: restoredAttachment(previous.attachment),
+		document: doc,
+	});
 }
 
 /** Land a boot-mode failure on the Project home (ADR 11): the stem no longer
@@ -468,7 +483,7 @@ function landProjectHome(
 	projectId: string,
 	port: SessionViewPort,
 ): { view: SessionView; attachment: CommittedAttachment | null } {
-	port.publish({ kind: "clear", view: { kind: "project", projectId }, route: { kind: "project", projectId } });
+	port.publish({ kind: "clear", destination: { kind: "project", projectId } });
 	return { view: { kind: "project", projectId }, attachment: null };
 }
 
@@ -476,7 +491,7 @@ function landProjectHome(
  * alias flag all go, because no Project is left to retain — the Project home is
  * exactly the address that stopped existing. */
 function landLauncher(port: SessionViewPort): { view: SessionView; attachment: CommittedAttachment | null } {
-	port.publish({ kind: "clear", view: { kind: "launcher" }, route: { kind: "launcher" } });
+	port.publish({ kind: "clear", destination: { kind: "launcher" } });
 	return { view: { kind: "launcher" }, attachment: null };
 }
 
@@ -522,16 +537,25 @@ function stageOpen(
 		reply: options.reply,
 		synced: false,
 	};
-	port.publish({
-		kind: "stage",
-		view,
-		viaAlias: options.alias !== null,
-		route: options.writesRoute
-			? options.alias !== null
-				? { kind: "alias", alias: "latest", projectId: options.alias.projectId }
-				: { kind: "session", projectId: view.projectId, stem: view.stem }
-			: null,
-	});
+	const aliasRoute =
+		options.alias === null
+			? null
+			: { kind: "alias" as const, alias: "latest" as const, projectId: options.alias.projectId };
+	if (options.alias === null) {
+		port.publish({
+			kind: "stage",
+			view,
+			alias: null,
+			route: options.writesRoute ? { kind: "session", projectId: view.projectId, stem: view.stem } : null,
+		});
+	} else {
+		port.publish({
+			kind: "stage",
+			view,
+			alias: { projectId: options.alias.projectId },
+			route: aliasRoute,
+		});
+	}
 	return {
 		state: { ...state, pending, abandoned, intentEpoch: epoch },
 		effects: [prepareEffect(view, options.sessionIdHint, transitionId, options.reply, runtime.deps)],
@@ -593,6 +617,10 @@ interface StepRuntime {
 	adoptCacheBase(sessionId: string, doc: Document): void;
 	/** A closed instance admits no new externally visible work. */
 	isClosed(): boolean;
+	/** A sync frame the step accepted: persist its consequence. An ignored
+	 * frame never reaches this call, so a superseded or mismatched initial
+	 * sync cannot rewrite the cache or advance its base. */
+	onSyncCommitted(ref: SessionRef, ops: PatchOp[] | null): void;
 }
 
 const CLOSED: SessionResult = { kind: "failed", error: "navigation closed" };
@@ -747,7 +775,7 @@ function applyMessage(
 					if (message.aliasProjectId !== null) {
 						return { state: { ...state, current: landProjectHome(message.aliasProjectId, deps.port) } };
 					}
-					deps.port.publish({ kind: "clear", view: { kind: "launcher" }, route: { kind: "launcher" } });
+					deps.port.publish({ kind: "clear", destination: { kind: "launcher" } });
 					return { state: { ...state, current: { view: { kind: "launcher" }, attachment: null } } };
 				}
 				// A user press with nothing to open: a silent no-op — but the
@@ -779,7 +807,7 @@ function applyMessage(
 				deps.port.publish({
 					kind: "stage",
 					view: { kind: "project", projectId: message.projectId },
-					viaAlias: false,
+					alias: null,
 					route: null,
 				});
 				return {
@@ -831,7 +859,7 @@ function applyMessage(
 
 		case "launcher": {
 			if (message.mode === "boot") {
-				deps.port.publish({ kind: "clear", view: { kind: "launcher" }, route: { kind: "launcher" } });
+				deps.port.publish({ kind: "clear", destination: { kind: "launcher" } });
 				return {
 					state: {
 						...state,
@@ -868,7 +896,7 @@ function applyMessage(
 			deps.port.publish({
 				kind: "stage",
 				view: { kind: "project", projectId: message.projectId },
-				viaAlias: false,
+				alias: null,
 				route: { kind: "project", projectId: message.projectId },
 			});
 			return {
@@ -880,7 +908,7 @@ function applyMessage(
 			message.reply?.(message.result);
 			if (state.intentEpoch !== message.epoch) return { state };
 			if (message.result.kind !== "settled") return { state };
-			deps.port.publish({ kind: "clear", view: { kind: "launcher" }, route: { kind: "launcher" } });
+			deps.port.publish({ kind: "clear", destination: { kind: "launcher" } });
 			return { state: { ...state, current: { view: { kind: "launcher" }, attachment: null } } };
 		}
 
@@ -1025,11 +1053,7 @@ function applyMessage(
 				if (deps.port.projectUnavailable(message.projectId)) {
 					current = landLauncher(deps.port);
 				} else {
-					deps.port.publish({
-						kind: "clear",
-						view: { kind: "project", projectId: message.projectId },
-						route: { kind: "project", projectId: message.projectId },
-					});
+					deps.port.publish({ kind: "clear", destination: { kind: "project", projectId: message.projectId } });
 					current = { view: { kind: "project", projectId: message.projectId }, attachment: null };
 				}
 			}
@@ -1078,7 +1102,7 @@ function applyMessage(
 				deps.port.publish({
 					kind: "rollback",
 					view: current.view,
-					attachment: current.attachment,
+					attachment: restoredAttachment(current.attachment),
 					document: deps.getClient()?.mirror.document,
 				});
 			}
@@ -1115,6 +1139,7 @@ function applyMessage(
 					}
 				}
 				commitObservation(ref, deps);
+				runtime.onSyncCommitted(ref, message.ops);
 				return {
 					state: {
 						...state,
@@ -1151,6 +1176,7 @@ function applyMessage(
 					return { state };
 				}
 				commitObservation(ref, deps);
+				runtime.onSyncCommitted(ref, message.ops);
 				return {
 					state: {
 						...state,
@@ -1176,6 +1202,7 @@ function applyMessage(
 				return { state };
 			}
 			commitObservation(ref, deps);
+			runtime.onSyncCommitted(ref, message.ops);
 			return {
 				state: {
 					...state,
@@ -1452,18 +1479,6 @@ export function createSessionController(deps: SessionDeps): SessionController {
 			.catch(() => {});
 	};
 
-	/** The publication consequences of one applied observation. The step has
-	 * committed (or ignored) the frame; this persists what the replica now
-	 * holds and re-registers visible pulls. */
-	const afterObservation = (message: ControllerMessage): void => {
-		if (message.kind !== "sync") return;
-		const mirror = deps.getClient()?.mirror;
-		if (mirror === undefined) return;
-		if (message.ops === null) repairCache(message.ref.sessionId, mirror.document);
-		else writeThrough(message.ref.sessionId, mirror.document);
-		deps.port.publishPullActivity();
-	};
-
 	// ── Lazy demand ──────────────────────────────────────────────────────
 	//
 	// The component is the sole fetcher: rendered actions declare the fields
@@ -1619,6 +1634,13 @@ export function createSessionController(deps: SessionDeps): SessionController {
 				adoptCacheBase: (sessionId, doc) => {
 					cacheBase.value = { sessionId, doc };
 				},
+				onSyncCommitted: (ref, ops) => {
+					const mirror = deps.getClient()?.mirror;
+					if (mirror === undefined) return;
+					if (ops === null) repairCache(ref.sessionId, mirror.document);
+					else writeThrough(ref.sessionId, mirror.document);
+					stepDeps.port.publishPullActivity();
+				},
 				isClosed: () => closed,
 			}),
 		onUnhandledEffectError: (error) => {
@@ -1738,11 +1760,9 @@ export function createSessionController(deps: SessionDeps): SessionController {
 			// The initial-sync barrier precedes its own commit: coalesced ops belong
 			// to the attachment being replaced.
 			if (message.kind === "sync") interruptPublication();
-			// The transport's call path is never inside a step, so `send` applies
-			// synchronously; `afterObservation` therefore reads the decision the
-			// step just made (the committed id and the cache base it adopted).
+			// The accepted-sync consequence runs inside the step, so an ignored
+			// frame can neither publish nor persist.
 			void reactor.send(message).catch(() => {});
-			afterObservation(message);
 		},
 
 		interruptPublication,

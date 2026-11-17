@@ -44,7 +44,9 @@ export function createNavigationViewPort(): SessionViewPort {
 			switch (publication.kind) {
 				case "stage": {
 					const address = addressOf(publication.view);
-					getStore().getState().stageSession(address.projectId, address.stem, publication.viaAlias);
+					getStore()
+						.getState()
+						.stageSession(address.projectId, address.stem, publication.alias !== null);
 					if (publication.route !== null) writeRouteToUrl(routeOf(publication.route));
 					return;
 				}
@@ -80,16 +82,21 @@ export function createNavigationViewPort(): SessionViewPort {
 						.commitAddress(
 							address.projectId,
 							address.stem,
-							publication.attachment?.ref.sessionId ?? null,
+							publication.attachment?.sessionId ?? null,
 							publication.document,
 						);
 					writeRouteToUrl(routeOf(publication.view));
 					return;
 				}
 				case "clear": {
-					const address = addressOf(publication.view);
-					getStore().getState().clearCurrentSession(address.projectId);
-					writeRouteToUrl(routeOf(publication.route));
+					const destination = publication.destination;
+					if (destination.kind === "project") {
+						getStore().getState().clearCurrentSession(destination.projectId);
+						writeRouteToUrl({ kind: "project", projectId: destination.projectId });
+					} else {
+						getStore().getState().clearCurrentSession();
+						writeRouteToUrl({ kind: "launcher" });
+					}
 					return;
 				}
 				case "replica": {
