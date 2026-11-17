@@ -159,7 +159,20 @@ never advances the queue revision.
 ## RPC verb contracts
 
 The following are the complete `RpcRequestBody` verbs. All successful replies
-have `ok: true`; failures have `ok: false` and an `error` string. Effects on
+have `ok: true`; failures have `ok: false` and an `error` string.
+
+The verb list is stated once, in the types: `RpcReplyMap` maps every verb to its
+successful reply, `RpcVerb` is that map's key set, and `RpcRequestBody` declares
+the matching payloads. The two sets are held equal mechanically through
+`RpcVerbDrift`, which the transport's handler table intersects with
+`Record<RpcVerbDrift, never>`: a request without a reply entry or a reply entry
+without a request demands a property of type `never`, so it fails to compile
+instead of drifting. The table is typed by `RpcHandlerVerb` (the verbs minus the
+three attachment transitions), so a verb with no handler does not compile and a
+handler for a verb outside the protocol is an excess property. A handler reads
+`RpcRequestFor<"itsVerb">` — the payload this section describes, not a generic
+result bag — and answers through a `VerbContext` of the same verb, whose `send`
+accepts only `RpcReplyFor<"itsVerb">`. Effects on
 the Document, when applicable, arrive as pushes before or independently of
 the reply. A reply is therefore acknowledgement or query data, not a second
 state channel.

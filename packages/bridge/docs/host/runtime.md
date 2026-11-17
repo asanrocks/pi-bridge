@@ -727,11 +727,14 @@ not detach the successor.
 
 The Connection demultiplexes RPC frames by verb. Every verb that is not an
 attachment transition is a typed handler in
-`src/host/transport/connection-verbs.ts`: a seam function that validates the request
+`src/host/transport/connection-verbs.ts`: a seam function typed by its verb
+(`msg` is that verb's declared payload), validating the request
 shape, captures its target at handler entry (before any await), and replies
 through a `VerbContext` exposing only the daemon seam, the attachment
 target-bound commands, and the reply path — no socket, no transition state,
-no runtime. Attached Session verbs are:
+no runtime. The table is typed by the protocol's verb list
+(`RpcHandlerVerb`), and a handler's reply goes through `send`, which accepts
+only that verb's declared success reply (`RpcReplyFor<V>`). Attached Session verbs are:
 `prompt` (which carries the send's model selection — there is no separate
 model verb), `abort`, `discardSteer`, `compact`,
 `renameSession`, `setLabel`, `navigate`, and `recoverTurn`. They require an

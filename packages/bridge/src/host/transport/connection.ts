@@ -17,14 +17,7 @@
 // ============================================================================
 
 import type { WebSocket } from "ws";
-import type {
-	ClientMessage,
-	NewSessionReply,
-	NewSessionRequest,
-	OpenSessionReply,
-	OpenSessionRequest,
-	SessionRef,
-} from "../../core/index.ts";
+import type { ClientMessage, NewSessionReply, OpenSessionReply, SessionRef } from "../../core/index.ts";
 import { CompactCodec } from "../../core/index.ts";
 import { createLifecycleScope } from "../lifecycle-scope.ts";
 import type { TrafficLogger } from "../logger.ts";
@@ -90,7 +83,7 @@ export class Connection {
 		ws.on("message", (data) => {
 			try {
 				const msg = JSON.parse(data.toString()) as ClientMessage;
-				this.logger?.log("in", msg as unknown as Record<string, unknown>);
+				this.logger?.log("in", msg);
 				this.handleMessage(msg);
 			} catch {
 				// Ignore malformed messages
@@ -168,7 +161,7 @@ export class Connection {
 				...frame,
 				generation,
 				...(this.syncAttribution !== null ? { operationId: this.syncAttribution } : {}),
-			} as unknown as Record<string, unknown>);
+			});
 			return;
 		}
 		if (frame.kind === "patch") {
@@ -182,7 +175,7 @@ export class Connection {
 					? { operationId: this.syncAttribution }
 					: {}),
 			};
-			this.send(attributed as unknown as Record<string, unknown>);
+			this.send(attributed);
 			return;
 		}
 		this.send({ kind: "session_closed", projectId: frame.address.projectId, stem: frame.address.stem, generation });
@@ -218,7 +211,7 @@ export class Connection {
 	}
 
 	/** Push a daemon-originated frame (sessions_changed / queue_changed). */
-	push(frame: Record<string, unknown>): void {
+	push(frame: object): void {
 		this.send(frame);
 	}
 
@@ -290,32 +283,39 @@ export class Connection {
 			requireCommands: () => this.requireCommands(),
 			requireTarget: () => this.requireTarget(),
 			reply: (id, ok, error) => this.sendReply(id, ok, error),
-			send: (data) => this.send(data),
+			send: (reply) => this.send(reply),
 			attachmentGeneration,
 		};
 	}
 
 	private async handleMessage(msg: ClientMessage): Promise<void> {
-		const { id, verb } = msg;
-
 		try {
-			switch (verb) {
+			// The switch narrows `msg` to the arm's request payload, so a
+			// transition reads fields the protocol declares for that verb.
+			switch (msg.verb) {
 				// ── Attachment transitions (the serialized line itself) ──────
 				case "openSession": {
-					const m = msg as unknown as OpenSessionRequest;
-					this.runTransition(id, async () => {
-						if (typeof m.projectId !== "string" || m.projectId === "") throw new Error("Missing `projectId`");
+					// `const m` keeps the arm's narrowed payload type inside the
+					// transition closure, where a reassignable binding loses it.
+					const m = msg;
+					this.runTransition(m.id, async () => {
+						if (typeof m.projectId !== "string" || m.projectId === "") {
+							throw new Error("Missing `projectId`");
+						}
 						if (typeof m.stem !== "string" || m.stem === "") throw new Error("Missing `stem`");
 						const result = await this.daemonVerbs.openSession(m.projectId, m.stem, this, m.cursor ?? null);
-						if (result.ok) this.send({ id, ok: true, session: result.session } satisfies OpenSessionReply);
-						else this.sendReply(id, false, result.error);
+						if (result.ok) {
+							this.send({ id: m.id, ok: true, session: result.session } satisfies OpenSessionReply);
+						} else this.sendReply(m.id, false, result.error);
 					});
 					break;
 				}
 				case "newSession": {
-					const m = msg as unknown as NewSessionRequest;
-					this.runTransition(id, async () => {
-						if (typeof m.projectId !== "string" || m.projectId === "") throw new Error("Missing `projectId`");
+					const m = msg;
+					this.runTransition(m.id, async () => {
+						if (typeof m.projectId !== "string" || m.projectId === "") {
+							throw new Error("Missing `projectId`");
+						}
 						if (typeof m.text !== "string" || m.text.trim() === "") throw new Error("Missing `text`");
 						if (typeof m.operationId !== "string" || m.operationId === "") {
 							throw new Error("Missing `operationId`");
@@ -347,13 +347,13 @@ export class Connection {
 							});
 							if (result.ok) {
 								this.send({
-									id,
+									id: m.id,
 									ok: true,
 									session: result.session,
 									operationId: m.operationId,
 								} satisfies NewSessionReply);
 							} else {
-								this.sendReply(id, false, result.error);
+								this.sendReply(m.id, false, result.error);
 							}
 						} finally {
 							this.syncAttribution = null;
@@ -362,35 +362,40 @@ export class Connection {
 					break;
 				}
 				case "detach": {
-					this.runTransition(id, async () => {
+					const m = msg;
+					this.runTransition(m.id, async () => {
 						this.daemonVerbs.detach(this);
-						this.sendReply(id, true);
+						this.sendReply(m.id, true);
 					});
 					break;
 				}
 
 				// ── Every other verb: a typed handler (connection-verbs.ts) ─
 				default: {
-					const handler = connectionVerbHandler(verb);
-					if (handler === undefined) throw new Error(`Unknown verb: ${verb}`);
+					const handler = connectionVerbHandler(msg.verb);
+					if (handler === undefined) throw new Error(`Unknown verb: ${msg.verb}`);
 					await handler(this.verbsFor(this.attachmentGeneration), msg);
 				}
 			}
 		} catch (err) {
-			this.sendReply(id, false, (err as Error).message);
+			this.sendReply(msg.id, false, (err as Error).message);
 		}
 	}
 
 	// ── Helpers ───────────────────────────────────────────────────────────
 
-	private send(data: Record<string, unknown>): void {
+	/** Encode and write one frame. The single assertion below is the boundary
+	 * between the protocol's typed frames and the compact codec, which reads a
+	 * frame as JSON keys (`ops`, `kind`, `generation`) before deciding how to
+	 * encode it. */
+	private send(data: object): void {
 		try {
 			// Transport compaction (core/compact-codec.ts): the frame travels in
 			// full form unless it differs from the held template in exactly the
 			// appended value, in which case that value alone crosses the wire and
 			// the client decodes the identical envelope — the attachment
 			// generation included — so ownership on the wire is preserved (ADR 19).
-			this.ws.send(this.codec.encode(data));
+			this.ws.send(this.codec.encode(data as Record<string, unknown>));
 			this.logger?.log("out", data);
 		} catch {
 			// Socket closed

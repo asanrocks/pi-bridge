@@ -567,7 +567,9 @@ export type ServerPushMessage =
 
 // ── RPC (client → server, with `id`) ─────────────────────────────────────
 
-/** Client→server RPC call. `verb` selects the handler. */
+/** Client→server RPC frame as it arrives on the socket: an unvalidated bag.
+ * `verb` selects the handler, but nothing about the payload is known until the
+ * socket decoder runs; `ClientMessage` is what a decoded frame is. */
 export interface RpcRequest {
 	id: string;
 	verb: string;
@@ -575,7 +577,9 @@ export interface RpcRequest {
 	[key: string]: JsonValue;
 }
 
-/** Server→client RPC reply — same id as the request. */
+/** Server→client RPC reply — same id as the request. The decoding envelope:
+ * a reply is one verb's `RpcReplyFor` shape or a refusal once read, and the
+ * loose form exists only because the wire is JSON. */
 export interface RpcReply {
 	id: string;
 	ok: boolean;
@@ -587,7 +591,10 @@ export interface RpcReply {
 
 export type ServerMessage = ServerPushMessage | RpcReply;
 
-export type ClientMessage = RpcRequest;
+/** An admitted client request: the verb's declared payload plus the opaque
+ * correlation id. The socket decoder produces one (see `RpcRequestFor`); until
+ * then a frame is an asserted `RpcRequest`. */
+export type ClientMessage = RpcRequestBody & { id: string };
 
 // ---------------------------------------------------------------------------
 // Verb-specific RPC payload shapes (typed, for BridgeClient)
@@ -1090,6 +1097,25 @@ export type RpcRequestBody =
 	| DetachRequest
 	| TrashSessionRequest;
 
+/** The payload a verb declares: a verb names its request shape exactly once. */
+export type RpcPayloadFor<V extends RpcVerb> = Extract<RpcRequestBody, { verb: V }>;
+
+/** One admitted request of one verb: that verb's payload plus its id. */
+export type RpcRequestFor<V extends RpcVerb> = RpcPayloadFor<V> & { id: string };
+
+/** The verbs whose request changes this Connection's attachment. They are the
+ * Connection's serialized transition line rather than verb handlers: two
+ * concurrent attachment decisions would make the reply the client trusts and
+ * the attachment the server keeps two operations' results (connection.ts).
+ *
+ * The list is self-checking through `RpcHandlerVerb`: a transition verb that
+ * is missing here stays in the handler set, so the handler table requires a
+ * handler for it and fails to compile. */
+export type RpcTransitionVerb = "openSession" | "newSession" | "detach";
+
+/** The verbs a handler implements (connection-verbs.ts). */
+export type RpcHandlerVerb = Exclude<RpcVerb, RpcTransitionVerb>;
+
 // ── Verb-specific reply shapes ───────────────────────────────────────────
 
 /** Session metadata (ADR 11). `stem` is always present, including for an
@@ -1341,6 +1367,24 @@ export interface VerbReply {
 	error?: string;
 }
 
+/** The `compact` reply: completion-style, unlike a turn, so it names what the
+ * summary replaced. The measured usage arrives with the next settled response;
+ * `estimatedTokensAfter` is the projection estimate in the meantime. */
+export interface CompactReply {
+	id: string;
+	ok: true;
+	tokensBefore: number;
+	estimatedTokensAfter?: number;
+}
+
+/** The `recoverTurn` reply: which repair the runtime ran after re-deriving the
+ * boundary. */
+export interface RecoverTurnReply {
+	id: string;
+	ok: true;
+	action: "retry" | "continue";
+}
+
 /** How an attachment transition ended, as the Daemon reports it to the
  * Connection: the address it attached to, or its refusal. A refusal leaves the
  * Connection on the attachment it already held. */
@@ -1358,3 +1402,67 @@ export type NewSessionReply = { id: string } & (
 	| { ok: true; session: SessionRef; operationId: string }
 	| { ok: false; error?: string }
 );
+
+/** Every verb's successful reply, by verb. This map is the protocol's verb
+ * list: `RpcVerb` is its key set, so the handler table (`RpcHandlerVerb`) and
+ * the decoder both enumerate the same verbs the requests declare. A reply
+ * shape that exists for no verb is not a wire frame, and a verb with no entry
+ * here has no handler table to appear in. */
+export interface RpcReplyMap {
+	abort: VerbReply;
+	asrCredentials: AsrCredentialsReply;
+	compact: CompactReply;
+	console: VerbReply;
+	detach: VerbReply;
+	discardSteer: VerbReply;
+	getDaemonInfo: GetDaemonInfoReply;
+	gitBase: GitBaseReply;
+	gitDiff: GitDiffReply;
+	gitShow: GitShowReply;
+	listDirectory: ListDirectoryReply;
+	listFiles: ListFilesReply;
+	listQueue: ListQueueReply;
+	listSessions: ListSessionsReply;
+	navigate: VerbReply;
+	newSession: NewSessionReply;
+	openSession: OpenSessionReply;
+	prompt: VerbReply;
+	pull: PullReply;
+	readFile: ReadFileReply;
+	recoverTurn: RecoverTurnReply;
+	renameSession: VerbReply;
+	setLabel: VerbReply;
+	setPinnedModels: VerbReply;
+	setSessionLocation: VerbReply;
+	textPolish: TextPolishReply;
+	trashSession: VerbReply;
+}
+
+/** The protocol's verbs, named once by the reply map. */
+export type RpcVerb = keyof RpcReplyMap;
+
+/** The successful reply a verb declares. */
+export type RpcReplyFor<V extends RpcVerb> = RpcReplyMap[V];
+
+/** Any successful reply: what a handler sends when it answers with a value. */
+export type RpcSuccessReply = RpcReplyMap[RpcVerb];
+
+/** A refusal: the id it answers, `ok: false`, and the reason when there is
+ * one. Every verb can fail, so this is not in the reply map. */
+export interface RpcFailureReply {
+	id: string;
+	ok: false;
+	error?: string;
+}
+
+/** Any reply frame: a verb's success shape or a refusal. */
+export type ServerReply = RpcSuccessReply | RpcFailureReply;
+
+/** The verbs one side of the protocol declares and the other does not. Both
+ * sets must be empty, and the check is mechanical: the handler table is
+ * intersected with `Record<RpcVerbDrift, never>` (connection-verbs.ts), so with
+ * no drift that constraint is `{}`, and with drift it demands a property of
+ * type `never` that nothing can supply. A request without a reply entry, or a
+ * reply entry without a request, therefore fails to compile instead of drifting
+ * silently. */
+export type RpcVerbDrift = Exclude<RpcRequestBody["verb"], RpcVerb> | Exclude<RpcVerb, RpcRequestBody["verb"]>;

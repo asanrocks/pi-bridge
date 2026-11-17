@@ -12,7 +12,7 @@ export class TrafficLogger {
 		return new TrafficLogger(fd);
 	}
 
-	log(d: "in" | "out", frame: Record<string, unknown>): void {
+	log(d: "in" | "out", frame: object): void {
 		const ts = new Date().toISOString();
 		const line = `${JSON.stringify({ ts, d, frame })}
 `;

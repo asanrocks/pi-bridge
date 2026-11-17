@@ -23,6 +23,10 @@ import type {
 	ModelRef,
 	PinnedModelSelection,
 	PrefixCursor,
+	RpcHandlerVerb,
+	RpcReplyFor,
+	RpcRequestFor,
+	RpcVerb,
 	SessionInfo,
 	SessionListCursor,
 	SessionLocation,
@@ -130,8 +134,13 @@ export interface DaemonVerbs {
 
 /** What a verb handler may touch: the daemon seam, the attachment's commands
  * and target, the reply path, and the attachment generation current at
- * admission — nothing else of the Connection's state, and no runtime. */
-export interface VerbContext {
+ * admission — nothing else of the Connection's state, and no runtime.
+ *
+ * The verb is a type parameter so `send` is correlated with it: a handler can
+ * only answer with its own verb's success reply (`RpcReplyFor<V>`), and the
+ * literal it builds is checked against that. The default is the whole verb set,
+ * which is the erased shape the dispatcher holds. */
+export interface VerbContext<V extends RpcVerb = RpcVerb> {
 	/** The Daemon's verb implementation (ADR 11). */
 	readonly daemonVerbs: DaemonVerbs;
 	readonly devMode: boolean;
@@ -150,8 +159,19 @@ export interface VerbContext {
 	readonly attachmentGeneration: number;
 	/** The acknowledgement or error reply. */
 	reply(id: string, ok: boolean, error?: string): void;
-	/** A typed reply frame (query data, command results). */
-	send(data: Record<string, unknown>): void;
+	/** A typed reply frame (query data, command results): this verb's own
+	 * success shape, so the frame a handler builds is exactly the contract its
+	 * client decodes and another verb's reply is a type error. */
+	send(reply: RpcReplyFor<V>): void;
 }
 
+/** A handler for one verb: `msg` is that verb's declared payload and `ctx`
+ * carries the same verb, so both sides of the body are correlated with the key
+ * the table holds the handler under. */
+export type VerbHandlerFor<V extends RpcHandlerVerb> = (ctx: VerbContext<V>, msg: RpcRequestFor<V>) => Promise<void>;
+
+/** The erased handler shape the dispatcher holds. Handlers differ only in the
+ * payload they read, and function parameters are contravariant, so the table
+ * makes one assertion (connection-verbs.ts) that only a narrowing switch — the
+ * socket decoder — can remove. */
 export type VerbHandler = (ctx: VerbContext, msg: ClientMessage) => Promise<void>;
