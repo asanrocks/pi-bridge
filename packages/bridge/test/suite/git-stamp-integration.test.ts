@@ -9,7 +9,7 @@ import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Entry } from "../../src/core/index.ts";
 import { GIT_STAMP_CUSTOM_TYPE, parseGitStampEntry } from "../../src/core/index.ts";
-import type { GitRunner } from "../../src/host/git-stamp-extension.ts";
+import type { GitRunner } from "../../src/host/git-stamps/contract.ts";
 import type { TurnVM } from "../../src/viewmodel/index.ts";
 import { computeViewModel } from "../../src/viewmodel/index.ts";
 import type { BridgeHarness } from "./harness.ts";

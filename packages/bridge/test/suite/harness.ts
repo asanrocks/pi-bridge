@@ -8,7 +8,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { AuthStorage, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { Document, Patch, PatchOp } from "../../src/core/index.ts";
 import { DocumentMirror, snapshotForWire } from "../../src/core/index.ts";
-import type { GitRunner } from "../../src/host/git-stamp-extension.ts";
+import type { GitRunner } from "../../src/host/git-stamps/contract.ts";
 import { createManager, type Manager } from "./runtime-stub.ts";
 
 export interface BridgeHarnessOptions {

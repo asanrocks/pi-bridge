@@ -26,9 +26,9 @@ Then read the docs for the area being changed:
   network, DOM, terminal, or Node runtime APIs.
 - A component directory (`src/core/document/`, `src/core/projection/`,
   `src/core/replication/`, `src/core/protocol/`, `src/viewmodel/`, `src/host/session-runtime/`,
-  `src/host/agent-control/`, `src/host/listings/`, `src/host/repository/`,
-  `src/host/storage/`, `src/host/transport/`, `src/host/worker/`,
-  `web/src/infra/session/`,
+  `src/host/git-stamps/`, `src/host/agent-control/`, `src/host/listings/`,
+  `src/host/repository/`, `src/host/storage/`, `src/host/transport/`,
+  `src/host/worker/`, `web/src/infra/session/`,
   `web/src/infra/net/`, `web/src/infra/state/`, `web/src/infra/persist/`)
   exposes only its declared
   entries: `index.ts`, a type-only `contract.ts` where the component has one, and `react.ts` for the

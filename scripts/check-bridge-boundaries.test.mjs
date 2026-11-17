@@ -27,6 +27,7 @@ const fixtureComponents = [
 	"packages/bridge/src/core/replication",
 	"packages/bridge/src/core/projection",
 	"packages/bridge/src/host/session-runtime",
+	"packages/bridge/src/host/git-stamps",
 	"packages/bridge/src/host/agent-control",
 	"packages/bridge/src/host/repository",
 	"packages/bridge/src/host/storage",

@@ -475,7 +475,12 @@ test file imports only the public entry.
 The same check covers the listings component (`src/host/listings/`), whose
 public surface is `listings/index.ts` and `listings/contract.ts`; its own unit
 test (`test/suite/session-locations.test.ts`) is its allowlisted door, and
-`test/suite/listings-component.test.ts` exercises the public API alone.
+`test/suite/listings-component.test.ts` exercises the public API alone. The
+git-stamps component (`src/host/git-stamps/`) follows the same door rule
+(`index.ts` for values, type-only `contract.ts`); the Session runtime imports
+only that boundary. The runner implementation, observation writer, and queue
+stay private; `spawnGit` is the bounded process construction/test seam exposed
+by the component entry.
 
 The component exposes:
 
@@ -618,13 +623,14 @@ The Manager API has these Session operations:
   the in-flight turn (`agent.state.messages` is rebuilt from the new branch);
   the refresh that follows re-derives what the new selection describes.
 - `dispose` aborts and flushes the in-flight turn (a recovery continuation
-  included), unsubscribes from pi, then drains the git-stamp observation
-  scope *before* disposing the runtime: the bundle's `end()` stops admission
-  synchronously and resolves only after every queued observation settled, so
-  each drained observation appends to a live runtime, no `git` spawn starts
-  once teardown proceeds past the scope, and a fire-and-forget trigger
-  observation cannot outlive the runtime it appends to. Disposal is
-  idempotent and joinable — every caller observes the same teardown.
+  included), unsubscribes from pi, then drains the git-stamps component's
+  observation lifetime *before* disposing the runtime: the bundle's `end()`
+  stops admission synchronously and resolves only after every queued
+  observation settled, so each drained observation appends to a live runtime,
+  no `git` spawn starts once teardown proceeds past the scope, and a
+  fire-and-forget trigger observation cannot outlive the runtime it appends
+  to. Disposal is idempotent and joinable — every caller observes the same
+  teardown.
 
 `addConnection(handle, session, cursor?)` registers one Connection handle and
 synchronously emits exactly one initial-sync frame before later live patches.
@@ -635,10 +641,15 @@ The Manager sends unfiltered patches; the Worker's observation applies the
 lazy-demand filtering when it forwards them.
 
 Each Manager bundles the hidden `pi-bridge.git-stamp` extension once. The
-bundle remains bound to that Manager's runtime and its host trigger never
-switches to another Session. Git-stamp writing is enabled by default and can
-be disabled with `gitStamps: false`, primarily for tests. The complete stamp
-contract is in [git-stamps.md](git-stamps.md).
+git-stamps component (`src/host/git-stamps/`) owns that extension — its
+factory, serialized observation queue, bounded `git` runner, stamp creation,
+and terminal drain — and also constructs the process seam (`spawnGit`), the
+only place a stamp observation reaches a child process. The Manager holds just
+the factory/trigger/lifetime contract; the bundle remains bound to that
+Manager's runtime and its host trigger never switches to another Session.
+Git-stamp writing is enabled by default and can be disabled with
+`gitStamps: false`, primarily for tests. The complete stamp contract is in
+[git-stamps.md](git-stamps.md).
 
 ## Runtime admission and lifetime
 

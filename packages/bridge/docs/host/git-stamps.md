@@ -17,8 +17,16 @@ remaining inert in LLM context.
 
 ## Observation Boundaries
 
-The host bundles one serialized git-stamp extension into each Manager runtime.
-It samples the repository in the Manager cwd at four boundaries:
+The git-stamps component (`src/host/git-stamps/`) owns the writer: the hidden
+extension factory bundled into each Manager runtime, the serialized observation
+queue, the injected bounded git runner, stamp creation, and the terminal
+drain. Outside code imports its `index.ts` (values) or type-only `contract.ts`;
+the runner implementation, observation writer, and queue are private. The
+entry also exports `spawnGit` as the bounded process construction/test seam; a
+Session runtime receives only the factory/trigger/lifetime contract, never a
+git process or a stamp writer.
+
+The writer samples the repository in the Manager cwd at four boundaries:
 
 - `prompt`: `message_start` for a user message, before pi persists that
   message. This includes steering prompts. A prompt stamp labels the state in
@@ -190,7 +198,9 @@ other host operations in [runtime.md](runtime.md).
 cwd-bound runtime services. Passing `gitStamps: false` omits the extension and
 leaves the host user-bash trigger disabled; this is the test seam for runs
 that must not write repository observations. Each Manager gets one extension
-bundle, and the host trigger targets only that Manager's runtime.
+bundle, and the host trigger targets only that Manager's runtime. The
+component is also the only place the process seam is constructed (`spawnGit`);
+the runner it injects is the sole repository access a stamp observation gets.
 
 The following invariants define the feature:
 
@@ -207,12 +217,12 @@ The following invariants define the feature:
 - The observation scope is terminal, and its teardown composes with the
   runtime's: the Manager's `dispose()` first finalizes the in-flight turn
   (whose boundaries may enqueue observations), then removes the event
-  subscription and closes the scope (`GitStampExtensionBundle.end()`) —
-  stopping admission synchronously and draining every admitted observation
-  before the pi runtime is disposed. Every drained observation appends to a
-  live runtime; no `git` spawn starts once teardown proceeds past the scope,
-  no append reaches a runtime being torn down, and a fire-and-forget host
-  trigger cannot outlive the runtime it appends to.
+  subscription and closes the scope (`GitStampExtensionBundle.end()` from the
+  git-stamps component) — stopping admission synchronously and draining every
+  admitted observation before the pi runtime is disposed. Every drained
+  observation appends to a live runtime; no `git` spawn starts once teardown
+  proceeds past the scope, no append reaches a runtime being torn down, and a
+  fire-and-forget host trigger cannot outlive the runtime it appends to.
 - A stamp's relationship to nearby tools is positional and best effort; no
   causal claim is made, especially for parallel tools.
 - Stored commit ids and subjects are historical labels; automatic rendering

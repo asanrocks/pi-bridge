@@ -38,7 +38,8 @@ import {
 } from "../../core/index.ts";
 import { buildInterruptedToolsRelay } from "../../core/recovery.ts";
 import type { AgentToolProvider } from "../agent-control/contract.ts";
-import { createGitStampExtensionWithTrigger, type GitStampDeps, type GitStampTrigger } from "../git-stamp-extension.ts";
+import type { GitStampDeps } from "../git-stamps/contract.ts";
+import { createGitStampExtensionWithTrigger } from "../git-stamps/index.ts";
 import { resolveActivity } from "../process-title.ts";
 import type { ContextMail, SessionActivity, SessionObserver, SessionPhase, Settlement } from "./contract.ts";
 
@@ -112,7 +113,7 @@ export interface CreateManagerOptions {
 	};
 	/** Write git identity stamps (host/git-stamps.md). Default: true. Test seam. */
 	gitStamps?: boolean;
-	/** Overrides for the git-stamp observation deps (runner, timeout). Test
+	/** Overrides for the git-stamps observation deps (runner, timeout). Test
 	 * seam: a gated runner reproduces a slow git under load without one on
 	 * PATH. */
 	gitStampDeps?: Partial<GitStampDeps>;
@@ -317,14 +318,12 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	/** Ends of a compaction, for a context fragment that must survive it. */
 	const compactedListeners = new Set<() => void>();
 	const connectionHandles = new Set<ConnectionHandle>();
-	// host/git-stamps.md: one bundle per Manager. An activation serves exactly one session
-	// for its lifetime (architecture.md §2), so the host trigger never rebinds.
-	const gitStampBundle = createGitStampExtensionWithTrigger(options.gitStampDeps);
-
-	// host/git-stamps.md: host-side user-bash observations. The trigger enqueues into
-	// the extension's serialized stream; null until the runtime binds (the
-	// factory sets its target) or when stamps are disabled.
-	let gitStampTrigger: GitStampTrigger | null = null;
+	// host/git-stamps.md: one bundle per Manager that enables stamps. An activation
+	// serves exactly one session for its lifetime (architecture.md §2), so the host
+	// trigger never rebinds. The bundle is the whole runtime seam: factory, host
+	// trigger, terminal lifetime. Null when disabled: the factory is never
+	// bundled and the host user-bash trigger is never fired.
+	const gitStamps = options.gitStamps === false ? null : createGitStampExtensionWithTrigger(options.gitStampDeps);
 
 	// In-flight tool anchors: toolCallId → host monotonic ms at
 	// tool_execution_start. A monotonic clock (not Date.now) keeps a wall-clock
@@ -524,12 +523,12 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		// bash (queued while streaming, flushed after the turn) is observed at
 		// its actual persistence boundary here too.
 		if (
-			gitStampTrigger &&
+			gitStamps &&
 			event.type === "entry_appended" &&
 			event.entry.type === "message" &&
 			event.entry.message.role === "bashExecution"
 		) {
-			gitStampTrigger.observe("user_bash_end", { cwd, sessionManager });
+			gitStamps.trigger.observe("user_bash_end", { cwd, sessionManager });
 		}
 	};
 
@@ -543,13 +542,13 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			// host/git-stamps.md: the bridge bundles the git-stamp writer into the
 			// runtime's extension set.
 			resourceLoaderOptions:
-				options.gitStamps === false
+				gitStamps === null
 					? undefined
 					: {
 							extensionFactories: [
 								{
 									name: GIT_STAMP_CUSTOM_TYPE,
-									factory: gitStampBundle.factory,
+									factory: gitStamps.factory,
 									hidden: true,
 								},
 							],
@@ -573,9 +572,6 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		agentDir,
 		sessionManager,
 	});
-	// The trigger is live from here on — the factory already bound during
-	// runtime creation, so its enqueue target is set. Null when disabled.
-	gitStampTrigger = options.gitStamps === false ? null : gitStampBundle.trigger;
 
 	const session = runtime.session;
 	await session.bindExtensions({});
@@ -1115,7 +1111,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 					unsubscribe();
 					unsubscribe = null;
 				}
-				await gitStampBundle.end();
+				await gitStamps?.end();
 				// 3. Tear down the pi runtime.
 				await runtime.dispose();
 			})();

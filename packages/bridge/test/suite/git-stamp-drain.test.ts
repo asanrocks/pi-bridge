@@ -5,8 +5,8 @@
 // runtime it appends to (F4).
 
 import { describe, expect, it } from "vitest";
-import type { GitRunResult, GitStampObserveContext } from "../../src/host/git-stamp-extension.ts";
-import { createGitStampExtensionWithTrigger } from "../../src/host/git-stamp-extension.ts";
+import type { GitRunResult, GitStampObserveContext } from "../../src/host/git-stamps/contract.ts";
+import { createGitStampExtensionWithTrigger } from "../../src/host/git-stamps/index.ts";
 
 function tick(): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, 0));

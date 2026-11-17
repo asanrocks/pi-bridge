@@ -102,10 +102,10 @@ export function createComponents(packageRoot) {
 			publicEntries: new Set(["index.ts", "contract.ts"]),
 			testDoors: new Set([join(testRoot, "suite", "runtime-stub.ts")]),
 			// Execution and the wire-safe model, plus the host seams it composes
-			// today: the observation scope, listing previews, the git-stamp writer,
-			// and the process-title formatter. The collaboration tools enter as the
-			// type-only tool provider: the runtime cannot reach the agent-control
-			// entry, its records, or its delivery.
+			// today: the observation scope, listing previews, and the git-stamp
+			// writer through its component contract. The collaboration tools enter
+			// as the type-only tool provider: the runtime cannot reach the
+			// agent-control entry, its records, or its delivery.
 			allowedDependencies: [
 				"../../core/",
 				"@earendil-works/pi-ai",
@@ -113,9 +113,22 @@ export function createComponents(packageRoot) {
 				"../agent-control/contract.ts",
 				"../lifecycle-scope.ts",
 				"../preview.ts",
-				"../git-stamp-extension.ts",
+				"../git-stamps/",
 				"../process-title.ts",
 			],
+			allowNodeBuiltins: true,
+		},
+		{
+			name: "Git stamps",
+			directory: join(sourceRoot, "host", "git-stamps"),
+			publicEntries: new Set(["index.ts", "contract.ts"]),
+			testDoors: new Set(),
+			// The repository-identity observation seam: the bundled extension
+			// factory, the serialized observation queue, the bounded git runner,
+			// stamp creation, and the terminal drain. It composes the core payload
+			// model and the shared lifecycle scope; it owns no Manager, listing,
+			// Connection, or wire type. The process seam is the only Node half.
+			allowedDependencies: ["../../core/", "../lifecycle-scope.ts", "@earendil-works/pi-coding-agent"],
 			allowNodeBuiltins: true,
 		},
 		{

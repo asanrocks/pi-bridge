@@ -167,7 +167,13 @@ address reservation, the trash move with its subtree, and the per-directory
 exclusion lock. Its public entry is the declared operations, and its
 `contract.ts` is the validated `ProjectConfig` a caller addresses — never a
 bare directory — so the canonical path resolution and the reserved namespaces
-stay private. The agent control component (`src/host/agent-control/`) owns the
+stay private. The git-stamps component (`src/host/git-stamps/`) owns the
+repository-identity observation seam for a Session runtime: the hidden
+extension factory, the serialized observation queue, the bounded `git`
+runner, stamp creation, and the terminal drain the Manager awaits before
+disposing its runtime. The runtime receives only the component's
+factory/trigger/lifetime contract, never a git process or a stamp writer. The
+agent control component (`src/host/agent-control/`) owns the
 collaboration tool surface over Sessions: the live agent tree with its turn
 capacity, wait, and residency policies, the canonical task-path grammar, the
 inter-agent envelope, and the role briefs. Creation, delivery, probing, and the
@@ -478,7 +484,7 @@ guarded against.
 | Worker client (`host/worker-client.ts`) | Requests, observation frames, and Worker events over one socket | A link that misses its heartbeat deadline is lost; a late reply finds no pending entry and is dropped; `unavailable` and a socket failure take the same terminal path, settling pending requests and ending observations with a `closed` frame | `dispose()` — shutdown request, heartbeat stopped, pending requests rejected, observations ended |
 | Worker server (`host/worker-server.ts`) | One connection's observation table, its acquisitions, and its admitted dispatch | Admission closes synchronously at `shutdown`/withdrawal; an acquisition whose socket closed releases what it produced instead of installing it | `shutdown`/socket close — admitted work drained, observations released, event subscription removed |
 | Storage lock (`host/storage/storage-lock.ts`) | Session-directory exclusion for one Worker lifetime | Reclaimed only when a same-host owner is provably dead; a foreign-host claim is never reclaimed | `release()` — holder-only delete; the Worker releases it after disposing every runtime |
-| `LifecycleScope` (git-stamp observations) | Serialized stamp observations per bind | Observation order | `GitStampExtensionBundle.end()` — called by `Manager.dispose()` *before* the runtime is disposed, so every drained observation appends to a live runtime |
+| Git stamps (`host/git-stamps/`) | Serialized stamp observations per bind | Observation order | `GitStampExtensionBundle.end()` — called by `Manager.dispose()` *before* the runtime is disposed, so every drained observation appends to a live runtime |
 | ActivationRegistry | Creation reservations, the address and durable-session-id indexes, and the collection choreography | Address-keyed reservations; the actor's phase is terminal per registration | `collect()`/`dispose()` — joinable: a second caller awaits the in-flight disposal / the memoized drain |
 | Manager teardown | Runtime disposal, observation-scope drain | — | `dispose()` — idempotent and joinable; the observation scope drains before the runtime goes |
 | Browser Session component (`web/src/infra/session/`) | Navigation transitions, replica ingestion, live publication, cache write-through, and lazy-demand pulls | Steps apply in mailbox order; buffered live operations are dropped by an initial-sync barrier and by `close`; cache writes gate on the committed session id and on the instance's lifetime | `close()` — stops publication synchronously, drops the schedule, drains admitted work |

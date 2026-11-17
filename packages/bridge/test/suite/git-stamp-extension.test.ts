@@ -3,14 +3,12 @@ import { EventEmitter } from "node:events";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
 import { GIT_STAMP_CUSTOM_TYPE } from "../../src/core/git-stamp.ts";
+import type { GitRunner, GitRunOptions, GitRunResult } from "../../src/host/git-stamps/contract.ts";
 import {
 	createGitStampExtension,
 	createGitStampExtensionWithTrigger,
-	type GitRunner,
-	type GitRunOptions,
-	type GitRunResult,
 	spawnGit,
-} from "../../src/host/git-stamp-extension.ts";
+} from "../../src/host/git-stamps/index.ts";
 
 vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
 
