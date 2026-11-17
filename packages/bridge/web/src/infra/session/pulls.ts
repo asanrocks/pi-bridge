@@ -11,15 +11,17 @@
 // demand again on the next render, exactly like the reconnect path.
 //
 // A reply is a read of the moment it left, so three checks decide whether its
-// values may land: the client must still be the one that issued it (a reconnect
-// replaces the mirror), the reply's generation must still be the mirror's (a
-// reattach advanced it), and the entry must not have been sealed or filled while
-// the read was in flight. A path left unfilled stays loaded until its backoff
-// fires, so another field's progress cannot redeclare and re-request it.
+// values may land: the socket must still be the one that issued it (a reconnect
+// replaces the wire and its replica), the reply's generation must still be the
+// replica's (a reattach advanced it), and the entry must not have been sealed
+// or filled while the read was in flight. A path left unfilled stays loaded
+// until its backoff fires, so another field's progress cannot redeclare and
+// re-request it.
 // ============================================================================
 
-import type { PullRequestItem } from "../../../../src/core/index.ts";
-import { getAtPath, isEntrySealed, planPull } from "../../../../src/core/index.ts";
+import { getAtPath, isEntrySealed } from "../../../../src/core/document/index.ts";
+import type { PullRequestItem } from "../../../../src/core/protocol/contract.ts";
+import { planPull } from "../../../../src/core/replication/index.ts";
 import type { SessionDeps } from "./contract.ts";
 
 /** Pull retry backoff: a one-second base, doubling, capped. A failed or
@@ -85,10 +87,10 @@ export function createPullDemand(options: PullDemandOptions): PullDemand {
 	const drainPulls = async (): Promise<void> => {
 		const pending = pendingDemand;
 		pendingDemand = [];
-		const client = deps.getClient();
-		if (isClosed() || client === null || pending.length === 0) return;
+		const wire = deps.wire();
+		if (isClosed() || wire === null || pending.length === 0) return;
 
-		const needed = planPull(pending, client.mirror, loadingPaths);
+		const needed = planPull(pending, wire.mirror, loadingPaths);
 		if (needed.length === 0) return;
 
 		// The lifecycle form each entry had when the request left. A reply is a
@@ -96,7 +98,7 @@ export function createPullDemand(options: PullDemandOptions): PullDemand {
 		// id, and a live patch may already have filled the field.
 		const sealedAtIssue = new Map<string, boolean>();
 		for (const item of needed) {
-			const entry = client.mirror.document.entries[item.entryId];
+			const entry = wire.mirror.document.entries[item.entryId];
 			if (entry !== undefined) sealedAtIssue.set(item.entryId, isEntrySealed(entry));
 		}
 		const paths = needed.map((item) => item.fieldPath);
@@ -106,12 +108,12 @@ export function createPullDemand(options: PullDemandOptions): PullDemand {
 		const waiting = new Set<string>();
 
 		try {
-			const reply = await client.pull(needed);
+			const reply = await wire.pull(needed);
 
-			// Stale-client guard: a reconnect replaces the client, so neither
-			// this reply nor the dead mirror may publish.
-			if (isClosed() || deps.getClient() !== client) return;
-			const mirror = client.mirror;
+			// Stale-socket guard: a reconnect replaces the wire, so neither
+			// this reply nor the dead replica may publish.
+			if (isClosed() || deps.wire() !== wire) return;
+			const mirror = wire.mirror;
 			// Stale-attachment guard (architecture.md §7): a reattach advanced the mirror's
 			// generation, so the values describe an observation the view no
 			// longer holds.

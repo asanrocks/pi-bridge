@@ -15,7 +15,8 @@
 // nothing else: no counter beside it, and no second epoch to compare against.
 // ============================================================================
 
-import type { ImageContent, ModelRef, PatchOp, SessionInfo, SessionRef } from "../../../../src/core/index.ts";
+import type { ImageContent, ModelRef, PatchOp } from "../../../../src/core/document/contract.ts";
+import type { SessionInfo, SessionRef } from "../../../../src/core/protocol/contract.ts";
 import type { CachedPrefix, LocalSeed, SessionResult, SessionView } from "./contract.ts";
 
 /** Settles one caller from the step that decides its request's outcome. A

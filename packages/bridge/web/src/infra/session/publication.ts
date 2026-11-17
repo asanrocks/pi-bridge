@@ -6,9 +6,9 @@
 // already applied, and a flush publishes the replica's CURRENT document and
 // revision, so coalescing can never publish an older root.
 //
-// The buffer belongs to one socket. A reconnect replaces the client, and the
+// The buffer belongs to one socket. A reconnect replaces the wire, and the
 // successor's replica is not this buffer's to publish, so a flush compares the
-// buffering owner with the current client and drops the batch when they differ —
+// buffering owner with the current wire and drops the batch when they differ —
 // the same rule a teardown applies when it names its socket. This decides
 // nothing about selection: an initial sync drops the buffer before it commits
 // the attachment, and the reactor never sees these operations.
@@ -20,8 +20,8 @@
 // streaming→idle transition a completion notification reads.
 // ============================================================================
 
-import type { BridgeClient, Document, PatchOp } from "../../../../src/core/index.ts";
-import type { SessionDeps } from "./contract.ts";
+import type { Document, PatchOp } from "../../../../src/core/document/contract.ts";
+import type { SessionDeps, SessionWire } from "./contract.ts";
 
 /** The hidden-tab publication interval: backgrounded tabs suspend animation
  * frames, so a scheduled frame flush would never run while hidden. */
@@ -38,10 +38,11 @@ export interface ReplicaPublicationOptions {
 }
 
 export interface ReplicaPublication {
-	/** Buffer live content from `client`; a status operation flushes now. */
-	ingest(client: BridgeClient, ops: PatchOp[]): void;
-	/** Drop the buffer, when it belongs to `client` if one is named. */
-	interrupt(client?: BridgeClient): void;
+	/** Buffer live content from the socket `wire` names; a status operation
+	 * flushes now. */
+	ingest(wire: SessionWire, ops: PatchOp[]): void;
+	/** Drop the buffer, when it belongs to `wire` if one is named. */
+	interrupt(wire?: SessionWire): void;
 	/** Drop the buffer, the schedule, and the visibility listener. */
 	close(): void;
 }
@@ -50,9 +51,9 @@ export function createReplicaPublication(options: ReplicaPublicationOptions): Re
 	const { deps, isClosed, onPublished } = options;
 	let pendingOps: PatchOp[] | null = null;
 	/** The socket the buffered operations came from. The buffer belongs to one
-	 * connection: a flush after a reconnect must not publish the successor's
+	 * Connection: a flush after a reconnect must not publish the successor's
 	 * replica as if the old attachment's ops produced it. */
-	let pendingOwner: BridgeClient | null = null;
+	let pendingOwner: SessionWire | null = null;
 	let frameCancel: (() => void) | null = null;
 	let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -71,7 +72,7 @@ export function createReplicaPublication(options: ReplicaPublicationOptions): Re
 	 * consequence it implies. A closed instance publishes neither. */
 	const publishReplica = (): void => {
 		if (isClosed()) return;
-		const mirror = deps.getClient()?.mirror;
+		const mirror = deps.wire()?.mirror;
 		if (mirror === undefined) return;
 		const doc = mirror.document;
 		deps.port.publish({ kind: "replica", document: doc, revision: mirror.revision });
@@ -85,7 +86,7 @@ export function createReplicaPublication(options: ReplicaPublicationOptions): Re
 		pendingOwner = null;
 		// The socket that buffered the ops ended or was replaced: the successor's
 		// replica is not this buffer's to publish.
-		if (owner !== null && owner !== deps.getClient()) return;
+		if (owner !== null && owner !== deps.wire()) return;
 		publishReplica();
 	};
 
@@ -124,20 +125,20 @@ export function createReplicaPublication(options: ReplicaPublicationOptions): Re
 	/** The initial-sync barrier and socket teardown: the buffered ops describe
 	 * the attachment that just ended, so they are dropped, never published. A
 	 * teardown names its socket; it must not clear a successor's buffer. */
-	const interrupt = (client?: BridgeClient): void => {
-		if (client !== undefined && pendingOwner !== null && pendingOwner !== client) return;
+	const interrupt = (wire?: SessionWire): void => {
+		if (wire !== undefined && pendingOwner !== null && pendingOwner !== wire) return;
 		cancelScheduled();
 		pendingOps = null;
 		pendingOwner = null;
 	};
 
 	return {
-		ingest(client, ops) {
-			if (pendingOwner !== client) {
+		ingest(wire, ops) {
+			if (pendingOwner !== wire) {
 				// A new socket starts a new buffer; the previous one belonged to an
 				// attachment that ended.
 				interrupt();
-				pendingOwner = client;
+				pendingOwner = wire;
 				pendingOps = [];
 			}
 			for (const op of ops) pendingOps?.push(op);

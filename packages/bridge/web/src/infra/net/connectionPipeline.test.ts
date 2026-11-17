@@ -87,7 +87,7 @@ describe("connectionPipeline routing", () => {
 
 	it("forwards an address-bearing replace: the address, the id, the document, and the revision land in one store write", async () => {
 		const { client, mirror } = fakeClient();
-		resetSessionAppForTests({ getClient: () => client });
+		resetSessionAppForTests({ wire: () => client });
 		pipeline = createConnectionPipeline(client, sessionSink);
 
 		const observed: Array<{ stem: string | null; sessionId: string | null; doc: unknown }> = [];
@@ -132,7 +132,7 @@ describe("connectionPipeline routing", () => {
 	it("routes a live patch to the component, which publishes on its schedule", () => {
 		const { client, mirror } = fakeClient();
 		const sched = manualScheduler();
-		resetSessionAppForTests({ getClient: () => client, scheduler: sched.scheduler });
+		resetSessionAppForTests({ wire: () => client, scheduler: sched.scheduler });
 		pipeline = createConnectionPipeline(client, sessionSink);
 		const before = getStore().getState().document;
 		const next = initFromEntries([]);
@@ -150,7 +150,7 @@ describe("connectionPipeline routing", () => {
 	it("cleanup drops the component's pending publication", () => {
 		const { client, mirror } = fakeClient();
 		const sched = manualScheduler();
-		resetSessionAppForTests({ getClient: () => client, scheduler: sched.scheduler });
+		resetSessionAppForTests({ wire: () => client, scheduler: sched.scheduler });
 		pipeline = createConnectionPipeline(client, sessionSink);
 		const before = getStore().getState().document;
 		mirror.document = initFromEntries([]);
@@ -197,7 +197,7 @@ describe("connectionPipeline session_closed handling", () => {
 
 	it("lands on the Project home when the closed Session is the rendered one", async () => {
 		const { client, mirror } = fakeClient();
-		resetSessionAppForTests({ getClient: () => client });
+		resetSessionAppForTests({ wire: () => client });
 		pipeline = createConnectionPipeline(client, sessionSink);
 		// Commit the rendered view through a real attach (generation 1), as
 		// the wire would: a close may end only the committed observation.
@@ -227,7 +227,7 @@ describe("connectionPipeline session_closed handling", () => {
 
 	it("ignores a close of some other Session", async () => {
 		const { client, mirror } = fakeClient();
-		resetSessionAppForTests({ getClient: () => client });
+		resetSessionAppForTests({ wire: () => client });
 		pipeline = createConnectionPipeline(client, sessionSink);
 		const opened = sessionOpen({ projectId: "proj", stem: "stem" });
 		const committed = initFromEntries([]);
@@ -307,7 +307,7 @@ describe("connectionPipeline daemon_info_changed handling", () => {
 	 * it as the committed view the aggregate change then has to end. */
 	async function commitRenderedSession(projectId: string, stem: string): Promise<void> {
 		const { client, mirror } = fakeClient();
-		resetSessionAppForTests({ getClient: () => client });
+		resetSessionAppForTests({ wire: () => client });
 		pipeline = createConnectionPipeline(client, sessionSink);
 		const opened = sessionOpen({ projectId, stem });
 		const committed = initFromEntries([]);
@@ -363,7 +363,7 @@ describe("connectionPipeline daemon_info_changed handling", () => {
 
 	it("carries the pinned scope on the same frame", () => {
 		const { client } = fakeClient();
-		resetSessionAppForTests({ getClient: () => client });
+		resetSessionAppForTests({ wire: () => client });
 		pipeline = createConnectionPipeline(client, sessionSink);
 		const pinnedModels = [{ provider: "faux", id: "faux-1", name: "Faux 1" }];
 
@@ -374,7 +374,7 @@ describe("connectionPipeline daemon_info_changed handling", () => {
 
 	it("records a withdrawn Worker's Projects and clears them when they are served again", () => {
 		const { client } = fakeClient();
-		resetSessionAppForTests({ getClient: () => client });
+		resetSessionAppForTests({ wire: () => client });
 		pipeline = createConnectionPipeline(client, sessionSink);
 
 		pipeline.onPush({ kind: "worker_unavailable", projectIds: ["proj"], reason: "worker link closed" });

@@ -82,6 +82,7 @@ export type {
 	ProjectionTransition,
 	ProjectionView,
 	PromptRequest,
+	PullDemand,
 	PulledValue,
 	PullReply,
 	PullRequest,

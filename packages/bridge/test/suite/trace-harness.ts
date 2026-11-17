@@ -274,7 +274,7 @@ export async function connectClient(
 	});
 	client.onPush = pipeline.onPush;
 	resetSessionAppForTests({
-		getClient: () => client,
+		wire: () => client,
 		scheduler: scheduler.scheduler,
 		...(opts?.lookupSessionId ? { lookupSessionId: opts.lookupSessionId } : {}),
 	});

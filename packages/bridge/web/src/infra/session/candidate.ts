@@ -17,7 +17,7 @@
 // module-level registry: whoever seeds it is the step, by construction.
 // ============================================================================
 
-import { applyPatch, type Document, type PatchOp } from "../../../../src/core/index.ts";
+import { applyPatch, type Document, type PatchOp } from "../../../../src/core/document/index.ts";
 
 export interface SessionCandidate {
 	sessionId: string;

@@ -16,7 +16,9 @@
 // through this narrow surface.
 // ============================================================================
 
-import type { Document, PatchOp, ReactorEffect, ReactorStepContext, SessionRef } from "../../../../src/core/index.ts";
+import type { Document, PatchOp } from "../../../../src/core/document/contract.ts";
+import type { SessionRef } from "../../../../src/core/protocol/contract.ts";
+import type { ReactorEffect, ReactorStepContext } from "../../../../src/core/reactor.ts";
 import type { SessionDeps, SessionSelection } from "./contract.ts";
 import type { ControllerMessage } from "./messages.ts";
 import { onClosed, onLocalSeed, onProjectsRemoved, onSync } from "./observations.ts";

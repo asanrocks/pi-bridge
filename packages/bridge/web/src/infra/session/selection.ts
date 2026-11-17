@@ -16,8 +16,9 @@
 // the optimistic stage.
 // ============================================================================
 
-import type { Document, PrefixCursor, SessionRef } from "../../../../src/core/index.ts";
-import { computeCursor, seedDocument } from "../../../../src/core/index.ts";
+import type { Document } from "../../../../src/core/document/contract.ts";
+import type { PrefixCursor, SessionRef } from "../../../../src/core/protocol/contract.ts";
+import { computeCursor, seedDocument } from "../../../../src/core/replication/index.ts";
 import type {
 	CommittedAttachment,
 	RestoredAttachment,
@@ -53,7 +54,7 @@ import type { StepContext, StepOutcome, StepRuntime } from "./step.ts";
  * is the mirror's — it holds the frame the pipeline just applied (promoted,
  * for a delta). */
 export function commitObservation(ref: SessionRef, deps: SessionDeps): void {
-	const mirror = deps.getClient()?.mirror;
+	const mirror = deps.wire()?.mirror;
 	// Without a replica there is no document to pair with the ref; publishing
 	// the identity alone would be the split state this port exists to forbid.
 	if (mirror === undefined) return;
@@ -218,7 +219,7 @@ export function settleOpen(
 		// mirror — it holds the last committed view's root (candidates promote only
 		// at commit), so the instant-switch paint's snapshot goes with the address
 		// change.
-		restoreView(opening.previous, deps.port, deps.getClient()?.mirror.document);
+		restoreView(opening.previous, deps.port, deps.wire()?.mirror.document);
 		current = opening.previous;
 	}
 	return { ...state, current, intent: null, superseded };
@@ -319,22 +320,22 @@ export function onPrepared(
 			const shown = runtime.publishedSelection();
 			const sameSession = shown.sessionId === seed.sessionId && !shown.documentEmpty;
 			const doc = sameSession ? deps.port.renderedDocument() : seedDocument(seed.records, seed.hint ?? undefined);
-			deps.getClient()?.mirror.applyReplace(doc);
+			deps.wire()?.mirror.applyReplace(doc);
 			runtime.adoptCacheBase(seed.sessionId, doc);
 			if (!sameSession && seed.records.length > 0) {
 				deps.port.publish({ kind: "seed", ref: null, document: doc });
 			}
 		}
 	}
-	const client = deps.getClient();
-	if (!client) {
+	const wire = deps.wire();
+	if (!wire) {
 		// The connection vanished mid-preparation: settle like a
 		// failed RPC (the caller learns the transition never ran).
 		return { state: settleOpen(state, intent, NOT_CONNECTED, undefined, deps) };
 	}
 	return {
 		state: { ...state, intent },
-		effects: [openRpcEffect(client, message.view, cursor, message.intent, message.reply)],
+		effects: [openRpcEffect(wire, message.view, cursor, message.intent, message.reply)],
 	};
 }
 
@@ -549,8 +550,8 @@ export function onCreate(
 	context: StepContext,
 	runtime: StepRuntime,
 ): StepOutcome {
-	const client = runtime.deps.getClient();
-	if (!client) {
+	const wire = runtime.deps.wire();
+	if (!wire) {
 		message.reply?.(NOT_CONNECTED);
 		return { state };
 	}
@@ -563,7 +564,7 @@ export function onCreate(
 		operationId: message.operationId,
 		reply: message.reply,
 	};
-	return { state: { ...state, intent: creation }, effects: [createRpcEffect(client, message)] };
+	return { state: { ...state, intent: creation }, effects: [createRpcEffect(wire, message)] };
 }
 
 /** The creation RPC's completion. The push precedes the reply, so the

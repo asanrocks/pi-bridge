@@ -209,7 +209,7 @@ const DELTA_OP: PatchOp = { op: "add", path: "/status/isStreaming", value: false
 describe("Navigation", () => {
 	it("commits the view on the address-bearing initial sync", async () => {
 		const fake = fakeClient();
-		resetSessionAppForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ wire: () => fake.client });
 
 		const opened = sessionOpen({ projectId: "proj", stem: "a" });
 		// Optimistic staging: the address and the route name the target before
@@ -228,7 +228,7 @@ describe("Navigation", () => {
 
 	it("rolls back to the last committed view when a navigate open fails", async () => {
 		const fake = fakeClient();
-		resetSessionAppForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ wire: () => fake.client });
 		// Commit a view to restore: open A, sync A, settle A.
 		const okA = gate<RpcReply>();
 		fake.openReplies.push(okA.promise);
@@ -256,7 +256,7 @@ describe("Navigation", () => {
 		const fake = fakeClient();
 		const loadA = gate<{ records: CacheEntryRecord[]; hint: null }>();
 		resetSessionAppForTests({
-			getClient: () => fake.client,
+			wire: () => fake.client,
 			lookupSessionId: (_projectId, stem) => `id-${stem}`,
 			entryCache: cacheStoreFor(async (sessionId) =>
 				sessionId === "id-a" ? loadA.promise : { records: [], hint: null },
@@ -277,7 +277,7 @@ describe("Navigation", () => {
 
 	it("an open superseded after its RPC was admitted commits nothing", async () => {
 		const fake = fakeClient();
-		resetSessionAppForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ wire: () => fake.client });
 
 		// A's prepare completes while it owns the view, so its RPC is admitted
 		// (already-admitted commands run to completion server-side).
@@ -313,7 +313,7 @@ describe("Navigation", () => {
 	it("a boot failure lands on the Project home", async () => {
 		const fake = fakeClient();
 		resetSessionAppForTests({
-			getClient: () => fake.client,
+			wire: () => fake.client,
 			lookupSessionId: () => "id-a",
 			entryCache: cacheStoreFor(async () => ({ records: recordsFor("id-a"), hint: null })),
 		});
@@ -338,7 +338,7 @@ describe("Navigation", () => {
 	it("seeds the mirror and the store from the cache on boot", async () => {
 		const fake = fakeClient();
 		resetSessionAppForTests({
-			getClient: () => fake.client,
+			wire: () => fake.client,
 			lookupSessionId: () => "id-a",
 			entryCache: cacheStoreFor(async () => ({ records: recordsFor("id-a"), hint: null })),
 		});
@@ -354,7 +354,7 @@ describe("Navigation", () => {
 		const fake = fakeClient();
 		const cursor: PrefixCursor = { sessionId: "id-b", lastKnownId: "e0", entryCount: 1 };
 		resetSessionAppForTests({
-			getClient: () => fake.client,
+			wire: () => fake.client,
 			lookupSessionId: () => "id-b",
 			entryCache: cacheStoreFor(async () => ({ records: recordsFor("id-b"), hint: null })),
 		});
@@ -378,7 +378,7 @@ describe("Navigation", () => {
 	it("paints the target's cached prefix on a navigate (the instant switch)", async () => {
 		const fake = fakeClient();
 		resetSessionAppForTests({
-			getClient: () => fake.client,
+			wire: () => fake.client,
 			lookupSessionId: (_projectId, stem) => `id-${stem}`,
 			// Only the target has a cached prefix — the committed view being
 			// switched from stays the wire's.
@@ -413,7 +413,7 @@ describe("Navigation", () => {
 	it("a failed navigate repaints the previous view's document", async () => {
 		const fake = fakeClient();
 		resetSessionAppForTests({
-			getClient: () => fake.client,
+			wire: () => fake.client,
 			lookupSessionId: (_projectId, stem) => `id-${stem}`,
 			entryCache: cacheStoreFor(async (sessionId) => ({ records: recordsFor(sessionId), hint: null })),
 		});
@@ -445,7 +445,7 @@ describe("Navigation", () => {
 	it("a re-navigate onto the committed view does not downgrade the live document", async () => {
 		const fake = fakeClient();
 		resetSessionAppForTests({
-			getClient: () => fake.client,
+			wire: () => fake.client,
 			lookupSessionId: () => "id-a",
 			entryCache: cacheStoreFor(async () => ({ records: recordsFor("id-a"), hint: null })),
 		});
@@ -471,7 +471,7 @@ describe("Navigation", () => {
 		const fake = fakeClient();
 		const reply = gate<RpcReply>();
 		fake.createReplies.push(reply.promise);
-		resetSessionAppForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ wire: () => fake.client });
 		const created = sessionCreate("proj", "first prompt");
 		// The operation id crossed on the request; the server pushes the
 		// attributed initial sync before the reply, like the wire does.
@@ -489,7 +489,7 @@ describe("Navigation", () => {
 
 	it("a creation sync with a stale operation id commits nothing", async () => {
 		const fake = fakeClient();
-		resetSessionAppForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ wire: () => fake.client });
 		// Commit the Project home, then let a creation's attributed sync arrive
 		// for an operation that is no longer the current creation intent.
 		await sessionShowProject("proj", "boot");
@@ -509,7 +509,7 @@ describe("Navigation", () => {
 		const fake = fakeClient();
 		const reply = gate<RpcReply>();
 		fake.createReplies.push(reply.promise);
-		resetSessionAppForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ wire: () => fake.client });
 		const created = sessionCreate("proj", "first prompt");
 		await vi.waitFor(() => expect(fake.createCalls).toHaveLength(1));
 		// A newer intent replaces the view before the creation's reply lands.
@@ -529,7 +529,7 @@ describe("Navigation", () => {
 		const fake = fakeClient();
 		const loadA = gate<{ records: CacheEntryRecord[]; hint: null }>();
 		resetSessionAppForTests({
-			getClient: () => fake.client,
+			wire: () => fake.client,
 			lookupSessionId: () => "id-a",
 			entryCache: cacheStoreFor(() => loadA.promise),
 		});
@@ -545,7 +545,7 @@ describe("Navigation", () => {
 
 	it("an abandoned target's late sync commits nothing", async () => {
 		const fake = fakeClient();
-		resetSessionAppForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ wire: () => fake.client });
 		const openA = gate<RpcReply>();
 		const openB = gate<RpcReply>();
 		fake.openReplies.push(openA.promise, openB.promise);
@@ -571,7 +571,7 @@ describe("Navigation", () => {
 	it("resolves the /@latest alias and keeps the alias URL", async () => {
 		const fake = fakeClient();
 		resetSessionAppForTests({
-			getClient: () => fake.client,
+			wire: () => fake.client,
 			resolveLatest: async () => ({ projectId: "proj", stem: "a", sessionId: "id-a" }) as unknown as SessionInfo,
 		});
 		const opened = sessionLatest();
@@ -589,12 +589,12 @@ describe("Navigation", () => {
 	it("a Project-scoped alias resolves inside that Project and keeps its URL", async () => {
 		const fake = fakeClient();
 		const resolveLatest = vi.fn(async () => ({ projectId: "proj", stem: "a", sessionId: "id-a" }) as SessionInfo);
-		resetSessionAppForTests({ getClient: () => fake.client, resolveLatest });
+		resetSessionAppForTests({ wire: () => fake.client, resolveLatest });
 		const booted = sessionBootLatest("proj");
 		await vi.waitFor(() => expect(fake.openCalls.length).toBe(1));
 		// The scope reached the resolver, and the resolved address is not written
 		// back: the URL keeps the alias form.
-		expect(resolveLatest).toHaveBeenCalledWith(fake.client, "proj");
+		expect(resolveLatest).toHaveBeenCalledWith("proj");
 		expect(fake.openCalls[0]).toMatchObject({ projectId: "proj", stem: "a" });
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		expect((await booted).kind).toBe("settled");
@@ -605,7 +605,7 @@ describe("Navigation", () => {
 	it("a Project-scoped alias press writes the scoped URL", async () => {
 		const fake = fakeClient();
 		resetSessionAppForTests({
-			getClient: () => fake.client,
+			wire: () => fake.client,
 			resolveLatest: async () => ({ projectId: "proj", stem: "a", sessionId: "id-a" }) as SessionInfo,
 		});
 		const opened = sessionLatest("proj");
@@ -617,7 +617,7 @@ describe("Navigation", () => {
 
 	it("a Project-scoped alias with nothing to open lands on that Project home", async () => {
 		const fake = fakeClient();
-		resetSessionAppForTests({ getClient: () => fake.client, resolveLatest: async () => null });
+		resetSessionAppForTests({ wire: () => fake.client, resolveLatest: async () => null });
 		const booted = sessionBootLatest("proj");
 		expect((await booted).kind).toBe("settled");
 		const s = getStore().getState();
@@ -632,7 +632,7 @@ describe("Navigation", () => {
 		const fake = fakeClient();
 		const resolve = gate<SessionInfo | null>();
 		resetSessionAppForTests({
-			getClient: () => fake.client,
+			wire: () => fake.client,
 			resolveLatest: () => resolve.promise,
 		});
 		const latest = sessionLatest();
@@ -659,7 +659,7 @@ describe("Navigation", () => {
 		const fake = fakeClient();
 		const resolve = gate<SessionInfo | null>();
 		resetSessionAppForTests({
-			getClient: () => fake.client,
+			wire: () => fake.client,
 			resolveLatest: () => resolve.promise,
 		});
 		const bootLatest = sessionBootLatest();
@@ -684,7 +684,7 @@ describe("Navigation", () => {
 		const fake = fakeClient();
 		const loadA = gate<{ records: CacheEntryRecord[]; hint: null }>();
 		resetSessionAppForTests({
-			getClient: () => fake.client,
+			wire: () => fake.client,
 			lookupSessionId: (_projectId, stem) => `id-${stem}`,
 			entryCache: cacheStoreFor(async (sessionId) =>
 				sessionId === "id-a" ? loadA.promise : { records: recordsFor("id-b"), hint: null },
@@ -719,7 +719,7 @@ describe("Navigation", () => {
 		const fake = fakeClient();
 		const loadA = gate<{ records: CacheEntryRecord[]; hint: null }>();
 		resetSessionAppForTests({
-			getClient: () => fake.client,
+			wire: () => fake.client,
 			lookupSessionId: (_projectId, stem) => `id-${stem}`,
 			entryCache: cacheStoreFor(async (sessionId) =>
 				sessionId === "id-a" ? loadA.promise : { records: [], hint: null },
@@ -747,7 +747,7 @@ describe("Navigation", () => {
 		// becomes a failed transition, not a permanently pending RPC.
 		const fake = fakeClient();
 		resetSessionAppForTests({
-			getClient: () => fake.client,
+			wire: () => fake.client,
 			lookupSessionId: () => {
 				throw new Error("index bug");
 			},
@@ -764,7 +764,7 @@ describe("Navigation", () => {
 
 	it("session_closed lands on the Project home only for the rendered Session", async () => {
 		const fake = fakeClient();
-		resetSessionAppForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ wire: () => fake.client });
 		// Commit a view for A (generation 1), as a real attach would.
 		const opened = sessionOpen({ projectId: "proj", stem: "a" });
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
@@ -785,7 +785,7 @@ describe("Navigation", () => {
 
 	it("a close caused by a withdrawn Worker lands on the launcher, not the Project home", async () => {
 		const fake = fakeClient();
-		resetSessionAppForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ wire: () => fake.client });
 		const opened = sessionOpen({ projectId: "proj", stem: "a" });
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		await opened;
@@ -808,7 +808,7 @@ describe("Navigation", () => {
 
 	it("a removed Project cancels a pending transition and republishes the committed view", async () => {
 		const fake = fakeClient();
-		resetSessionAppForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ wire: () => fake.client });
 		const committed = sessionOpen({ projectId: "proj", stem: "a" });
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		await committed;
@@ -839,7 +839,7 @@ describe("Navigation", () => {
 
 	it("a removed Project leaves the launcher when the committed view was removed too", async () => {
 		const fake = fakeClient();
-		resetSessionAppForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ wire: () => fake.client });
 		const committed = sessionOpen({ projectId: "proj", stem: "a" });
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		await committed;
@@ -866,7 +866,7 @@ describe("Navigation", () => {
 
 	it("an unattributed re-assert from an older attachment never commits (architecture.md §7)", async () => {
 		const fake = fakeClient();
-		resetSessionAppForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ wire: () => fake.client });
 		// Commit a view through a generation-2 sync (a reattach on this socket).
 		const opened = sessionOpen({ projectId: "proj", stem: "a" });
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 2 });
@@ -890,7 +890,7 @@ describe("Navigation", () => {
 
 	it("a stale-generation session_closed is ignored (architecture.md §7)", async () => {
 		const fake = fakeClient();
-		resetSessionAppForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ wire: () => fake.client });
 		const opened = sessionOpen({ projectId: "proj", stem: "a" });
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 2 });
 		await opened;
@@ -916,7 +916,7 @@ describe("Navigation", () => {
 		const fake = fakeClient();
 		const load = gate<{ records: CacheEntryRecord[]; hint: null }>();
 		resetSessionAppForTests({
-			getClient: () => fake.client,
+			wire: () => fake.client,
 			lookupSessionId: () => "id-a",
 			entryCache: cacheStoreFor(() => load.promise),
 		});
@@ -948,7 +948,7 @@ describe("Navigation", () => {
 		// F3's visible failure: a transition in flight to C while its rollback
 		// target B was closed could "restore" the dead session on failure.
 		const fake = fakeClient();
-		resetSessionAppForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ wire: () => fake.client });
 		// Commit B: open, sync, settle.
 		const okB = gate<RpcReply>();
 		fake.openReplies.push(okB.promise);
@@ -977,7 +977,7 @@ describe("Navigation", () => {
 
 	it("Project home (navigate) commits after the detach and is not conditional on it", async () => {
 		const fake = fakeClient();
-		resetSessionAppForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ wire: () => fake.client });
 		// Commit a session view to leave: open A, sync, settle.
 		const okA = gate<RpcReply>();
 		fake.openReplies.push(okA.promise);
@@ -997,7 +997,7 @@ describe("Navigation", () => {
 
 describe("sessionApp ownership", () => {
 	it("closes the instance with the last owner and recreates it on the next acquisition", async () => {
-		await resetSessionAppForTests({ getClient: () => null });
+		await resetSessionAppForTests({ wire: () => null });
 		expect(getSessionController().phase).toBe("open");
 
 		const releaseA = acquireSessionApp();

@@ -8,9 +8,17 @@
 // ============================================================================
 
 import { describe, expect, it } from "vitest";
-import type { SessionRef } from "../../../../src/core/index.ts";
-import { initFromEntries } from "../../../../src/core/index.ts";
-import type { CommittedAttachment, SessionPublication, SessionResult, SessionSnapshot } from "./contract.ts";
+import type { SessionRef } from "../../../../src/core/protocol/contract.ts";
+import { seedDocument } from "../../../../src/core/replication/index.ts";
+import type {
+	CommittedAttachment,
+	SessionDeps,
+	SessionPublication,
+	SessionReplica,
+	SessionResult,
+	SessionSnapshot,
+	SessionWire,
+} from "./contract.ts";
 
 const REF: SessionRef = { projectId: "proj", stem: "a", sessionId: "id-a" };
 
@@ -77,9 +85,8 @@ describe("committed attachment", () => {
 
 describe("SessionPublication", () => {
 	it("requires a commit to carry its ref, document, and revision together", () => {
-		const document = initFromEntries([]);
+		const document = seedDocument([]);
 		const commit: SessionPublication = { kind: "commit", ref: REF, document, revision: 7 };
-
 		// @ts-expect-error a commit without its document is not expressible
 		const withoutDocument: SessionPublication = { kind: "commit", ref: REF, revision: 7 };
 		// @ts-expect-error a commit without its revision is not expressible
@@ -151,5 +158,39 @@ describe("SessionPublication", () => {
 		};
 
 		expect([staged.kind, aliasWithoutAliasRoute.kind, projectAlias.kind]).toEqual(["stage", "stage", "stage"]);
+	});
+});
+
+describe("the injected wire seam", () => {
+	it("names only the operations the component may issue", () => {
+		// The assertions are the compile check: the correlated protocol client
+		// satisfies this surface structurally, while its listing, queue,
+		// repository, dictation, and socket members are not part of the
+		// component's authority. A `@ts-expect-error` that stops firing is the
+		// failure this test exists for, so each negative also runs harmlessly.
+		const wire = {} as SessionWire;
+		// @ts-expect-error the component holds no listing verb
+		void wire.listSessions;
+		// @ts-expect-error nor the daemon aggregate
+		void wire.getDaemonInfo;
+		// @ts-expect-error nor the transport behind the client
+		void wire.transport;
+
+		const replica = {} as SessionReplica;
+		// @ts-expect-error the transport applies frames; the component cannot
+		void replica.applyPatch;
+		// @ts-expect-error the attachment generation is read, never minted here
+		void replica.setGeneration;
+
+		const deps = {} as SessionDeps;
+		// @ts-expect-error the dependency is the narrow wire, never the client
+		void deps.getClient;
+
+		// A bare RPC bag is not a wire: the seam requires its replica and every
+		// operation, so a fixture cannot satisfy it with a subset.
+		// @ts-expect-error the replica and the attachment operations are required
+		const bare: SessionWire = {};
+
+		expect([wire, replica, deps, bare]).toEqual([{}, {}, {}, {}]);
 	});
 });

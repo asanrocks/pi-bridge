@@ -255,9 +255,19 @@ export function createComponents(packageRoot) {
 			directory: join(webRoot, "infra", "session"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
 			testDoors: new Set(),
-			// Pure selection and replication: the browser-safe core, and no store,
-			// socket, cache adapter, or feature module. Those enter as values.
-			allowedDependencies: ["../../../../src/core/", "vitest"],
+			// Pure selection and replication: the Document model, the replication
+			// values it seeds and plans pulls with, the reactor primitive, and the
+			// Protocol component's type-only contract for the envelopes it names.
+			// The protocol client entry is unreachable on purpose — the connected
+			// wire enters as the narrow injected `SessionWire` value — and no
+			// store, socket, cache adapter, or feature module may enter either.
+			allowedDependencies: [
+				"../../../../src/core/document/",
+				"../../../../src/core/protocol/contract.ts",
+				"../../../../src/core/replication/",
+				"../../../../src/core/reactor.ts",
+				"vitest",
+			],
 			allowNodeBuiltins: false,
 		},
 		{
@@ -966,6 +976,17 @@ export function checkBoundaries({
 				if (entryPoints.includes(target)) {
 					failures.push(
 						`${relative(packageRoot, file)} imports "${specifier}" — the ${layer.name} layer may not import a package entry point, which re-exports every layer`,
+					);
+					continue;
+				}
+				// A layer's own `index.ts` is its aggregate barrel: every component
+				// in the layer, including the ones a same-layer file may not
+				// otherwise reach (core's carries the protocol client). Resolving
+				// through it would keep the path inside the layer, so the direction
+				// rule above could not see the crossing.
+				if (target === join(layer.directory, "index.ts")) {
+					failures.push(
+						`${relative(packageRoot, file)} imports "${specifier}" — a file in the ${layer.name} layer may not import its own aggregate barrel`,
 					);
 					continue;
 				}

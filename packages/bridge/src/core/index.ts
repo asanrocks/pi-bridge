@@ -235,6 +235,7 @@ export type {
 	CacheEntry,
 	CacheEntryRecord,
 	EntryCacheStore,
+	PullDemand,
 	SessionStatusHint,
 } from "./replication/index.ts";
 export {

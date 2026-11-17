@@ -24,5 +24,5 @@ export {
 export { InMemoryEntryCacheStore } from "./cache-store.ts";
 export type { CacheEntry, CacheEntryRecord, EntryCacheStore, SessionStatusHint } from "./contract.ts";
 export { DocumentMirror } from "./mirror.ts";
-export { planPull } from "./pull.ts";
+export { type PullDemand, planPull } from "./pull.ts";
 export { buildInitialSync, validateCursor } from "./sync.ts";

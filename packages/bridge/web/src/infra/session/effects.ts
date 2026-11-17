@@ -12,8 +12,9 @@
 // refusal produces.
 // ============================================================================
 
-import type { BridgeClient, PrefixCursor, ReactorEffect } from "../../../../src/core/index.ts";
-import type { CachedPrefix, SessionDeps, SessionResult, SessionView } from "./contract.ts";
+import type { PrefixCursor } from "../../../../src/core/protocol/contract.ts";
+import type { ReactorEffect } from "../../../../src/core/reactor.ts";
+import type { CachedPrefix, SessionDeps, SessionResult, SessionView, SessionWire } from "./contract.ts";
 import type { ControllerMessage, Reply } from "./messages.ts";
 import { NOT_CONNECTED } from "./messages.ts";
 
@@ -71,7 +72,7 @@ export function prepareEffect(
  * the step's — a caller therefore never reads published state before the
  * decision it awaited has been applied. */
 export function openRpcEffect(
-	client: BridgeClient,
+	wire: SessionWire,
 	view: SessionView & { kind: "session" },
 	cursor: PrefixCursor | undefined,
 	intent: number,
@@ -80,7 +81,7 @@ export function openRpcEffect(
 	return {
 		run: async () => {
 			try {
-				const rpc = await client.openSession(view.projectId, view.stem, cursor);
+				const rpc = await wire.openSession(view.projectId, view.stem, cursor);
 				if (rpc?.ok) {
 					return { kind: "openSettled", intent, result: { kind: "settled" }, ref: rpc.session, reply };
 				}
@@ -107,14 +108,14 @@ export function openRpcEffect(
  * server stamps the same id onto the transition's initial-sync frame, so
  * the commit decision in the step can attribute both. */
 export function createRpcEffect(
-	client: BridgeClient,
+	wire: SessionWire,
 	message: ControllerMessage & { kind: "create" },
 ): ReactorEffect<ControllerMessage> {
 	const { projectId, text, operationId, images, model, thinkingLevel, reply } = message;
 	return {
 		run: async () => {
 			try {
-				const rpc = await client.newSession(projectId, text, { operationId, images, model, thinkingLevel });
+				const rpc = await wire.newSession(projectId, text, { operationId, images, model, thinkingLevel });
 				if (rpc?.ok) {
 					return { kind: "createSettled", operationId, result: { kind: "settled" }, ref: rpc.session, reply };
 				}
@@ -154,10 +155,8 @@ export function latestEffect(
 			// The resolution is a value: the `latestResolved` step decides what
 			// it means (stage the target, land on the alias's scope, or settle a
 			// silent no-op) and settles the caller there.
-			const client = deps.getClient();
-			if (!client) return { kind: "latestResolved", intent, boot, aliasProjectId, target: null, reply };
 			try {
-				const row = await deps.resolveLatest(client, aliasProjectId);
+				const row = await deps.resolveLatest(aliasProjectId);
 				return { kind: "latestResolved", intent, boot, aliasProjectId, target: row, reply };
 			} catch {
 				return { kind: "latestResolved", intent, boot, aliasProjectId, target: null, reply };
@@ -175,10 +174,10 @@ export function detachEffect(
 ): ReactorEffect<ControllerMessage> {
 	return {
 		run: async () => {
-			const client = deps.getClient();
-			if (!client) return { kind: "launcherSettled", intent, result: NOT_CONNECTED, reply };
+			const wire = deps.wire();
+			if (!wire) return { kind: "launcherSettled", intent, result: NOT_CONNECTED, reply };
 			try {
-				const rpc = await client.detach();
+				const rpc = await wire.detach();
 				const result: SessionResult = rpc?.ok
 					? { kind: "settled" }
 					: { kind: "failed", error: errorMessage(rpc?.error, "detach failed") };
@@ -208,9 +207,9 @@ export function projectSettleEffect(
 }
 
 /** Release the attachment the staged intent owns before landing on a Project
- * home. Without a client nothing could be attached, so the transition settles
- * as if it had released one — the address change is not conditional on the
- * detach (`projectSettled`'s step publishes regardless). */
+ * home. Without a wire nothing could be attached, so the transition settles as
+ * if it had released one — the address change is not conditional on the detach
+ * (`projectSettled`'s step publishes regardless). */
 export function projectDetachEffect(
 	intent: number,
 	projectId: string,
@@ -219,12 +218,12 @@ export function projectDetachEffect(
 ): ReactorEffect<ControllerMessage> {
 	return {
 		run: async () => {
-			const client = deps.getClient();
-			if (!client) {
+			const wire = deps.wire();
+			if (!wire) {
 				return { kind: "projectSettled", intent, projectId, result: { kind: "settled" }, reply };
 			}
 			try {
-				const rpc = await client.detach();
+				const rpc = await wire.detach();
 				const result: SessionResult = rpc?.ok
 					? { kind: "settled" }
 					: { kind: "failed", error: errorMessage(rpc?.error, "detach failed") };

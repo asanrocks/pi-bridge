@@ -27,6 +27,7 @@ export type {
 	SessionDeps,
 	SessionObservation,
 	SessionPublication,
+	SessionReplica,
 	SessionResult,
 	SessionRoute,
 	SessionSelection,
@@ -34,6 +35,7 @@ export type {
 	SessionTarget,
 	SessionView,
 	SessionViewPort,
+	SessionWire,
 } from "./contract.ts";
 export { createSessionController } from "./controller.ts";
 /** The address a view names: the component records it and the store adapter

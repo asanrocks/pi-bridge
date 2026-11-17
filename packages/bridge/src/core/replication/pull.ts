@@ -8,16 +8,22 @@
 // ============================================================================
 
 import type { PullRequestItem } from "../protocol/contract.ts";
-import type { DocumentMirror } from "./mirror.ts";
+
+/** What the batching step reads from the replica: whether a declared path is
+ * still unfilled. A caller holding the replica's reading surface can plan its
+ * pull without naming the mirror that applies the transport's frames. */
+export interface PullDemand {
+	needsPull(items: PullRequestItem[]): PullRequestItem[];
+}
 
 /**
  * Filter a raw pending list down to the items worth pulling: dedupe by
- * fieldPath, drop fields already populated in the mirror (`needsPull`),
+ * fieldPath, drop fields already populated in the replica (`needsPull`),
  * drop fields with an in-flight pull (`loadingPaths`).
  */
 export function planPull(
 	pending: PullRequestItem[],
-	mirror: DocumentMirror,
+	replica: PullDemand,
 	loadingPaths: ReadonlySet<string>,
 ): PullRequestItem[] {
 	const seen = new Set<string>();
@@ -27,5 +33,5 @@ export function planPull(
 		seen.add(w.fieldPath);
 		deduped.push(w);
 	}
-	return mirror.needsPull(deduped).filter((w) => !loadingPaths.has(w.fieldPath));
+	return replica.needsPull(deduped).filter((w) => !loadingPaths.has(w.fieldPath));
 }

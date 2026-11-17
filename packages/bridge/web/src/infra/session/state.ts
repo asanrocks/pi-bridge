@@ -26,7 +26,7 @@
 // output, not a mirror of the store.
 // ============================================================================
 
-import type { Document } from "../../../../src/core/index.ts";
+import type { Document } from "../../../../src/core/document/contract.ts";
 import type { SessionCandidate } from "./candidate.ts";
 import type {
 	CommittedAttachment,

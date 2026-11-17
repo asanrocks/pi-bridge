@@ -4,9 +4,16 @@
 //
 // The component owns one browser view's Session selection: which target was
 // requested, which view is displayed, and which attachment is committed. It is
-// built as one instance with explicit dependencies (the wire client, the
-// publication port, the cache read, and the alias lookup) and one lifetime;
-// its reactor state is private and a second instance shares none of it.
+// built as one instance with explicit dependencies (the connected wire's
+// replica, transition, and command operations, the publication port, the cache
+// read, and the alias lookup) and one lifetime; its reactor state is private
+// and a second instance shares none of it.
+//
+// The wire dependency is a narrow interface, not the protocol client: the
+// component may issue the transitions it owns, read and apply the connected
+// replica, pull lazy content, and hand out the committed attachment's verbs.
+// Listings, the queue, repository reads, dictation, and the socket itself are
+// outside its authority, so they are not expressible here.
 //
 // Three things are deliberately not the same, and the vocabulary says so:
 //
@@ -34,20 +41,23 @@
 // it owns. A failed or late write changes performance, never correctness.
 // ============================================================================
 
+import type { Document, ImageContent, ModelRef, PatchOp } from "../../../../src/core/document/contract.ts";
 import type {
-	BridgeClient,
-	CacheEntryRecord,
-	Document,
-	EntryCacheStore,
-	ImageContent,
-	ModelRef,
-	PatchOp,
+	NewSessionReply,
+	OpenSessionReply,
+	PrefixCursor,
+	PulledValue,
+	PullReply,
 	PullRequestItem,
 	RpcReplyOutcomeFor,
 	SessionInfo,
 	SessionRef,
+} from "../../../../src/core/protocol/contract.ts";
+import type {
+	CacheEntryRecord,
+	EntryCacheStore,
 	SessionStatusHint,
-} from "../../../../src/core/index.ts";
+} from "../../../../src/core/replication/contract.ts";
 
 // ---------------------------------------------------------------------------
 // Publication schedule
@@ -317,35 +327,27 @@ export interface SessionViewPort {
 // Dependencies and the controller
 // ---------------------------------------------------------------------------
 
-/** The selection a publication installs, and the record of it the component
- * keeps: the address, the durable id the store holds for it, and whether the
- * document it published is empty. The component is the only writer, so the
- * record is authoritative for the lifetime of one instance; `initialSelection`
- * hands it over at construction. */
-export interface SessionSelection extends PublishedAddress {
-	readonly sessionId: string | null;
-	readonly documentEmpty: boolean;
-}
-
-/** Everything the controller may reach outside itself. Values are injected, so
- * a test runs the component without the store, the socket, or IndexedDB. */
-export interface SessionDeps {
-	/** The browser's wire client, or null while disconnected. */
-	getClient(): BridgeClient | null;
-	port: SessionViewPort;
-	/** The store's selection when this instance is built. A controller created
-	 * against a page that already shows a Session takes over that record; every
-	 * later change is its own publication. Read once, never polled. */
-	initialSelection(): SessionSelection;
-	/** The address index's remembered durable id for an address. */
-	lookupSessionId(projectId: string, stem: string): string | undefined;
-	/** The disposable entry cache: a cached prefix read, write-through, and
-	 * repair. Injected so the component runs without IndexedDB in tests. */
-	entryCache(): Promise<EntryCacheStore>;
-	/** The coalescing/visibility schedule for live publication. */
-	scheduler: FlushScheduler;
-	/** Resolve the `@latest` alias inside its scope. */
-	resolveLatest(client: BridgeClient, projectId: string | null): Promise<SessionInfo | null>;
+/** The connected socket's replica of the attached Document: the document and
+ * revision a publication carries, the attachment generation a pull reply must
+ * still match, and the two applications this component performs for its own
+ * decisions (installing a promoted candidate or a boot seed, and merging
+ * pulled values) plus the demand check that keeps a filled field from being
+ * requested again. Narrower than Replication's mirror on purpose: applying
+ * transport frames and minting the attachment generation stay with their
+ * owner, and the component's only demand read is `needsPull`. */
+export interface SessionReplica {
+	readonly document: Document;
+	readonly revision: number;
+	/** The attachment generation of the last address-bearing frame, or null
+	 * before one (a seeded cache replica replicates no observation yet). */
+	readonly generation: number | null;
+	/** Install a whole document (a promoted candidate, a boot seed). */
+	applyReplace(document: Document): void;
+	/** The declared demand whose fields this replica still lacks (already
+	 * filled paths are dropped here, not re-requested). */
+	needsPull(items: PullRequestItem[]): PullRequestItem[];
+	/** Merge the values one pull reply filled. */
+	ingestPullResponse(values: readonly PulledValue[]): void;
 }
 
 /** The verbs bound to the committed attachment. A command is issued only
@@ -367,6 +369,68 @@ export interface SessionCommands {
 	setLabel(entryId: string, label: string): Promise<RpcReplyOutcomeFor<"setLabel">>;
 	navigate(entryId: string | null): Promise<RpcReplyOutcomeFor<"navigate">>;
 	recoverTurn(): Promise<RpcReplyOutcomeFor<"recoverTurn">>;
+}
+
+/** The connected wire this component may use: the socket's replica, the three
+ * attachment transitions it owns, one lazy read, and the verbs of the committed
+ * attachment. The protocol client satisfies it structurally and is the
+ * production value, while the component names only this surface — a listing, a
+ * queue query, a repository read, dictation, or the socket itself is not
+ * expressible here.
+ *
+ * One value per Connection: the socket holder returns the same object until a
+ * reconnect replaces it, which is how a buffered publication or an in-flight
+ * pull is recognised as belonging to the socket that ended. */
+export interface SessionWire extends SessionCommands {
+	/** The replica this socket's frames were applied to. */
+	readonly mirror: SessionReplica;
+	/** Attach to an address, optionally resuming from a cache cursor. */
+	openSession(projectId: string, stem: string, cursor?: PrefixCursor): Promise<OpenSessionReply>;
+	/** Create a Session by admitting its first prompt. `operationId` is the
+	 * creation's identity, which the host stamps onto the transition's
+	 * initial-sync frame and reply so both can be attributed to it. */
+	newSession(
+		projectId: string,
+		text: string,
+		options: { operationId: string; images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string },
+	): Promise<NewSessionReply>;
+	/** Release the server-side attachment. */
+	detach(): Promise<RpcReplyOutcomeFor<"detach">>;
+	/** Read one batch of lazy fields from the attached observation. */
+	pull(requests: PullRequestItem[]): Promise<PullReply>;
+}
+
+/** The selection a publication installs, and the record of it the component
+ * keeps: the address, the durable id the store holds for it, and whether the
+ * document it published is empty. The component is the only writer, so the
+ * record is authoritative for the lifetime of one instance; `initialSelection`
+ * hands it over at construction. */
+export interface SessionSelection extends PublishedAddress {
+	readonly sessionId: string | null;
+	readonly documentEmpty: boolean;
+}
+
+/** Everything the controller may reach outside itself. Values are injected, so
+ * a test runs the component without the store, the socket, or IndexedDB. */
+export interface SessionDeps {
+	/** The connected socket's wire surface, or null while disconnected. */
+	wire(): SessionWire | null;
+	port: SessionViewPort;
+	/** The store's selection when this instance is built. A controller created
+	 * against a page that already shows a Session takes over that record; every
+	 * later change is its own publication. Read once, never polled. */
+	initialSelection(): SessionSelection;
+	/** The address index's remembered durable id for an address. */
+	lookupSessionId(projectId: string, stem: string): string | undefined;
+	/** The disposable entry cache: a cached prefix read, write-through, and
+	 * repair. Injected so the component runs without IndexedDB in tests. */
+	entryCache(): Promise<EntryCacheStore>;
+	/** The coalescing/visibility schedule for live publication. */
+	scheduler: FlushScheduler;
+	/** Resolve the `@latest` alias inside its scope over the current connection.
+	 * The component issues no listing verb itself; null means no connection or
+	 * nothing in scope. */
+	resolveLatest(projectId: string | null): Promise<SessionInfo | null>;
 }
 
 /** The creation options a send carries (the stateless client API). */
@@ -410,10 +474,10 @@ export interface SessionController {
 	/** Deliver one observation event. Applies synchronously when the mailbox is
 	 * idle (the transport's call path is never inside a step). */
 	observe(event: SessionObservation): void;
-	/** Drop the live operations buffered from `client` (or every buffer when
-	 * omitted). A socket that ended must not publish through its successor's
-	 * connection, and must not clear the successor's own buffer. */
-	interruptPublication(client?: BridgeClient): void;
+	/** Drop the live operations buffered from the socket `wire` names (or every
+	 * buffer when omitted). A socket that ended must not publish through its
+	 * successor's connection, and must not clear the successor's own buffer. */
+	interruptPublication(wire?: SessionWire): void;
 	/** Declare lazy content the rendered view needs. The component batches,
 	 * deduplicates against the replica and in-flight reads, and is the only
 	 * fetcher; callers never issue a pull themselves. */

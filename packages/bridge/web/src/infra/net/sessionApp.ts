@@ -53,9 +53,12 @@ export function setSessionClient(next: BridgeClient | null): void {
 // ---------------------------------------------------------------------------
 
 /** Everything the component may reach outside itself. Every reach is an
- * adapter here, so the component stays injectable and DOM-free. */
+ * adapter here, so the component stays injectable and DOM-free. The wire seam
+ * is the current client: it satisfies the component's narrow `SessionWire`
+ * structurally and is one value per socket, which is what lets a buffered
+ * publication or a pull tell a reconnect from the socket that issued it. */
 const productionDeps: SessionDeps = {
-	getClient: getSessionClient,
+	wire: getSessionClient,
 	port: createNavigationViewPort(),
 	// A controller built against a page that already shows a Session takes the
 	// store's selection over once; every later change is its own publication.
@@ -65,9 +68,17 @@ const productionDeps: SessionDeps = {
 	scheduler: createBrowserFlushScheduler(),
 	// The alias resolution reads the directory slices the store holds
 	// (projects, queue) — directory input, not view authority; the seam itself
-	// is injectable.
-	resolveLatest: (sessionClient, projectId) =>
-		resolveLatestSession(sessionClient, getStore().getState().projects, getStore().getState().queue, projectId),
+	// is injectable. With no socket there is nothing to list.
+	resolveLatest: (projectId) => {
+		const sessionClient = getSessionClient();
+		if (sessionClient === null) return Promise.resolve(null);
+		return resolveLatestSession(
+			sessionClient,
+			getStore().getState().projects,
+			getStore().getState().queue,
+			projectId,
+		);
+	},
 };
 
 // ---------------------------------------------------------------------------

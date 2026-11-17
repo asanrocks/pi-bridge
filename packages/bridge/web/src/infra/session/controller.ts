@@ -32,8 +32,9 @@
 // scripts/check-bridge-boundaries.mjs).
 // ============================================================================
 
-import type { BridgeClient, PullRequestItem, Reactor } from "../../../../src/core/index.ts";
-import { createReactor } from "../../../../src/core/index.ts";
+import type { PullRequestItem } from "../../../../src/core/protocol/contract.ts";
+import type { Reactor } from "../../../../src/core/reactor.ts";
+import { createReactor } from "../../../../src/core/reactor.ts";
 import { createCacheWriter } from "./cache.ts";
 import type {
 	CreateOptions,
@@ -47,6 +48,7 @@ import type {
 	SessionSelection,
 	SessionTarget,
 	SessionViewPort,
+	SessionWire,
 } from "./contract.ts";
 import type { ControllerMessage } from "./messages.ts";
 import { CLOSED, once } from "./messages.ts";
@@ -152,7 +154,7 @@ export function createSessionController(deps: SessionDeps): SessionController {
 				adoptCacheBase: (sessionId, doc) => cache.adopt(sessionId, doc),
 				isClosed,
 				onSyncCommitted: (ref, ops) => {
-					const mirror = deps.getClient()?.mirror;
+					const mirror = deps.wire()?.mirror;
 					if (mirror === undefined) return;
 					if (ops === null) cache.repair(ref.sessionId, mirror.document);
 					else cache.writeThrough(ref.sessionId, mirror.document);
@@ -175,23 +177,26 @@ export function createSessionController(deps: SessionDeps): SessionController {
 		 * displayed Session is not settled — a cache paint at best, a detach
 		 * possibly on the wire — and its commands would address an attachment the
 		 * view is leaving. A null generation means no initial sync committed the
-		 * observation yet. */
+		 * observation yet, and no connection means nothing can carry a command.
+		 * The returned object is the command set only: the caller never receives
+		 * the wire, so its replica and wider verbs stay out of reach at runtime
+		 * as well as in the type. */
 		sessionCommands(): SessionCommands | null {
 			if (closed) return null;
 			const state = reactor.snapshot();
 			if (state.intent !== null) return null;
 			if (state.current.attachment === null) return null;
-			const client = deps.getClient();
-			if (client === null) return null;
+			const wire = deps.wire();
+			if (wire === null) return null;
 			return {
-				prompt: (text, images, model, thinkingLevel) => client.prompt(text, images, model, thinkingLevel),
-				abort: () => client.abort(),
-				discardSteer: () => client.discardSteer(),
-				compact: (customInstructions) => client.compact(customInstructions),
-				renameSession: (name) => client.renameSession(name),
-				setLabel: (entryId, label) => client.setLabel(entryId, label),
-				navigate: (entryId) => client.navigate(entryId),
-				recoverTurn: () => client.recoverTurn(),
+				prompt: (text, images, model, thinkingLevel) => wire.prompt(text, images, model, thinkingLevel),
+				abort: () => wire.abort(),
+				discardSteer: () => wire.discardSteer(),
+				compact: (customInstructions) => wire.compact(customInstructions),
+				renameSession: (name) => wire.renameSession(name),
+				setLabel: (entryId, label) => wire.setLabel(entryId, label),
+				navigate: (entryId) => wire.navigate(entryId),
+				recoverTurn: () => wire.recoverTurn(),
 			};
 		},
 
@@ -268,9 +273,9 @@ export function createSessionController(deps: SessionDeps): SessionController {
 			// Live content decides nothing about selection: it is buffered and
 			// published on the schedule, never applied through the reactor.
 			if (event.kind === "live_patch") {
-				const client = deps.getClient();
-				if (client === null) return;
-				publication.ingest(client, event.ops);
+				const wire = deps.wire();
+				if (wire === null) return;
+				publication.ingest(wire, event.ops);
 				return;
 			}
 			const message = observationMessage(event);
@@ -283,8 +288,8 @@ export function createSessionController(deps: SessionDeps): SessionController {
 			void reactor.send(message).catch(() => {});
 		},
 
-		interruptPublication(client?: BridgeClient) {
-			publication.interrupt(client);
+		interruptPublication(wire?: SessionWire) {
+			publication.interrupt(wire);
 		},
 
 		demandPulls(items: readonly PullRequestItem[]) {

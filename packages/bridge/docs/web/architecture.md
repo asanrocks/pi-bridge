@@ -604,7 +604,29 @@ restore. React reaches it through `useConnection` (ownership and boot) and
 `sessionCommands()` returns the verbs only while the displayed Session is the
 committed attachment — no intent in flight, no provisional cache paint, no
 missing initial sync — so a command can never address the Session the view is
-leaving. One authority rule governs the component:
+leaving.
+
+The component never holds the protocol client. It names the connected socket's
+wire as `SessionWire`: the replica, the three attachment transitions it owns
+(`openSession`, `newSession`, `detach`), one `pull`, and the committed
+attachment's verbs, plus the alias lookup as its own value-only dependency.
+Everything else the client carries — listings, the queue, repository reads,
+dictation, the socket — is not expressible there, and the boundary gate refuses
+the Protocol entry and the client's private module, so only the type-only
+contract reaches the component. The app supplies the current client, which
+satisfies the interface structurally and is one value per socket: a buffered
+publication and an in-flight pull are told apart from a successor by that
+identity, and a reply may land only while its own socket is still the wire.
+
+The replica surface is equally narrow: the document and revision a publication
+carries, the attachment generation a pull reply must match, the demand check
+that keeps a filled field from being requested again, and the two applications
+the component performs for its own decisions — installing a promoted candidate
+or a boot seed, and merging pulled values. Applying transport frames stays the
+mirror's, so no caller can turn a frame into a publication behind the
+component's back.
+
+One authority rule governs the component:
 
 > A step may read and write anything; an effect may only observe and return
 > a message.

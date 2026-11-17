@@ -50,7 +50,7 @@ export function onSync(
 			const promoted =
 				intent.candidate !== null ? promoteCandidate(intent.candidate, ref.sessionId, message.ops) : null;
 			if (promoted) {
-				deps.getClient()?.mirror.applyReplace(promoted.doc);
+				deps.wire()?.mirror.applyReplace(promoted.doc);
 				runtime.adoptCacheBase(ref.sessionId, promoted.before);
 			}
 		}
@@ -213,7 +213,7 @@ export function onProjectsRemoved(
 	if (endsCommitted) {
 		current = landLauncher(deps.port);
 	} else if (cancelledTarget) {
-		restoreView(current, deps.port, deps.getClient()?.mirror.document);
+		restoreView(current, deps.port, deps.wire()?.mirror.document);
 	}
 	return { state: { ...state, intent, current } };
 }

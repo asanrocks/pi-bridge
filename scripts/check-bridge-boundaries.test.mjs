@@ -313,6 +313,48 @@ test("rejects an undeclared directory in the web infra component root", async (t
 	assert.match(found[0], /web\/src\/infra\/widgets is not a declared component/);
 });
 
+test("rejects the browser Session component reaching the protocol client entry", async (t) => {
+	// Selection names the wire through its narrow injected seam. The Protocol
+	// contract is the only door it may use for envelopes; the component entry
+	// carries the concrete client and its whole verb surface, so a controller
+	// or a test fixture importing it would put the socket back behind
+	// selection.
+	const root = await fixture(t, {
+		"web/src/infra/session/controller.ts": [
+			'import { BridgeClient } from "../../../../src/core/protocol/index.ts";',
+			"export const make = () => BridgeClient;",
+		].join("\n"),
+		"web/src/infra/session/controller.test.ts": [
+			'import { BridgeClient } from "../../../../src/core/protocol/client.ts";',
+			"export const fixture = BridgeClient;",
+		].join("\n"),
+		"src/core/protocol/index.ts": "export const BridgeClient = 1;\n",
+		"src/core/protocol/client.ts": "export class BridgeClient {}\n",
+	});
+	const found = violations(root);
+	// Both files are undeclared dependencies of Browser Session; the private
+	// client import additionally trips the Protocol privacy rule.
+	const dependencyFailures = found.filter((failure) => /Browser Session may reach only:/.test(failure));
+	assert.equal(dependencyFailures.length, 2);
+	assert.ok(found.some((failure) => /Protocol internals are private/.test(failure)));
+});
+
+test("accepts the browser Session component's document, replication, and wire-type imports", async (t) => {
+	const root = await fixture(t, {
+		"web/src/infra/session/controller.ts": [
+			'import { computeCursor } from "../../../../src/core/replication/index.ts";',
+			'import { getAtPath } from "../../../../src/core/document/index.ts";',
+			'import type { PullReply } from "../../../../src/core/protocol/contract.ts";',
+			"export const value = computeCursor ?? getAtPath;",
+			"export type Reply = PullReply;",
+		].join("\n"),
+		"src/core/replication/index.ts": "export const computeCursor = 1;\n",
+		"src/core/document/index.ts": "export const getAtPath = 1;\n",
+		"src/core/protocol/contract.ts": "export interface PullReply {}\n",
+	});
+	assert.deepEqual(violations(root), []);
+});
+
 test("accepts a declared shared leaf inside a component root", async (t) => {
 	// `infra/lib` holds independent browser-safe helpers, not one concept: it is
 	// a named leaf, so its modules stay reachable without becoming a barrel.
@@ -804,6 +846,21 @@ test("accepts a shared leaf outside every layer", async (t) => {
 		"src/host/worker.ts": 'import { version } from "../version.ts";\nexport const worker = version;\n',
 	});
 	assert.deepEqual(violations(root), []);
+});
+
+test("rejects a layer importing its own aggregate barrel", async (t) => {
+	// `src/core/index.ts` re-exports every core component, so resolving through
+	// it stays inside the core layer and the direction rule cannot see that the
+	// file reached (for example) the concrete protocol client behind the barrel.
+	const root = await fixture(t, {
+		"src/core/index.ts": 'export * from "./protocol/index.ts";\n',
+		"src/core/protocol/index.ts": "export const BridgeClient = 1;\n",
+		"src/core/replication/sync.ts":
+			'import { BridgeClient } from "../index.ts";\nexport const value = BridgeClient;\n',
+	});
+	const found = violations(root).filter((failure) => /aggregate barrel/.test(failure));
+	assert.equal(found.length, 1);
+	assert.match(found[0], /the core layer may not import its own aggregate barrel/);
 });
 
 test("the CLI reports the fixture failures and exits non-zero", async (t) => {

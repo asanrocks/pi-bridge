@@ -16,8 +16,12 @@
 // them from the branch that accepted the frame.
 // ============================================================================
 
-import type { Document } from "../../../../src/core/index.ts";
-import { cacheRecordsOfDocument, planCacheWrites, statusHintOfDocument } from "../../../../src/core/index.ts";
+import type { Document } from "../../../../src/core/document/contract.ts";
+import {
+	cacheRecordsOfDocument,
+	planCacheWrites,
+	statusHintOfDocument,
+} from "../../../../src/core/replication/index.ts";
 import type { SessionDeps } from "./contract.ts";
 
 export interface CacheWriterOptions {

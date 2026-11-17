@@ -132,7 +132,7 @@ describe("command emission follows intent order", () => {
 		const slow = gate<{ records: CacheEntryRecord[]; hint: null }>();
 		fake.setLoad("id-a", () => slow.promise);
 		resetSessionAppForTests({
-			getClient: () => fake.client,
+			wire: () => fake.client,
 			lookupSessionId: (_projectId, stem) => `id-${stem}`,
 			entryCache: cacheStoreFor((sessionId) => fake.loadSession(sessionId)),
 		});
@@ -153,7 +153,7 @@ describe("command emission follows intent order", () => {
 describe("caller settlement", () => {
 	it("/@latest with no target settles its caller", async () => {
 		const fake = recordingClient();
-		resetSessionAppForTests({ getClient: () => fake.client, resolveLatest: async () => null });
+		resetSessionAppForTests({ wire: () => fake.client, resolveLatest: async () => null });
 		const result = await Promise.race([sessionLatest(), delay(100).then(() => "hung" as const)]);
 		expect(result).not.toBe("hung");
 	});
@@ -165,7 +165,7 @@ describe("view commits require an owner", () => {
 		const slow = gate<{ records: CacheEntryRecord[]; hint: null }>();
 		fake.setLoad("id-a", () => slow.promise);
 		resetSessionAppForTests({
-			getClient: () => fake.client,
+			wire: () => fake.client,
 			lookupSessionId: () => "id-a",
 			entryCache: cacheStoreFor((sessionId) => fake.loadSession(sessionId)),
 		});
@@ -183,7 +183,7 @@ describe("view commits require an owner", () => {
 
 	it("an unattributed newSession sync cannot override a newer Project home", async () => {
 		const fake = recordingClient();
-		resetSessionAppForTests({ getClient: () => fake.client });
+		resetSessionAppForTests({ wire: () => fake.client });
 		await sessionShowProject("proj", "boot");
 		await sessionShowProject("proj");
 

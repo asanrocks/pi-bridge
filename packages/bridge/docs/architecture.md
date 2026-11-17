@@ -453,7 +453,10 @@ These are the load-bearing rules for changes across layers:
     verbs exist only for the committed attachment: an intent in flight, a
     provisional cache paint, and a missing initial sync all have none. The
     component holds one intent at a time, identified by the reactor epoch that
-    admitted it, so "is this completion still current" is one comparison.
+    admitted it, so "is this completion still current" is one comparison. The
+    socket reaches it as a narrow `SessionWire` — the replica, the attachment
+    transitions, one pull, and the committed attachment's verbs — never as the
+    protocol client (web/architecture.md §Session selection).
 16. **The cache is disposable derived state.** Server validation and
     authoritative initial sync determine correctness, not IndexedDB contents.
 17. **Async work is admitted by a named owner.** Every asynchronous
