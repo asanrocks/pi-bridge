@@ -22,9 +22,9 @@ import type {
 	SessionRef,
 } from "../../src/core/index.ts";
 import { isEntrySealed } from "../../src/core/index.ts";
-import { Connection } from "../../src/host/connection.ts";
 import { Daemon, type DaemonOptions } from "../../src/host/index.ts";
 import type { SessionObserver } from "../../src/host/session-runtime/index.ts";
+import { Connection } from "../../src/host/transport/index.ts";
 import {
 	attachTestManager,
 	collectFrames,

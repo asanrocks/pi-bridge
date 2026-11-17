@@ -25,8 +25,9 @@ Then read the docs for the area being changed:
   `host`, and the web client. Neither pure layer may depend on filesystem,
   network, DOM, terminal, or Node runtime APIs.
 - A component directory (`src/core/projection/`, `src/viewmodel/`,
-  `src/host/session-runtime/`, `src/host/listings/`,
-  `web/src/infra/session/`) exposes only `index.ts` and `contract.ts`.
+  `src/host/session-runtime/`, `src/host/listings/`, `src/host/transport/`,
+  `src/host/worker/`, `web/src/infra/session/`) exposes only `index.ts` and
+  `contract.ts`.
   Importing any other file in it is an error:
   `scripts/check-bridge-boundaries.mjs` (part of the root `npm run check`)
   enforces the rule for production code and tests, and each component's

@@ -6,7 +6,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAsrCredentialProvider } from "../../src/host/asr-credentials.ts";
-import { Connection } from "../../src/host/connection.ts";
+import { Connection } from "../../src/host/transport/index.ts";
 import { collectFrames, createWsPair, mockDaemonVerbs, waitForFrame, waitForOpen } from "./conn-helpers.ts";
 
 describe("asr credentials provider", () => {

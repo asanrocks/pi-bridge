@@ -49,7 +49,7 @@ import type {
 	SessionOutcome,
 	SessionRef,
 	SnapshotFile,
-} from "../core/index.ts";
+} from "../../core/index.ts";
 
 // ---------------------------------------------------------------------------
 // Identity

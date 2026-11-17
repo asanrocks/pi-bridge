@@ -92,7 +92,62 @@ export function createComponents(packageRoot) {
 				"../preview.ts",
 				"../projects.ts",
 				"../session-runtime/",
-				"../worker-contract.ts",
+				"../worker/contract.ts",
+			],
+			allowNodeBuiltins: true,
+		},
+		{
+			name: "Transport",
+			directory: join(sourceRoot, "host", "transport"),
+			publicEntries: new Set(["index.ts", "contract.ts"]),
+			testDoors: new Set(),
+			// The browser-facing wire layer: the pure model, the two host seams a
+			// Connection is built on, and the Worker contract it dispatches against.
+			// It owns no runtime, no daemon state, and no filesystem.
+			allowedDependencies: [
+				"../../core/",
+				"../lifecycle-scope.ts",
+				"../logger.ts",
+				"../session-commands.ts",
+				"../worker/contract.ts",
+				"ws",
+			],
+			allowNodeBuiltins: true,
+		},
+		{
+			name: "Worker",
+			directory: join(sourceRoot, "host", "worker"),
+			publicEntries: new Set(["index.ts", "contract.ts"]),
+			// The Activation registry and the observation table are Worker
+			// internals with no public entry; their unit tests are the door.
+			testDoors: new Set([
+				join(testRoot, "suite", "activation-addressing.test.ts"),
+				join(testRoot, "suite", "activation-terminal.test.ts"),
+				join(testRoot, "suite", "agent-control-integration.test.ts"),
+				join(testRoot, "suite", "observation-table.test.ts"),
+				join(testRoot, "suite", "ownership-gates.test.ts"),
+			]),
+			// Everything that executes for a Session, plus the host seams it
+			// composes: Projects, the repository read surface, settings, the storage
+			// lock, the listing component, and the Session runtime component.
+			allowedDependencies: [
+				"../../core/",
+				"../../version.ts",
+				"../agent-control.ts",
+				"../agent-policy.ts",
+				"../lifecycle-scope.ts",
+				"../listings/",
+				"../model-visibility.ts",
+				"../process-title.ts",
+				"../projects.ts",
+				"../repository.ts",
+				"../session-commands.ts",
+				"../session-runtime/",
+				"../settings.ts",
+				"../storage-lock.ts",
+				"@earendil-works/pi-ai",
+				"@earendil-works/pi-coding-agent",
+				"ws",
 			],
 			allowNodeBuiltins: true,
 		},

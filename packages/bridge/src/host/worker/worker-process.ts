@@ -15,10 +15,10 @@
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { WebSocket } from "ws";
+import { buildProjects } from "../projects.ts";
+import { createSessionRuntime, DEFAULT_IDLE_GC_MS, DEFAULT_UNFLUSHED_IDLE_GC_MS } from "../session-runtime/index.ts";
+import type { WorkerInfo } from "./contract.ts";
 import { openWorkerSocket } from "./daemon-socket.ts";
-import { buildProjects } from "./projects.ts";
-import { createSessionRuntime, DEFAULT_IDLE_GC_MS, DEFAULT_UNFLUSHED_IDLE_GC_MS } from "./session-runtime/index.ts";
-import type { WorkerInfo } from "./worker-contract.ts";
 import { type LocalRuntimeFactory, type LocalWorker, startLocalWorker } from "./worker-local.ts";
 import { WORKER_REJECTED_CLOSE_CODE } from "./worker-protocol.ts";
 import { createWorkerSocketServer, serveWorkerConnection, type WorkerSocketServer } from "./worker-server.ts";

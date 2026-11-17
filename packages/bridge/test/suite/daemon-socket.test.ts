@@ -16,15 +16,16 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { Daemon } from "../../src/host/daemon.ts";
+import { buildProjects } from "../../src/host/projects.ts";
 import {
 	defaultDaemonSocketPath,
 	probeDaemonSocket,
 	removeStaleSocket,
+	runWorkerClient,
 	startDaemonSocket,
+	type WorkerClientProcess,
 	webBaseUrlFromEndpoint,
-} from "../../src/host/daemon-socket.ts";
-import { buildProjects } from "../../src/host/projects.ts";
-import { runWorkerClient, type WorkerClientProcess } from "../../src/host/worker-process.ts";
+} from "../../src/host/worker/index.ts";
 import { buildStamp } from "../../src/version.ts";
 
 const cleanups: Array<() => void | Promise<void>> = [];

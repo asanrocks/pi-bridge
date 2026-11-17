@@ -14,7 +14,7 @@
 // name claiming atomic without a second protocol round trip.
 // ============================================================================
 
-import type { BuildStamp } from "../core/build-identity.ts";
+import type { BuildStamp } from "../../core/build-identity.ts";
 import type {
 	JsonValue,
 	ModelRef,
@@ -23,8 +23,8 @@ import type {
 	PullRequestItem,
 	SessionListCursor,
 	SessionLocation,
-} from "../core/index.ts";
-import { buildStamp } from "../version.ts";
+} from "../../core/index.ts";
+import { buildStamp } from "../../version.ts";
 import type {
 	ObservationId,
 	SessionAddress,
@@ -33,7 +33,7 @@ import type {
 	WorkerInfo,
 	WorkerObservationFrame,
 	WorkerRegistration,
-} from "./worker-contract.ts";
+} from "./contract.ts";
 
 /** Close code a Daemon uses when it refuses a Worker's registration. A refused
  * registration is terminal — the same handshake cannot succeed on a retry — so

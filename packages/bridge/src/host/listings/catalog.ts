@@ -27,7 +27,7 @@ import {
 import { clampPreview } from "../preview.ts";
 import { containedSessionFile, isTrashedStem, type ProjectConfig, resolveStemPath } from "../projects.ts";
 import type { SessionMetadata } from "../session-runtime/index.ts";
-import type { SessionPage } from "../worker-contract.ts";
+import type { SessionPage } from "../worker/contract.ts";
 import type { Placement } from "./locations.ts";
 
 /** One live Activation as the catalog needs it: the address for the row, and

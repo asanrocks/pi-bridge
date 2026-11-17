@@ -13,9 +13,9 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { WebSocket } from "ws";
-import { Connection } from "../../src/host/connection.ts";
-import type { DaemonVerbs } from "../../src/host/connection-verbs.ts";
 import { MAX_READ_FILE_BYTES, readFileAtSnapshot } from "../../src/host/repository.ts";
+import type { DaemonVerbs } from "../../src/host/transport/index.ts";
+import { Connection } from "../../src/host/transport/index.ts";
 import {
 	attachTestManager,
 	collectFrames,

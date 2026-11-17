@@ -7,7 +7,7 @@ add no second kind of runtime.
 
 Source: `src/host/agent-control.ts` (tool surface, live tree, activity signals),
 `src/host/agent-policy.ts` (the role briefs), the `spawnControlledAgent` path in
-`src/host/worker-local.ts` (Session creation, context fragments, the path/stem
+`src/host/worker/worker-local.ts` (Session creation, context fragments, the path/stem
 mapping), and `src/core/agent-contract.ts` (the tool names and the mail payload
 the host writes and the browser reads). Tool behaviour is specified against
 Codex's v2 surface, because the model's policy — when to delegate, when to wait,

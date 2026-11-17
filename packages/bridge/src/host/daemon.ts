@@ -16,26 +16,29 @@ import { buildStamp } from "../version.ts";
 import type { AsrCredentialProvider } from "./asr-credentials.ts";
 import { createAsrCredentialProvider } from "./asr-credentials.ts";
 import { type AssetSource, createDiskAssetSource, createEmbeddedAssetSource } from "./asset-source.ts";
-import { Connection } from "./connection.ts";
-import type { DaemonVerbs } from "./connection-verbs.ts";
-import { type DaemonSocket, startDaemonSocket } from "./daemon-socket.ts";
 import embeddedAssets from "./embedded-assets.ts";
 import { TrafficLogger } from "./logger.ts";
 import { setDaemonTitle } from "./process-title.ts";
 import { buildProjects } from "./projects.ts";
 import { bindWorkerCommands } from "./session-commands.ts";
 import { createTextPolishProvider, TEXT_POLISH_IDENTITY_ENV, type TextPolishProvider } from "./text-polish.ts";
-import type { WorkerHello } from "./worker-client.ts";
-import type {
-	ObservedSession,
-	SessionTarget,
-	WorkerEvent,
-	WorkerInfo,
-	WorkerObservationSink,
-} from "./worker-contract.ts";
-import { adoptWorkerHost, createWorkerHost, type WorkerHost, type WorkerHostMode } from "./worker-host.ts";
-import type { LocalRuntimeFactory } from "./worker-local.ts";
-import { WORKER_REJECTED_CLOSE_CODE } from "./worker-protocol.ts";
+import { Connection, type DaemonVerbs } from "./transport/index.ts";
+import type { DaemonSocket } from "./worker/index.ts";
+import {
+	adoptWorkerHost,
+	createWorkerHost,
+	type LocalRuntimeFactory,
+	type ObservedSession,
+	type SessionTarget,
+	startDaemonSocket,
+	WORKER_REJECTED_CLOSE_CODE,
+	type WorkerEvent,
+	type WorkerHello,
+	type WorkerHost,
+	type WorkerHostMode,
+	type WorkerInfo,
+	type WorkerObservationSink,
+} from "./worker/index.ts";
 
 const MIME_TYPES: Record<string, string> = {
 	".html": "text/html",

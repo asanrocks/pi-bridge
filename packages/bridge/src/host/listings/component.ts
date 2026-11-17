@@ -15,7 +15,7 @@
 
 import { compareQueueRows, type SessionInfo } from "../../core/index.ts";
 import type { ProjectConfig } from "../projects.ts";
-import type { QueueSnapshot, SessionAddress, SessionPage } from "../worker-contract.ts";
+import type { QueueSnapshot, SessionAddress, SessionPage } from "../worker/contract.ts";
 import { assertNoSessionIdConflicts, createSessionCatalog, scanDurableSessionIds } from "./catalog.ts";
 import type { ListingLiveSession, ListingLiveSource, ListingPublication, SessionListings } from "./contract.ts";
 import { createSessionLocations, type SessionLocations, type SessionLocationsOptions } from "./locations.ts";

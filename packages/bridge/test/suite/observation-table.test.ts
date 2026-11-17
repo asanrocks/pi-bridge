@@ -13,10 +13,10 @@ import type {
 	PullRequestItem,
 	SessionRef,
 } from "../../src/core/index.ts";
-import type { ActivationRecord } from "../../src/host/activation-registry.ts";
-import { createObservationTable } from "../../src/host/observation-table.ts";
 import type { RuntimeCapability, SessionObserver } from "../../src/host/session-runtime/index.ts";
-import type { SessionTarget, WorkerObservationFrame } from "../../src/host/worker-contract.ts";
+import type { ActivationRecord } from "../../src/host/worker/activation-registry.ts";
+import type { SessionTarget, WorkerObservationFrame } from "../../src/host/worker/index.ts";
+import { createObservationTable } from "../../src/host/worker/observation-table.ts";
 
 const REF: SessionRef = { projectId: "proj", sessionId: "s1", stem: "a" };
 

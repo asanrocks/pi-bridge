@@ -15,9 +15,10 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { WebSocket } from "ws";
-import type { BuildMismatch } from "../core/index.ts";
-import type { ProjectConfig } from "./projects.ts";
-import { createSessionRuntime, DEFAULT_IDLE_GC_MS, DEFAULT_UNFLUSHED_IDLE_GC_MS } from "./session-runtime/index.ts";
+import type { BuildMismatch } from "../../core/index.ts";
+import type { ProjectConfig } from "../projects.ts";
+import { createSessionRuntime, DEFAULT_IDLE_GC_MS, DEFAULT_UNFLUSHED_IDLE_GC_MS } from "../session-runtime/index.ts";
+import type { WorkerEvent, WorkerInfo, WorkerService } from "./contract.ts";
 import {
 	adoptWorkerConnection,
 	connectWorker,
@@ -25,7 +26,6 @@ import {
 	type WorkerHello,
 	WorkerRegistrationError,
 } from "./worker-client.ts";
-import type { WorkerEvent, WorkerInfo, WorkerService } from "./worker-contract.ts";
 import type { LocalRuntimeFactory } from "./worker-local.ts";
 import { startLocalWorker } from "./worker-local.ts";
 

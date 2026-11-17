@@ -20,15 +20,15 @@ import { unlink } from "node:fs/promises";
 import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { type WebSocket, WebSocketServer } from "ws";
-import type { JsonValue } from "../core/index.ts";
-import { buildStamp } from "../version.ts";
+import type { JsonValue } from "../../core/index.ts";
+import { buildStamp } from "../../version.ts";
 import type {
 	ObservedSession,
 	WorkerObservation,
 	WorkerObservationFrame,
 	WorkerObservationSink,
 	WorkerService,
-} from "./worker-contract.ts";
+} from "./contract.ts";
 import {
 	parseWorkerFrame,
 	WORKER_HEARTBEAT_INTERVAL_MS,

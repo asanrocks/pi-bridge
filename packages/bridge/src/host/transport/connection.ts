@@ -24,18 +24,19 @@ import type {
 	OpenSessionReply,
 	OpenSessionRequest,
 	SessionRef,
-} from "../core/index.ts";
-import { CompactCodec } from "../core/index.ts";
-import { connectionVerbHandler, type DaemonVerbs, type VerbContext } from "./connection-verbs.ts";
-import { createLifecycleScope } from "./lifecycle-scope.ts";
-import type { TrafficLogger } from "./logger.ts";
-import type { SessionCommands } from "./session-commands.ts";
+} from "../../core/index.ts";
+import { CompactCodec } from "../../core/index.ts";
+import { createLifecycleScope } from "../lifecycle-scope.ts";
+import type { TrafficLogger } from "../logger.ts";
+import type { SessionCommands } from "../session-commands.ts";
 import type {
 	SessionTarget,
 	WorkerObservation,
 	WorkerObservationFrame,
 	WorkerObservationSink,
-} from "./worker-contract.ts";
+} from "../worker/contract.ts";
+import { connectionVerbHandler } from "./connection-verbs.ts";
+import type { DaemonVerbs, VerbContext } from "./contract.ts";
 
 /** One attached Session: the target its verbs address, the Worker observation
  * delivering its Document, and the typed commands bound to that target. The

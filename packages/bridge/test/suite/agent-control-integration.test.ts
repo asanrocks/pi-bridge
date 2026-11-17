@@ -20,15 +20,11 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
-import type { ActivationRecord } from "../../src/host/activation-registry.ts";
 import { type ProjectConfig, resolveStemPath } from "../../src/host/projects.ts";
 import { createSessionRuntime } from "../../src/host/session-runtime/index.ts";
-import {
-	createLocalWorker,
-	type LocalWorker,
-	lastAssistantTextBefore,
-	stemForAgentPath,
-} from "../../src/host/worker-local.ts";
+import type { ActivationRecord } from "../../src/host/worker/activation-registry.ts";
+import { createLocalWorker, type LocalWorker } from "../../src/host/worker/index.ts";
+import { lastAssistantTextBefore, stemForAgentPath } from "../../src/host/worker/worker-local.ts";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 

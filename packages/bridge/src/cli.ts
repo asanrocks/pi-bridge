@@ -21,18 +21,20 @@ import { join } from "node:path";
 import { type CliConfig, parseCliArgs } from "./cli-args.ts";
 import { type BannerInput, bannerLines } from "./cli-banner.ts";
 import { type BuildMismatch, buildLabel } from "./core/index.ts";
-import {
-	defaultDaemonSocketPath,
-	probeDaemonSocket,
-	removeStaleSocket,
-	webBaseUrlFromEndpoint,
-	windowsPipeName,
-} from "./host/daemon-socket.ts";
-import { isSocketTaken, resolveStartupRole } from "./host/discovery.ts";
 import { Daemon, type DaemonOptions } from "./host/index.ts";
 import { bootstrapProcessTitle } from "./host/process-title.ts";
-import type { WorkerHostMode } from "./host/worker-host.ts";
-import { runWorkerClient, runWorkerProcess } from "./host/worker-process.ts";
+import {
+	defaultDaemonSocketPath,
+	isSocketTaken,
+	probeDaemonSocket,
+	removeStaleSocket,
+	resolveStartupRole,
+	runWorkerClient,
+	runWorkerProcess,
+	type WorkerHostMode,
+	webBaseUrlFromEndpoint,
+	windowsPipeName,
+} from "./host/worker/index.ts";
 import { commit, date, piCore, version } from "./version.ts";
 
 const USAGE = `Usage: pi-bridge [--mode=auto|daemon|worker] [--socket <path>] [--daemon <ws-url>]

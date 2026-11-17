@@ -17,8 +17,8 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Connection } from "../../src/host/connection.ts";
 import { createTextPolishProvider } from "../../src/host/text-polish.ts";
+import { Connection } from "../../src/host/transport/index.ts";
 import { collectFrames, createWsPair, mockDaemonVerbs, waitForFrame, waitForOpen } from "./conn-helpers.ts";
 
 // ---------------------------------------------------------------- protocol

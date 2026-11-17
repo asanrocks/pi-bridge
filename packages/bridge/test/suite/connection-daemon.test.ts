@@ -2,9 +2,9 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
 import type { BridgeTransport, Document, SessionRef } from "../../src/core/index.ts";
 import { BridgeClient, MAX_IMAGE_BASE64_LENGTH, MAX_IMAGES_PER_MESSAGE } from "../../src/core/index.ts";
-import { Connection } from "../../src/host/connection.ts";
-import type { DaemonVerbs } from "../../src/host/connection-verbs.ts";
 import type { SessionObserver } from "../../src/host/session-runtime/index.ts";
+import type { DaemonVerbs } from "../../src/host/transport/index.ts";
+import { Connection } from "../../src/host/transport/index.ts";
 import { buildStamp } from "../../src/version.ts";
 import {
 	attachTestManager,

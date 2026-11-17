@@ -25,6 +25,8 @@ const fixtureComponents = [
 	"packages/bridge/src/core/projection",
 	"packages/bridge/src/host/session-runtime",
 	"packages/bridge/src/host/listings",
+	"packages/bridge/src/host/transport",
+	"packages/bridge/src/host/worker",
 	"packages/bridge/src/viewmodel",
 	"packages/bridge/web/src/infra/session",
 ];

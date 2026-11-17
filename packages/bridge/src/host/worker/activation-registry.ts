@@ -27,14 +27,14 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import type { SessionRef } from "../core/index.ts";
-import type { ProjectConfig } from "./projects.ts";
+import type { SessionRef } from "../../core/index.ts";
+import type { ProjectConfig } from "../projects.ts";
 import type {
 	ActivationAuthorization,
 	SessionRuntime,
 	SessionRuntimeBuilder,
 	Settlement,
-} from "./session-runtime/index.ts";
+} from "../session-runtime/index.ts";
 
 /** Address key: (projectId, stem) — the client-facing address of a Session. */
 export function addressKey(projectId: string, stem: string): string {

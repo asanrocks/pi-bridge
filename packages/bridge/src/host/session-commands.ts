@@ -15,7 +15,7 @@
 // ============================================================================
 
 import type { ImageContent, ModelRef, PullRequestItem } from "../core/index.ts";
-import type { SessionTarget, WorkerObservation, WorkerPulledValue, WorkerService } from "./worker-contract.ts";
+import type { SessionTarget, WorkerObservation, WorkerPulledValue, WorkerService } from "./worker/contract.ts";
 
 /** The typed commands of one Session, unbound: what any owner of a runtime can
  * offer. A Worker implements it per target; an actor admission implements it

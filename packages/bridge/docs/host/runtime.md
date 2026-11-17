@@ -16,7 +16,7 @@ attachment, or delivery code branches on locality.
 
 ## Worker service boundary
 
-`src/host/worker-contract.ts` is the Daemon → Worker contract. It carries
+`src/host/worker/contract.ts` is the Daemon → Worker contract. It carries
 values and opaque ids only: no `Connection`, `Manager`, `ActivationRecord`,
 filesystem handle, or registry object crosses it, so a Worker could move
 behind a socket without the Daemon branching on locality.
@@ -49,14 +49,14 @@ client's identity. The Daemon mints one attachment generation per browser
 attach and stamps the frames it forwards, which is the rule in
 [core protocol](../core/protocol.md).
 
-`src/host/worker-local.ts` is that contract's in-process implementation. It
+`src/host/worker/worker-local.ts` is that contract's in-process implementation. It
 owns the Activation registry, the per-session choreography (Manager creation,
 registration, the pre-attach model/thinking choices, first-prompt admission),
 the agent-control tools (`src/host/agent-control.ts`: the tree, the tool
 semantics, and the residency high-water; the spawn chooses the child's
 SessionManager directory, which is what makes the tree the storage layout, and
 `stemForAgentPath` is the one place that path/stem mapping is computed),
-and delegates the observation table to `src/host/observation-table.ts`. The
+and delegates the observation table to `src/host/worker/observation-table.ts`. The
 listings component (`src/host/listings/`) owns what a Session is in a listing:
 the durable placement store, the Project's history rows
 (`listings/catalog.ts`: directory scan, durable metadata parse, live overlay),
@@ -200,7 +200,7 @@ are gone from the command line, so `pkill -f -- '--mode=daemon'` cannot match.
 
 ## Worker deployment
 
-`src/host/worker-host.ts` is the only place a Daemon obtains a Worker. A Daemon
+`src/host/worker/worker-host.ts` is the only place a Daemon obtains a Worker. A Daemon
 may register several, and the accepted registrations are its routing table: a
 Project id is served by exactly one Worker, so `/<projectId>` is never
 ambiguous. Registering a Project another Worker already serves fails the
@@ -485,10 +485,10 @@ The component exposes:
   observations (`observe`, `pull`, `release`). The pi runtime and the
   canonical Document never cross the boundary.
 
-The addressing layer (`activation-registry.ts`) resolves the address, reserves
+The addressing layer (`worker/activation-registry.ts`) resolves the address, reserves
 it, mints the registration identity, and calls `bind`; the Worker derives the
 stem from `builder.sessionFile` and its other collaborators
-(`worker-local.ts`, `session-commands.ts`, `observation-table.ts`) hold the
+(`worker/worker-local.ts`, `session-commands.ts`, `worker/observation-table.ts`) hold the
 runtime handle, never a Manager. `createManager` and `createSessionActor`
 remain internal seams for the component's own tests.
 
@@ -727,7 +727,7 @@ not detach the successor.
 
 The Connection demultiplexes RPC frames by verb. Every verb that is not an
 attachment transition is a typed handler in
-`src/host/connection-verbs.ts`: a seam function that validates the request
+`src/host/transport/connection-verbs.ts`: a seam function that validates the request
 shape, captures its target at handler entry (before any await), and replies
 through a `VerbContext` exposing only the daemon seam, the attachment
 target-bound commands, and the reply path — no socket, no transition state,
@@ -780,7 +780,7 @@ The daemon can also use `push` on a Connection for registry broadcasts.
 
 ## Activation Registry
 
-`src/host/activation-registry.ts` is the index and reservation layer around
+`src/host/worker/activation-registry.ts` is the index and reservation layer around
 Session runtimes, behind the local Worker (the Daemon never touches it
 directly). The runtime lifetime of each Activation — admission,
 observations, terminal teardown, and the idle-collection decision — belongs

@@ -14,9 +14,9 @@
 // patches and a reader must learn the stream ended after reading them.
 // ============================================================================
 
-import { filterPatchForSocket, type PrefixCursor, type PullRequestItem } from "../core/index.ts";
+import { filterPatchForSocket, type PrefixCursor, type PullRequestItem } from "../../core/index.ts";
+import type { RuntimeCapability, RuntimeObservation, SessionObserver } from "../session-runtime/index.ts";
 import type { ActivationRecord } from "./activation-registry.ts";
-import type { RuntimeCapability, RuntimeObservation, SessionObserver } from "./session-runtime/index.ts";
 import type {
 	ObservationId,
 	SessionTarget,
@@ -24,7 +24,7 @@ import type {
 	WorkerObservationFrame,
 	WorkerObservationSink,
 	WorkerPulledValue,
-} from "./worker-contract.ts";
+} from "./contract.ts";
 
 /** One live observation: the record it counts against, its sink, the handles,
  * and the demand its pulls declared. */

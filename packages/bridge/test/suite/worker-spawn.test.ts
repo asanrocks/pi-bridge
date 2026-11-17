@@ -10,8 +10,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import type { WorkerEvent } from "../../src/host/worker-contract.ts";
-import { createWorkerHost } from "../../src/host/worker-host.ts";
+import type { WorkerEvent } from "../../src/host/worker/index.ts";
+import { createWorkerHost } from "../../src/host/worker/index.ts";
 
 const fixtureEntry = join(dirname(fileURLToPath(import.meta.url)), "../fixtures/worker-stub.mjs");
 

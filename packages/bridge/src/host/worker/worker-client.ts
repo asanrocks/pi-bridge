@@ -21,7 +21,7 @@
 
 import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
-import type { BuildStamp } from "../core/build-identity.ts";
+import type { BuildStamp } from "../../core/build-identity.ts";
 import {
 	type BuildMismatch,
 	type ImageContent,
@@ -30,9 +30,8 @@ import {
 	type PullRequestItem,
 	parseBuildStamp,
 	sameBuild,
-} from "../core/index.ts";
-import { buildStamp } from "../version.ts";
-import { endpointUrl } from "./daemon-socket.ts";
+} from "../../core/index.ts";
+import { buildStamp } from "../../version.ts";
 import type {
 	ObservedSession,
 	ObserveSessionOptions,
@@ -47,7 +46,8 @@ import type {
 	WorkerPulledValue,
 	WorkerRegistration,
 	WorkerService,
-} from "./worker-contract.ts";
+} from "./contract.ts";
+import { endpointUrl } from "./daemon-socket.ts";
 import {
 	parseWorkerFrame,
 	WORKER_HEARTBEAT_INTERVAL_MS,

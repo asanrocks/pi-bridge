@@ -7,8 +7,8 @@
 
 import { describe, expect, it } from "vitest";
 import type { Document, SessionRef } from "../../src/core/index.ts";
-import { ActivationRegistry } from "../../src/host/activation-registry.ts";
 import type { SessionObserver } from "../../src/host/session-runtime/index.ts";
+import { ActivationRegistry } from "../../src/host/worker/activation-registry.ts";
 import type { Manager } from "./runtime-stub.ts";
 import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 

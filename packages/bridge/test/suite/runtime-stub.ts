@@ -12,7 +12,7 @@ import { createSessionActor, type SessionActor } from "../../src/host/session-ru
 import { builderForManager } from "../../src/host/session-runtime/create.ts";
 import type { SessionRuntimeBuilder, SessionRuntimeOptions } from "../../src/host/session-runtime/index.ts";
 import { createManager, type Manager } from "../../src/host/session-runtime/manager.ts";
-import type { LocalRuntimeFactory } from "../../src/host/worker-local.ts";
+import type { LocalRuntimeFactory } from "../../src/host/worker/index.ts";
 
 export { createManager, createSessionActor, builderForManager };
 export type { Manager, SessionActor };

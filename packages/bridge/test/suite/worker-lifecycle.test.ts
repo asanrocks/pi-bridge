@@ -12,8 +12,8 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import type { ProjectConfig } from "../../src/host/projects.ts";
-import { connectWorker } from "../../src/host/worker-client.ts";
 import type {
+	LocalRuntimeFactory,
 	ObservedSession,
 	SessionAddress,
 	SessionTarget,
@@ -22,10 +22,8 @@ import type {
 	WorkerObservation,
 	WorkerRegistration,
 	WorkerService,
-} from "../../src/host/worker-contract.ts";
-import type { LocalRuntimeFactory } from "../../src/host/worker-local.ts";
-import { startLocalWorker } from "../../src/host/worker-local.ts";
-import { createWorkerSocketServer } from "../../src/host/worker-server.ts";
+} from "../../src/host/worker/index.ts";
+import { connectWorker, createWorkerSocketServer, startLocalWorker } from "../../src/host/worker/index.ts";
 
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {

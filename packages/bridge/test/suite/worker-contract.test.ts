@@ -16,7 +16,7 @@ import type {
 	WorkerObservation,
 	WorkerObservationFrame,
 	WorkerRegistration,
-} from "../../src/host/worker-contract.ts";
+} from "../../src/host/worker/index.ts";
 
 const REGISTRATION: WorkerRegistration = { id: "reg-1", incarnation: "inc-1", generation: 1 };
 
@@ -99,7 +99,7 @@ describe("worker contract values", () => {
 });
 
 describe("worker contract boundary", () => {
-	const source = readFileSync(new URL("../../src/host/worker-contract.ts", import.meta.url), "utf8");
+	const source = readFileSync(new URL("../../src/host/worker/contract.ts", import.meta.url), "utf8");
 	const imports = [...source.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1] as string);
 
 	it("imports no host runtime module", () => {
@@ -107,10 +107,12 @@ describe("worker contract boundary", () => {
 			"./connection.ts",
 			"./manager.ts",
 			"./activation-registry.ts",
-			"./session-actor.ts",
-			"./projects.ts",
-			"./repository.ts",
 			"./daemon.ts",
+			"../daemon.ts",
+			"../projects.ts",
+			"../repository.ts",
+			"../session-runtime/index.ts",
+			"../transport/index.ts",
 			"node:fs",
 			"node:net",
 			"node:http",
@@ -120,7 +122,7 @@ describe("worker contract boundary", () => {
 	});
 
 	it("imports only the browser-safe core types", () => {
-		expect(imports).toEqual(["../core/index.ts"]);
+		expect(imports).toEqual(["../../core/index.ts"]);
 		// Type-only import: the contract is erased at runtime, which is what
 		// lets a browser-safe consumer read it.
 		expect(source).toMatch(/import type \{/);

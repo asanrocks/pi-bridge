@@ -15,8 +15,7 @@ import type { Document } from "../../src/core/index.ts";
 import { Daemon } from "../../src/host/daemon.ts";
 import { buildProjects, type ProjectConfig } from "../../src/host/projects.ts";
 import type { SessionObserver } from "../../src/host/session-runtime/index.ts";
-import { createLocalWorker, type LocalWorker } from "../../src/host/worker-local.ts";
-import { createWorkerSocketServer } from "../../src/host/worker-server.ts";
+import { createLocalWorker, createWorkerSocketServer, type LocalWorker } from "../../src/host/worker/index.ts";
 import type { Manager } from "./runtime-stub.ts";
 import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 

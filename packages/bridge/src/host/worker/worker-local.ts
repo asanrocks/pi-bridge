@@ -48,8 +48,7 @@ import {
 	type SessionOutcome,
 	type SessionRef,
 	THINKING_LEVEL_NAMES,
-} from "../core/index.ts";
-import { type ActivationRecord, ActivationRegistry } from "./activation-registry.ts";
+} from "../../core/index.ts";
 import {
 	type AgentAddress,
 	type AgentControlService,
@@ -63,18 +62,17 @@ import {
 	ROOT_PATH,
 	type SpawnAgentRequest,
 	settledStatus,
-} from "./agent-control.ts";
-import { POLICY_CUSTOM_TYPE, subAgentPolicy } from "./agent-policy.ts";
-import { createLifecycleScope } from "./lifecycle-scope.ts";
+} from "../agent-control.ts";
+import { POLICY_CUSTOM_TYPE, subAgentPolicy } from "../agent-policy.ts";
+import { createLifecycleScope } from "../lifecycle-scope.ts";
 import {
 	createSessionListings,
 	type ListingLiveSession,
 	type ListingPublication,
 	type SessionListings,
-} from "./listings/index.ts";
-import { resolveVisibleModelKeys } from "./model-visibility.ts";
-import { createObservationTable } from "./observation-table.ts";
-import { setWorkerTitle } from "./process-title.ts";
+} from "../listings/index.ts";
+import { resolveVisibleModelKeys } from "../model-visibility.ts";
+import { setWorkerTitle } from "../process-title.ts";
 import {
 	containedSessionFile,
 	migrateLegacyTrashDir,
@@ -85,8 +83,8 @@ import {
 	stemFromSessionPath,
 	subtreeStemsUnder,
 	trashStemFile,
-} from "./projects.ts";
-import { listDirectory, listFiles, readFileAtSnapshot, resolveGitBase, runGitDiff, runGitShow } from "./repository.ts";
+} from "../projects.ts";
+import { listDirectory, listFiles, readFileAtSnapshot, resolveGitBase, runGitDiff, runGitShow } from "../repository.ts";
 import {
 	DEFAULT_IDLE_GC_MS,
 	DEFAULT_UNFLUSHED_IDLE_GC_MS,
@@ -94,9 +92,10 @@ import {
 	type SessionRuntime,
 	type SessionRuntimeBuilder,
 	type SessionRuntimeOptions,
-} from "./session-runtime/index.ts";
-import { readBridgeSettings } from "./settings.ts";
-import { acquireStorageLock, type StorageLock } from "./storage-lock.ts";
+} from "../session-runtime/index.ts";
+import { readBridgeSettings } from "../settings.ts";
+import { acquireStorageLock, type StorageLock } from "../storage-lock.ts";
+import { type ActivationRecord, ActivationRegistry } from "./activation-registry.ts";
 import type {
 	SessionAddress,
 	SessionPage,
@@ -105,7 +104,8 @@ import type {
 	WorkerInfo,
 	WorkerRegistration,
 	WorkerService,
-} from "./worker-contract.ts";
+} from "./contract.ts";
+import { createObservationTable } from "./observation-table.ts";
 
 /** The last assistant text a branch produced, stopping at the entry a full fork
  * copied last: inherited parent messages are the parent's answer, not this

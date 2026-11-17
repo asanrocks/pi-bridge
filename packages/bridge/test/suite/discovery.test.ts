@@ -2,7 +2,7 @@
 // pure and every branch is pinned here.
 
 import { describe, expect, it } from "vitest";
-import { isSocketTaken, type ProbeResult, resolveStartupRole } from "../../src/host/discovery.ts";
+import { isSocketTaken, type ProbeResult, resolveStartupRole } from "../../src/host/worker/index.ts";
 
 function decide(probe: ProbeResult, removed: { count: number }) {
 	return resolveStartupRole({

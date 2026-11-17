@@ -3,10 +3,9 @@
 
 import WebSocket, { WebSocketServer } from "ws";
 import { filterPatchForSocket, type PrefixCursor, type SessionInfo, type SessionRef } from "../../src/core/index.ts";
-import type { Connection } from "../../src/host/connection.ts";
-import type { DaemonVerbs } from "../../src/host/connection-verbs.ts";
 import { bindSessionCommands } from "../../src/host/session-commands.ts";
-import type { WorkerObservation } from "../../src/host/worker-contract.ts";
+import type { Connection, DaemonVerbs } from "../../src/host/transport/index.ts";
+import type { WorkerObservation } from "../../src/host/worker/index.ts";
 import { buildStamp } from "../../src/version.ts";
 import { type Manager, runtimeBuilderFromManager } from "./runtime-stub.ts";
 

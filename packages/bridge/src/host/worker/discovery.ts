@@ -1,4 +1,4 @@
-import type { BuildMismatch } from "../core/index.ts";
+import type { BuildMismatch } from "../../core/index.ts";
 
 // ============================================================================
 // Startup discovery — which role this invocation takes.

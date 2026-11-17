@@ -15,7 +15,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { SessionOutcome, SessionRef } from "../../src/core/index.ts";
 import type { ProjectConfig } from "../../src/host/projects.ts";
 import type { SessionObserver, Settlement } from "../../src/host/session-runtime/index.ts";
-import { createLocalWorker, type LocalRuntimeFactory, type LocalWorker } from "../../src/host/worker-local.ts";
+import { createLocalWorker, type LocalRuntimeFactory, type LocalWorker } from "../../src/host/worker/index.ts";
 import type { Manager } from "./runtime-stub.ts";
 import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 

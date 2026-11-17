@@ -14,7 +14,7 @@
 
 import type { SessionInfo, SessionListCursor, SessionLocation, SessionRef } from "../../core/index.ts";
 import type { SessionMetadata } from "../session-runtime/index.ts";
-import type { QueueSnapshot, SessionAddress, SessionPage } from "../worker-contract.ts";
+import type { QueueSnapshot, SessionAddress, SessionPage } from "../worker/contract.ts";
 
 // ---------------------------------------------------------------------------
 // Live input
