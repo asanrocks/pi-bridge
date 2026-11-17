@@ -65,6 +65,8 @@ describe("planPull", () => {
 					id: "a1",
 					parentId: null,
 					timestamp: "t",
+					isSealed: true,
+					ord: 0,
 					role: "assistant",
 					content: [
 						{ type: "toolCall", id: "tc1", name: "read", arguments: '{"path":"/x"}' },
@@ -92,6 +94,8 @@ describe("planPull", () => {
 					id: "a1",
 					parentId: null,
 					timestamp: "t",
+					isSealed: true,
+					ord: 0,
 					role: "assistant",
 					content: [{ type: "toolCall", id: "tc1", name: "read", arguments: null }],
 				},

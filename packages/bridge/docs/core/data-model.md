@@ -61,19 +61,22 @@ interface EntryBase {
 ```
 
 `id` is stable from the entry's first event through persistence and reopen;
-it is never renamed or reused. `isSealed` is the lifecycle fact: `false` while
-the entry is the live, not-yet-persisted form, `true` once the authoritative
-persisted representation has been installed. Absent means sealed, so records
-written before the field existed stay authoritative. Execution state (running,
-completed, failed, aborted) is independent of sealing: a tool can finish
-before its entry seals.
+it is never renamed or reused. Lifecycle is an explicit union, not an optional
+flag: `LiveEntryLifecycle` is `{ isSealed: false; ord?: never }` and
+`PersistedEntryLifecycle` is `{ isSealed: true; ord: number }`. A live form is
+the not-yet-persisted form of the entry; a persisted entry is the authoritative
+representation installed by a seal. An absent flag is not a third state: cache
+and wire input validate their own boundary before constructing entries.
+Execution state (running, completed, failed, aborted) is independent of sealing:
+a tool can finish before its entry seals.
 
-`ord`, when present, is the zero-based position in the complete
-`SessionManager.getEntries()` list. Sealing assigns it together with
-`isSealed: true`; `applyEvent` never invents it. It is also the only order
-authority over the entry map: an all-digit entry id enumerates before every
-string key in a JavaScript object, so map key order is neither insertion nor
-file order, and derivations that need "the latest entry" select by `ord`.
+`ord` is the zero-based position in the complete
+`SessionManager.getEntries()` list and is required on every persisted entry.
+Sealing assigns it together with `isSealed: true`; a live form carries neither
+and may not carry `ord`. `applyEvent` never invents it. It is also the only
+order authority over the entry map: an all-digit entry id enumerates before
+every string key in a JavaScript object, so map key order is neither insertion
+nor file order, and derivations that need "the latest entry" select by `ord`.
 Its sync and cache meaning is specified in [sync.md](sync.md).
 
 The union has exactly these thirteen variants:

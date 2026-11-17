@@ -45,6 +45,7 @@ function msgRecord(sessionId: string, ord: number, entryId: string): CacheEntryR
 		id: entryId,
 		parentId: null,
 		timestamp: "2024-01-01T00:00:00Z",
+		isSealed: true,
 		ord,
 		role: "user",
 		content: [{ type: "text", text: `text of ${entryId}` }],

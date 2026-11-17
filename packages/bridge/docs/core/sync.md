@@ -187,6 +187,8 @@ The convergence path is:
 
 A successful delta adds only the missing persisted suffix plus current live
 forms and full state. A full replacement repairs the cache and mirror from the
-server. A live form never reaches cache storage, and a persisted entry without
-`isSealed`/`ord` is withheld until the next complete file-order construction. These rules make the cache a performance projection while the
+server. A live form never reaches cache storage, and the cache policy accepts
+only the persisted lifecycle (`isSealed: true` with its `ord`); the IndexedDB
+adapter validates stored records at that boundary instead of trusting an old or
+corrupt shape. These rules make the cache a performance projection while the
 server Document remains the sole synchronization authority.

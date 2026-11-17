@@ -855,6 +855,8 @@ function thinkingDocument(entryId: string): Document {
 				id: entryId,
 				parentId: null,
 				timestamp: "2026-01-01T00:00:00Z",
+				isSealed: true,
+				ord: 0,
 				role: "assistant",
 				content: [{ type: "thinking", thinking: null }],
 			},

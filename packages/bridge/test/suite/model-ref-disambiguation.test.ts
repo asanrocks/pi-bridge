@@ -142,6 +142,7 @@ describe("model ref disambiguation — path inheritance", () => {
 				id: "mc",
 				parentId: null,
 				timestamp: "t1",
+				isSealed: true,
 				provider: "faux-a",
 				modelId: "shared",
 				ord: 0,
@@ -151,6 +152,7 @@ describe("model ref disambiguation — path inheritance", () => {
 				id: "assistant",
 				parentId: "mc",
 				timestamp: "t2",
+				isSealed: true,
 				role: "assistant",
 				content: [],
 				provider: "faux-a",
@@ -162,6 +164,7 @@ describe("model ref disambiguation — path inheritance", () => {
 				id: "user",
 				parentId: "assistant",
 				timestamp: "t3",
+				isSealed: true,
 				role: "user",
 				content: [],
 				ord: 2,
@@ -172,6 +175,7 @@ describe("model ref disambiguation — path inheritance", () => {
 				id: "branchy",
 				parentId: "assistant",
 				timestamp: "t4",
+				isSealed: true,
 				provider: "faux-b",
 				modelId: "shared",
 				ord: 3,
@@ -192,6 +196,7 @@ describe("model ref disambiguation — path inheritance", () => {
 				id: "assistant",
 				parentId: null,
 				timestamp: "t1",
+				isSealed: true,
 				role: "assistant",
 				content: [],
 				provider: "faux-b",
@@ -203,6 +208,7 @@ describe("model ref disambiguation — path inheritance", () => {
 				id: "user",
 				parentId: "assistant",
 				timestamp: "t2",
+				isSealed: true,
 				role: "user",
 				content: [],
 				ord: 1,
@@ -214,7 +220,16 @@ describe("model ref disambiguation — path inheritance", () => {
 	it("returns null when the path records nothing", () => {
 		expect(inheritModelForPath({}, null)).toBeNull();
 		const entries: Record<string, Entry> = {
-			user: { kind: "message", id: "user", parentId: null, timestamp: "t1", role: "user", content: [], ord: 0 },
+			user: {
+				kind: "message",
+				id: "user",
+				parentId: null,
+				timestamp: "t1",
+				isSealed: true,
+				role: "user",
+				content: [],
+				ord: 0,
+			},
 		};
 		expect(inheritModelForPath(entries, "user")).toBeNull();
 	});
@@ -227,6 +242,7 @@ describe("model ref disambiguation — path inheritance", () => {
 			id: "tlc",
 			parentId: "assistant",
 			timestamp: "t5",
+			isSealed: true,
 			thinkingLevel: "high",
 			ord: 4,
 		};

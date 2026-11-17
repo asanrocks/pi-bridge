@@ -900,6 +900,8 @@ describe("daemon: session activation", () => {
 				timestamp: "2026-01-01T00:00:01Z",
 				kind: "message",
 				role: "user",
+				isSealed: true,
+				ord: 0,
 				content: [{ type: "text", text: "first prompt" }],
 			},
 			m2: {
@@ -908,6 +910,8 @@ describe("daemon: session activation", () => {
 				timestamp: "2026-01-01T00:00:02Z",
 				kind: "message",
 				role: "assistant",
+				isSealed: true,
+				ord: 1,
 				content: [
 					{ type: "thinking", thinking: "weighing the options", thinkingSignature: undefined, redacted: false },
 					{ type: "text", text: "latest reply" },
@@ -961,6 +965,8 @@ describe("daemon: session activation", () => {
 				timestamp: "2026-01-01T00:00:01Z",
 				kind: "message",
 				role: "user",
+				isSealed: true,
+				ord: 0,
 				content: [{ type: "text", text: "first prompt" }],
 			},
 			m2: {
@@ -969,6 +975,8 @@ describe("daemon: session activation", () => {
 				timestamp: "2026-01-01T00:00:02Z",
 				kind: "message",
 				role: "assistant",
+				isSealed: true,
+				ord: 1,
 				content: [
 					{
 						type: "thinking",
@@ -1672,6 +1680,8 @@ describe("daemon: idle GC", () => {
 								timestamp: "2026-01-01T00:00:00Z",
 								kind: "message",
 								role: "user",
+								isSealed: true,
+								ord: 0,
 								content: [],
 							},
 						},

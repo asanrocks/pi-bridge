@@ -54,7 +54,7 @@ function seedEntry(store: ReturnType<typeof createClientStore>, id: string, pare
 				kind: "message",
 				role: "user",
 				content: [],
-				...(ord !== undefined ? { ord } : {}),
+				...(ord !== undefined ? ({ isSealed: true, ord } as const) : ({ isSealed: false } as const)),
 			},
 		},
 	});

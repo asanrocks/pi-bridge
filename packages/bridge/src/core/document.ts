@@ -23,20 +23,24 @@ import {
 	splitPath,
 } from "./document-path.ts";
 import {
-	type BashExecutionEntry,
-	type CompactionEntry,
+	type BashExecutionEntryBody,
+	type CompactionEntryBody,
 	type Content,
 	type ContextUsage,
 	type Document,
 	type Entry,
+	type EntryBody,
 	isEntrySealed,
 	type JsonValue,
+	type LiveEntry,
+	type MessageEntryBody,
 	type ModelRef,
 	type Patch,
 	type PatchOp,
+	type PersistedEntry,
 	type Stats,
 	type Status,
-	type ToolResultEntry,
+	type ToolResultEntryBody,
 	type Usage,
 } from "./types.ts";
 
@@ -113,7 +117,7 @@ function splitSectionNames(sections: JsonValue | null): { set: string[]; removed
 	return { set, removed };
 }
 
-function toMessageEntry(entry: SessionMessageEntry): Entry {
+function toMessageEntry(entry: SessionMessageEntry): MessageEntryBody {
 	const msg = entry.message;
 	const role = msg.role as "user" | "assistant" | "system";
 	const msgRaw = msg as unknown as AnyRecord;
@@ -144,7 +148,7 @@ function toMessageEntry(entry: SessionMessageEntry): Entry {
 			stopReason: am.stopReason as string,
 			errorMessage: (am.errorMessage as string | undefined) ?? null,
 			durationMs: typeof am.durationMs === "number" ? am.durationMs : null,
-		} as unknown as Entry;
+		} as unknown as MessageEntryBody;
 	}
 	if (role === "system") {
 		// The prompt diff: eager section names for the collapsed summary, the
@@ -156,12 +160,12 @@ function toMessageEntry(entry: SessionMessageEntry): Entry {
 			sectionNames: set,
 			removedSectionNames: removed,
 			sections,
-		} as unknown as Entry;
+		} as unknown as MessageEntryBody;
 	}
 	return base;
 }
 
-function toToolResultEntry(msg: unknown, entry: SessionMessageEntry): ToolResultEntry {
+function toToolResultEntry(msg: unknown, entry: SessionMessageEntry): ToolResultEntryBody {
 	const m = msg as AnyRecord;
 	return {
 		kind: "tool_result",
@@ -179,7 +183,7 @@ function toToolResultEntry(msg: unknown, entry: SessionMessageEntry): ToolResult
 	};
 }
 
-function toBashExecutionEntry(msg: unknown, entry: SessionMessageEntry): BashExecutionEntry {
+function toBashExecutionEntry(msg: unknown, entry: SessionMessageEntry): BashExecutionEntryBody {
 	const m = msg as AnyRecord;
 	return {
 		kind: "bash_execution",
@@ -196,7 +200,7 @@ function toBashExecutionEntry(msg: unknown, entry: SessionMessageEntry): BashExe
 	};
 }
 
-function toCompactionEntry(entry: PiCompactionEntry): Entry {
+function toCompactionEntry(entry: PiCompactionEntry): CompactionEntryBody {
 	return {
 		kind: "compaction",
 		id: entry.id,
@@ -211,7 +215,7 @@ function toCompactionEntry(entry: PiCompactionEntry): Entry {
 	};
 }
 
-function toBranchSummaryEntry(entry: PiBranchSummaryEntry): Entry {
+function toBranchSummaryEntry(entry: PiBranchSummaryEntry): EntryBody {
 	return {
 		kind: "branch_summary",
 		id: entry.id,
@@ -230,7 +234,7 @@ function toModelChangeEntry(entry: {
 	timestamp: string;
 	provider: string;
 	modelId: string;
-}): Entry {
+}): EntryBody {
 	return {
 		kind: "model_change",
 		id: entry.id,
@@ -246,7 +250,7 @@ function toThinkingLevelChangeEntry(entry: {
 	parentId: string | null;
 	timestamp: string;
 	thinkingLevel: string;
-}): Entry {
+}): EntryBody {
 	return {
 		kind: "thinking_level_change",
 		id: entry.id,
@@ -262,7 +266,7 @@ function toLabelEntry(entry: {
 	timestamp: string;
 	targetId: string;
 	label: string | undefined;
-}): Entry {
+}): EntryBody {
 	return {
 		kind: "label",
 		id: entry.id,
@@ -273,7 +277,7 @@ function toLabelEntry(entry: {
 	};
 }
 
-function toSessionInfoEntry(entry: PiSessionInfoEntry): Entry {
+function toSessionInfoEntry(entry: PiSessionInfoEntry): EntryBody {
 	return {
 		kind: "session_info",
 		id: entry.id,
@@ -283,7 +287,7 @@ function toSessionInfoEntry(entry: PiSessionInfoEntry): Entry {
 	};
 }
 
-function toCustomEntry(entry: PiCustomEntry): Entry {
+function toCustomEntry(entry: PiCustomEntry): EntryBody {
 	return {
 		kind: "custom",
 		id: entry.id,
@@ -294,7 +298,7 @@ function toCustomEntry(entry: PiCustomEntry): Entry {
 	};
 }
 
-function toCustomMessageEntry(entry: PiCustomMessageEntry): Entry {
+function toCustomMessageEntry(entry: PiCustomMessageEntry): EntryBody {
 	const msgContent: Content[] =
 		typeof entry.content === "string"
 			? [{ type: "text", text: entry.content }]
@@ -316,8 +320,8 @@ function toCustomMessageEntry(entry: PiCustomMessageEntry): Entry {
  * with its file position. This is the only way a stored entry becomes
  * canonical, so sealing and `ord` cannot disagree.
  */
-export function projectEntry(entry: SessionEntry, ord: number): Entry {
-	return { ...toEntry(entry), isSealed: true, ord } as Entry;
+export function projectEntry(entry: SessionEntry, ord: number): PersistedEntry {
+	return { ...toEntry(entry), isSealed: true, ord } as PersistedEntry;
 }
 
 /** Aggregate usage/cost/message counts for one complete entry map and leaf. */
@@ -325,7 +329,7 @@ export function deriveStatsForEntries(entries: Record<string, Entry>, leafId: st
 	return deriveStats(entries, leafId);
 }
 
-export function toEntry(entry: SessionEntry): Entry {
+export function toEntry(entry: SessionEntry): EntryBody {
 	if (entry.type === "message") {
 		const msg = entry.message;
 		if (msg.role === "toolResult") {
@@ -372,7 +376,7 @@ export function toEntry(entry: SessionEntry): Entry {
 	}
 }
 
-function toInternalEntry(entry: { id: string; parentId: string | null; timestamp: string; type: string }): Entry {
+function toInternalEntry(entry: { id: string; parentId: string | null; timestamp: string; type: string }): EntryBody {
 	return {
 		kind: "internal",
 		id: entry.id,
@@ -485,10 +489,10 @@ function deriveStats(entries: Record<string, Entry>, leafId: string | null): Sta
 	// encountered, skip entries before its firstKeptEntryId — they were
 	// compacted away and no longer contribute to the current context.
 	// This mirrors buildContextEntries() in pi's session-manager.ts.
-	let compaction: CompactionEntry | undefined;
+	let compaction: CompactionEntryBody | undefined;
 	for (let i = path.length - 1; i >= 0; i--) {
 		if (path[i].kind === "compaction") {
-			compaction = path[i] as unknown as CompactionEntry;
+			compaction = path[i] as unknown as CompactionEntryBody;
 			break;
 		}
 	}
@@ -566,7 +570,7 @@ function deriveStats(entries: Record<string, Entry>, leafId: string | null): Sta
 // ============================================================================
 
 export function initFromEntries(entries: SessionEntry[]): Document {
-	const entryMap: Record<string, Entry> = {};
+	const entryMap: Record<string, PersistedEntry> = {};
 	for (let i = 0; i < entries.length; i++) {
 		// ADR 09: bootstrapped entries are authoritative, so they are sealed and
 		// carry their file position immediately.
@@ -932,13 +936,17 @@ export function applyEvent(doc: Document, event: SessionLifecycleEvent): Patch |
 				ops.push({
 					op: "add",
 					path: entryPath(id),
-					value: userMessageSkeleton(id, doc.status.leafId, msg as unknown as AnyRecord),
+					value: userMessageSkeleton(id, doc.status.leafId, msg as unknown as AnyRecord) as unknown as JsonValue,
 				});
 			} else if (msg.role === "assistant") {
 				ops.push({
 					op: "add",
 					path: entryPath(id),
-					value: assistantMessageSkeleton(id, doc.status.leafId, msg as unknown as AnyRecord),
+					value: assistantMessageSkeleton(
+						id,
+						doc.status.leafId,
+						msg as unknown as AnyRecord,
+					) as unknown as JsonValue,
 				});
 				ops.push({ op: "replace", path: "/status/leafId", value: id });
 			}
@@ -1090,7 +1098,7 @@ export function applyEvent(doc: Document, event: SessionLifecycleEvent): Patch |
 			ops.push({
 				op: "add",
 				path: entryPath(id),
-				value: toolResultSkeleton(id, doc.status.leafId, event.toolCallId, event.toolName),
+				value: toolResultSkeleton(id, doc.status.leafId, event.toolCallId, event.toolName) as unknown as JsonValue,
 			});
 			break;
 		}
@@ -1187,7 +1195,7 @@ export function applyEvent(doc: Document, event: SessionLifecycleEvent): Patch |
 // Skeleton factories (for applyEvent)
 // ============================================================================
 
-function assistantMessageSkeleton(id: string, parentId: string | null, msg: AnyRecord): JsonValue {
+function assistantMessageSkeleton(id: string, parentId: string | null, msg: AnyRecord): LiveEntry {
 	return {
 		kind: "message",
 		id,
@@ -1205,10 +1213,10 @@ function assistantMessageSkeleton(id: string, parentId: string | null, msg: AnyR
 		stopReason: null,
 		errorMessage: null,
 		durationMs: null,
-	} as unknown as JsonValue;
+	} as unknown as LiveEntry;
 }
 
-function userMessageSkeleton(id: string, parentId: string | null, msg: AnyRecord): JsonValue {
+function userMessageSkeleton(id: string, parentId: string | null, msg: AnyRecord): LiveEntry {
 	return {
 		kind: "message",
 		id,
@@ -1220,7 +1228,7 @@ function userMessageSkeleton(id: string, parentId: string | null, msg: AnyRecord
 			typeof msg.content === "string"
 				? [{ type: "text", text: msg.content }]
 				: (msg.content as unknown[]).map(toContent),
-	} as unknown as JsonValue;
+	} as unknown as LiveEntry;
 }
 
 // ============================================================================
@@ -1346,7 +1354,7 @@ function streamedToolContentOp(doc: Document, id: string, content: unknown): Pat
 	};
 }
 
-function toolResultSkeleton(id: string, parentId: string | null, toolCallId: string, toolName: string): JsonValue {
+function toolResultSkeleton(id: string, parentId: string | null, toolCallId: string, toolName: string): LiveEntry {
 	return {
 		kind: "tool_result",
 		id,
@@ -1359,7 +1367,7 @@ function toolResultSkeleton(id: string, parentId: string | null, toolCallId: str
 		details: null,
 		isError: false,
 		durationMs: null,
-	} as unknown as JsonValue;
+	} as unknown as LiveEntry;
 }
 
 function toolCallBlockToJson(tc: {

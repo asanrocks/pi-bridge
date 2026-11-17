@@ -16,7 +16,14 @@
 // ============================================================================
 
 import { deriveStatus, stripLazyFields } from "./document.ts";
-import { type Document, type Entry, isEntrySealed, type PrefixCursor, type Status } from "./types.ts";
+import {
+	type Document,
+	type Entry,
+	isEntrySealed,
+	type PersistedEntry,
+	type PrefixCursor,
+	type Status,
+} from "./types.ts";
 
 /** One cached entry. The storage key is `[sessionId, ord]`. */
 export interface CacheEntryRecord {
@@ -112,10 +119,10 @@ export function computeCursor(records: CacheEntryRecord[]): PrefixCursor | null 
  * Cached thinking, tool arguments, tool result content, and tool result
  * details are always null; pull responses are never persisted.
  */
-export function entryForCache(entry: Entry): Entry {
+export function entryForCache(entry: PersistedEntry): PersistedEntry {
 	// A cached record is authoritative by definition: only sealed entries are
 	// written, and the record says so rather than leaving the flag to the reader.
-	return { ...stripLazyFields(entry), isSealed: true } as Entry;
+	return { ...stripLazyFields(entry), isSealed: true, ord: entry.ord };
 }
 
 /**
@@ -138,13 +145,13 @@ export function planCacheWrites(sessionId: string, before: Document, after: Docu
 	const writes: CacheEntryRecord[] = [];
 	for (const [id, entry] of Object.entries(after.entries)) {
 		if (!isEntrySealed(entry)) continue;
-		if (entry.ord === undefined) continue;
 		const base = before.entries[id];
 		if (base === entry) continue;
+		const baseForCache = base !== undefined && isEntrySealed(base) ? entryForCache(base) : null;
 		if (
-			base !== undefined &&
+			baseForCache !== null &&
 			base.ord === entry.ord &&
-			JSON.stringify(entryForCache(base)) === JSON.stringify(entryForCache(entry))
+			JSON.stringify(baseForCache) === JSON.stringify(entryForCache(entry))
 		) {
 			continue; // only lazy (stripped) fields changed — cache content identical
 		}
@@ -162,7 +169,6 @@ export function cacheRecordsOfDocument(sessionId: string, doc: Document): CacheE
 	const records: CacheEntryRecord[] = [];
 	for (const [id, entry] of Object.entries(doc.entries)) {
 		if (!isEntrySealed(entry)) continue;
-		if (entry.ord === undefined) continue;
 		records.push({ sessionId, ord: entry.ord, entryId: id, entry: entryForCache(entry) });
 	}
 	records.sort((a, b) => a.ord - b.ord);

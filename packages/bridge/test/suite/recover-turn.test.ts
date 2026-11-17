@@ -14,6 +14,7 @@ import {
 	type Document,
 	type Entry,
 	type MessageEntry,
+	type PersistedEntry,
 } from "../../src/core/index.ts";
 import { buildInterruptedToolsRelay } from "../../src/core/recovery.ts";
 import type { BridgeHarness } from "./harness.ts";
@@ -31,12 +32,14 @@ const ABORTED_TURN = new URL("../fixtures/aborted-turn.jsonl", import.meta.url);
 
 const ts = (i: number) => new Date(1_700_000_000_000 + i * 1000).toISOString();
 
-function userEntry(id: string, text: string): Entry {
+function userEntry(id: string, text: string): PersistedEntry {
 	return {
 		kind: "message",
 		id,
 		parentId: null,
 		timestamp: ts(0),
+		isSealed: true,
+		ord: 0,
 		role: "user",
 		content: [{ type: "text", text }],
 	};
@@ -49,7 +52,7 @@ function assistantEntry(
 		toolCalls?: { id: string; name: string; arguments?: Record<string, unknown> }[];
 		text?: string;
 	} = {},
-): Entry {
+): PersistedEntry {
 	const content: Content[] = [];
 	if (options.text !== undefined) content.push({ type: "text", text: options.text });
 	for (const call of options.toolCalls ?? []) {
@@ -65,6 +68,8 @@ function assistantEntry(
 		id,
 		parentId: null,
 		timestamp: ts(1),
+		isSealed: true,
+		ord: 0,
 		role: "assistant",
 		content,
 		api: "anthropic-messages",
@@ -74,12 +79,19 @@ function assistantEntry(
 	};
 }
 
-function toolResultEntry(id: string, toolCallId: string, text: string, options: { isError?: boolean } = {}): Entry {
+function toolResultEntry(
+	id: string,
+	toolCallId: string,
+	text: string,
+	options: { isError?: boolean } = {},
+): PersistedEntry {
 	return {
 		kind: "tool_result",
 		id,
 		parentId: null,
 		timestamp: ts(2),
+		isSealed: true,
+		ord: 0,
 		toolCallId,
 		toolName: "bash",
 		content: [{ type: "text", text }],
@@ -88,12 +100,14 @@ function toolResultEntry(id: string, toolCallId: string, text: string, options: 
 	};
 }
 
-function bashEntry(id: string, command: string, output: string, excludeFromContext = false): Entry {
+function bashEntry(id: string, command: string, output: string, excludeFromContext = false): PersistedEntry {
 	return {
 		kind: "bash_execution",
 		id,
 		parentId: null,
 		timestamp: ts(3),
+		isSealed: true,
+		ord: 0,
 		command,
 		output,
 		exitCode: 0,
@@ -104,12 +118,21 @@ function bashEntry(id: string, command: string, output: string, excludeFromConte
 	};
 }
 
-function stampEntry(id: string): Entry {
-	return { kind: "custom", id, parentId: null, timestamp: ts(4), customType: "pi.git.stamps.v2", data: {} };
+function stampEntry(id: string): PersistedEntry {
+	return {
+		kind: "custom",
+		id,
+		parentId: null,
+		timestamp: ts(4),
+		isSealed: true,
+		ord: 0,
+		customType: "pi.git.stamps.v2",
+		data: {},
+	};
 }
 
 /** Build a Document from a linear chain: each entry's parent is the previous. */
-function chainDoc(...entries: Entry[]): Document {
+function chainDoc(...entries: PersistedEntry[]): Document {
 	const map: Record<string, Entry> = {};
 	let prev: string | null = null;
 	entries.forEach((entry, i) => {
@@ -340,7 +363,7 @@ describe("computeRecoverableTurn", () => {
 			name: "bash",
 			arguments: { command: "x".repeat(10_000) },
 		}));
-		const entries: Entry[] = [
+		const entries: PersistedEntry[] = [
 			userEntry("u1", "run these tools"),
 			assistantEntry("a1", { stopReason: "toolUse", toolCalls: calls }),
 			...calls.slice(0, 8).map((call, index) => toolResultEntry(`r${index}`, call.id, "y".repeat(10_000))),

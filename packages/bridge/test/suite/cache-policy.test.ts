@@ -9,6 +9,7 @@ import {
 	type Entry,
 	entryForCache,
 	initFromEntries,
+	type PersistedEntry,
 	planCacheWrites,
 	seedDocument,
 } from "../../src/core/index.ts";
@@ -138,7 +139,7 @@ describe("entryForCache", () => {
 		const entry = doc.entries.a1 as unknown as { ord?: number; content: Array<Record<string, unknown>> };
 		expect(entry.ord).toBe(0);
 
-		const cached = entryForCache(doc.entries.a1 as Entry);
+		const cached = entryForCache(doc.entries.a1 as PersistedEntry);
 		const c = cached as unknown as { content: Array<Record<string, unknown>>; ord?: number };
 		expect(c.content[0]?.thinking).toBeNull();
 		expect(c.content[1]?.text).toBe("answer");
@@ -164,7 +165,7 @@ describe("entryForCache", () => {
 				},
 			} as unknown as SessionEntry,
 		]);
-		const cached = entryForCache(doc.entries.t1 as Entry) as unknown as Record<string, unknown>;
+		const cached = entryForCache(doc.entries.t1 as PersistedEntry) as unknown as Record<string, unknown>;
 		expect(cached.content).toBeNull();
 		expect(cached.details).toBeNull();
 		expect(cached.isError).toBe(false);
@@ -352,8 +353,8 @@ describe("cache determinism", () => {
 
 		expect(doc.entries.a1).toBeDefined();
 		expect(doc.entries.u1).toBeDefined();
-		const fromStream = entryForCache(doc.entries.a1 as Entry);
-		const fromFile = { ...entryForCache(toEntry(assistantFile)), ord: 1 };
+		const fromStream = entryForCache(doc.entries.a1 as PersistedEntry);
+		const fromFile = entryForCache({ ...toEntry(assistantFile), isSealed: true, ord: 1 });
 		expect(fromStream).toEqual(fromFile);
 	});
 });

@@ -68,30 +68,31 @@ export interface EntryBase {
 	id: string; // stable identity from the entry's first event; never reused
 	parentId: string | null; // set at seal for streamed entries
 	timestamp: string; // set at seal for streamed entries
-	/**
-	 * Lifecycle fact, independent of the entry's kind and of its execution
-	 * state: `false` while this is the live, not-yet-persisted form of an item,
-	 * `true` once the authoritative persisted entry has been installed. Absent
-	 * means sealed, so records written before this field existed stay
-	 * authoritative. Never infer it from the id.
-	 */
-	isSealed?: boolean;
-	/**
-	 * Zero-based index in SessionManager.getEntries() (ADR 09). Assigned only
-	 * where the full file-ordered list is in hand (initFromEntries, a refresh,
-	 * initial sync) — never by applyEvent. Absent on provisional entries and
-	 * on entry_appended entries until the next refresh installs it. Once
-	 * assigned for a logical session it does not change.
-	 */
-	ord?: number;
 }
 
-/** The one lifecycle predicate: `isSealed` is the only seal authority. */
-export function isEntrySealed(entry: EntryBase): boolean {
-	return entry.isSealed !== false;
+/** The live form of an entry: the item in flight, not yet authoritative.
+ * `ord` is forbidden because only pi's file order supplies a position, and a
+ * live form has none. */
+export interface LiveEntryLifecycle {
+	isSealed: false;
+	ord?: never;
 }
 
-export interface MessageEntry extends EntryBase {
+/** The authoritative persisted form of an entry. `ord` is the zero-based
+ * position in SessionManager.getEntries(), assigned with the seal. */
+export interface PersistedEntryLifecycle {
+	isSealed: true;
+	ord: number;
+}
+
+export type EntryLifecycle = LiveEntryLifecycle | PersistedEntryLifecycle;
+
+/** Distribute a lifecycle form over an entry-body union, so `kind` stays a
+ * usable discriminant on the resulting union instead of an intersection of
+ * unions. */
+type WithLifecycle<T, L> = T extends unknown ? T & L : never;
+
+export interface MessageEntryBody extends EntryBase {
 	kind: "message";
 	/** `system` entries are pi's per-turn system-prompt diffs; the viewmodel
 	 * renders them as a system-prompt turn (they are not conversation turns). */
@@ -122,7 +123,7 @@ export interface MessageEntry extends EntryBase {
 	durationMs?: number | null;
 }
 
-export interface ToolResultEntry extends EntryBase {
+export interface ToolResultEntryBody extends EntryBase {
 	kind: "tool_result";
 	toolCallId: string;
 	toolName: string;
@@ -137,7 +138,7 @@ export interface ToolResultEntry extends EntryBase {
 	durationMs?: number | null;
 }
 
-export interface CompactionEntry extends EntryBase {
+export interface CompactionEntryBody extends EntryBase {
 	kind: "compaction";
 	summary: string;
 	firstKeptEntryId: string;
@@ -151,7 +152,7 @@ export interface CompactionEntry extends EntryBase {
 	fromHook: boolean;
 }
 
-export interface BranchSummaryEntry extends EntryBase {
+export interface BranchSummaryEntryBody extends EntryBase {
 	kind: "branch_summary";
 	fromId: string;
 	summary: string;
@@ -159,35 +160,35 @@ export interface BranchSummaryEntry extends EntryBase {
 	fromHook: boolean;
 }
 
-export interface ModelChangeEntry extends EntryBase {
+export interface ModelChangeEntryBody extends EntryBase {
 	kind: "model_change";
 	provider: string;
 	modelId: string;
 }
 
-export interface ThinkingLevelChangeEntry extends EntryBase {
+export interface ThinkingLevelChangeEntryBody extends EntryBase {
 	kind: "thinking_level_change";
 	thinkingLevel: string;
 }
 
-export interface LabelEntry extends EntryBase {
+export interface LabelEntryBody extends EntryBase {
 	kind: "label";
 	targetId: string;
 	label: string | undefined;
 }
 
-export interface SessionInfoEntry extends EntryBase {
+export interface SessionInfoEntryBody extends EntryBase {
 	kind: "session_info";
 	name: string | undefined;
 }
 
-export interface CustomEntry extends EntryBase {
+export interface CustomEntryBody extends EntryBase {
 	kind: "custom";
 	customType: string;
 	data: JsonValue | null;
 }
 
-export interface CustomMessageEntry extends EntryBase {
+export interface CustomMessageEntryBody extends EntryBase {
 	kind: "custom_message";
 	customType: string;
 	content: Content[] | null;
@@ -197,7 +198,7 @@ export interface CustomMessageEntry extends EntryBase {
 
 /** An upstream entry type the projection cannot classify. Carries the raw
  * entry so the unrecognized fallback can show its fields. */
-export interface UnknownEntry extends EntryBase {
+export interface UnknownEntryBody extends EntryBase {
 	kind: "unknown";
 	sourceType: string;
 	data: JsonValue;
@@ -206,12 +207,12 @@ export interface UnknownEntry extends EntryBase {
 /** A named upstream entry type the bridge deliberately does not render
  * (context edits, usage records). Named rather than dropped so the silence is
  * an explicit, compiler-checked decision. */
-export interface InternalEntry extends EntryBase {
+export interface InternalEntryBody extends EntryBase {
 	kind: "internal";
 	sourceType: string;
 }
 
-export interface BashExecutionEntry extends EntryBase {
+export interface BashExecutionEntryBody extends EntryBase {
 	kind: "bash_execution";
 	/** The command the user ran (the `!` / `!!` composer prefix). */
 	command: string;
@@ -227,6 +228,37 @@ export interface BashExecutionEntry extends EntryBase {
 	excludeFromContext: boolean;
 }
 
+/** The body of every entry variant, without its lifecycle form. */
+export type EntryBody =
+	| MessageEntryBody
+	| ToolResultEntryBody
+	| BashExecutionEntryBody
+	| CompactionEntryBody
+	| BranchSummaryEntryBody
+	| ModelChangeEntryBody
+	| ThinkingLevelChangeEntryBody
+	| LabelEntryBody
+	| SessionInfoEntryBody
+	| CustomEntryBody
+	| CustomMessageEntryBody
+	| UnknownEntryBody
+	| InternalEntryBody;
+
+/** One entry variant in either lifecycle form. */
+export type MessageEntry = WithLifecycle<MessageEntryBody, EntryLifecycle>;
+export type ToolResultEntry = WithLifecycle<ToolResultEntryBody, EntryLifecycle>;
+export type BashExecutionEntry = WithLifecycle<BashExecutionEntryBody, EntryLifecycle>;
+export type CompactionEntry = WithLifecycle<CompactionEntryBody, EntryLifecycle>;
+export type BranchSummaryEntry = WithLifecycle<BranchSummaryEntryBody, EntryLifecycle>;
+export type ModelChangeEntry = WithLifecycle<ModelChangeEntryBody, EntryLifecycle>;
+export type ThinkingLevelChangeEntry = WithLifecycle<ThinkingLevelChangeEntryBody, EntryLifecycle>;
+export type LabelEntry = WithLifecycle<LabelEntryBody, EntryLifecycle>;
+export type SessionInfoEntry = WithLifecycle<SessionInfoEntryBody, EntryLifecycle>;
+export type CustomEntry = WithLifecycle<CustomEntryBody, EntryLifecycle>;
+export type CustomMessageEntry = WithLifecycle<CustomMessageEntryBody, EntryLifecycle>;
+export type UnknownEntry = WithLifecycle<UnknownEntryBody, EntryLifecycle>;
+export type InternalEntry = WithLifecycle<InternalEntryBody, EntryLifecycle>;
+
 export type Entry =
 	| MessageEntry
 	| ToolResultEntry
@@ -241,6 +273,17 @@ export type Entry =
 	| CustomMessageEntry
 	| UnknownEntry
 	| InternalEntry;
+
+/** Every live form: `isSealed: false` and no `ord`. */
+export type LiveEntry = WithLifecycle<EntryBody, LiveEntryLifecycle>;
+
+/** Every authoritative persisted entry: `isSealed: true` and an `ord`. */
+export type PersistedEntry = WithLifecycle<EntryBody, PersistedEntryLifecycle>;
+
+/** The one lifecycle predicate: `isSealed` is the only seal authority. */
+export function isEntrySealed(entry: Entry): entry is PersistedEntry {
+	return entry.isSealed;
+}
 
 // ---------------------------------------------------------------------------
 // Status

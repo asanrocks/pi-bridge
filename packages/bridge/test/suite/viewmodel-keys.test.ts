@@ -100,6 +100,8 @@ describe("viewModelCacheKey", () => {
 				timestamp: "2024-01-01T00:00:00Z",
 				kind: "message",
 				role: "user",
+				isSealed: true,
+				ord: 0,
 				content: [],
 			},
 		};
@@ -392,6 +394,8 @@ describe("liveActivityPhase", () => {
 							id: "tr2",
 							parentId: "a1",
 							timestamp: "3",
+							isSealed: true,
+							ord: 1,
 							toolCallId: "t2",
 							toolName: "read",
 							content: [{ type: "text", text: "ok" }],

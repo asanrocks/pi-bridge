@@ -9,8 +9,23 @@ import type { Document, Entry, MessageEntry, ModelInfo } from "../../../../src/c
 import type { ComposerDraft, SelectionPick } from "../../infra/state/composer.ts";
 import { nextSelectionOf } from "./nextSelection.ts";
 
-function messageEntry(id: string, parentId: string | null, ord: number, extra: Partial<MessageEntry> = {}): Entry {
-	return { kind: "message", id, parentId, timestamp: `t${ord}`, role: "user", content: [], ord, ...extra };
+function messageEntry(
+	id: string,
+	parentId: string | null,
+	ord: number,
+	extra: Partial<Omit<MessageEntry, "isSealed" | "ord">> = {},
+): Entry {
+	return {
+		kind: "message",
+		id,
+		parentId,
+		timestamp: `t${ord}`,
+		role: "user",
+		content: [],
+		isSealed: true,
+		ord,
+		...extra,
+	};
 }
 
 function documentOf(entries: Record<string, Entry>, leafId: string | null): Document {
@@ -65,6 +80,7 @@ describe("nextSelection — compose", () => {
 				id: "mc",
 				parentId: null,
 				timestamp: "t0",
+				isSealed: true,
 				provider: "faux",
 				modelId: "faux-2",
 				ord: 0,
@@ -92,6 +108,7 @@ describe("nextSelection — compose", () => {
 				id: "mc",
 				parentId: null,
 				timestamp: "t0",
+				isSealed: true,
 				provider: "gone",
 				modelId: "gone-1",
 				ord: 0,
@@ -110,6 +127,7 @@ describe("nextSelection — compose", () => {
 				id: "tlc",
 				parentId: null,
 				timestamp: "t0",
+				isSealed: true,
 				thinkingLevel: "high",
 				ord: 0,
 			},
@@ -132,6 +150,7 @@ describe("nextSelection — edit", () => {
 				id: "mcA",
 				parentId: null,
 				timestamp: "t0",
+				isSealed: true,
 				provider: "faux",
 				modelId: "faux-1",
 				ord: 0,
@@ -142,6 +161,7 @@ describe("nextSelection — edit", () => {
 				id: "mcB",
 				parentId: "edited",
 				timestamp: "t2",
+				isSealed: true,
 				provider: "faux",
 				modelId: "faux-2",
 				ord: 2,
@@ -162,6 +182,7 @@ describe("nextSelection — pick precedence", () => {
 				id: "mc",
 				parentId: null,
 				timestamp: "t0",
+				isSealed: true,
 				provider: "faux",
 				modelId: "faux-2",
 				ord: 0,
@@ -182,6 +203,7 @@ describe("nextSelection — pick precedence", () => {
 				id: "mc",
 				parentId: null,
 				timestamp: "t0",
+				isSealed: true,
 				provider: "faux",
 				modelId: "faux-2",
 				ord: 0,
@@ -216,6 +238,7 @@ describe("nextSelection — pick precedence", () => {
 				id: "mcA",
 				parentId: null,
 				timestamp: "t0",
+				isSealed: true,
 				provider: "faux",
 				modelId: "faux-1",
 				ord: 0,
@@ -246,6 +269,7 @@ describe("nextSelection — a busy session carries nothing", () => {
 				id: "mc",
 				parentId: null,
 				timestamp: "t0",
+				isSealed: true,
 				provider: "faux",
 				modelId: "faux-2",
 				ord: 0,
