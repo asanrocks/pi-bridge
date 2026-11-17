@@ -100,7 +100,9 @@ export function createComponents(packageRoot) {
 			name: "Transport",
 			directory: join(sourceRoot, "host", "transport"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
-			testDoors: new Set(),
+			// The socket decoder has no public entry of its own: a caller reaches
+			// it through a Connection, and its unit test is the door.
+			testDoors: new Set([join(testRoot, "suite", "decode.test.ts")]),
 			// The browser-facing wire layer: the pure model, the two host seams a
 			// Connection is built on, and the Worker contract it dispatches against.
 			// It owns no runtime, no daemon state, and no filesystem.

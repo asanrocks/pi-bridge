@@ -3,12 +3,12 @@
 //
 // It owns the socket, RPC correlation, its own attachment-transition line,
 // and the observation that is its current attachment. It interprets no
-// Session state and enforces no navigation policy: every verb that is not an
-// attachment transition is a typed handler in connection-verbs.ts, reached
-// through a context that exposes only the daemon seam, the attachment
-// capture, subscription registration, and the reply path. The three
-// attachment-changing transitions (openSession, newSession, detach) are the
-// serialized line itself and stay here:
+// Session state and enforces no navigation policy: the socket entry decodes
+// one frame (`decode.ts`), and every verb that is not an attachment transition
+// is a typed handler in connection-verbs.ts, reached through a context that
+// exposes only the daemon seam, the attachment capture, and the reply path.
+// The three attachment-changing transitions (openSession, newSession, detach)
+// are the serialized line itself and stay here:
 //
 //   Connection transitions (openSession, newSession, detach): serialized
 //     among themselves, in arrival order (this.transitions).
@@ -28,8 +28,9 @@ import type {
 	WorkerObservationFrame,
 	WorkerObservationSink,
 } from "../worker/contract.ts";
-import { connectionVerbHandler } from "./connection-verbs.ts";
+import { dispatchVerb } from "./connection-verbs.ts";
 import type { DaemonVerbs, VerbContext } from "./contract.ts";
+import { decodeClientFrame } from "./decode.ts";
 
 /** One attached Session: the target its verbs address, the Worker observation
  * delivering its Document, and the typed commands bound to that target. The
@@ -81,13 +82,23 @@ export class Connection {
 
 		// A Connection starts unattached. The Daemon attaches it via openSession.
 		ws.on("message", (data) => {
+			let raw: unknown;
 			try {
-				const msg = JSON.parse(data.toString()) as ClientMessage;
-				this.logger?.log("in", msg);
-				this.handleMessage(msg);
+				raw = JSON.parse(data.toString());
 			} catch {
-				// Ignore malformed messages
+				// Bytes that are not JSON name no request, so there is nothing to answer.
+				return;
 			}
+			this.logger?.log("in", typeof raw === "object" && raw !== null ? raw : { frame: raw });
+			const decoded = decodeClientFrame(raw);
+			if (decoded.kind === "request") {
+				void this.handleMessage(decoded.msg);
+				return;
+			}
+			// A refused frame is answered with the protocol's error words; a
+			// discarded one named no request (no `id`), so it has no answer and
+			// the log line above is its only record.
+			if (decoded.kind === "refused") this.sendReply(decoded.id, false, decoded.error);
 		});
 	}
 
@@ -299,10 +310,6 @@ export class Connection {
 					// transition closure, where a reassignable binding loses it.
 					const m = msg;
 					this.runTransition(m.id, async () => {
-						if (typeof m.projectId !== "string" || m.projectId === "") {
-							throw new Error("Missing `projectId`");
-						}
-						if (typeof m.stem !== "string" || m.stem === "") throw new Error("Missing `stem`");
 						const result = await this.daemonVerbs.openSession(m.projectId, m.stem, this, m.cursor ?? null);
 						if (result.ok) {
 							this.send({ id: m.id, ok: true, session: result.session } satisfies OpenSessionReply);
@@ -313,26 +320,6 @@ export class Connection {
 				case "newSession": {
 					const m = msg;
 					this.runTransition(m.id, async () => {
-						if (typeof m.projectId !== "string" || m.projectId === "") {
-							throw new Error("Missing `projectId`");
-						}
-						if (typeof m.text !== "string" || m.text.trim() === "") throw new Error("Missing `text`");
-						if (typeof m.operationId !== "string" || m.operationId === "") {
-							throw new Error("Missing `operationId`");
-						}
-						if (m.images !== undefined && !Array.isArray(m.images)) throw new Error("Invalid `images`");
-						if (
-							m.model !== undefined &&
-							(typeof m.model !== "object" ||
-								m.model === null ||
-								typeof m.model.provider !== "string" ||
-								typeof m.model.modelId !== "string")
-						) {
-							throw new Error("Invalid `model`");
-						}
-						if (m.thinkingLevel !== undefined && typeof m.thinkingLevel !== "string") {
-							throw new Error("Invalid `thinkingLevel`");
-						}
 						// Attribute this transition's initial sync: the attach happens
 						// synchronously inside the verb (this Connection's transitions
 						// serialize), so the frame the handle emits in this window is
@@ -372,9 +359,7 @@ export class Connection {
 
 				// ── Every other verb: a typed handler (connection-verbs.ts) ─
 				default: {
-					const handler = connectionVerbHandler(msg.verb);
-					if (handler === undefined) throw new Error(`Unknown verb: ${msg.verb}`);
-					await handler(this.verbsFor(this.attachmentGeneration), msg);
+					await dispatchVerb(this.verbsFor(this.attachmentGeneration), msg);
 				}
 			}
 		} catch (err) {

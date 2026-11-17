@@ -13,6 +13,38 @@ string `verb`. Every server reply carries the same `id`, `ok`, and, on failure,
 `error`. A reply may carry verb-specific result fields, but never carries
 Document state. Document state is delivered only by server push.
 
+**The socket boundary is one decoder** (`host/transport/decode.ts`). A frame
+arrives from a page, so nothing about it is known until it is read there: the
+decoder checks the envelope and the verb's declared payload, and produces
+either the protocol's own type (`RpcRequestFor<"itsVerb">`) or a refusal in the
+protocol's error words (`Missing `x``, `Invalid `x``). A handler therefore
+receives a value it may use, and validation is stated once instead of being
+re-implemented per handler; the handler table has no shape checks and the
+dispatcher has no assertion between the wire and a handler.
+
+Three outcomes, and what each is for:
+
+- **Admitted**: the decoded message runs. Unknown extra keys are dropped, so a
+  newer client can talk to an older daemon and a handler never reads a field
+  the protocol does not name. A declared value is rebuilt as its type rather
+  than forwarded, so an `ImageContent` carries `type: "image"` whatever the
+  page wrote.
+- **Refused** (`{ id, ok: false, error }`): the frame named a request the
+  protocol does not admit — an unknown verb, a missing required field, a value
+  of the wrong type, or a limit the wire enforces. The reply carries the
+  request's `id`, so the client correlates it like any other failure.
+- **Discarded**: the frame named no request at all — not JSON, not an object,
+  or no non-empty string `id`. There is nothing to correlate an answer with, so
+  the Connection logs it and sends nothing.
+
+Validation precedes state. A malformed `prompt` on an unattached Connection is
+refused as malformed (`Missing `text``), not as unattached (`no session
+attached`): the frame is untrustworthy before it is addressable, and a client
+that fixes its payload should not have to guess which of two problems it would
+be told about next. The one state-dependent refusal left in a handler is
+`console`'s `--dev` requirement, which asks what the daemon is rather than what
+the frame is.
+
 A server push has no `id`. The connection demultiplexes by the presence of
 `id`: an id is RPC reply traffic, and no id is push traffic. The client
 `BridgeClient` applies `replace` and `patch` pushes to its `DocumentMirror`,
@@ -172,7 +204,10 @@ three attachment transitions), so a verb with no handler does not compile and a
 handler for a verb outside the protocol is an excess property. A handler reads
 `RpcRequestFor<"itsVerb">` — the payload this section describes, not a generic
 result bag — and answers through a `VerbContext` of the same verb, whose `send`
-accepts only `RpcReplyFor<"itsVerb">`. Effects on
+accepts only `RpcReplyFor<"itsVerb">`. The dispatcher's switch narrows the
+admitted message to one verb per arm, so the handler for that verb is the one
+that runs and its payload type is the message being passed; adding a verb
+without a case is a compile error. Effects on
 the Document, when applicable, arrive as pushes before or independently of
 the reply. A reply is therefore acknowledgement or query data, not a second
 state channel.

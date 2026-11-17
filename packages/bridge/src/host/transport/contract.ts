@@ -3,9 +3,10 @@
 //
 // `DaemonVerbs` is the Connection → Daemon seam (ADR 11): everything the daemon
 // executes that a verb can reach. `VerbContext` is what a verb handler may
-// touch, and `VerbHandler` is the handler shape. Both sides are values, so the
-// component never learns the daemon's classes, and the daemon never learns a
-// handler's internals.
+// touch, `VerbHandlerFor` is the handler shape for one verb, and
+// `HandlerMessage` is the admitted request a handler runs. Both sides are
+// values, so the component never learns the daemon's classes, and the daemon
+// never learns a handler's internals.
 //
 // The declarations live here rather than beside the handler tables so an
 // outside caller (the daemon, a test harness) can name the seam without
@@ -26,6 +27,7 @@ import type {
 	RpcHandlerVerb,
 	RpcReplyFor,
 	RpcRequestFor,
+	RpcTransitionVerb,
 	RpcVerb,
 	SessionInfo,
 	SessionListCursor,
@@ -170,8 +172,9 @@ export interface VerbContext<V extends RpcVerb = RpcVerb> {
  * the table holds the handler under. */
 export type VerbHandlerFor<V extends RpcHandlerVerb> = (ctx: VerbContext<V>, msg: RpcRequestFor<V>) => Promise<void>;
 
-/** The erased handler shape the dispatcher holds. Handlers differ only in the
- * payload they read, and function parameters are contravariant, so the table
- * makes one assertion (connection-verbs.ts) that only a narrowing switch — the
- * socket decoder — can remove. */
-export type VerbHandler = (ctx: VerbContext, msg: ClientMessage) => Promise<void>;
+/** One admitted request that a handler owns: `ClientMessage` is the decoded
+ * union the socket decoder produces, minus the transition verbs, which the
+ * Connection runs as its own serialized line. The dispatcher's switch
+ * (connection-verbs.ts) narrows this to one verb per arm, so a handler is only
+ * ever reached with the payload its key names. */
+export type HandlerMessage = Exclude<ClientMessage, { verb: RpcTransitionVerb }>;

@@ -8,11 +8,10 @@
 // (`DaemonVerbs`) and what a handler may touch (`VerbContext`), so neither side
 // reaches the other's implementation.
 //
-// Private here: the handler tables and the Connection's transition machinery —
-// a caller imports this door, never `connection.ts`.
+// Private here: the handler tables, the socket decoder, and the Connection's
+// transition machinery — a caller imports this door, never `connection.ts`.
 // ============================================================================
 
 export type { AttachedSession, SessionOpener } from "./connection.ts";
 export { Connection } from "./connection.ts";
-export { connectionVerbHandler } from "./connection-verbs.ts";
-export type { DaemonVerbs, VerbContext, VerbHandler } from "./contract.ts";
+export type { DaemonVerbs, VerbContext } from "./contract.ts";

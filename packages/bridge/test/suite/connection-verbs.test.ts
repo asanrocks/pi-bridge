@@ -1,11 +1,12 @@
-// The verb dispatcher's own contract: what a frame that reaches no handler,
-// or reaches one without the payload it names, is answered with.
+// The socket boundary's own contract: what a frame that names no request, a
+// verb the protocol does not define, or a payload that does not match its
+// declared type is answered with.
 //
-// The handlers are typed by their verb (`VerbHandlerFor`), so the payload
-// field names here are the protocol's, not a bag's. The shape checks they
-// still run are the wire boundary — a frame arrives as JSON — and this file
-// pins their answers so moving that validation into the socket decoder cannot
-// quietly change what a client is told.
+// The payload rules live in the decoder (`src/host/transport/decode.ts`) and
+// its unit test pins them verb by verb. This file pins the wiring: the
+// Connection parses once, answers a refusal with the id it was given, drops a
+// frame it cannot attribute, and never reaches a handler with a payload the
+// protocol does not declare.
 
 import { afterEach, describe, expect, it } from "vitest";
 import type { WebSocket } from "ws";
@@ -64,6 +65,55 @@ describe("connection verb dispatch", () => {
 		await withConnection(async (clientWs, frames) => {
 			const reply = await call(clientWs, frames, "a1", { verb: "abort" });
 			expect(reply).toMatchObject({ id: "a1", ok: false, error: "no session attached" });
+		});
+	});
+
+	it("drops bytes that are not JSON instead of answering them", async () => {
+		await withConnection(async (clientWs, frames) => {
+			clientWs.send("not json at all");
+			// The next frame is answered, and the malformed one produced no frame
+			// of its own: there is no id to answer, and no verb to report.
+			const reply = await call(clientWs, frames, "j1", { verb: "listQueue" });
+			expect(reply).toMatchObject({ id: "j1", ok: true });
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			expect(frames).toHaveLength(1);
+		});
+	});
+
+	it("drops a frame with no id, because no reply could be correlated", async () => {
+		await withConnection(async (clientWs, frames) => {
+			clientWs.send(JSON.stringify({ verb: "listQueue" }));
+			const reply = await call(clientWs, frames, "i1", { verb: "listQueue" });
+			expect(reply).toMatchObject({ id: "i1", ok: true });
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			expect(frames).toHaveLength(1);
+			for (const frame of frames) expect(frame).not.toHaveProperty("id", undefined);
+		});
+	});
+
+	it("validates the payload before the attachment state", async () => {
+		// The frame is untrustworthy before it is addressable: a malformed prompt
+		// is refused as malformed, not as unattached. The previous order (handler
+		// body checks after `requireCommands`) reported whichever came first.
+		await withConnection(async (clientWs, frames) => {
+			const reply = await call(clientWs, frames, "v1", { verb: "prompt" });
+			expect(reply).toMatchObject({ id: "v1", ok: false, error: "Missing `text`" });
+		});
+	});
+
+	it("answers a refusal with the id the frame carried", async () => {
+		await withConnection(async (clientWs, frames) => {
+			const reply = await call(clientWs, frames, "x9", { verb: "setPinnedModels", models: "p/m" });
+			expect(reply).toEqual({ id: "x9", ok: false, error: "Invalid `models`" });
+		});
+	});
+
+	it("runs a well-formed frame that carries fields the protocol does not name", async () => {
+		await withConnection(async (clientWs, frames) => {
+			// Forward compatibility: unknown keys are dropped, not refused, so a
+			// newer client can talk to an older daemon.
+			const reply = await call(clientWs, frames, "f1", { verb: "listQueue", futureField: { a: [1] } });
+			expect(reply).toMatchObject({ id: "f1", ok: true });
 		});
 	});
 });

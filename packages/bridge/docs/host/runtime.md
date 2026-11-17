@@ -725,16 +725,23 @@ terminal frame ends the Connection's attachment — a close of the observation
 a switch just left, whose release can race a concurrent `closeSession`, must
 not detach the successor.
 
-The Connection demultiplexes RPC frames by verb. Every verb that is not an
-attachment transition is a typed handler in
+The Connection demultiplexes RPC frames by verb. The socket boundary is one
+decoder (`src/host/transport/decode.ts`): a frame arrives as JSON, so it is
+checked against the protocol's own type before anything runs, and the result is
+either an admitted message or a refusal in the protocol's error words (the rule
+and its three outcomes are in [core protocol](../core/protocol.md)). Every verb
+that is not an attachment transition is a typed handler in
 `src/host/transport/connection-verbs.ts`: a seam function typed by its verb
-(`msg` is that verb's declared payload), validating the request
-shape, captures its target at handler entry (before any await), and replies
+(`msg` is that verb's declared payload, already validated), capturing its
+target at handler entry (before any await), and replying
 through a `VerbContext` exposing only the daemon seam, the attachment
 target-bound commands, and the reply path — no socket, no transition state,
 no runtime. The table is typed by the protocol's verb list
 (`RpcHandlerVerb`), and a handler's reply goes through `send`, which accepts
-only that verb's declared success reply (`RpcReplyFor<V>`). Attached Session verbs are:
+only that verb's declared success reply (`RpcReplyFor<V>`). Dispatch is a
+switch that narrows the admitted message to one verb per arm, so the handler
+for that verb is the one reached; there is no assertion between the wire and a
+handler. Attached Session verbs are:
 `prompt` (which carries the send's model selection — there is no separate
 model verb), `abort`, `discardSteer`, `compact`,
 `renameSession`, `setLabel`, `navigate`, and `recoverTurn`. They require an
@@ -744,8 +751,10 @@ runtime's. Each handler captures the target at handler entry,
 before any await, so a transition
 that completes while the command runs cannot retarget it: the command
 executes against, and reports on, the session attached when the request
-arrived. The host validates prompt image envelopes and enforces the shared
-image-count and image-size limits.
+arrived. The decoder validates the prompt's image envelopes and enforces the
+shared image-count and image-size limits, and it rebuilds each attachment as
+the declared `ImageContent`, so the value the runtime receives carries the
+protocol's `type` and nothing the page invented.
 
 Navigation verbs are `openSession`, `newSession`, `detach`, `trashSession`,
 and `setSessionLocation`. They route to the Daemon because they change
