@@ -1,0 +1,132 @@
+// ============================================================================
+// The reactor's alphabet — every message one controller instance applies, the
+// callback that settles a caller, and the two results a decision reaches
+// without a round trip.
+//
+// The step and its effects exchange values through this union and nothing
+// else. An intent is a message, a completion is a message, and an observation
+// the transport delivers becomes one; the effect that produced a completion
+// can therefore not mutate anything, and the step that receives it decides
+// every outcome. A completion carries the identity of the intent that admitted
+// it (`transition`, `operationId`, `epoch`), so the step can settle a
+// superseded straggler without asking which view is active now.
+// ============================================================================
+
+import type { ImageContent, ModelRef, PatchOp, SessionInfo, SessionRef } from "../../../../src/core/index.ts";
+import type { CachedPrefix, LocalSeed, SessionResult, SessionView } from "./contract.ts";
+
+/** Settles one caller from the step that decides its request's outcome. A
+ * cancelled or superseded transition settles here too, so every operation
+ * resolves exactly once and never observes an unhandled rejection. */
+export type Reply = (result: SessionResult) => void;
+
+/** No client is attached: the request never reached the wire. */
+export const NOT_CONNECTED: SessionResult = { kind: "failed", error: "not connected" };
+
+/** The instance closed before it could decide: admitted work drains, but a
+ * request that had not started settles here rather than running. */
+export const CLOSED: SessionResult = { kind: "failed", error: "navigation closed" };
+
+export type ControllerMessage =
+	// User navigation: sidebar, history, alias button. `mode` distinguishes
+	// the navigate staging (candidate switch, rollback) from the boot
+	// staging (mirror seeding, Project-home fallback); the `@latest` flow
+	// stages with boot semantics after its resolution.
+	| {
+			kind: "open";
+			view: SessionView & { kind: "session" };
+			sessionIdHint?: string;
+			mode?: "navigate" | "boot";
+			reply?: Reply;
+	  }
+	// Route/reconnect-driven open (the URL already names the target).
+	| { kind: "boot"; view: SessionView & { kind: "session" }; reply?: Reply }
+	// Alias resolution (user press / boot-reconnect). The completion of the
+	// lookup effect: it carries the epoch of the intent that started it, so
+	// a resolution that lands after a newer intent commits nothing. The alias's
+	// scope is part of the intent: the root form spans Projects, a Project's
+	// `@latest` resolves inside it.
+	| { kind: "latest"; aliasProjectId: string | null; reply?: Reply }
+	| { kind: "bootLatest"; aliasProjectId: string | null; reply?: Reply }
+	| {
+			kind: "latestResolved";
+			epoch: number;
+			boot: boolean;
+			aliasProjectId: string | null;
+			target: SessionInfo | null;
+			reply?: Reply;
+	  }
+	// Cache-prepare completion: carries the transition it belongs to, the
+	// target it captured at staging, and the cached prefix it read. The step
+	// seeds (or, when superseded, settles the caller and admits nothing —
+	// see the admission gate) and admits the open RPC for the owning
+	// transition only.
+	| {
+			kind: "prepared";
+			transition: number;
+			view: SessionView & { kind: "session" };
+			reply: Reply | undefined;
+			/** The cached prefix the prepare effect read; the seeding step, not
+			 * the effect, decides what it becomes. */
+			seed: CachedPrefix | null;
+	  }
+	// The open RPC's completion.
+	| {
+			kind: "openSettled";
+			transition: number;
+			result: SessionResult;
+			ref?: SessionRef;
+			/** Settles a superseded straggler's caller (its pending slot is gone). */
+			reply?: Reply;
+	  }
+	| { kind: "project"; projectId: string; mode: "navigate" | "boot"; reply?: Reply }
+	| { kind: "projectSettled"; epoch: number; projectId: string; result: SessionResult; reply?: Reply }
+	| { kind: "launcher"; mode: "navigate" | "boot"; reply?: Reply }
+	| { kind: "launcherSettled"; epoch: number; result: SessionResult; reply?: Reply }
+	// A creation intent (the newSession verb): the operation id is minted
+	// here, recorded as the current creation, and carried by the RPC effect.
+	// The server's reply and the transition's initial-sync frame both carry
+	// it back, so both can be attributed to the intent that admitted them.
+	| {
+			kind: "create";
+			projectId: string;
+			text: string;
+			operationId: string;
+			images?: ImageContent[];
+			model?: ModelRef;
+			thinkingLevel?: string;
+			reply?: Reply;
+	  }
+	// The creation RPC's completion.
+	| {
+			kind: "createSettled";
+			operationId: string;
+			result: SessionResult;
+			ref?: SessionRef;
+			reply?: Reply;
+	  }
+	// The host's terminal ownership push for an address, carrying the
+	// attachment generation it severed (architecture.md §7) — required on every
+	// observation frame.
+	| { kind: "closed"; projectId: string; stem: string; generation: number }
+	// The daemon's routing table lost Projects: a registration withdrew or died.
+	// Their homes and Sessions have nowhere to be, and no attachment describes
+	// the loss (the Daemon severed each attachment through `closed`).
+	| { kind: "projectsRemoved"; projectIds: string[] }
+	// An address-bearing initial-sync frame (replace: ops null; cursor-aware
+	// delta: ops set), delivered by the connection pipeline as a typed
+	// observation event. `operationId` is present when the frame was emitted
+	// by a newSession transition; `generation` names the attachment whose
+	// stream the frame belongs to (architecture.md §7) and is required on every
+	// observation frame.
+	| {
+			kind: "sync";
+			ref: SessionRef;
+			ops: PatchOp[] | null;
+			operationId?: string;
+			generation: number;
+	  }
+	// A cache-first local restore completed (core/sync.md, value-only per architecture.md §7):
+	// the values the cache read produced. The controller decides whether they
+	// become visible — the restore itself writes nothing.
+	| { kind: "localSeed"; seed: LocalSeed };

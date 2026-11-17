@@ -502,7 +502,12 @@ cancelled transitions, the committed attachment, and the cache base. All of it b
 state, and a test builds one from injected dependencies. The component's
 public surface is `session/index.ts` and `session/contract.ts`; everything
 else in the directory is private (`scripts/check-bridge-boundaries.mjs`
-enforces it).
+enforces it). The component is split by mechanism rather than by size: the step
+that decides is separate from the value-only effects that await, and the replica
+publication schedule, the lazy demand and its retry cadence, and the cache
+write-through are instance mechanisms beside the machine, reached by the step
+through one narrow runtime surface. No file both decides a view and owns a
+schedule, so a change to a cadence cannot reach a selection rule.
 
 The contract keeps three facts apart. The **requested target** is `pending` —
 what an operation asked to show, never mistaken for a view. The **displayed

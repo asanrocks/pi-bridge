@@ -2,10 +2,14 @@
 // Session component entry — the only import path for browser Session
 // selection outside `session/`.
 //
-// It exposes the factory and the contract. `controller.ts` (the reactor and
-// its steps) is private: `scripts/check-bridge-boundaries.mjs` rejects any
-// import of it from another file, so the contract is the component's whole
-// supported surface.
+// It exposes the factory and the contract. Every other file in the directory
+// is private: `scripts/check-bridge-boundaries.mjs` rejects any import of one
+// from another file, so the contract is the component's whole supported
+// surface. Inside, each file owns one mechanism: `state.ts` the carried state,
+// `messages.ts` the reactor's alphabet, `step.ts` the dispatch,
+// `selection.ts` and `observations.ts` the decisions a message may make,
+// `effects.ts` the awaiting, and `publication.ts`, `pulls.ts`, and `cache.ts`
+// the instance mechanisms beside the machine.
 // ============================================================================
 
 export { promoteCandidate, type SessionCandidate } from "./candidate.ts";
