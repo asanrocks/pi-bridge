@@ -17,7 +17,6 @@ export {
 	resolveStemPath,
 	stemFromSessionPath,
 	subtreeStemsUnder,
-	TRASH_DIR,
 } from "./addressing.ts";
 export type { AcquireStorageLockOptions, ProjectConfig, StorageLock } from "./contract.ts";
 export {

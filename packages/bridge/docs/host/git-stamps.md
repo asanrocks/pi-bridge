@@ -22,9 +22,11 @@ extension factory bundled into each Manager runtime, the serialized observation
 queue, the injected bounded git runner, stamp creation, and the terminal
 drain. Outside code imports its `index.ts` (values) or type-only `contract.ts`;
 the runner implementation, observation writer, and queue are private. The
-entry also exports `spawnGit` as the bounded process construction/test seam; a
-Session runtime receives only the factory/trigger/lifetime contract, never a
-git process or a stamp writer.
+boundary check declares the modules the entry wraps (the contract, the
+extension factories, and `spawnGit`), so the queue cannot become public by
+being added to the barrel. The entry also exports `spawnGit` as the bounded
+process construction/test seam; a Session runtime receives only the
+factory/trigger/lifetime contract, never a git process or a stamp writer.
 
 The writer samples the repository in the Manager cwd at four boundaries:
 

@@ -14,9 +14,7 @@ export type {
 	GitRunOptions,
 	GitRunResult,
 	GitStampDeps,
-	GitStampExtensionBundle,
 	GitStampObserveContext,
-	GitStampTrigger,
 } from "./contract.ts";
 export { createGitStampExtension, createGitStampExtensionWithTrigger } from "./extension.ts";
 export { spawnGit } from "./runner.ts";

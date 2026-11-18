@@ -124,6 +124,10 @@ export function createComponents(packageRoot) {
 			name: "Session runtime",
 			directory: join(sourceRoot, "host", "session-runtime"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
+			// The entry wraps the runtime handle, its factory, and the idle-collection
+			// constants. `manager.ts` is the private execution core, so re-exporting
+			// it from the barrel fails instead of widening the component's surface.
+			exportedModules: new Set(["actor", "contract", "create"]),
 			testDoors: new Set([join(testRoot, "suite", "runtime-stub.ts")]),
 			// Execution and the wire-safe model, plus the host seams it composes
 			// today: the observation scope, listing previews, and the git-stamp
@@ -146,6 +150,9 @@ export function createComponents(packageRoot) {
 			name: "Git stamps",
 			directory: join(sourceRoot, "host", "git-stamps"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
+			// The entry wraps the extension factories, the types, and the bounded git
+			// process seam. The serialized observation queue is private.
+			exportedModules: new Set(["contract", "extension", "runner"]),
 			testDoors: new Set(),
 			// The repository-identity observation seam: the bundled extension
 			// factory, the serialized observation queue, the bounded git runner,
@@ -159,6 +166,10 @@ export function createComponents(packageRoot) {
 			name: "Agent control",
 			directory: join(sourceRoot, "host", "agent-control"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
+			// The entry wraps the control plane, the path grammar, the mail envelope,
+			// and the role briefs. `tools.ts` is the pi tool surface those policies
+			// present, not a separate public module.
+			exportedModules: new Set(["addressing", "contract", "control", "mail", "policy"]),
 			// The role briefs are text with one consumer — the spawn path — and a
 			// unit test of their wording; the test is the door.
 			testDoors: new Set([join(testRoot, "suite", "agent-policy.test.ts")]),
@@ -174,6 +185,9 @@ export function createComponents(packageRoot) {
 			name: "Session listings",
 			directory: join(sourceRoot, "host", "listings"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
+			// The entry wraps the component factory and its types. The catalog and the
+			// durable placement store are implementation details.
+			exportedModules: new Set(["component", "contract"]),
 			testDoors: new Set([join(testRoot, "suite", "session-locations.test.ts")]),
 			allowedDependencies: [
 				"../../core/",
@@ -188,6 +202,9 @@ export function createComponents(packageRoot) {
 			name: "Repository reads",
 			directory: join(sourceRoot, "host", "repository"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
+			// The entry wraps the read verbs and their limits. The state parser, the
+			// path translation, and the spawn runner are private.
+			exportedModules: new Set(["caps", "completion", "contract", "diff", "git", "snapshot"]),
 			testDoors: new Set(),
 			// The read surface behind the attachment-free verbs: the pure wire
 			// model, Node's filesystem and process APIs, and nothing that owns a
@@ -199,6 +216,10 @@ export function createComponents(packageRoot) {
 			name: "Session storage",
 			directory: join(sourceRoot, "host", "storage"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
+			// The entry wraps the address grammar, Project validation, the trash move,
+			// and the exclusion lock. The realpath containment helper stays beside
+			// them, private.
+			exportedModules: new Set(["addressing", "contract", "project", "storage-lock", "trash"]),
 			testDoors: new Set(),
 			// Project configuration and the Session filesystem: the `--allow` and
 			// stem grammars, containment after symlink resolution, exclusive address

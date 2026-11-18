@@ -101,7 +101,8 @@ The repository read surface (`src/host/repository/`: snapshot reads,
 directory listings, the review diff directive, `git show`, the comparison
 base, and path completion of the Project home) is its own component, shared by
 whichever side serves the request. Its entry is the declared surface; the
-state parser, the spawn runner, and the per-mechanism helpers are private.
+boundary check names the modules it wraps, and the state parser, the path
+translation, and the spawn runner stay private.
 
 An observation is installed as one unit: one actor capability (the counted
 liveness signal that keeps the Activation alive) plus one observer handle over
@@ -446,6 +447,9 @@ and the per-directory exclusion lock. Its `contract.ts` carries the validated
 `ProjectConfig` a caller addresses, and its `index.ts` the operations; a raw
 directory string is never the unit of a Session-file operation, and the
 canonical resolution and reserved namespaces stay private to the component.
+The boundary check declares the modules the entry wraps (the address grammar,
+Project validation, the lock, and the trash move), so the realpath containment
+helper cannot become public by accident.
 
 A Project is static daemon configuration: one canonical, allowlisted directory
 and pi's cwd-derived Session storage namespace. The daemon materializes
@@ -495,11 +499,13 @@ header supplies the durable cache identity.
 
 `src/host/session-runtime/` is one component: it owns everything that executes
 for one Session. Its public surface is `session-runtime/index.ts` (the runtime
-handle and factory) and `session-runtime/contract.ts` (the types);
-`manager.ts`, `actor.ts`, and `create.ts` are implementation details. A
-source-level check (`scripts/check-bridge-boundaries.mjs`, part
-of the root `npm run check`) rejects an import of an internal file from outside
-the component in production code and in tests. The one allowlist entry is
+handle and factory) and `session-runtime/contract.ts` (the types). The entry
+wraps the constants in `actor.ts` and the factory in `create.ts`; `manager.ts`
+is the private execution core. A source-level check
+(`scripts/check-bridge-boundaries.mjs`, part of the root `npm run check`)
+rejects an import of an internal file from outside the component, and the
+entry's own re-export list is declared there, so a second module cannot become
+part of the surface by being added to the barrel. The one allowlist entry is
 `test/suite/runtime-stub.ts`, the component's test double: it installs
 Manager-shaped fixtures through the production binding path, so every other
 test file imports only the public entry.

@@ -21,7 +21,10 @@ collaboration surface: `createSessionRuntime` takes an `AgentToolProvider` —
 the tools bound to the calling Session — and the Worker wires the concrete
 control plane in when it builds each runtime. The tree, delivery, probing, and
 the storage layout enter the component as `AgentControlDeps`; nothing above the
-runtime reaches a record operation.
+runtime reaches a record operation. Outside code imports the entry or the
+type-only contract; the boundary check declares which modules the entry wraps
+(the control plane, path grammar, mail envelope, and role briefs), so the pi
+tool surface in `tools.ts` is not a second public module.
 
 ## Shape
 

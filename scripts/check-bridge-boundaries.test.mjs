@@ -917,6 +917,30 @@ test("rejects a ViewModel entry re-exporting a private module", async (t) => {
 	assert.match(found[0], /ViewModel declares only/);
 });
 
+test("rejects a host entry re-exporting a private module", async (t) => {
+	// Each host component names the modules its entry wraps. A file beside them
+	// is an implementation detail until that table says otherwise, so adding it
+	// to the barrel is a decision, not an accident.
+	const cases = [
+		["src/host/session-runtime", "manager.ts", "createManager", "Session runtime"],
+		["src/host/git-stamps", "observation.ts", "createObservationQueue", "Git stamps"],
+		["src/host/agent-control", "tools.ts", "createAgentTools", "Agent control"],
+		["src/host/listings", "locations.ts", "createLocationStore", "Session listings"],
+		["src/host/repository", "state.ts", "parseSnapshotState", "Repository reads"],
+		["src/host/storage", "realpath.ts", "realpathOrSelf", "Session storage"],
+	];
+	for (const [directory, file, symbol, name] of cases) {
+		const root = await fixture(t, {
+			[`${directory}/${file}`]: `export const ${symbol} = 1;\n`,
+			[`${directory}/index.ts`]: `export { ${symbol} } from "./${file}";\n`,
+		});
+		const found = violations(root);
+		assert.equal(found.length, 1, name);
+		assert.match(found[0], new RegExp(`${directory.replaceAll("/", "\\/")}\\/index\\.ts re-exports`));
+		assert.match(found[0], new RegExp(`${name} declares only`));
+	}
+});
+
 test("rejects a Protocol entry re-exporting its private push table", async (t) => {
 	// `pushes.ts` narrows parsed frames for the client; it is not part of the
 	// envelopes, limits, decoders, codec, or client the entry promises.
