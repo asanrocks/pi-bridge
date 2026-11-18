@@ -24,30 +24,19 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import {
-	DEFAULT_THINKING_LEVEL,
-	DefaultResourceLoader,
-	findInitialModel,
 	type ModelRuntime,
 	ModelRuntime as ModelRuntimeImpl,
-	resolveModelScopeWithDiagnostics,
 	type SessionEntry,
 	SessionManager,
-	SettingsManager,
+	type SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import {
 	AGENT_MESSAGE_CUSTOM_TYPE,
-	type ModelInfo,
-	type ModelRef,
-	type PinnedModelInfo,
-	type PinnedModelSelection,
-	type ProjectInfo,
 	type SessionListCursor,
 	type SessionLocation,
 	type SessionOutcome,
 	type SessionRef,
-	THINKING_LEVEL_NAMES,
 } from "../../core/index.ts";
 import {
 	type AgentAddress,
@@ -65,23 +54,13 @@ import {
 	settledStatus,
 	subAgentPolicy,
 } from "../agent-control/index.ts";
-import { createLifecycleScope } from "../lifecycle-scope.ts";
 import {
 	createSessionListings,
 	type ListingLiveSession,
 	type ListingPublication,
 	type SessionListings,
 } from "../listings/index.ts";
-import { resolveVisibleModelKeys } from "../model-visibility.ts";
 import { setWorkerTitle } from "../process-title.ts";
-import {
-	listDirectory,
-	listFiles,
-	readFileAtSnapshot,
-	resolveGitBase,
-	runGitDiff,
-	runGitShow,
-} from "../repository/index.ts";
 import {
 	DEFAULT_IDLE_GC_MS,
 	DEFAULT_UNFLUSHED_IDLE_GC_MS,
@@ -90,7 +69,6 @@ import {
 	type SessionRuntimeBuilder,
 	type SessionRuntimeOptions,
 } from "../session-runtime/index.ts";
-import { readBridgeSettings } from "../settings.ts";
 import type { ProjectConfig, StorageLock } from "../storage/contract.ts";
 import {
 	acquireStorageLock,
@@ -109,11 +87,11 @@ import type {
 	SessionPage,
 	SessionTarget,
 	WorkerEvent,
-	WorkerInfo,
 	WorkerRegistration,
 	WorkerService,
 } from "./contract.ts";
 import { createObservationTable } from "./observation-table.ts";
+import { createLocalEnvironment, loadExtensionProviders } from "./worker-environment.ts";
 
 /** The last assistant text a branch produced, stopping at the entry a full fork
  * copied last: inherited parent messages are the parent's answer, not this
@@ -170,7 +148,7 @@ export interface LocalWorkerOptions {
 	 * `agentDir` when absent (test seam). */
 	globalSettings?: SettingsManager | null;
 	/** The thinking level a fresh session on a picked model resolves to before
-	 * clamping. Defaults to the Project-settings chain this Worker owns. */
+	 * clamping. Defaults to the Project-settings chain the environment owns. */
 	requestedThinkingLevel?: (projectId: string, provider: string, modelId: string) => string;
 	/** Session-directory exclusion claims this Worker holds (see the storage
 	 * component). Released when the Worker disposes; a Worker built without them
@@ -229,83 +207,28 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 	// files moved away is what "trash" means.
 	for (const project of projects.values()) migrateLegacyTrashDir(project, console.error);
 
-	// ── Environment: settings, catalogue, repository ───────────────────
-	//
-	// These belong to the Worker, not the Daemon: a remote Worker's filesystem
-	// and model catalogue are not reachable from the Daemon, so the Daemon serves
-	// the Worker's report verbatim (commit 8 of the Worker split).
-	const projectSettings = options.projectSettings ?? new Map<string, SettingsManager>();
-	if (options.projectSettings === undefined) {
-		for (const project of projects.values()) {
-			try {
-				projectSettings.set(project.id, SettingsManager.create(project.cwd, options.agentDir));
-			} catch {
-				// Unreadable settings degrade to the model-runtime defaults.
-			}
-		}
-	}
-	let globalSettings: SettingsManager | null = options.globalSettings ?? null;
-	if (options.globalSettings === undefined) {
-		try {
-			globalSettings = SettingsManager.create(process.cwd(), options.agentDir);
-		} catch {
-			globalSettings = null;
-		}
-	}
-	/** One mutation at a time, in arrival order: `setPinnedModels` rewrites the
-	 * global scope, so concurrent writes would drop one another. */
-	const settingsMutations = createLifecycleScope();
-
-	const requestedThinkingLevelOf = (projectId: string, provider: string, modelId: string): string => {
-		const injected = options.requestedThinkingLevel?.(projectId, provider, modelId);
-		if (injected !== undefined) return injected;
-		const settings = projectSettings.get(projectId);
-		return (
-			settings?.getModelThinkingLevel(provider, modelId) ??
-			settings?.getDefaultThinkingLevel() ??
-			DEFAULT_THINKING_LEVEL
-		);
+	const requireProject = (projectId: string): ProjectConfig => {
+		const project = projects.get(projectId);
+		if (!project) throw new Error(`Unknown project: ${projectId}`);
+		return project;
 	};
 
-	/** Resolve pi's global `enabledModels` scope into the pinned list (ADR 15).
-	 * Project-level overrides are intentionally ignored: pinned models is one
-	 * daemon-global concept. */
-	const resolvePinnedModels = async (): Promise<PinnedModelInfo[]> => {
-		const patterns = globalSettings?.getGlobalSettings().enabledModels;
-		if (!patterns || patterns.length === 0) return [];
-		const { scopedModels: resolved } = await resolveModelScopeWithDiagnostics(patterns, options.modelRuntime);
-		return resolved.map((sm) => ({
-			provider: sm.model.provider,
-			id: sm.model.id,
-			name: sm.model.name ?? sm.model.id,
-			thinkingLevel: sm.thinkingLevel,
-		}));
-	};
-
-	/** The model and thinking level a fresh session in a Project resolves to —
-	 * the same `findInitialModel` call a fresh Manager's session performs. */
-	const projectDefaults = async (
-		projectId: string,
-	): Promise<{ model: ModelRef | null; thinkingLevel: string | null }> => {
-		const settings = projectSettings.get(projectId);
-		const result = await findInitialModel({
-			scopedModels: [],
-			isContinuing: false,
-			...(settings
-				? {
-						defaultProvider: settings.getDefaultProvider(),
-						defaultModelId: settings.getDefaultModel(),
-						defaultThinkingLevel: settings.getDefaultThinkingLevel(),
-						modelThinkingLevels: settings.getAllModelThinkingLevels(),
-					}
-				: {}),
-			modelRuntime: options.modelRuntime,
-		});
-		return {
-			model: result.model ? { provider: result.model.provider, modelId: result.model.id } : null,
-			thinkingLevel: result.model ? result.thinkingLevel : null,
-		};
-	};
+	/** The environment capability: Project settings, the model catalogue, the
+	 * pinned scope, and the repository reads. It serves whether or not a Session
+	 * is live, so it is built here and spread into the service below. */
+	const environment = createLocalEnvironment({
+		projects: [...projects.values()],
+		project: requireProject,
+		agentDir: options.agentDir,
+		modelRuntime: options.modelRuntime,
+		projectSettings: options.projectSettings,
+		globalSettings: options.globalSettings,
+		requestedThinkingLevel: options.requestedThinkingLevel,
+		onPinnedModelsChanged: () => {
+			if (disposed) return;
+			emit({ kind: "pinned_models_changed" });
+		},
+	});
 
 	/** The listings component's publications become this Worker's events: the
 	 * component owns the slice, its version, the difference, and which changes
@@ -446,12 +369,6 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 	// after it; its publications become this Worker's events.
 	const listings: SessionListings = createSessionListings({ projects, live: liveEntries });
 	listings.onPublication(forwardPublication);
-
-	const requireProject = (projectId: string): ProjectConfig => {
-		const project = projects.get(projectId);
-		if (!project) throw new Error(`Unknown project: ${projectId}`);
-		return project;
-	};
 
 	// ── Agent control (Codex-style multi-agent tools) ────────────────────
 	//
@@ -791,6 +708,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 
 	return {
 		registration,
+		...environment.service,
 
 		observeSession: async (address, sessionOptions) => {
 			if (disposed) throw new Error("worker is shutting down");
@@ -850,7 +768,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 					// decision; the runtime applies both choices before the turn.
 					const fallbackThinkingLevel =
 						model && thinkingLevel === undefined
-							? requestedThinkingLevelOf(project.id, model.provider, model.modelId)
+							? environment.requestedThinkingLevel(project.id, model.provider, model.modelId)
 							: undefined;
 					await builder.applySelection({
 						...(model === undefined ? {} : { model }),
@@ -992,77 +910,6 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			listings.place({ projectId: project.id, stem }, location);
 		},
 
-		// ── Environment (Worker-owned reads and settings) ───────────────
-		info: async (): Promise<WorkerInfo> => {
-			const models: ModelInfo[] = options.modelRuntime.getAvailableSnapshot().map((m) => ({
-				provider: m.provider,
-				providerName: options.modelRuntime.getProvider(m.provider)?.name,
-				id: m.id,
-				name: m.name ?? m.id,
-				reasoning: m.reasoning ?? false,
-				supportedThinkingLevels: getSupportedThinkingLevels(m),
-				contextWindow: m.contextWindow,
-			}));
-			const visiblePatterns = readBridgeSettings(options.agentDir).visibleModels ?? [];
-			const visibleModels = visiblePatterns.length > 0 ? resolveVisibleModelKeys(visiblePatterns, models) : [];
-			const projectInfos: ProjectInfo[] = await Promise.all(
-				[...projects.values()].map(async (p) => {
-					const defaults = await projectDefaults(p.id);
-					return {
-						id: p.id,
-						cwd: p.cwd,
-						defaultModel: defaults.model,
-						defaultThinkingLevel: defaults.thinkingLevel,
-					};
-				}),
-			);
-			return {
-				projects: projectInfos,
-				models,
-				pinnedModels: await resolvePinnedModels(),
-				visibleModels,
-				thinkingLevels: [...THINKING_LEVEL_NAMES],
-			};
-		},
-
-		setPinnedModels: (models: PinnedModelSelection[]) =>
-			settingsMutations.run(async (): Promise<void> => {
-				const settings = globalSettings;
-				if (!settings) throw new Error("No global settings available");
-				// A replacement is a proposal: the client cannot know the catalogue,
-				// so an entry the runtime cannot resolve is dropped rather than
-				// written, and the push reports the result. Position is meaning, so
-				// the first occurrence of an identity wins and nothing is re-sorted.
-				// The level suffix rides through verbatim, which is what keeps a
-				// reorder from silently changing what a pin means.
-				const seen = new Set<string>();
-				const patterns: string[] = [];
-				for (const entry of models) {
-					const key = `${entry.provider}/${entry.id}`;
-					const lower = key.toLowerCase();
-					if (seen.has(lower)) continue;
-					if (!options.modelRuntime.getModel(entry.provider, entry.id)) continue;
-					seen.add(lower);
-					const level =
-						entry.thinkingLevel !== undefined && THINKING_LEVEL_NAMES.includes(entry.thinkingLevel)
-							? entry.thinkingLevel
-							: undefined;
-					patterns.push(level === undefined ? key : `${key}:${level}`);
-				}
-				settings.setEnabledModels(patterns.length > 0 ? patterns : undefined);
-				await settings.flush();
-				if (disposed) return;
-				emit({ kind: "pinned_models_changed" });
-			}),
-
-		listFiles: async (prefix: string, projectId: string) => listFiles(prefix, requireProject(projectId).cwd),
-		readFile: async (path: string, state?: string) => readFileAtSnapshot(path, state ?? "worktree"),
-		listDirectory: async (path: string, state?: string) => listDirectory(path, state ?? "worktree"),
-		gitShow: async (commit: string, cwd: string) => runGitShow(commit, cwd),
-		gitBase: async (directory: string, commit: string) => resolveGitBase(directory, commit),
-		gitDiff: async (directory: string, oldState: string, newState: string) =>
-			runGitDiff(oldState, newState, directory),
-
 		onEvent: (listener) => {
 			listeners.add(listener);
 			return () => listeners.delete(listener);
@@ -1086,7 +933,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 				observations.endAll();
 				listeners.clear();
 				await registry.dispose();
-				await settingsMutations.close();
+				await environment.close();
 				// Exclusion is released last: every runtime is gone before the
 				// directory can be served by a successor.
 				for (const lock of options.storageLocks ?? []) await lock.release().catch(() => {});
@@ -1153,27 +1000,5 @@ export async function startLocalWorker(
 	} catch (error) {
 		for (const lock of storageLocks) await lock.release().catch(() => {});
 		throw error;
-	}
-}
-
-/** Register the providers disk extensions add, so `info()` reports them before
- * any Session exists. A broken extension degrades to the plain catalogue
- * instead of failing startup. */
-async function loadExtensionProviders(modelRuntime: ModelRuntime, agentDir: string): Promise<void> {
-	try {
-		const cwd = process.cwd();
-		const settingsManager = SettingsManager.create(cwd, agentDir);
-		const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager });
-		await resourceLoader.reload();
-		const extensionsResult = resourceLoader.getExtensions();
-		for (const { name, config } of extensionsResult.runtime.pendingProviderRegistrations) {
-			modelRuntime.registerProvider(name, config);
-		}
-		for (const { provider } of extensionsResult.runtime.pendingNativeProviderRegistrations) {
-			modelRuntime.registerNativeProvider(provider);
-		}
-		modelRuntime.setProxyResolvers(extensionsResult.runtime.proxyResolvers);
-	} catch (error) {
-		console.error(`Worker: extension load failed: ${error instanceof Error ? error.message : String(error)}`);
 	}
 }

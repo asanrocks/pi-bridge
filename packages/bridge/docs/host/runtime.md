@@ -29,6 +29,16 @@ no second model runtime and reads no Project file, because a remote Worker's
 filesystem is not the Daemon's; it forwards these calls and serves the replies
 verbatim.
 
+In-process, that surface is one capability of the Worker
+(`worker/worker-environment.ts`): Project settings, the catalogue, the pinned
+scope, and the repository reads, built and serving whether or not a Session is
+live. It owns the two decisions the surface implies — the settings chain a
+picked model's thinking level resolves from, and the sole writer of the global
+`enabledModels` scope, serialized because a replacement carries the whole
+ordered list. The Worker supplies the Project resolver and the pinned-change
+announcement; an Activation, a listing, or a Session runtime is not reachable
+from it.
+
 Three identities are distinct, and the distinction is what makes stale work
 recognizable without consulting a runtime:
 
