@@ -1,6 +1,6 @@
 # ADR 24: Compiler-Visible Component Boundaries
 
-**Status:** Proposed.
+**Status:** Implemented.
 
 ## Context
 
@@ -78,7 +78,7 @@ Nine commits, each of which compiles and leaves the suite green:
 | 6 | `refactor(bridge): migrate browser RPC validation` | Socket decode, reply decode, and the client's reply envelope read the shared schemas; `replies.ts` keeps only the checks a schema cannot state (a creation reply's non-empty operation id, a refused pull's host words, a snapshot's kind, a credential's kind). Diagnostics name the failing path. Adding a verb edits one declaration plus its wiring. Every frame is checked in the direction it crosses, pushes included, before the mirror or a listener sees it; the cost is the frame's own size (a Document-bearing replace measures 5 ms at 50 entries and 35 ms at 500) and is accepted rather than skipped, while `test/suite/wire-producer.test.ts` adds drift detection against the real producers. An undeclared property is now refused instead of dropped, in requests, replies, refusals, and pushes alike — a deliberate protocol change (see `core/protocol.md`). |
 | 7 | `refactor(bridge): migrate worker wire validation` | Worker client, server, socket probe, and frame parser read the same schemas, so an invalid remote frame is refused before dispatch. `WorkerService` stays the semantic boundary and keeps no encoding knowledge. Worker lifecycle tests pass. |
 | 8 | `investigate(bridge): establish lifecycle ownership model` | Concluded without a merge: the reactor and the scope share the five admission/drain guarantees but differ load-bearingly (state ownership, epoch supersede, per-caller result), so the Connection transitions, worker settings mutations, git-stamp observations, and actor mutation line keep the scope while the browser navigation actor keeps the reactor. The criterion lives in `architecture.md §Ownership primitives`; the worker link and server keep their own terminal flags because their state is heterogeneous and their ordering is already asserted by tests. |
-| 9 | `refactor(bridge): split daemon and session runtime by ownership` | `manager.ts` and `daemon.ts` are split only along capabilities established in commits 4 to 8, each extracted component owning one state and exposing one contract. No extracted component reads another's private state. Session, transport, worker, queue, and daemon-info tests pass; `npm run check` stays clean. |
+| 9 | `refactor(bridge): split daemon and session runtime by ownership` | The Daemon's three stateful halves left the socket object as their own components — `host/worker-routing/` (accepted registrations, the Project table, the path owner, the live queue query), `host/queue-publication/` (slices, versions, published baseline, revision, one timer), and `host/daemon-info/` (revision, serialized read, coalescing push) — each with one contract and no reach into another's state. In `session-runtime/`, the runtime activity owner (`activity.ts`) took the phase word and the in-flight anchors with their two clocks; the Document, the projection, and the mutation line stay one owner by decision. Session, transport, worker, queue, and daemon-info tests pass; `npm run check` stays clean. |
 
 ### Ownership seams established for commit 9
 
@@ -160,6 +160,32 @@ them because they are not obvious from the code:
   question a patch, a cache record, and a decoder each have to answer. Optional
   is the spelling both agree on, and it is what lets every entry variant be held
   exactly rather than approximately.
+
+## Notes from the ownership slice (9)
+
+What moved, and what deliberately did not:
+
+- **The Daemon keeps sockets, not state.** Routing, queue publication, and the
+  daemon aggregate are separate components with one contract each. A new
+  `Project` claim, a queue delta, and an aggregate trigger now each land in the
+  owner that holds the state they change; the Daemon maps a `WorkerEvent` onto
+  the owner and broadcasts what the owner decided. The `WorkerHost` values it
+  holds are still its own — the routing component owns the table, not the
+  lifetimes.
+- **The Manager keeps the Document.** `activity.ts` owns the interpretation of
+  pi's stream (the phase word, the tool that names it, the two in-flight maps and
+  their clock) because those are readings, not Document state. It hands the
+  operations an event implies to the Manager, which applies them before the phase
+  is published, so a listener never sees a word the Document does not agree
+  with. The projection, the refresh boundary, the mutation line, and the
+  fan-out stay together: they share the Document, which is the reason the file
+  is still large and the reason it is one owner.
+- **Residual limitations, unchanged by this slice.** The repository's root
+  `tsc --noEmit` still compiles the bridge as one program, so the checked
+  component table remains authoritative there (commit 3's note); the
+  daemon-global credential services, the duplicated listing-summary derivation,
+  and the web feature decomposition remain out of scope; and `manager.ts` is
+  still the largest host file, now holding one owner instead of two.
 
 ## Consequences
 

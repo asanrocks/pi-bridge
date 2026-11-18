@@ -40,8 +40,8 @@ import { buildInterruptedToolsRelay } from "../../core/recovery.ts";
 import type { AgentToolProvider } from "../agent-control/contract.ts";
 import type { GitStampDeps } from "../git-stamps/contract.ts";
 import { createGitStampExtensionWithTrigger } from "../git-stamps/index.ts";
-import { resolveActivity } from "../process-title.ts";
-import type { ContextMail, SessionActivity, SessionObserver, SessionPhase, Settlement } from "./contract.ts";
+import { createRuntimeActivity } from "./activity.ts";
+import type { ContextMail, SessionActivity, SessionObserver, Settlement } from "./contract.ts";
 
 // ============================================================================
 // Helpers
@@ -325,30 +325,15 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	// bundled and the host user-bash trigger is never fired.
 	const gitStamps = options.gitStamps === false ? null : createGitStampExtensionWithTrigger(options.gitStampDeps);
 
-	// In-flight tool anchors: toolCallId → host monotonic ms at
-	// tool_execution_start. A monotonic clock (not Date.now) keeps a wall-clock
-	// adjustment mid-run from skewing the elapsed. Bridge-only, in-memory, never
-	// persisted; projected into `status.inFlightTools` as the elapsed at emission
-	// time. The client rebases it onto its own clock, so a skewed browser clock
-	// stays correct.
-	const inFlightStart = new Map<string, number>();
-	// The name of each in-flight tool, by call id and in start order. Parallel
-	// tool calls share one phase word, so an ending tool must not erase the name
-	// of the sibling that is still running.
-	const inFlightToolName = new Map<string, string>();
-	/** The most recently started tool still in flight, or null. Insertion order
-	 * is start order, so the last entry is the newest. */
-	const latestRunningTool = (): string | null => {
-		let name: string | null = null;
-		for (const tool of inFlightToolName.values()) name = tool;
-		return name;
-	};
-	const inFlightElapsed = (): Record<string, number> => {
-		const now = performance.now();
-		const out: Record<string, number> = {};
-		for (const [id, startedAt] of inFlightStart) out[id] = Math.max(0, now - startedAt);
-		return out;
-	};
+	// In-flight tool anchors and the live phase word belong to the runtime
+	// activity owner: they are this session's interpretation of pi's event
+	// stream, not Document state. The Manager applies the status operations it
+	// hands back and fans the phase change out.
+	const liveActivity = createRuntimeActivity({
+		onPhaseChange: () => {
+			for (const l of activityListeners) l();
+		},
+	});
 
 	// ── Event processing (captured in closure) ──
 
@@ -358,26 +343,6 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		for (const h of connectionHandles) h.onPatch(patch);
 	};
 
-	// ── Live phase (see `activity()` below) ──
-	//
-	// pi reports the phase implicitly, through the shape of its events: a
-	// thinking delta, a text delta, a tool call being written, a tool running.
-	// This is the same story the browser's `liveActivityPhase` tells from the
-	// projection; both start at pi's stream, and the title only needs the
-	// coarse version.
-	let phase: SessionPhase = "idle";
-	let phaseTool: string | null = null;
-	/** The tool the events last started, kept past the phase word so a settle
-	 * that races a running tool cannot erase its name. */
-	let activeTool: string | null = null;
-	const setPhase = (next: SessionPhase, tool: string | null): void => {
-		if (next === "tool" && tool !== null) activeTool = tool;
-		if (next === "tool" && tool === null && phase !== "tool") activeTool = null;
-		if (next === phase && tool === phaseTool) return;
-		phase = next;
-		phaseTool = tool;
-		for (const l of activityListeners) l();
-	};
 	/** Admission is the signal: a refused prompt never woke an agent wait, and the
 	 * count is what a blocked wait compares against its own snapshot. */
 	let inputSequence = 0;
@@ -385,117 +350,39 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		inputSequence += 1;
 		for (const l of inputListeners) l();
 	};
-	const trackActivity = (event: AgentSessionEvent): void => {
-		switch (event.type) {
-			case "agent_start":
-			case "turn_start":
-			case "message_start":
-				setPhase("wait", null);
-				break;
-			case "message_update": {
-				const delta = event.assistantMessageEvent.type;
-				if (delta.startsWith("thinking")) setPhase("think", null);
-				else if (delta.startsWith("text")) setPhase("stream", null);
-				else if (delta.startsWith("toolcall")) setPhase("tool", null);
-				break;
-			}
-			case "tool_execution_start":
-				inFlightToolName.set(event.toolCallId, event.toolName);
-				setPhase("tool", event.toolName);
-				break;
-			case "tool_execution_end": {
-				// With a sibling still running the phase stays `tool` under that
-				// tool's name; only the last tool ending returns the run to waiting
-				// on the provider (not idle).
-				inFlightToolName.delete(event.toolCallId);
-				const remaining = latestRunningTool();
-				activeTool = remaining;
-				setPhase(remaining === null ? "wait" : "tool", remaining);
-				break;
-			}
-			case "compaction_start":
-				setPhase("compact", null);
-				break;
-			case "compaction_end":
-				setPhase("wait", null);
-				// The summary replaced the history the collaboration brief lived in;
-				// listeners re-inject what must stay in front of the model.
-				for (const listener of [...compactedListeners]) listener();
-				break;
-			case "auto_retry_start":
-				setPhase("retry", null);
-				break;
-			case "auto_retry_end":
-				setPhase("wait", null);
-				break;
-			case "turn_end":
-			case "agent_end":
-				setPhase("wait", null);
-				break;
-			case "agent_settled":
-				setPhase("idle", null);
-				break;
-			default:
-				break;
-		}
-	};
-
-	const runtimeStatusOps = (event: AgentSessionEvent): PatchOp[] => {
-		switch (event.type) {
-			case "agent_start":
-				return [{ op: "replace", path: "/status/isStreaming", value: true }];
-			case "agent_settled":
-				return [{ op: "replace", path: "/status/isStreaming", value: false }];
-			case "compaction_start":
-				return [{ op: "replace", path: "/status/isCompacting", value: true }];
-			case "compaction_end":
-				return [{ op: "replace", path: "/status/isCompacting", value: false }];
-			case "thinking_level_changed":
-				return [{ op: "replace", path: "/status/thinkingLevel", value: event.level }];
-			case "session_info_changed":
-				return event.name === undefined ? [] : [{ op: "replace", path: "/status/name", value: event.name }];
-			case "queue_update":
-				// Wire-eager steer state: a client renders pending draft chips.
-				// followUp is not surfaced (steer-only MVP).
-				return [{ op: "replace", path: "/status/pendingSteer", value: [...event.steering] }];
-			default:
-				return [];
-		}
-	};
 
 	const processEvent = (event: AgentSessionEvent) => {
-		// Ephemeral in-flight anchor — bridge-only, never persisted. A whole-object
-		// replace avoids toolCallId path escaping (ids are opaque). The client
-		// rebases the value onto its own clock, so only "how long ago" matters.
-		// Merged into the event's own patch so one tool event is one patch (the
-		// mirror-sync invariant holds per emitted patch).
-		const inFlightOps: PatchOp[] = [];
-		if (event.type === "tool_execution_start") {
-			inFlightStart.set(event.toolCallId, performance.now());
-			inFlightOps.push({ op: "replace", path: "/status/inFlightTools", value: inFlightElapsed() });
-		} else if (event.type === "tool_execution_end" && inFlightStart.delete(event.toolCallId)) {
-			inFlightOps.push({ op: "replace", path: "/status/inFlightTools", value: inFlightElapsed() });
-		}
-
-		// The live half: create or update the form of the item in flight. The
-		// persistent half is discovered below from pi's entry list, so an event
-		// payload is never treated as proof that an entry exists.
-		const statusOps = runtimeStatusOps(event);
+		// The projection owns both halves: the live form of the item in flight and
+		// the persisted entries, which the refresh below reads from pi's list. An
+		// event payload is never treated as proof that an entry exists.
+		const activityOps: PatchOp[] = [];
 		const transition = projection.applyEvent(state.document, event);
 		state.document = transition.document;
-		{
-			const ops = [...(transition.patch?.ops ?? []), ...statusOps, ...inFlightOps];
-			if (statusOps.length > 0) state.document = applyPatch(state.document, statusOps);
-			if (inFlightOps.length > 0) state.document = applyPatch(state.document, inFlightOps);
-			// After this event's Document state, so a listener reading `activity()`
-			// sees the phase and the liveness anchors it is reconciled against
-			// (`isStreaming`, `inFlightTools`) agree with each other.
-			trackActivity(event);
-			// Emit before the boundary refresh runs: a later patch mutates the
-			// canonical Document, and a mirror that received this one only must
-			// still match it at this point.
-			if (ops.length > 0) emitPatch({ ops });
+		const ops: PatchOp[] = [...(transition.patch?.ops ?? [])];
+		// The activity owner hands back the status and anchor operations it derived;
+		// they are applied here, before it publishes the phase word, so a listener
+		// reading `activity()` sees the phase and the liveness anchors it is
+		// reconciled against (`isStreaming`, `inFlightTools`) agree with each other.
+		const compacted = liveActivity.onEvent(event, (plan) => {
+			if (plan.statusOps.length > 0) {
+				state.document = applyPatch(state.document, plan.statusOps);
+				activityOps.push(...plan.statusOps);
+			}
+			if (plan.inFlightOps.length > 0) {
+				state.document = applyPatch(state.document, plan.inFlightOps);
+				activityOps.push(...plan.inFlightOps);
+			}
+		});
+		ops.push(...activityOps);
+		if (compacted) {
+			// The summary replaced the history the collaboration brief lived in;
+			// listeners re-inject what must stay in front of the model.
+			for (const listener of [...compactedListeners]) listener();
 		}
+		// Emit before the boundary refresh runs: a later patch mutates the
+		// canonical Document, and a mirror that received this one only must
+		// still match it at this point.
+		if (ops.length > 0) emitPatch({ ops });
 		// Read pi's entry list now: a refresh that finds nothing new is O(live
 		// forms), and the Document and its patches stay in lockstep per event.
 		refresh();
@@ -765,11 +652,8 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			// Refresh the in-flight anchors so a (re)connecting client recovers the
 			// elapsed of tools already running. Not emitted as a patch: live clients
 			// tick from their own local anchor, and only the fresh snapshot needs it.
-			if (inFlightStart.size > 0) {
-				state.document = applyPatch(state.document, [
-					{ op: "replace", path: "/status/inFlightTools", value: inFlightElapsed() },
-				]);
-			}
+			const anchors = liveActivity.inFlightOps();
+			if (anchors !== null) state.document = applyPatch(state.document, anchors);
 			// Attach is a publication boundary. Refresh first, sampling context
 			// usage for the frame, and publish what the refresh discovers to the
 			// clients already attached: their mirrors must not miss entries the
@@ -790,12 +674,9 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		},
 		activity() {
 			const status = state.document.status;
-			return resolveActivity({
-				phase,
-				tool: activeTool ?? phaseTool,
+			return liveActivity.word({
 				streaming: status.isStreaming,
 				compacting: status.isCompacting,
-				toolRunning: inFlightStart.size > 0,
 				recoverable: (status.recoverableTurn ?? null) !== null,
 			});
 		},

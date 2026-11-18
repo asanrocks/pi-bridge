@@ -203,7 +203,15 @@ path/stem mapping are the Worker's, injected as `AgentControlDeps`; a Session
 runtime is given only the component's type-only `AgentToolProvider`, so the
 tree stays behind the tools. The Daemon
 owns Connection registration, the browser attachment stream, delivery, HTTP
-serving, and two daemon-global credential services (dictation, text polish). Everything that
+serving, and two daemon-global credential services (dictation, text polish). Its
+three stateful halves are separate owners rather than fields of the socket
+object: the routing table (`src/host/worker-routing/`) holds the accepted
+registrations and the Project → registration join; the queue publication
+(`src/host/queue-publication/`) holds each registration's slice and version, the
+published baseline, its revision, and the one publication timer; and the daemon
+info publication (`src/host/daemon-info/`) holds the aggregate's revision, the
+serialized read, and its coalescing push. Each exposes one contract, so the
+Daemon keeps the sockets and the fan-out and owns none of that state. Everything that
 executes — Projects, Session storage, the Activation registry, Manager
 creation, pi runtimes, the model catalogue, settings, and the repository read
 surface — belongs to the Worker component (`src/host/worker/`) behind one seam
@@ -223,8 +231,9 @@ collision with a reserved asset root closes the link instead of routing a
 partially claimed set. Project names are claimed by the Daemon from what a
 Worker advertises; a Worker never needs to know the serving surface's
 namespace. A Daemon may register several Workers; the join of the
-accepted registrations is its routing table, a Project id is served by exactly
-one of them, and a conflicting registration fails startup rather than splitting
+accepted registrations is its routing table (`src/host/worker-routing/`), a
+Project id is served by exactly one of them, and a conflicting registration
+fails startup rather than splitting
 an address between two execution owners. A lost link withdraws only that
 registration's Projects; it does not kill the Worker's runtimes or disturb the
 others. Because a registration cannot outlive execution, exclusion is a

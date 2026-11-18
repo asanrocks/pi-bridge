@@ -640,7 +640,8 @@ leaving the previous branch's totals in place. A suffix that carries a
 `session_info` entry re-derives the session name, so a reopened session's
 title publishes without a rename event.
 
-For in-flight timing the Manager keeps one bridge-only, in-memory
+For in-flight timing the runtime activity owner
+(`src/host/session-runtime/activity.ts`) keeps one bridge-only, in-memory
 `toolCallId → start` map. On `tool_execution_start` it stamps the start and
 projects `status.inFlightTools[toolCallId]` as the elapsed at emission time;
 on `tool_execution_end` it clears the entry. Nothing is persisted or written
@@ -648,6 +649,15 @@ back into pi's model — the map exists so a client attaching mid-run, or
 reconnecting after the browser closed, recovers the running tool's elapsed
 from the initial sync. The client rebases the value onto its own clock, so
 host/client clock skew does not leak into the displayed elapsed.
+
+The same owner keeps the phase word (and the tool that names it), because both
+are readings of pi's event stream rather than Document state. It hands the
+operations an event implies back to the Manager, which applies them and only
+then lets the phase be published: a listener that reads `activity()` therefore
+sees a Document whose `isStreaming`, `isCompacting`, and `inFlightTools` agree
+with the word it is reconciled against. The Manager keeps the Document, the
+refresh boundary, and the fan-out; the interpretation and its two clocks leave
+with this owner.
 
 An `entry_appended` payload is an invalidation hint, not content: the entry is
 installed by the next refresh, which reads it from pi's list in file order. A
@@ -1294,8 +1304,11 @@ model and thinking defaults, available model metadata, the daemon-global
 normal-tier `visibleModels` keys resolved from the bridge settings file,
 supported thinking levels, dev-mode state, and the aggregate `revision`.
 That reply is the baseline a `daemon_info_changed` push continues: aggregate
-reads are serialized here and each mints the next revision, so a reply that
-crosses a push is ordered by it instead of by arrival. Model defaults are resolved
+reads are serialized by the daemon info publication
+(`src/host/daemon-info/`) and each mints the next revision, so a reply that
+crosses a push is ordered by it instead of by arrival. A trigger (a
+registration joining or leaving, or the pinned scope moving) coalesces into one
+re-read, and the frame carries the whole aggregate it read. Model defaults are resolved
 from each Project's settings and the shared model runtime; they are display
 data and do not pin a future `newSession` request when the client omits an
 override. The thinking level is the pre-clamp resolution (per-model override
@@ -1461,7 +1474,8 @@ only the abort flag. Every execution is reported: the outcome is a fact the
 queue cannot carry (a stopped run and a finished run both leave an idle row), so
 what to announce is the client's decision, never the host's.
 
-The Daemon owns aggregation and the rate:
+The Daemon owns aggregation and the rate. Both are state, so they live in one
+owner (`src/host/queue-publication/`) rather than in the socket object:
 
 - A registration's slice is seeded from `listQueue`, which answers with the
   same materialized slice its deltas advance plus that slice's `version`, so a

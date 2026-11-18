@@ -339,6 +339,50 @@ export function createComponents(packageRoot) {
 			allowNodeBuiltins: true,
 		},
 		{
+			name: "Queue publication",
+			directory: join(sourceRoot, "host", "queue-publication"),
+			publicEntries: new Set(["index.ts", "contract.ts"]),
+			// The entry wraps the source/change types and the publication owner. The
+			// merge, the diff, and the timer are one implementation behind it.
+			exportedModules: new Set(["contract", "publication"]),
+			testDoors: new Set(),
+			// The browser queue frame: the slices registrations report, the published
+			// baseline, its revision, and one publication timer. It composes the wire
+			// values and the shared row order; it names no Worker, Connection, or
+			// Project configuration, and it reaches no socket.
+			allowedDependencies: ["../../core/index.ts"],
+			allowNodeBuiltins: false,
+		},
+		{
+			name: "Daemon info",
+			directory: join(sourceRoot, "host", "daemon-info"),
+			publicEntries: new Set(["index.ts", "contract.ts"]),
+			// The entry wraps the registration source and the publication owner. The
+			// merge, the revision, and the coalescing loop are one implementation.
+			exportedModules: new Set(["contract", "publication"]),
+			testDoors: new Set(),
+			// The daemon aggregate frame: the merge over every registration, the
+			// revision that orders a baseline against a push, and the coalescing
+			// loop. It composes the wire values only; a registration enters as a
+			// structural `info()` read, so no Worker type is named.
+			allowedDependencies: ["../../core/index.ts"],
+			allowNodeBuiltins: false,
+		},
+		{
+			name: "Worker routing",
+			directory: join(sourceRoot, "host", "worker-routing"),
+			publicEntries: new Set(["index.ts", "contract.ts"]),
+			// The entry wraps the accepted registration set and its Project table.
+			exportedModules: new Set(["contract", "registry"]),
+			testDoors: new Set(),
+			// Which registration serves a Project, which owns an absolutely addressed
+			// path, and the queue query over the set. It holds Worker hosts as values,
+			// so it names the Worker entry and the wire values a route's answer
+			// carries; it owns no socket, runtime, or Connection.
+			allowedDependencies: ["../../core/index.ts", "../worker/index.ts"],
+			allowNodeBuiltins: false,
+		},
+		{
 			name: "ViewModel",
 			directory: join(sourceRoot, "viewmodel"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
