@@ -84,6 +84,11 @@ export function createComponents(packageRoot) {
 			name: "Protocol",
 			directory: join(sourceRoot, "core", "protocol"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
+			// The entry wraps the envelopes, limits, reply decoders, transport
+			// compaction, and the browser client. `pushes.ts` is the client's private
+			// kind table: re-exporting it would make an internal narrowing helper a
+			// caller's surface.
+			exportedModules: new Set(["client", "compact-codec", "contract", "limits", "replies"]),
 			testDoors: new Set(),
 			// The wire contract: request, reply, and push envelopes, the reply
 			// decoders, transport compaction, and the browser's typed RPC client. It

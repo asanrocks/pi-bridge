@@ -11,7 +11,11 @@ push envelopes and the daemon and listing values they carry (the type-only
 `contract.ts`), the reply decoders (`replies.ts`), transport compaction
 (`compact-codec.ts`), and the browser's typed RPC client (`client.ts`). A
 consumer that only names envelopes imports `contract.ts`; the entry
-(`index.ts`) additionally carries the client and the replica it composes.
+(`index.ts`) additionally carries the client and the replica it composes, and
+re-exports only its declared modules (`contract`, `limits`, `replies`,
+`client`, `compact-codec`). `pushes.ts` stays private: it narrows parsed frames
+for the client, so re-exporting it would turn an internal helper into a
+caller's surface. The boundary gate enforces the declaration.
 Validation sits at the two edges rather than in the vocabulary: the server's
 edge is the Connection's decoder (`host/transport/decode.ts`, described below),
 and the browser's edge is `BridgeClient`'s message intake.

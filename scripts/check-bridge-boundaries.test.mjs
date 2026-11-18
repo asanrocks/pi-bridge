@@ -208,8 +208,8 @@ test("rejects Replication reaching a wire client or a storage implementation", a
 
 test("accepts an outside import of the Protocol public entry and type-only contract", async (t) => {
 	const root = await fixture(t, {
-		"src/core/protocol/impl.ts": "export const value = 1;\n",
-		"src/core/protocol/index.ts": 'export { value } from "./impl.ts";\n',
+		"src/core/protocol/replies.ts": "export const value = 1;\n",
+		"src/core/protocol/index.ts": 'export { value } from "./replies.ts";\n',
 		"src/core/protocol/contract.ts": "export interface Contract {}\n",
 		"src/host/consumer.ts": [
 			'import { value } from "../core/protocol/index.ts";',
@@ -877,6 +877,19 @@ test("rejects an outside import of a Worker capability module", async (t) => {
 	assert.equal(found.length, 1);
 	assert.match(found[0], /src\/host\/consumer\.ts imports "\.\/worker\/agent-coordinator\.ts"/);
 	assert.match(found[0], /Worker internals are private/);
+});
+
+test("rejects a Protocol entry re-exporting its private push table", async (t) => {
+	// `pushes.ts` narrows parsed frames for the client; it is not part of the
+	// envelopes, limits, decoders, codec, or client the entry promises.
+	const root = await fixture(t, {
+		"src/core/protocol/pushes.ts": "export const kinds = {};\n",
+		"src/core/protocol/index.ts": 'export { kinds } from "./pushes.ts";\n',
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /src\/core\/protocol\/index\.ts re-exports "\.\/pushes\.ts"/);
+	assert.match(found[0], /Protocol declares only/);
 });
 
 test("rejects a layer importing a package entry point", async (t) => {
