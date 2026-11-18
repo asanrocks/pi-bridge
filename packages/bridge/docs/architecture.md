@@ -490,7 +490,10 @@ These are the load-bearing rules for changes across layers:
     before its terminal state resolves. The owner inventory below is the
     checkable form: a new asynchronous site names its owner in the same
     table, and an owner with no terminal operation is a defect, not a style
-    choice.
+    choice. Which of the two primitives a new owner takes is decided by
+    `architecture.md §Ownership primitives`: the reactor where the lifetime owns state
+    and must ignore a superseded completion, the scope where it only orders
+    operations and each caller needs its own result.
 
 ### Async owner inventory
 
@@ -516,6 +519,42 @@ guarded against.
 | Connection pipeline | Push routing; listing and daemon frame application | `disposed` freezes writes; a queue revision gap replaces the socket | `cleanup()` — frozen; drops the Session component's pending publication for that socket |
 | Worker service (`host/worker/contract.ts`) | Observations and target-addressed commands across the Daemon → Worker boundary | Address-keyed reservations; a command names its target's activation and is refused once it ended; an observation is released independently | `dispose()` — stop admission, drain observations and admitted work, dispose every runtime |
 | Agent control (`host/agent-control/`) | Spawned-agent records, per-agent mailbox activity counters, one `wait_agent` timer per waiting tool call, and the residency high-water; the agent tree itself is read from Session stems, not stored | A settlement is pushed to the spawner's mailbox and resolves waiters; a record whose runtime was unloaded is loaded from its address when addressed; the storage layout is the tree, so a spawn's directory decides its parent and its name is claimed by creating the file exclusively | Timer cleared when the wait resolves (mailbox activity, steered input, or the deadline); settled runtimes past the high-water are unloaded with their status kept; the Worker's runtime disposal ends every agent. The path/stem mapping is the Worker's (`stemForAgentPath`, reached through `AgentControlDeps.addressOf`); the tool names and mail payload are `core/agent-contract.ts` |
+
+### Ownership primitives
+
+Two primitives implement invariant 17, and they are deliberately not the
+same primitive. Both stop admission synchronously on close, apply admitted
+work in arrival order, isolate a failure to its own caller, queue a
+reentrant admission behind the running one, and drain idempotently — those
+five guarantees are what `test/suite/reactor.test.ts` and
+`test/suite/lifecycle-scope.test.ts` pin for both.
+
+They differ in what a caller chooses between:
+
+| | `core/reactor.ts` | `host/lifecycle-scope.ts` |
+| --- | --- | --- |
+| Owns state | Yes: `step(state, message)` returns the next state, `snapshot()` reads it | No: it orders operations and holds nothing else |
+| Supersede | Yes: each applied message has an epoch, and a completion carries it back for one comparison | No: a caller that must drop a stale result re-checks it itself |
+| Caller's result | `send` resolves `void` once the message is *applied*; an effect's completion returns as another message | `run` resolves the operation's own value, and its rejection reaches that caller |
+| Cost per admission | A queue entry, an epoch, and effect accounting | One tail promise |
+
+So the criterion is a property of the lifetime, not of taste. A lifetime that
+owns state and must ignore a superseded completion takes the reactor. A
+lifetime that only orders operations, where each caller needs its own result
+or rejection, takes the scope — which is why the Connection's transitions
+(`runTransition` replies `ok:false` from the operation's own rejection), the
+Worker's settings mutations, the git-stamp observations, and the actor's
+mutation line all use the scope. Replacing the scope with the reactor would
+mean carrying a pending-promise table to reproduce `run`'s return value,
+which is the scope's mechanism under a different name and a per-message
+allocation on every mutation; replacing the reactor with the scope would move
+the supersede comparison out of one place and back into every completion
+handler, which invariant 17 exists to prevent. The worker link and the worker
+server keep their own terminal flags rather than adopting either primitive:
+their state is heterogeneous (a pending-request table, an observation table,
+heartbeats, and a handshake) and their terminal ordering is asserted by
+`test/suite/worker-wire.test.ts` and `test/suite/worker-lifecycle.test.ts`,
+so converting them is a behavior change, not a consolidation.
 
 ## 8. Test design
 

@@ -77,8 +77,31 @@ Nine commits, each of which compiles and leaves the suite green:
 | 5 | `feat(bridge): add bridge-owned protocol schemas` | The browser wire's values, verb payloads, replies, and pushes are declared once in `core/protocol/wire-schema.ts` (one flat public module, split by file inside it), and the Daemon↔Worker frames in `host/worker/worker-schema.ts`, because `core` may not name a Worker. `wire-conformance.ts` and `worker-schema-conformance.ts` prove at compile time that each schema is the published interface, naming the deliberate narrowings (a thinking level's fixed set, an acknowledgement's literal `ok: true`). Objects are closed, so an admitted frame is exactly the declared shape. Malformed-frame tests cover missing discriminators, wrong payload types, unknown variants, and the entry lifecycle invariant. |
 | 6 | `refactor(bridge): migrate browser RPC validation` | Socket decode, reply decode, and the client's reply envelope read the shared schemas; `replies.ts` keeps only the checks a schema cannot state (a creation reply's non-empty operation id, a refused pull's host words, a snapshot's kind, a credential's kind). Diagnostics name the failing path. Adding a verb edits one declaration plus its wiring. Every frame is checked in the direction it crosses, pushes included, before the mirror or a listener sees it; the cost is the frame's own size (a Document-bearing replace measures 5 ms at 50 entries and 35 ms at 500) and is accepted rather than skipped, while `test/suite/wire-producer.test.ts` adds drift detection against the real producers. An undeclared property is now refused instead of dropped, in requests, replies, refusals, and pushes alike — a deliberate protocol change (see `core/protocol.md`). |
 | 7 | `refactor(bridge): migrate worker wire validation` | Worker client, server, socket probe, and frame parser read the same schemas, so an invalid remote frame is refused before dispatch. `WorkerService` stays the semantic boundary and keeps no encoding knowledge. Worker lifecycle tests pass. |
-| 8 | `investigate(bridge): establish lifecycle ownership model` | Map the distinct semantics of `reactor`, `lifecycle-scope`, `Connection`, actor admission, worker-link ownership, and git-stamp observation. Select one shared primitive only if it expresses every required state transition without weakening admission, drain, disposal, or terminal-event ordering. A follow-up implementation is accepted only with focused tests proving those invariants; otherwise the current helpers remain and the divergence is documented. |
+| 8 | `investigate(bridge): establish lifecycle ownership model` | Concluded without a merge: the reactor and the scope share the five admission/drain guarantees but differ load-bearingly (state ownership, epoch supersede, per-caller result), so the Connection transitions, worker settings mutations, git-stamp observations, and actor mutation line keep the scope while the browser navigation actor keeps the reactor. The criterion lives in `architecture.md §Ownership primitives`; the worker link and server keep their own terminal flags because their state is heterogeneous and their ordering is already asserted by tests. |
 | 9 | `refactor(bridge): split daemon and session runtime by ownership` | `manager.ts` and `daemon.ts` are split only along capabilities established in commits 4 to 8, each extracted component owning one state and exposing one contract. No extracted component reads another's private state. Session, transport, worker, queue, and daemon-info tests pass; `npm run check` stays clean. |
+
+### Ownership seams established for commit 9
+
+The investigation mapped the state each of the two large files holds, so the
+split moves owners rather than lines. In `manager.ts` the seams are: the
+canonical Document and patch emission (`emitPatch`, `patchListeners`); pi
+event reconciliation (`projection`, `processEvent`, `runtimeStatusOps`,
+`trackActivity`, and the phase and in-flight tool maps); refresh and recovery
+(`refresh`, `boundaryReconcile`, `recoverableTurnKindOf`, `recoveryRun`,
+`runOutcome`); the fan-out registries (settled, activity, input, compacted,
+connections); the command surface the actor already wraps, plus its mutation
+line; and teardown (`dispose`, `disposed`, `stopping`). In `daemon.ts` they
+are: Connection attachment and routing; the Worker registry and its
+registration lifecycle; queue publication (its tables, revision, and
+scheduler); the daemon-info aggregate (revision, serialization tail,
+coalescing); the HTTP and WebSocket server with asset serving; the
+attachment-free query verbs; and the daemon-global credential services.
+
+Each seam names one owner, one terminal operation, and the capability
+contract it exposes — the ones commit 4 already separated. `manager.ts` is not
+split along its private helpers: the mutation line, the projection, and the
+Document stay one owner because they share the Document the projection writes
+and the mutation line reads.
 
 The wave is done when all of the following hold:
 
