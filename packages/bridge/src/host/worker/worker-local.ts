@@ -83,6 +83,7 @@ import { type ActivationRecord, ActivationRegistry } from "./activation-registry
 import type { SessionAddress, SessionPage, WorkerEvent, WorkerRegistration, WorkerService } from "./contract.ts";
 import { bindControlledAgent, lastAssistantText } from "./controlled-agent.ts";
 import { createObservationTable } from "./observation-table.ts";
+import { createSessionCreation } from "./session-creation.ts";
 import { createTargetCommands } from "./target-commands.ts";
 import { createLocalEnvironment, loadExtensionProviders } from "./worker-environment.ts";
 /** How the Worker builds a Session runtime, unbound. The default is the
@@ -349,6 +350,25 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		note: (change) => listings.note(change),
 	});
 
+	/** Fresh-Session creation: the tracked creation window, its address
+	 * reservation, the pre-session selection, and the first prompt. The Worker
+	 * supplies the runtime factory (environment and agent tools) and installs
+	 * the observation afterwards. */
+	const creation = createSessionCreation({
+		registry,
+		createRuntime: (project) =>
+			options.runtimeFactory({
+				cwd: project.cwd,
+				agentDir: options.agentDir,
+				modelRuntime: options.modelRuntime,
+				agentTools: control,
+			}),
+		requestedThinkingLevel: (projectId, provider, modelId) =>
+			environment.requestedThinkingLevel(projectId, provider, modelId),
+		admit: (address, run) => listings.admit(address, run),
+		note: (change) => listings.note(change),
+	});
+
 	// ── Agent control (Codex-style multi-agent tools) ────────────────────
 	//
 	// The tools are one presentation of a normal Session. Spawning reuses the
@@ -606,67 +626,13 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		createSession: async (projectId, sessionOptions) => {
 			if (disposed) throw new Error("worker is shutting down");
 			const project = requireProject(projectId);
-			const { text, images, model, thinkingLevel, sink } = sessionOptions;
-			// The whole runtime-owning phase — creation, registration, and the
-			// pre-attach choices — runs as one registry-tracked creation, so a
-			// factory that completes after shutdown began is discarded inside the
-			// operation the shutdown drain awaits.
-			const record = await registry.runCreation(async () => {
-				const builder = await options.runtimeFactory({
-					cwd: project.cwd,
-					agentDir: options.agentDir,
-					modelRuntime: options.modelRuntime,
-					agentTools: control,
-				});
-				let stem: string;
-				try {
-					stem = stemFromSessionPath(project, builder.sessionFile);
-				} catch (err) {
-					await builder.discard();
-					throw err;
-				}
-				if (registry.byAddressAny(project.id, stem) !== undefined) {
-					await builder.discard();
-					throw new Error(`Session already active: ${stem}`);
-				}
-				const record = await registry.register(builder, {
-					projectId: project.id,
-					sessionId: builder.sessionId,
-					stem,
-				});
-				const runtime = record.runtime;
-				// Pre-session choices from the Project home (ADR 12 slice): apply the
-				// picked model and thinking level, then admit the first prompt (with
-				// its attachments) before the observation — the initial sync carries
-				// the in-flight turn on the chosen model, and no empty session exists
-				// while the user types. A refused admission or unknown model disposes
-				// the fresh activation.
-				try {
-					// The level a picked model resolves to is the Project's settings
-					// decision; the runtime applies both choices before the turn.
-					const fallbackThinkingLevel =
-						model && thinkingLevel === undefined
-							? environment.requestedThinkingLevel(project.id, model.provider, model.modelId)
-							: undefined;
-					await builder.applySelection({
-						...(model === undefined ? {} : { model }),
-						...(thinkingLevel === undefined && fallbackThinkingLevel === undefined
-							? {}
-							: { thinkingLevel: thinkingLevel ?? fallbackThinkingLevel }),
-					});
-					// The first prompt places the Session like any other message, in
-					// Inbox, and a refused preflight restores the placement it replaced.
-					await listings.admit({ projectId: project.id, stem: record.ref.stem }, () =>
-						runtime.commands().prompt(text, images),
-					);
-					listings.note({ kind: "created", address: record.ref });
-				} catch (err) {
-					await registry.collect(record);
-					throw err;
-				}
-				return record;
+			const record = await creation.create(project, sessionOptions);
+			const observation = observations.install({
+				record,
+				target: commands.targetOf(record),
+				sink: sessionOptions.sink,
+				cursor: null,
 			});
-			const observation = observations.install({ record, target: commands.targetOf(record), sink, cursor: null });
 			return { target: observation.target, observation };
 		},
 
