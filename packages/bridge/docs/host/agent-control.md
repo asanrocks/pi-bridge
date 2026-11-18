@@ -9,7 +9,7 @@ Source: `src/host/agent-control/` (`control.ts` the live tree, capacity, waits,
 and residency; `tools.ts` the pi tool surface and its Codex parameter rules;
 `mail.ts` the inter-agent envelope and settlement payloads; `addressing.ts` the
 canonical task-path grammar; `policy.ts` the role briefs), the
-`spawnControlledAgent` path in `src/host/worker/worker-local.ts` (Session
+`spawnControlledAgent` path in `src/host/worker/agent-coordinator.ts` (Session
 creation, context fragments, the path/stem mapping), and
 `src/core/agent-contract.ts` (the tool names and the mail payload the host
 writes and the browser reads). Tool behaviour is specified against Codex's v2

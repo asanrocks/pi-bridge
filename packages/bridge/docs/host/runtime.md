@@ -70,12 +70,13 @@ attach and stamps the frames it forwards, which is the rule in
 [core protocol](../core/protocol.md).
 
 `src/host/worker/worker-local.ts` is that contract's in-process implementation. It
-owns the Activation registry, the agent-control tools
+owns the Activation registry, the agent-control tools and their Worker half
 (`src/host/agent-control/`: the live tree, the tool semantics, the capacity,
-wait, and residency policies, and the role briefs; the spawn chooses the
-child's SessionManager directory, which is what makes the tree the storage
-layout, and `stemForAgentPath` is the one place that path/stem mapping is
-computed), the controlled-agent adapter
+wait, and residency policies, and the role briefs;
+`worker/agent-coordinator.ts`: spawning, dormant loading, delivery, the last
+execution outcome, the collaboration briefs, and the `stemForAgentPath` mapping
+— the spawn chooses the child's SessionManager directory, which is what makes
+the tree the storage layout), the controlled-agent adapter
 (`worker/controlled-agent.ts`: the runtime-to-`ControlledAgent` binding spawn and
 resume share, the capability `close` releases, and the fork-bounded transcript
 read), fresh-Session creation (`worker/session-creation.ts`: the tracked

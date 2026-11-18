@@ -21,10 +21,11 @@
 // replaced is refused — never retargeted at the successor — which is what lets
 // a remote link trust its own late work.
 //
-// The agent-control tools are presented through one adapter
-// (`controlled-agent.ts`), which binds a registered Activation's runtime to the
-// control plane's `ControlledAgent` and hands the record back to the registry
-// on close; spawn and resume share it, so both answer alike.
+// The agent-control tools are the coordinator's (`agent-coordinator.ts`): it
+// builds and registers a spawned child, loads a dormant one, delivers
+// fragments, and keeps the state that outlives a runtime. The runtime-to-
+// `ControlledAgent` adapter it binds through is `controlled-agent.ts`; spawn
+// and resume share it, so both answer alike.
 //
 // The address-addressed lifecycle verbs — stop, Trash, placement — are their own
 // capability (`session-lifecycle.ts`): they change what an address is rather than
@@ -33,31 +34,13 @@
 // ============================================================================
 
 import { randomUUID } from "node:crypto";
-import { existsSync, renameSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import {
 	type ModelRuntime,
 	ModelRuntime as ModelRuntimeImpl,
-	SessionManager,
 	type SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type { SessionListCursor, SessionOutcome, SessionRef } from "../../core/index.ts";
-import {
-	type AgentAddress,
-	type AgentResumeContext,
-	type AgentSpawnContext,
-	type AgentStatus,
-	type AgentToolProvider,
-	type ControlledAgent,
-	createAgentControl,
-	interAgentBody,
-	MAX_CONCURRENT_TURNS,
-	POLICY_CUSTOM_TYPE,
-	ROOT_PATH,
-	type SpawnAgentRequest,
-	settledStatus,
-	subAgentPolicy,
-} from "../agent-control/index.ts";
 import {
 	createSessionListings,
 	type ListingLiveSession,
@@ -68,22 +51,14 @@ import { setWorkerTitle } from "../process-title.ts";
 import {
 	DEFAULT_IDLE_GC_MS,
 	DEFAULT_UNFLUSHED_IDLE_GC_MS,
-	type SessionRuntime,
 	type SessionRuntimeBuilder,
 	type SessionRuntimeOptions,
 } from "../session-runtime/index.ts";
 import type { ProjectConfig, StorageLock } from "../storage/contract.ts";
-import {
-	acquireStorageLock,
-	migrateLegacyTrashDir,
-	normalizeStem,
-	reserveSessionFile,
-	resolveStemPath,
-	stemFromSessionPath,
-} from "../storage/index.ts";
+import { acquireStorageLock, migrateLegacyTrashDir, normalizeStem, resolveStemPath } from "../storage/index.ts";
 import { type ActivationRecord, ActivationRegistry } from "./activation-registry.ts";
+import { createAgentCoordinator } from "./agent-coordinator.ts";
 import type { SessionPage, WorkerEvent, WorkerRegistration, WorkerService } from "./contract.ts";
-import { bindControlledAgent, lastAssistantText } from "./controlled-agent.ts";
 import { createObservationTable } from "./observation-table.ts";
 import { createSessionCreation } from "./session-creation.ts";
 import { createSessionLifecycle } from "./session-lifecycle.ts";
@@ -92,19 +67,6 @@ import { createLocalEnvironment, loadExtensionProviders } from "./worker-environ
 /** How the Worker builds a Session runtime, unbound. The default is the
  * component's factory; tests inject one to control the pi runtime. */
 export type LocalRuntimeFactory = (opts: SessionRuntimeOptions) => Promise<SessionRuntimeBuilder>;
-
-/** The file stem a canonical task path names, read from any Session in the same
- * tree: a child is stored at `<spawner stem>/<task name>`, so the tree hangs off
- * the root's stem and everything below `/root` is a directory below it. Exported
- * for its unit test; the Worker is the only caller.
- *
- * The one place the path/stem mapping exists. The control plane asks the Worker
- * for an address instead of deriving one, so a layout change stops here. */
-export function stemForAgentPath(sessionStem: string, sessionPath: string, path: string): string {
-	const suffix = sessionPath.slice(ROOT_PATH.length);
-	const rootStem = suffix === "" ? sessionStem : sessionStem.slice(0, -suffix.length);
-	return `${rootStem}${path.slice(ROOT_PATH.length)}`;
-}
 
 export interface LocalWorkerOptions {
 	/** The Project configuration this Worker serves. */
@@ -235,43 +197,6 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		});
 	};
 
-	/** Every live runtime, for agent control's context fragments. The link is by
-	 * `sessionId` rather than by record: a Session's id is minted by its file, so
-	 * it can differ from the one a record captured at registration, and the
-	 * spawner's id is whatever the runtime reports when a child is created. */
-	const runtimeFor = (sessionId: string): SessionRuntime | undefined => {
-		for (const record of registry.live()) if (record.runtime.sessionId === sessionId) return record.runtime;
-		return undefined;
-	};
-
-	/** The last execution outcome each Session reported, by session id. The root
-	 * has no agent record, so this is the only truthful source for its
-	 * `list_agents` status; a transcript read cannot tell interrupted from done. */
-	const lastOutcomes = new Map<string, SessionOutcome>();
-
-	/** The collaboration brief each Session was given, by session id, and the
-	 * runtimes already watching for compaction. A brief is a context fragment, so
-	 * a summary can replace the history it lived in; re-sending it after the
-	 * compaction keeps Codex's role instructions in front of the model. */
-	const policyBriefings = new Map<string, string>();
-	const watchedRuntimes = new WeakSet<SessionRuntime>();
-
-	/** Keep a Session's brief across compaction. One subscription per runtime: a
-	 * resumed Session gets a new runtime, and the briefing map outlives it. */
-	const rearmPolicy = (runtime: SessionRuntime, content: string): void => {
-		policyBriefings.set(runtime.sessionId, content);
-		if (watchedRuntimes.has(runtime)) return;
-		watchedRuntimes.add(runtime);
-		runtime.onCompacted(() => {
-			const briefing = policyBriefings.get(runtime.sessionId);
-			if (briefing === undefined) return;
-			void runtime
-				.commands()
-				.sendContextMessage(POLICY_CUSTOM_TYPE, briefing)
-				.catch(() => {});
-		});
-	};
-
 	const registry = new ActivationRegistry({
 		incarnation,
 		createRuntime: async (project, _stem, abs) =>
@@ -280,7 +205,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 				agentDir: options.agentDir,
 				modelRuntime: options.modelRuntime,
 				sessionPath: abs,
-				agentTools: control,
+				agentTools: agents.control,
 			}),
 		idleGcMs,
 		unflushedIdleGcMs,
@@ -291,7 +216,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			// execution boundary carries an outcome (host/runtime.md §Queue publication).
 			listings.note({ kind: "settled", address: ref });
 			if (settlement.boundary === "execution") {
-				lastOutcomes.set(ref.sessionId, settlement.outcome);
+				agents.noteOutcome(ref.sessionId, settlement.outcome);
 				emitSettled(ref, settlement.outcome);
 			}
 			refreshTitle();
@@ -314,8 +239,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		onRegistered: (record) => {
 			// A resumed Session's brief outlives the runtime it was given to, so a
 			// new registration re-arms it here, before the first turn.
-			const briefing = policyBriefings.get(record.ref.sessionId);
-			if (briefing !== undefined) rearmPolicy(record.runtime, briefing);
+			agents.rearm(record);
 		},
 		onCollected: (record) => observations.endFor(record),
 	});
@@ -343,6 +267,28 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 	const listings: SessionListings = createSessionListings({ projects, live: liveEntries });
 	listings.onPublication(forwardPublication);
 
+	// ── Agent control (Codex-style multi-agent tools) ────────────────────
+	//
+	// The coordinator owns spawn, resume, delivery, the path/stem mapping, the
+	// collaboration briefs, and the last execution outcome. A spawned child is a
+	// normal Session: built and registered here, then bound through
+	// `controlled-agent.ts` so idle collection cannot reap an agent its parent
+	// still controls.
+	const agents = createAgentCoordinator({
+		project: requireProject,
+		registry,
+		shuttingDown: () => disposed,
+		createRuntime: ({ project, sessionPath, sessionManager, agentTools }) =>
+			options.runtimeFactory({
+				cwd: project.cwd,
+				agentDir: options.agentDir,
+				modelRuntime: options.modelRuntime,
+				sessionManager,
+				sessionPath,
+				agentTools,
+			}),
+	});
+
 	/** Target-addressed commands: the identity a client's target names, the
 	 * admission rule that refuses an identity that ended, and the placement a
 	 * submitted turn implies. */
@@ -364,7 +310,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 				cwd: project.cwd,
 				agentDir: options.agentDir,
 				modelRuntime: options.modelRuntime,
-				agentTools: control,
+				agentTools: agents.control,
 			}),
 		requestedThinkingLevel: (projectId, provider, modelId) =>
 			environment.requestedThinkingLevel(projectId, provider, modelId),
@@ -387,231 +333,6 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		note: (change) => listings.note(change),
 		place: (address, location) => listings.place(address, location),
 		prune: (addresses) => listings.prune(addresses),
-	});
-
-	// ── Agent control (Codex-style multi-agent tools) ────────────────────
-	//
-	// The tools are one presentation of a normal Session. Spawning reuses the
-	// same creation path as `createSession` (fresh Manager, address derivation,
-	// registration, then a first admitted prompt), and holds a capability on the
-	// child so idle collection cannot reap an agent the parent still controls.
-	// Closing releases that capability and collects the runtime; the file stays
-	// and the Session is openable like any other.
-
-	const splitModelRef = (value: string): { provider: string; modelId: string } => {
-		const slash = value.indexOf("/");
-		if (slash <= 0 || slash === value.length - 1) {
-			throw new Error(`model must be provider/modelId, got ${JSON.stringify(value)}`);
-		}
-		return { provider: value.slice(0, slash), modelId: value.slice(slash + 1) };
-	};
-
-	/** Claim a child's address before anything is created. The exclusive create is
-	 * the reservation, so two concurrent spawns cannot both take one task name and
-	 * a name already on disk — a closed child's file, or a crashed spawn's — is
-	 * refused instead of being overwritten. */
-	const claimChildAddress = (project: ProjectConfig, stem: string, path: string): string => {
-		try {
-			return reserveSessionFile(project, stem);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-				throw new Error(`agent path \`${path}\` is already in use`);
-			}
-			throw error;
-		}
-	};
-
-	/** The registry path the controlled-agent adapter's close uses. The registry
-	 * owns disposal and the address bookkeeping, so the adapter only asks. */
-	const agentDeps = { collect: (record: ActivationRecord) => registry.collect(record) };
-
-	/** Create one controlled Session. The whole runtime-owning phase is tracked
-	 * as a registry creation, so shutdown drains any factory still running. */
-	async function spawnControlledAgent(
-		context: AgentSpawnContext,
-		request: SpawnAgentRequest,
-	): Promise<ControlledAgent> {
-		if (disposed) throw new Error("worker is shutting down");
-		const project = requireProject(context.parent.projectId);
-		const parentSessionPath = resolveStemPath(project, context.parent.stem);
-		// A spawned Session's address *is* its file name: the child is stored at
-		// `<spawner stem>/<task name>`, so the path a parent addresses and the file the
-		// daemon scans are one string. Nothing records the relation, and the sidebar's
-		// nesting is a projection of the rows themselves.
-		const childPath = claimChildAddress(
-			project,
-			stemForAgentPath(context.parent.stem, context.parentPath, context.path),
-			context.path,
-		);
-		const childDir = dirname(childPath);
-		// `all` inherits everything the parent has. A Session that has not been
-		// flushed yet has appended no message (`SessionManager` only creates the
-		// file with a user or assistant turn), so there is nothing to inherit and
-		// `all` is `none` — the failure Codex cannot produce, avoided.
-		const forkParent = request.forkTurns === "all" && existsSync(parentSessionPath);
-		return registry.runCreation(async () => {
-			let record: ActivationRecord | undefined;
-			let agent: ControlledAgent | undefined;
-			let builder: SessionRuntimeBuilder;
-			try {
-				const sessionManager = forkParent
-					? SessionManager.forkFrom(parentSessionPath, project.cwd, childDir)
-					: SessionManager.create(project.cwd, childDir);
-				if (forkParent) {
-					// A fork allocates its own leaf and writes it immediately, so the fork is
-					// moved onto the claim before the runtime opens it: the history it carries
-					// is the parent's, the address stays the task name.
-					const forked = sessionManager.getSessionFile();
-					if (forked === undefined) throw new Error("forked Session has no file");
-					renameSync(forked, childPath);
-				}
-				builder = await options.runtimeFactory({
-					cwd: project.cwd,
-					agentDir: options.agentDir,
-					modelRuntime: options.modelRuntime,
-					sessionManager,
-					// `setSessionFile` fills the claim — writing the header, or reloading what
-					// the fork already wrote — instead of allocating a generated leaf.
-					sessionPath: childPath,
-					agentTools: control,
-				});
-			} catch (error) {
-				// Nothing was registered, so the claim goes with the failure and a retry can
-				// use the name.
-				rmSync(childPath, { force: true });
-				throw error;
-			}
-			// A full fork copies the parent's branch into the child's file, so the
-			// child's own result cannot be read past the entry the copy ended at. Codex
-			// reports the turn's text; the boundary is how a file scan can agree.
-			let forkBoundary: string | undefined;
-			if (forkParent) {
-				const inherited = SessionManager.open(builder.sessionFile).getBranch();
-				forkBoundary = inherited[inherited.length - 1]?.id;
-			}
-			try {
-				const stem = stemFromSessionPath(project, builder.sessionFile);
-				if (registry.byAddressAny(project.id, stem) !== undefined) {
-					throw new Error(`Session already active: ${stem}`);
-				}
-				record = await registry.register(builder, {
-					projectId: project.id,
-					sessionId: builder.sessionId,
-					stem,
-				});
-				const runtime = record.runtime;
-				// The row's title is the canonical task name. Without it a child is titled
-				// by its first message, which is the protocol envelope.
-				await runtime.commands().renameSession(request.taskName);
-				if (request.model !== undefined) {
-					const model = splitModelRef(request.model);
-					await runtime.commands().setModel(model.provider, model.modelId);
-				}
-				if (request.reasoningEffort !== undefined) {
-					await runtime.commands().setThinkingLevel(request.reasoningEffort);
-				}
-				// A spawn is agent-initiated work, so it writes no queue place: Inbox and
-				// Later are the user's attention list, and only a user's own prompt may put
-				// a Session there. The child stays Archive (the absence of a place); the
-				// sidebar draws live descendants of a queued Session from the queue
-				// snapshot, so the tree is visible without joining the queue.
-				// Bind before the first prompt: a fast turn can settle before
-				// admission returns, and the completion event must not be lost.
-				agent = bindControlledAgent(record, context, agentDeps, {
-					model: request.model,
-					boundary: forkBoundary,
-				});
-				// Codex briefs a subagent before its first input: the team contract, which
-				// is what tells the child its final answer leaves to its parent without a
-				// tool call. The envelope alone names only the path. A full fork adds the
-				// inherited-history boundary, because the copied branch is context, not
-				// the child's own task.
-				const childPolicy = subAgentPolicy(MAX_CONCURRENT_TURNS, forkParent);
-				await runtime.commands().sendContextMessage(POLICY_CUSTOM_TYPE, childPolicy);
-				rearmPolicy(runtime, childPolicy);
-				// The child's first input is Codex's NEW_TASK envelope: it names the
-				// recipient — the child's own canonical path — and the sender, which is
-				// how a subagent learns who and where it is.
-				await agent.prompt(interAgentBody("NEW_TASK", context.path, context.parentPath, request.message));
-			} catch (error) {
-				if (agent !== undefined) await agent.close();
-				else if (record !== undefined) await registry.collect(record);
-				else await builder.discard();
-				throw error;
-			}
-			if (agent === undefined) throw new Error("agent Session was not registered");
-			return agent;
-		});
-	}
-
-	/** Load the Session an address names, for a fragment whose recipient has no
-	 * runtime. Returns `undefined` when the file no longer exists. */
-	const loadForDelivery = async (address: AgentAddress): Promise<SessionRuntime | undefined> => {
-		const project = requireProject(address.projectId);
-		const abs = resolveStemPath(project, address.stem);
-		if (!existsSync(abs)) return undefined;
-		const record = await registry.open(project, address.stem, abs);
-		return runtimeFor(record.ref.sessionId);
-	};
-
-	const control: AgentToolProvider = createAgentControl({
-		spawn: spawnControlledAgent,
-		// A dormant child is loaded from the address the tree names: the file is the
-		// identity, so a Worker restart or idle collection cannot make a known agent
-		// unreachable. `registry.open` reuses a live registration when the browser
-		// already has the Session open.
-		resume: async (context: AgentResumeContext) => {
-			if (disposed) throw new Error("worker is shutting down");
-			const project = requireProject(context.caller.projectId);
-			// The address is the path below the tree root, hung off the root's stem: the
-			// caller's own stem carries it, so the caller's path measures the suffix to
-			// strip. An absolute target may leave the caller's subtree, which is why the
-			// suffix is measured from the caller rather than from the target.
-			const stem = stemForAgentPath(context.caller.stem, context.callerPath, context.path);
-			const abs = resolveStemPath(project, stem);
-			if (!existsSync(abs)) return undefined;
-			const record = await registry.open(project, stem, abs);
-			return bindControlledAgent(record, context, agentDeps);
-		},
-		// Every durable address the control plane needs comes from the layout the
-		// Worker owns: a spawner's address for a settlement, the root's for a reply.
-		addressOf: (session, sessionPath, path) => ({
-			projectId: session.projectId,
-			stem: stemForAgentPath(session.stem, sessionPath, path),
-		}),
-		// A fragment is Codex's mailbox drain: it lands in the Session's context at
-		// its next request and never starts work on the recipient's behalf.
-		deliver: async (agentId, fragment, address) => {
-			const runtime = runtimeFor(agentId) ?? (address === undefined ? undefined : await loadForDelivery(address));
-			if (runtime === undefined) throw new Error(`agent with id ${agentId} not found`);
-			// Only agent mail is transcript content; the collaboration brief is policy
-			// the model reads and the human does not see.
-			const mail =
-				fragment.kind === "agent_message" ? { display: true, details: fragment.details } : { display: false };
-			await runtime.commands().sendContextMessage(fragment.customType, fragment.content, mail);
-			if (fragment.kind === "policy") rearmPolicy(runtime, fragment.content);
-		},
-		// A collected Session has no turn left to steer, so it cannot wake a wait.
-		watchInput: (agentId, listener) => runtimeFor(agentId)?.onInput(listener) ?? (() => {}),
-		// The snapshot a wait compares against after installing its listener: input
-		// admitted in between is still counted, so the wake cannot be lost.
-		inputSequence: (agentId) => runtimeFor(agentId)?.inputSequence() ?? 0,
-		// The tree root is a Session like any other but holds no control capability,
-		// so its status comes from the runtime and the last execution outcome, not
-		// from a record: a transcript read cannot tell an interrupted root from a
-		// completed one.
-		probe: async (agentId): Promise<AgentStatus | undefined> => {
-			const runtime = runtimeFor(agentId);
-			const outcome = lastOutcomes.get(agentId);
-			if (runtime === undefined) return outcome === undefined ? undefined : settledStatus(outcome, undefined);
-			if (runtime.activity().phase !== "idle") return "running";
-			const message = lastAssistantText(runtime.sessionFile);
-			return outcome === undefined
-				? message === undefined
-					? "pending_init"
-					: { completed: message }
-				: settledStatus(outcome, message);
-		},
 	});
 
 	return {
