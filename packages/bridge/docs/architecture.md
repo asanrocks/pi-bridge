@@ -107,7 +107,14 @@ React web client: Session reading, steering, and rendering
 ```
 
 The layers are logically separate even though the daemon runs them in one
-Node process.
+Node process. Today one TypeScript program over `src/` compiles all of them, so
+the separation is stated by `scripts/check-bridge-boundaries.mjs` rather than by
+module resolution: a component table names every component directory, its
+public entries (`index.ts` and a type-only `contract.ts` where one exists), the
+modules those entries may wrap, its sanctioned test doors, and its exhaustive
+outside world, while a layer rule orders `core` → `viewmodel` → `host` and the
+web client and confines `node:*` to the host. The rule is checked rather than
+impossible, because a private file stays reachable by relative path.
 
 **Core and ViewModel.** `core` is pure and browser-safe. Its Document component
 (`src/core/document/`) owns the canonical Document, Entry, and Patch model and

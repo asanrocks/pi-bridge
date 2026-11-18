@@ -1,0 +1,135 @@
+# ADR 24: Compiler-Visible Component Boundaries
+
+**Status:** Proposed.
+
+## Context
+
+`src/` is one TypeScript program over four layers (`core`, `viewmodel`,
+`host`) plus the web client under `web/src/`. The layering is a real design —
+`architecture.md §3` names what each component owns — but nothing in the module
+system expresses it. Every layer imports its neighbours through source-relative
+paths, so an illegal import is only a rule, not a resolution error.
+
+Three costs follow, all measurable today:
+
+1. **Each layer restates its neighbour's interface.** Adding one session verb
+   edits about fourteen files: the wire contract, the socket decoder, the reply
+   decoder, the transport verb table, `DaemonVerbs`, the daemon implementation,
+   `WorkerService`, the worker request union, the worker client, the worker
+   server, the target-command surface, the actor's admission, the Manager, and
+   the browser client. Most of those edits restate a payload the layer above
+   already declared.
+2. **Five data boundaries are maintained independently.** The browser request
+   decoder (`src/host/transport/decode.ts`), the reply decoders
+   (`src/core/protocol/replies.ts`), the cache reader
+   (`src/core/replication/cache.ts`), the worker frame parser
+   (`src/host/worker/worker-protocol.ts`), and the projection boundary
+   (`src/core/projection/convert.ts`) each maintain a separate data contract.
+   The first four validate or narrow untrusted wire/storage values; the
+   projection maps pi's `SessionEntry` values into the bridge model and relies
+   on assertions where its input types do not express the decided invariant.
+   A field or invariant added to one boundary is invisible to the rest until a
+   test notices.
+3. **The rules that do exist cannot be enforced by the compiler.** They are
+   checked by `scripts/check-bridge-boundaries.mjs`, which parses imports and
+   compares them with a component table. It is thorough, and it is 1,207 lines
+   of bespoke analysis standing in for a linker.
+
+What already works and must survive this change:
+
+- The component table itself: every component names its public entries
+  (`index.ts`, type-only `contract.ts`), the modules those entries may wrap, its
+  sanctioned test doors, and its exhaustive outside world.
+- Type-only contract doors. `src/core/protocol/contract.ts`,
+  `src/host/transport/contract.ts`, and `src/host/worker/contract.ts` already
+  let a consumer name a seam without reaching the implementation behind it —
+  which is what keeps Replication from closing a runtime cycle through the
+  client.
+- `WorkerService` is already a values-and-opaque-ids seam, so an in-process
+  Worker and a socket Worker are genuinely interchangeable.
+- The RPC maps (`RpcVerb`, `RpcRequestFor<V>`, `RpcReplyFor<V>`,
+  `VerbHandlerFor<V>`, `RpcVerbDrift`) already correlate a handler with its own
+  payload and reply, so a verb table is the natural next step rather than a new
+  abstraction.
+- `src/core/reactor.ts` and `src/host/lifecycle-scope.ts` are reusable
+  ownership primitives; the host has not converged on one of them yet.
+
+## Decision
+
+Make the existing boundary design compiler-visible, then derive runtime
+validation from the same declarations, and only then split the two files that
+today hold most of the host's implicit state.
+
+The order is deliberate. A split performed before the boundaries are
+compiler-visible produces more files that still share one implicit state, which
+is the shape `web/src/infra/session/` already shows: twenty files that
+re-declare one contract. A split performed after it moves one owner at a time
+behind a contract the compiler can check.
+
+Nine commits, each of which compiles and leaves the suite green:
+
+| # | Commit | Acceptance criteria |
+| --- | --- | --- |
+| 1 | `docs(bridge): define compiler boundary plan` | This record and one current-truth paragraph in `architecture.md §3`. No behavior change. `check:bridge-doc-refs` passes. |
+| 2 | `build(bridge): add internal project boundaries` | Per-layer TypeScript projects (`core`, `viewmodel`, `host`) with declaration output and references; the existing graph still compiles; no emitted runtime change. `npm run check` passes. |
+| 3 | `refactor(bridge): close core and viewmodel surfaces` | Cross-layer imports resolve through the layer projects, while component-private-file and public-entry rules remain enforced by the boundary gate until they are separately made compiler-visible. `core` imports nothing from `viewmodel` or `host`; `viewmodel` imports only `core`; neither reaches `node:*`. The boundary gate still passes with its allowlists narrowed, not widened. |
+| 4 | `refactor(bridge): narrow host capability contracts` | Session commands, observations, listings, repository reads, and lifecycle are named as separate capabilities instead of one broad service. Consumers stop importing `manager.ts`, `daemon.ts`, and worker internals. Behavior unchanged; focused host tests pass. |
+| 5 | `feat(bridge): add bridge-owned protocol schemas` | One browser-safe module declares request, reply, push, and worker-frame shapes and derives both static types and runtime checks from it. The wire stays bridge-owned: pi's types are mapped at the projection boundary, never the wire's source of truth. Malformed-frame tests cover missing discriminators, wrong payload types, and unknown variants. |
+| 6 | `refactor(bridge): migrate browser RPC validation` | Socket decode, reply decode, and the typed client read the shared schemas. `replies.ts` keeps only the checks a schema cannot state (for example a creation reply that must carry an operation id). Adding a verb edits one declaration plus its wiring. |
+| 7 | `refactor(bridge): migrate worker wire validation` | Worker client, server, socket probe, and frame parser read the same schemas, so an invalid remote frame is refused before dispatch. `WorkerService` stays the semantic boundary and keeps no encoding knowledge. Worker lifecycle tests pass. |
+| 8 | `investigate(bridge): establish lifecycle ownership model` | Map the distinct semantics of `reactor`, `lifecycle-scope`, `Connection`, actor admission, worker-link ownership, and git-stamp observation. Select one shared primitive only if it expresses every required state transition without weakening admission, drain, disposal, or terminal-event ordering. A follow-up implementation is accepted only with focused tests proving those invariants; otherwise the current helpers remain and the divergence is documented. |
+| 9 | `refactor(bridge): split daemon and session runtime by ownership` | `manager.ts` and `daemon.ts` are split only along capabilities established in commits 4 to 8, each extracted component owning one state and exposing one contract. No extracted component reads another's private state. Session, transport, worker, queue, and daemon-info tests pass; `npm run check` stays clean. |
+
+The wave is done when all of the following hold:
+
+- adding a protocol verb changes one schema or contract declaration plus its
+  implementation wiring, with no hand-written decode, reply, or worker-union
+  edit;
+- an illegal layer import fails type checking before the boundary gate runs;
+  component-private-file and public-entry violations remain boundary-gate
+  failures until that rule is compiler-visible;
+- `core` and `viewmodel` compile without Node or DOM types;
+- malformed WebSocket and worker input is refused at the trust boundary;
+- no component outside `host/session-runtime/` and `host/worker/` names
+  `manager.ts`, `daemon.ts`, or a worker implementation file.
+
+## What the boundary gate keeps
+
+Project references enforce resolution, direction, and the absence of `node:*`
+in browser-safe layers. They do not express:
+
+- that every immediate subdirectory of `src/core/`, `src/host/`, and
+  `web/src/infra/` is a declared component;
+- that a test may reach exactly one sanctioned door;
+- that a wrapping entry may re-export only the modules its component declared
+  (`exportedModules`), so an implementation file cannot become public by being
+  added to a barrel, and a renamed module fails instead of leaving a stale
+  allowance;
+- that a DOM-free entry may not re-export a `.tsx` module;
+- the documentation, styling-token, and icon contracts.
+
+Those stay with `scripts/check-bridge-boundaries.mjs`,
+`scripts/check-bridge-doc-refs.mjs`, and their siblings. During the migration
+the gate remains authoritative for the doors it already checks, and every
+narrowing of a TypeScript project must be matched by a narrowing of the table,
+so the two mechanisms agree while both exist.
+
+## Consequences
+
+- Internal project references add build configuration and a second place to
+  notice when a layer gains a file. In exchange, an illegal import fails in the
+  editor and in `tsc`, and the boundary gate shrinks to the rules a compiler
+  cannot state.
+- Schemas add a runtime cost at crossings the bridge already pays for by hand;
+  they remove the possibility that a decoder and a type disagree. The bridge
+  keeps owning its wire so pi's types can change without invalidating cache
+  records or the browser build.
+- Splitting `manager.ts` and `daemon.ts` last means the largest files stay large
+  for most of the wave. That is the point: their size is a symptom of shared
+  implicit state, and the earlier commits are what make the split mechanical
+  rather than textual.
+
+Out of scope for this record: the daemon-global credential services, the
+duplicated listing-summary and git-runner derivations, and the web feature
+decomposition. Each is a separate change against the boundaries this record
+establishes.
