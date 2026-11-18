@@ -57,7 +57,10 @@ be told about next. The one state-dependent refusal left in a handler is
 the frame is.
 
 A server push has no `id`. The connection demultiplexes by the presence of
-`id`: an id is RPC reply traffic, and no id is push traffic. The client
+`id`: an id is RPC reply traffic, and no id is push traffic. The protocol owns
+the push-kind table (`core/protocol/pushes.ts`), exhaustive over
+`ServerPushMessage`, so a declared kind is recognized without a second
+hand-written set and a new kind fails to compile until it is named. The client
 `BridgeClient` applies `replace` and `patch` pushes to its `DocumentMirror`,
 while exposing all pushes to the web store.
 

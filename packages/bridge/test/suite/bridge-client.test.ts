@@ -537,6 +537,20 @@ describe("BridgeClient", () => {
 		expect(errors).toEqual(["message is not a frame"]);
 	});
 
+	it("recognizes every declared push kind", () => {
+		const { client, transport, errors } = makeWatched();
+		const seen: string[] = [];
+		client.onPush = (push) => seen.push(push.kind);
+		// The kinds the mirror does not apply need no payload to be identified:
+		// `kind` is the union's discriminant (`pushes.ts`). A kind the protocol
+		// declares but the table forgot would be reported as unknown here.
+		transport.inject({ kind: "daemon_info_changed" });
+		transport.inject({ kind: "worker_unavailable" });
+		transport.inject({ kind: "session_closed" });
+		expect(seen).toEqual(["daemon_info_changed", "worker_unavailable", "session_closed"]);
+		expect(errors).toEqual([]);
+	});
+
 	it("surfaces an unknown push kind and keeps processing recognized frames", () => {
 		const { client, transport, errors } = makeWatched();
 		const seen: string[] = [];

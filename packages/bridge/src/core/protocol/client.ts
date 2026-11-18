@@ -29,6 +29,7 @@ import type {
 	SessionLocation,
 	SnapshotState,
 } from "./contract.ts";
+import { isServerPushMessage } from "./pushes.ts";
 import {
 	decodeAckReply,
 	decodeAsrCredentialsReply,
@@ -48,19 +49,6 @@ import {
 	decodeRecoverTurnReply,
 	decodeTextPolishReply,
 } from "./replies.ts";
-
-/** The push kinds on the wire (`ServerPushMessage`): an object frame with no
- * `id` and a kind outside this set is a protocol violation — the daemon and
- * the app ship together, so an unrecognized kind is version skew. */
-const PUSH_KINDS = new Set([
-	"replace",
-	"patch",
-	"queue_changed",
-	"session_settled",
-	"daemon_info_changed",
-	"worker_unavailable",
-	"session_closed",
-]);
 
 // ---------------------------------------------------------------------------
 // Transport interface (constructor-injected, browser-safe)
@@ -396,11 +384,11 @@ export class BridgeClient {
 		if (!("id" in msg) || msg.id === undefined) {
 			// The daemon and the app ship together; an unrecognized frame means a
 			// version skew nothing below this seam can recover from.
-			if (typeof msg.kind !== "string" || !PUSH_KINDS.has(msg.kind)) {
+			if (!isServerPushMessage(msg)) {
 				this.protocolError(`unknown frame kind: ${String(msg.kind)}`);
 				return;
 			}
-			const push = msg as unknown as ServerPushMessage;
+			const push = msg;
 			if (push.kind === "replace") {
 				// A replace is an address-bearing initial sync: it establishes the
 				// attachment generation this mirror replicates (architecture.md §7). The
