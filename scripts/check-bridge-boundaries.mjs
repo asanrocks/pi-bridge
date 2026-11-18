@@ -280,6 +280,26 @@ export function createComponents(packageRoot) {
 			name: "ViewModel",
 			directory: join(sourceRoot, "viewmodel"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
+			// The entry re-exports each projection mechanism by name. Declaring the
+			// list keeps a new implementation file private until someone decides it
+			// is part of the projection's surface; a rename fails instead of leaving
+			// a stale allowance.
+			exportedModules: new Set([
+				"accounting",
+				"apply-patch",
+				"contract",
+				"identity",
+				"models",
+				"navigation",
+				"paths",
+				"projection",
+				"provider-error",
+				"pulls",
+				"shell-command",
+				"summary",
+				"tree",
+				"viewModelProjection",
+			]),
 			testDoors: new Set(),
 			// The pure Document projection: browser-safe core types and helpers,
 			// nothing from the host, store, transport, persistence, or Node.

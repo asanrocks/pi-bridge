@@ -212,7 +212,9 @@ connection and event paths.
 data, and it is one component: `index.ts` is the only public entry (thin value
 re-exports), `contract.ts` is its type-only contract, and the implementation
 modules (`projection`, `viewModelProjection`, `identity`, `navigation`,
-`summary`, `pulls`, `models`, and the sibling parsers) are private. `scripts/check-bridge-boundaries.mjs`
+`summary`, `pulls`, `models`, and the sibling parsers) are private. The entry
+declares the modules it may re-export, so a new helper beside them stays private
+until it is added to that list. `scripts/check-bridge-boundaries.mjs`
 enforces both directions — an outside import may reach only the entry or the
 contract, and the component may import only browser-safe `core` — so React,
 the store, the transport, persistence, and Node cannot enter the projection.

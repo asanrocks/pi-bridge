@@ -905,6 +905,19 @@ test("rejects an Entry projection entry re-exporting its private conversion", as
 	assert.match(found[0], /Entry projection declares only/);
 });
 
+test("rejects a ViewModel entry re-exporting a private module", async (t) => {
+	// A new projection helper becomes public only by naming it in the table: the
+	// entry is the projection's surface, not a barrel over every file beside it.
+	const root = await fixture(t, {
+		"src/viewmodel/internal.ts": "export const helper = 1;\n",
+		"src/viewmodel/index.ts": 'export { helper } from "./internal.ts";\n',
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /src\/viewmodel\/index\.ts re-exports "\.\/internal\.ts"/);
+	assert.match(found[0], /ViewModel declares only/);
+});
+
 test("rejects a Protocol entry re-exporting its private push table", async (t) => {
 	// `pushes.ts` narrows parsed frames for the client; it is not part of the
 	// envelopes, limits, decoders, codec, or client the entry promises.
