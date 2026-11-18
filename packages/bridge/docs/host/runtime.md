@@ -76,9 +76,12 @@ the agent-control tools (`src/host/agent-control/`: the live tree, the tool
 semantics, the capacity, wait, and residency policies, and the role briefs; the
 spawn chooses the child's SessionManager directory, which is what makes the
 tree the storage layout, and `stemForAgentPath` is the one place that path/stem
-mapping is computed),
-and delegates the observation table to `src/host/worker/observation-table.ts`. The
-listings component (`src/host/listings/`) owns what a Session is in a listing:
+mapping is computed), the controlled-agent adapter
+(`worker/controlled-agent.ts`: the runtime-to-`ControlledAgent` binding spawn and
+resume share, the capability `close` releases, and the fork-bounded transcript
+read), and delegates the observation table to
+`src/host/worker/observation-table.ts`.
+The listings component (`src/host/listings/`) owns what a Session is in a listing:
 the durable placement store, the Project's history rows
 (`listings/catalog.ts`: directory scan, durable metadata parse, live overlay),
 and the Worker's materialized queue with its versioned publications. The

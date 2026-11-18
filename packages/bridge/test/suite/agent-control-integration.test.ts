@@ -24,8 +24,9 @@ import { createSessionRuntime } from "../../src/host/session-runtime/index.ts";
 import type { ProjectConfig } from "../../src/host/storage/contract.ts";
 import { resolveStemPath } from "../../src/host/storage/index.ts";
 import type { ActivationRecord } from "../../src/host/worker/activation-registry.ts";
+import { lastAssistantTextBefore } from "../../src/host/worker/controlled-agent.ts";
 import { createLocalWorker, type LocalWorker } from "../../src/host/worker/index.ts";
-import { lastAssistantTextBefore, stemForAgentPath } from "../../src/host/worker/worker-local.ts";
+import { stemForAgentPath } from "../../src/host/worker/worker-local.ts";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 

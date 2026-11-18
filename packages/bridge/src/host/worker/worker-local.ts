@@ -20,6 +20,11 @@
 // record's registration-scoped commands. A target whose Activation was
 // replaced is refused — never retargeted at the successor — which is what lets
 // a remote link trust its own late work.
+//
+// The agent-control tools are presented through one adapter
+// (`controlled-agent.ts`), which binds a registered Activation's runtime to the
+// control plane's `ControlledAgent` and hands the record back to the registry
+// on close; spawn and resume share it, so both answer alike.
 // ============================================================================
 
 import { randomUUID } from "node:crypto";
@@ -28,17 +33,10 @@ import { dirname, join } from "node:path";
 import {
 	type ModelRuntime,
 	ModelRuntime as ModelRuntimeImpl,
-	type SessionEntry,
 	SessionManager,
 	type SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import {
-	AGENT_MESSAGE_CUSTOM_TYPE,
-	type SessionListCursor,
-	type SessionLocation,
-	type SessionOutcome,
-	type SessionRef,
-} from "../../core/index.ts";
+import type { SessionListCursor, SessionLocation, SessionOutcome, SessionRef } from "../../core/index.ts";
 import {
 	type AgentAddress,
 	type AgentResumeContext,
@@ -83,33 +81,10 @@ import {
 } from "../storage/index.ts";
 import { type ActivationRecord, ActivationRegistry } from "./activation-registry.ts";
 import type { SessionAddress, SessionPage, WorkerEvent, WorkerRegistration, WorkerService } from "./contract.ts";
+import { bindControlledAgent, lastAssistantText } from "./controlled-agent.ts";
 import { createObservationTable } from "./observation-table.ts";
 import { createTargetCommands } from "./target-commands.ts";
 import { createLocalEnvironment, loadExtensionProviders } from "./worker-environment.ts";
-
-/** The last assistant text a branch produced, stopping at the entry a full fork
- * copied last: inherited parent messages are the parent's answer, not this
- * agent's, and Codex reports the turn's text rather than the transcript's.
- * Exported for its unit test; the Worker is the only caller. */
-export function lastAssistantTextBefore(
-	entries: readonly SessionEntry[],
-	boundaryId: string | undefined,
-): string | undefined {
-	for (let index = entries.length - 1; index >= 0; index--) {
-		const entry = entries[index];
-		if (entry === undefined) continue;
-		if (entry.id === boundaryId) return undefined;
-		if (entry.type !== "message" || entry.message.role !== "assistant") continue;
-		const text = entry.message.content
-			.filter((part) => part.type === "text")
-			.map((part) => part.text)
-			.join("\n")
-			.trim();
-		if (text !== "") return text;
-	}
-	return undefined;
-}
-
 /** How the Worker builds a Session runtime, unbound. The default is the
  * component's factory; tests inject one to control the pi runtime. */
 export type LocalRuntimeFactory = (opts: SessionRuntimeOptions) => Promise<SessionRuntimeBuilder>;
@@ -383,18 +358,6 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 	// Closing releases that capability and collects the runtime; the file stays
 	// and the Session is openable like any other.
 
-	/** The last assistant text a Session produced *itself*, used for a completion
-	 * event. Read from the durable branch rather than tracked live: a settled child
-	 * may have been compacted, and its file is the result the user would see. */
-	const lastAssistantText = (sessionFile: string, boundaryId?: string): string | undefined => {
-		try {
-			return lastAssistantTextBefore(SessionManager.open(sessionFile).getBranch(), boundaryId);
-		} catch {
-			// An unflushed or unreadable file has no result to report.
-			return undefined;
-		}
-	};
-
 	const splitModelRef = (value: string): { provider: string; modelId: string } => {
 		const slash = value.indexOf("/");
 		if (slash <= 0 || slash === value.length - 1) {
@@ -418,69 +381,9 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		}
 	};
 
-	/** One controlled Session's operations over an activation. Spawn and resume
-	 * both end here, so a reloaded child answers exactly like a spawned one: the
-	 * capability pins the runtime, settlements are observed once, and every
-	 * operation goes through the registration's commands rather than through a
-	 * runtime the caller may not own. */
-	const bindControlledAgent = (
-		record: ActivationRecord,
-		identity: {
-			readonly parentId: string;
-			readonly rootId: string;
-			readonly depth: number;
-			readonly path: string;
-			readonly ancestry: readonly string[];
-		},
-		options: { readonly model?: string; readonly boundary?: string } = {},
-	): ControlledAgent => {
-		const runtime = record.runtime;
-		const capability = runtime.capability();
-		const listeners = new Set<(outcome: SessionOutcome) => void>();
-		let lastOutcome: SessionOutcome | undefined;
-		let closed = false;
-		// The subscription is installed synchronously, so a settlement that lands
-		// before this returns still reaches every listener.
-		const unsubscribe = runtime.onSettled((settlement) => {
-			if (settlement.boundary !== "execution") return;
-			lastOutcome = settlement.outcome;
-			for (const listener of [...listeners]) listener(settlement.outcome);
-		});
-		return {
-			id: record.ref.sessionId,
-			ref: record.ref,
-			parentId: identity.parentId,
-			rootId: identity.rootId,
-			depth: identity.depth,
-			path: identity.path,
-			ancestry: [...identity.ancestry],
-			...(options.model === undefined ? {} : { model: options.model }),
-			isBusy: () => runtime.activity().phase !== "idle",
-			prompt: (message) => runtime.commands().prompt(message),
-			// Codex's `TriggerTurn` for agent mail: the same envelope `send_message`
-			// queues, but the recipient starts work if it is idle. It lands as an agent
-			// message, so the transcript never claims the human wrote it.
-			startTask: (content, details) =>
-				runtime.commands().startWithContextMessage(AGENT_MESSAGE_CUSTOM_TYPE, content, { display: true, details }),
-			interrupt: () => runtime.commands().abort(),
-			close: async () => {
-				if (closed) return;
-				closed = true;
-				unsubscribe();
-				await capability.release();
-				await registry.collect(record);
-			},
-			lastMessage: () => Promise.resolve(lastAssistantText(record.runtime.sessionFile, options.boundary)),
-			onSettled: (listener) => {
-				if (lastOutcome !== undefined) {
-					listener(lastOutcome);
-					return () => {};
-				}
-				listeners.add(listener);
-				return () => listeners.delete(listener);
-			},
-		};
-	};
+	/** The registry path the controlled-agent adapter's close uses. The registry
+	 * owns disposal and the address bookkeeping, so the adapter only asks. */
+	const agentDeps = { collect: (record: ActivationRecord) => registry.collect(record) };
 
 	/** Create one controlled Session. The whole runtime-owning phase is tracked
 	 * as a registry creation, so shutdown drains any factory still running. */
@@ -574,7 +477,10 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 				// snapshot, so the tree is visible without joining the queue.
 				// Bind before the first prompt: a fast turn can settle before
 				// admission returns, and the completion event must not be lost.
-				agent = bindControlledAgent(record, context, { model: request.model, boundary: forkBoundary });
+				agent = bindControlledAgent(record, context, agentDeps, {
+					model: request.model,
+					boundary: forkBoundary,
+				});
 				// Codex briefs a subagent before its first input: the team contract, which
 				// is what tells the child its final answer leaves to its parent without a
 				// tool call. The envelope alone names only the path. A full fork adds the
@@ -625,7 +531,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			const abs = resolveStemPath(project, stem);
 			if (!existsSync(abs)) return undefined;
 			const record = await registry.open(project, stem, abs);
-			return bindControlledAgent(record, context, {});
+			return bindControlledAgent(record, context, agentDeps);
 		},
 		// Every durable address the control plane needs comes from the layout the
 		// Worker owns: a spawner's address for a settlement, the root's for a reply.
