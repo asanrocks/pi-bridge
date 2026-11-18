@@ -18,6 +18,13 @@
 // new one cannot appear without a table entry. `createEntryPoints` closes the
 // one bypass path resolution cannot see: the barrels that re-export layers.
 //
+// A component may also declare the modules its public entry is allowed to wrap
+// (`exportedModules`). Every relative re-export in that entry must name one of
+// them, so a new implementation file cannot become public by being added to the
+// barrel, and a declared module that was renamed fails instead of leaving a
+// stale allowance. Only components that declare the set are checked: the door
+// itself is still `index.ts` / `contract.ts`.
+//
 // Tests are covered by the same rule so a cross-component test cannot grow a
 // private dependency on an implementation. Each component names its sanctioned
 // test doors explicitly: a test double that installs fixtures through the
@@ -209,6 +216,22 @@ export function createComponents(packageRoot) {
 			name: "Worker",
 			directory: join(sourceRoot, "host", "worker"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
+			// The entry wraps the deployment seam (local, host, client, process) and
+			// the protocol/socket helpers a Daemon or a CLI needs to reach a Worker.
+			// The capability modules the entry composes — the environment, commands,
+			// lifecycle, creation, coordination, and the private registry/observation
+			// table — are not a caller's surface, so re-exporting one fails the gate.
+			exportedModules: new Set([
+				"contract",
+				"daemon-socket",
+				"discovery",
+				"worker-client",
+				"worker-host",
+				"worker-local",
+				"worker-process",
+				"worker-protocol",
+				"worker-server",
+			]),
 			// The Activation registry and the observation table are Worker
 			// internals with no public entry; their unit tests are the door.
 			testDoors: new Set([
@@ -714,6 +737,23 @@ export function importSpecifiers(source) {
 	return [...new Set(specifiers)];
 }
 
+/** Module specifiers of `export ... from` clauses only. A component's public
+ * entry is checked against this instead of every specifier it contains, so an
+ * ordinary import in the entry does not have to name a public module. */
+export function exportSpecifiers(source) {
+	const tokens = tokenize(source);
+	const specifiers = [];
+
+	for (let index = 0; index < tokens.length; index += 1) {
+		const token = tokens[index];
+		if (token.kind !== "id" || token.value !== "export") continue;
+		if (!startsExportClause(tokens, index)) continue;
+		readClause(tokens, index, specifiers);
+	}
+
+	return [...new Set(specifiers)];
+}
+
 /** Only `export *` and `export { ... }` (including `export type`) can carry a
  * `from` clause; a value export such as `export const x = ...` must not be
  * scanned into a later statement. */
@@ -856,6 +896,38 @@ export function checkBoundaries({
 			if (existsSync(join(component.directory, entry))) continue;
 			failures.push(
 				`${relative(packageRoot, component.directory)}/${entry} is missing — ${component.name} declares it as a public entry`,
+			);
+		}
+	}
+
+	// A declared module surface: the public entry wraps only what the component
+	// names, and every named module still exists. Without the first rule a new
+	// implementation file becomes public the moment it is added to the barrel;
+	// without the second a rename leaves an allowance for a file nobody ships.
+	for (const component of components) {
+		if (component.exportedModules === undefined) continue;
+		const entry = join(component.directory, "index.ts");
+		if (!existsSync(entry)) continue; // the missing-door rule already reports it
+		for (const specifier of exportSpecifiers(readFileSync(entry, "utf8"))) {
+			if (!specifier.startsWith(".")) continue;
+			const target = resolve(join(entry, ".."), specifier);
+			// A re-export outside the component is the private-import rule's case.
+			if (!isWithin(target, component.directory)) continue;
+			const name = relative(component.directory, target)
+				.replace(/\.(ts|tsx)$/, "")
+				.split(sep)
+				.join("/");
+			if (component.exportedModules.has(name)) continue;
+			failures.push(
+				`${relative(packageRoot, entry)} re-exports "${specifier}" — ${component.name} declares only ` +
+					`${[...component.exportedModules].join(", ")} as its public modules`,
+			);
+		}
+		for (const name of component.exportedModules) {
+			if (sourceExtensions.some((extension) => existsSync(join(component.directory, `${name}${extension}`)))) continue;
+			failures.push(
+				`${relative(packageRoot, join(component.directory, `${name}.ts`))} is missing — ` +
+					`${component.name} declares it as a public module`,
 			);
 		}
 	}

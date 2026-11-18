@@ -86,7 +86,10 @@ cleanup a failed creation performs), the address-addressed lifecycle verbs
 (`worker/session-lifecycle.ts`: stop, Trash, and placement, with the wait, the
 stop-before-move order, and the durable existence probe a dormant Session
 needs), and composes them with the observation
-table (`src/host/worker/observation-table.ts`).
+table (`src/host/worker/observation-table.ts`). The component's public entry is
+the deployment seam plus the protocol and socket helpers a Daemon or a CLI needs;
+the capability modules stay private, and the boundary gate rejects an entry that
+re-exports a module the Worker table does not declare.
 The listings component (`src/host/listings/`) owns what a Session is in a listing:
 the durable placement store, the Project's history rows
 (`listings/catalog.ts`: directory scan, durable metadata parse, live overlay),

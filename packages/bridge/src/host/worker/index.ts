@@ -9,9 +9,13 @@
 // against, so the Worker runs in-process, behind a Unix socket, or as a child
 // process without the Daemon branching on locality.
 //
-// Private here: the Activation registry and the observation table (a Worker's
-// internals, exercised by their own tests), and every file above except
-// `contract.ts` — a caller imports this door, never `worker-local.ts`.
+// Private here: the capability modules `worker-local.ts` composes (environment,
+// target commands, Session creation and lifecycle, agent coordination, the
+// controlled-agent adapter), the Activation registry, and the observation
+// table. Their unit tests are their doors; a caller imports this file, never a
+// capability module. `scripts/check-bridge-boundaries.mjs` holds the exact list
+// of modules this entry may wrap, so adding one to the barrel is a deliberate
+// table change rather than an accidental public surface.
 // ============================================================================
 
 export type {
@@ -35,7 +39,6 @@ export type {
 export type { DaemonSocket, DaemonSocketOptions } from "./daemon-socket.ts";
 export {
 	defaultDaemonSocketPath,
-	openWorkerSocket,
 	probeDaemonSocket,
 	removeStaleSocket,
 	startDaemonSocket,
@@ -45,11 +48,11 @@ export {
 export type { DiscoverySteps, ProbeResult, StartupRole } from "./discovery.ts";
 export { isSocketTaken, resolveStartupRole } from "./discovery.ts";
 export type { ConnectWorkerOptions, RemoteWorker, WorkerHello } from "./worker-client.ts";
-export { connectWorker, WorkerRegistrationError } from "./worker-client.ts";
+export { connectWorker } from "./worker-client.ts";
 export type { WorkerHost, WorkerHostMode, WorkerHostOptions } from "./worker-host.ts";
 export { adoptWorkerHost, createWorkerHost } from "./worker-host.ts";
 export type { LocalRuntimeFactory, LocalWorker, LocalWorkerOptions } from "./worker-local.ts";
-export { createLocalWorker, enterOfflineMode, startLocalWorker } from "./worker-local.ts";
+export { createLocalWorker, startLocalWorker } from "./worker-local.ts";
 export type {
 	WorkerClientOptions,
 	WorkerClientProcess,
@@ -58,11 +61,6 @@ export type {
 } from "./worker-process.ts";
 export { runWorkerClient, runWorkerProcess } from "./worker-process.ts";
 export type { WorkerFrame, WorkerPush, WorkerReply, WorkerRequest } from "./worker-protocol.ts";
-export {
-	parseWorkerFrame,
-	WORKER_HEARTBEAT_INTERVAL_MS,
-	WORKER_HEARTBEAT_TIMEOUT_MS,
-	WORKER_REJECTED_CLOSE_CODE,
-} from "./worker-protocol.ts";
+export { WORKER_REJECTED_CLOSE_CODE } from "./worker-protocol.ts";
 export type { WorkerSocketServerOptions } from "./worker-server.ts";
 export { createWorkerSocketServer, serveWorkerConnection } from "./worker-server.ts";

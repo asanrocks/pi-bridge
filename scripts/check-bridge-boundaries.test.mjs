@@ -63,6 +63,14 @@ async function fixture(t, files) {
 			await writeFile(join(root, directory, entry), "export {};\n");
 		}
 	}
+	// A component that declares its public modules expects them on disk, the
+	// same way it expects its doors: a fixture must not fail that rule by being
+	// empty.
+	for (const component of createComponents(join(root, "packages", "bridge"))) {
+		for (const name of component.exportedModules ?? []) {
+			await writeFile(join(component.directory, `${name}.ts`), "export {};\n");
+		}
+	}
 	for (const [path, content] of Object.entries(files)) {
 		const target = join(root, "packages", "bridge", path);
 		await mkdir(dirname(target), { recursive: true });
@@ -826,6 +834,49 @@ test("rejects a component whose declared door is missing", async (t) => {
 	const found = violations(root);
 	assert.equal(found.length, 1);
 	assert.match(found[0], /src\/viewmodel\/index\.ts is missing — ViewModel declares it as a public entry/);
+});
+
+test("accepts a public entry re-exporting a declared module", async (t) => {
+	// `worker-local` is one of the Worker's declared public modules: the
+	// deployment seam, not a capability the entry happens to see.
+	const root = await fixture(t, {
+		"src/host/worker/index.ts": 'export { createLocalWorker } from "./worker-local.ts";\n',
+	});
+	assert.deepEqual(violations(root), []);
+});
+
+test("rejects a public entry re-exporting an undeclared module", async (t) => {
+	// The capability modules stay private: adding one to the barrel is how a
+	// narrow internal seam would otherwise become a public surface.
+	const root = await fixture(t, {
+		"src/host/worker/index.ts": 'export { createAgentCoordinator } from "./agent-coordinator.ts";\n',
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /src\/host\/worker\/index\.ts re-exports "\.\/agent-coordinator\.ts"/);
+	assert.match(found[0], /Worker declares only/);
+});
+
+test("rejects a declared public module that no longer exists", async (t) => {
+	const root = await fixture(t, {});
+	await rm(join(root, "src", "host", "worker", "worker-local.ts"));
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /src\/host\/worker\/worker-local\.ts is missing — Worker declares it as a public module/);
+});
+
+test("rejects an outside import of a Worker capability module", async (t) => {
+	// The capability modules are internal seams: a caller outside the component
+	// reaches the Worker through its entry, or the type-only contract.
+	const root = await fixture(t, {
+		"src/host/worker/agent-coordinator.ts": "export const coordinator = 1;\n",
+		"src/host/consumer.ts":
+			'import { coordinator } from "./worker/agent-coordinator.ts";\nexport const consumer = coordinator;\n',
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /src\/host\/consumer\.ts imports "\.\/worker\/agent-coordinator\.ts"/);
+	assert.match(found[0], /Worker internals are private/);
 });
 
 test("rejects a layer importing a package entry point", async (t) => {
