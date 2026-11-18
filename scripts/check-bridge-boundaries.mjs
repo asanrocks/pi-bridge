@@ -103,17 +103,32 @@ export function createComponents(packageRoot) {
 			directory: join(sourceRoot, "core", "protocol"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
 			// The entry wraps the envelopes, limits, reply decoders, transport
-			// compaction, and the browser client. `pushes.ts` is the client's private
-			// kind table: re-exporting it would make an internal narrowing helper a
-			// caller's surface.
-			exportedModules: new Set(["client", "compact-codec", "contract", "limits", "replies"]),
+			// compaction, the browser client, and the wire's runtime schemas.
+			// `pushes.ts` is the client's private kind table: re-exporting it would
+			// make an internal narrowing helper a caller's surface. `wire-schema.ts`
+			// is the one module surface for the runtime shapes: the files beside it
+			// are its parts, and `wire-conformance.ts` is a type-level check rather
+			// than a caller's entry.
+			exportedModules: new Set([
+				"client",
+				"compact-codec",
+				"contract",
+				"limits",
+				"replies",
+				"wire-schema",
+			]),
 			testDoors: new Set(),
 			// The wire contract: request, reply, and push envelopes, the reply
 			// decoders, transport compaction, and the browser's typed RPC client. It
 			// composes the Document model and the Replication component its client
 			// carries, plus the build stamp identity the daemon aggregate reports; it
 			// names no socket implementation, store, host, or UI module.
-			allowedDependencies: ["../build-identity.ts", "../document/contract.ts", "../replication/index.ts"],
+			allowedDependencies: [
+				"../build-identity.ts",
+				"../document/contract.ts",
+				"../replication/index.ts",
+				"typebox",
+			],
 			allowNodeBuiltins: false,
 		},
 		{
@@ -295,6 +310,7 @@ export function createComponents(packageRoot) {
 				join(testRoot, "suite", "agent-control-integration.test.ts"),
 				join(testRoot, "suite", "observation-table.test.ts"),
 				join(testRoot, "suite", "ownership-gates.test.ts"),
+				join(testRoot, "suite", "wire-schema.test.ts"),
 			]),
 			// Everything that executes for a Session, plus the host seams it
 			// composes: the Session storage component, the repository read surface,
@@ -316,6 +332,7 @@ export function createComponents(packageRoot) {
 				"../storage/index.ts",
 				"@earendil-works/pi-ai",
 				"@earendil-works/pi-coding-agent",
+				"typebox",
 				"ws",
 			],
 			allowNodeBuiltins: true,

@@ -71,6 +71,7 @@ import {
 	resolveLabels,
 	extractApplyPatchPaths,
 	parseApplyPatch,
+	wireSchema,
 } from "@earendil-works/pi-bridge";
 import { createAssistantMessageEventStream, validateToolArguments } from "@earendil-works/pi-ai";
 import { complete, getModel, getProviders, streamSimple } from "@earendil-works/pi-ai/compat";
@@ -103,6 +104,19 @@ const bareFrame = encodeCodec.encode({
 });
 decodeCodec.observe(JSON.parse(fullFrame) as Record<string, unknown>);
 const decodedFrame = decodeCodec.decode(JSON.parse(bareFrame) as string);
+
+// The wire's runtime schemas (core/protocol/wire-schema.ts): the browser needs
+// them to admit pushes, so they must stay in the browser-safe entry.
+const admittedPatch = wireSchema.checkSchema(wireSchema.PatchMessageSchema, {
+	kind: "patch",
+	generation: 1,
+	ops: [{ op: "remove", path: "/entries/e1" }],
+});
+const refusedPatch = wireSchema.checkSchema(wireSchema.PatchMessageSchema, {
+	kind: "patch",
+	generation: 1,
+	ops: [{ op: "invented", path: "/entries/e1" }],
+});
 
 const agent = new Agent({ initialState: { model }, streamFn: streamSimple });
 agent.steer({ role: "user", content: [{ type: "text", text: "queued" }], timestamp: 0 });
@@ -188,4 +202,7 @@ console.log(
 	typeof resolveLabels,
 	bareFrame.length < fullFrame.length,
 	typeof decodedFrame,
+	admittedPatch,
+	refusedPatch,
+	typeof wireSchema.requestSchemas,
 );

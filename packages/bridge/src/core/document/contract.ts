@@ -191,12 +191,17 @@ export interface ThinkingLevelChangeEntryBody extends EntryBase {
 export interface LabelEntryBody extends EntryBase {
 	kind: "label";
 	targetId: string;
-	label: string | undefined;
+	/** Absent when the label was cleared. Declared optional, not
+	 * `string | undefined`: `undefined` has no wire form, and the two spellings
+	 * disagree about whether the key may be missing, which is exactly what a
+	 * patch or a cache record has to decide. */
+	label?: string;
 }
 
 export interface SessionInfoEntryBody extends EntryBase {
 	kind: "session_info";
-	name: string | undefined;
+	/** Absent when the Session has no name; see `LabelEntryBody.label`. */
+	name?: string;
 }
 
 export interface CustomEntryBody extends EntryBase {

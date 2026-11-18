@@ -141,3 +141,8 @@ export {
 	decodeRecoverTurnReply,
 	decodeTextPolishReply,
 } from "./replies.ts";
+// The wire's runtime schemas travel as one namespace: the module is a large,
+// flat declaration set, and naming it once keeps this door (and the layer and
+// package entries above it) from restating sixty names. `WireRequest`/`WireReply`
+// pair a verb's schema with the type it produces.
+export * as wireSchema from "./wire-schema.ts";

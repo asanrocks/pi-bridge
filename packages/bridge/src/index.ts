@@ -188,6 +188,8 @@ export {
 	snapshotForWire,
 	statusHintOfDocument,
 	validateCursor,
+	// The wire's runtime schemas, as one namespace (see the Protocol component).
+	wireSchema,
 } from "./core/index.ts";
 export type {
 	ActionHue,

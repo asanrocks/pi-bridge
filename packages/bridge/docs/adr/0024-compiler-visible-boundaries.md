@@ -74,7 +74,7 @@ Nine commits, each of which compiles and leaves the suite green:
 | 2 | `build(bridge): add internal project boundaries` | Per-layer TypeScript projects (`core`, `viewmodel`, `host`) with declaration output and references; the existing graph still compiles; no emitted runtime change. `tsc -b packages/bridge/tsconfig.build.json` passes and enforces the project graph. The repository's existing root `tsc --noEmit` still compiles bridge sources as one program, so the boundary gate remains authoritative there until commit 3 maps cross-layer imports to project declarations. |
 | 3 | `refactor(bridge): close core and viewmodel surfaces` | Cross-layer imports resolve through the layer projects, while component-private-file and public-entry rules remain enforced by the boundary gate. Cross-layer and cross-component dependencies name exact public files; intentionally shared package-local leaves remain explicit directory allowances. Each layer declares the root modules that form its surface, so a new `core/*.ts` cannot become importable by existing consumers. `core` imports nothing from `viewmodel` or `host`; `viewmodel` imports only `core`; neither reaches `node:*`; no allowlist widened. |
 | 4 | `refactor(bridge): narrow host capability contracts` | Session commands, observations, listings, repository reads, and lifecycle are named as separate capabilities instead of one broad service. Consumers stop importing `manager.ts`, `daemon.ts`, and worker internals. Behavior unchanged; focused host tests pass. |
-| 5 | `feat(bridge): add bridge-owned protocol schemas` | One browser-safe module declares request, reply, push, and worker-frame shapes and derives both static types and runtime checks from it. The wire stays bridge-owned: pi's types are mapped at the projection boundary, never the wire's source of truth. Malformed-frame tests cover missing discriminators, wrong payload types, and unknown variants. |
+| 5 | `feat(bridge): add bridge-owned protocol schemas` | The browser wire's values, verb payloads, replies, and pushes are declared once in `core/protocol/wire-schema.ts` (one flat public module, split by file inside it), and the Daemon↔Worker frames in `host/worker/worker-schema.ts`, because `core` may not name a Worker. `wire-conformance.ts` and `worker-schema-conformance.ts` prove at compile time that each schema is the published interface, naming the deliberate narrowings (a thinking level's fixed set, an acknowledgement's literal `ok: true`). Objects are closed, so an admitted frame is exactly the declared shape. Malformed-frame tests cover missing discriminators, wrong payload types, unknown variants, and the entry lifecycle invariant. |
 | 6 | `refactor(bridge): migrate browser RPC validation` | Socket decode, reply decode, and the typed client read the shared schemas. `replies.ts` keeps only the checks a schema cannot state (for example a creation reply that must carry an operation id). Adding a verb edits one declaration plus its wiring. |
 | 7 | `refactor(bridge): migrate worker wire validation` | Worker client, server, socket probe, and frame parser read the same schemas, so an invalid remote frame is refused before dispatch. `WorkerService` stays the semantic boundary and keeps no encoding knowledge. Worker lifecycle tests pass. |
 | 8 | `investigate(bridge): establish lifecycle ownership model` | Map the distinct semantics of `reactor`, `lifecycle-scope`, `Connection`, actor admission, worker-link ownership, and git-stamp observation. Select one shared primitive only if it expresses every required state transition without weakening admission, drain, disposal, or terminal-event ordering. A follow-up implementation is accepted only with focused tests proving those invariants; otherwise the current helpers remain and the divergence is documented. |
@@ -118,6 +118,25 @@ checked with `tsc -p packages/bridge/tsconfig.<layer>.json --noEmit`: TypeScript
 file that belongs to another project. That command resolves the `pi-*` packages
 through their built declarations, so it is not part of `npm run check`, which
 must not require a build.
+
+## Notes from the schema slice (5)
+
+Two decisions were made while implementing the row above, and this record keeps
+them because they are not obvious from the code:
+
+- **Placement is per owner, not one module.** A Worker frame carries Project
+  configuration, observation ids, and runtime envelopes; putting it in `core`
+  would have made the browser-safe layer name a Worker, which the layer rule
+  forbids and the design depends on. The value schemas (Document, entries,
+  patches, listings) are shared, so both wires compile from one declaration of
+  the data even though each wire owns its envelopes.
+- **Two entry properties changed spelling.** `LabelEntryBody.label` and
+  `SessionInfoEntryBody.name` were `string | undefined`; they are now optional.
+  `undefined` has no wire form — JSON omits the key — so the two spellings
+  disagreed about whether the property may be absent, which is exactly the
+  question a patch, a cache record, and a decoder each have to answer. Optional
+  is the spelling both agree on, and it is what lets every entry variant be held
+  exactly rather than approximately.
 
 ## Consequences
 

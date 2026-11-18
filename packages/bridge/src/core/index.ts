@@ -89,10 +89,6 @@ export {
 	initFromEntries,
 	type SessionLifecycleEvent,
 } from "./projection/index.ts";
-// Protocol is the wire contract: types, decoders, compaction, and the browser
-// client. Its type-only contract (`./protocol/contract.ts`) is what a consumer
-// that only names envelopes imports; this barrel keeps the previous surface by
-// exporting the client values and types from the component entry.
 export type {
 	AbortRequest,
 	AsrCredential,
@@ -193,6 +189,10 @@ export type {
 	VerbReply,
 	WorkerUnavailableMessage,
 } from "./protocol/index.ts";
+// Protocol is the wire contract: types, decoders, compaction, and the browser
+// client. Its type-only contract (`./protocol/contract.ts`) is what a consumer
+// that only names envelopes imports; this barrel keeps the previous surface by
+// exporting the client values and types from the component entry.
 export {
 	BridgeClient,
 	CompactCodec,
@@ -218,6 +218,7 @@ export {
 	MAX_IMAGES_PER_MESSAGE,
 	MAX_PINNED_MODELS,
 	THINKING_LEVEL_NAMES,
+	wireSchema,
 } from "./protocol/index.ts";
 export { compareQueueRows } from "./queue-order.ts";
 export type {

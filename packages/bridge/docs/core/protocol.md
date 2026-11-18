@@ -294,6 +294,45 @@ applicable, normalize and resolve the `stem` within that Project's session
 namespace. `getDaemonInfo`, `listQueue`, `listFiles`, `asrCredentials`,
 `textPolish`, and `console` are not Session reads.
 
+## Runtime schemas
+
+The vocabulary in this document is declared twice, deliberately and for
+different jobs. `contract.ts` states the *types* every caller reads, and
+`core/protocol/wire-schema.ts` states the same shapes as schemas the boundaries
+check values against. The schemas are the only place a runtime check is written;
+a decoder looks its verb's schema up instead of re-stating the field list.
+
+- `wire-values.ts` holds what crosses the socket: the Document, its entries and
+  their two lifecycle forms, patches, addresses, cursors, listings, repository
+  snapshots, the daemon aggregate, and credentials.
+- `wire-verbs.ts` holds one payload schema and one reply schema per verb. The
+  request table is keyed by the verb, so a frame selects its own payload shape,
+  and the reply table has the same key set — a verb with a request and no reply
+  does not compile. Payloads exclude the correlation `id`: a frame with no
+  usable id is discarded rather than refused, so the socket owns it.
+- `wire-pushes.ts` holds the frames with no request behind them.
+- `wire-conformance.ts` is the proof: type-level assertions that each schema
+  accepts exactly the interface the contract publishes. It runs nothing; it
+  fails to compile when either side moves. Two restrictions are deliberately
+  narrower than their declared type and are named there: a `thinkingLevel` is
+  drawn from the protocol's fixed set, and a successful acknowledgement carries
+  the literal `ok: true` where the acknowledgment type says `boolean`.
+
+Three rules follow from the schemas being the runtime truth:
+
+- An object is closed. A frame is admitted only if it is exactly the declared
+  shape, so a handler cannot come to depend on a field the protocol does not
+  name. Objects are built through `closedObject` for that reason; TypeBox's
+  `Type.Object` does not forbid extra properties unless asked.
+- Refusing is still the boundary's job. The schemas say what is admissible; the
+  socket decoder and the worker link say what to *say* about a refused frame
+  (`Missing `x``, `Invalid `x``), because those words are what clients match on.
+- The Daemon↔Worker socket is a second wire with its own owner. Its frames are
+  declared in `host/worker/worker-schema.ts`, because a Worker frame carries
+  Project configuration and runtime envelopes that `core` may not name, and
+  `core` may not import `host`. It reuses the value schemas here, so the
+  Document, patches, and listings are declared once for both sockets.
+
 ## Patch operations
 
 `PatchOp` is JSON Patch's `add`, `remove`, `replace`, and `move`, plus the
