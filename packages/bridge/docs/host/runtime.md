@@ -81,7 +81,10 @@ resume share, the capability `close` releases, and the fork-bounded transcript
 read), fresh-Session creation (`worker/session-creation.ts`: the tracked
 creation window, the stem derivation and duplicate-address refusal, the
 pre-session model/thinking selection, the first-prompt admission, and the
-cleanup a failed creation performs), and composes them with the observation
+cleanup a failed creation performs), the address-addressed lifecycle verbs
+(`worker/session-lifecycle.ts`: stop, Trash, and placement, with the wait, the
+stop-before-move order, and the durable existence probe a dormant Session
+needs), and composes them with the observation
 table (`src/host/worker/observation-table.ts`).
 The listings component (`src/host/listings/`) owns what a Session is in a listing:
 the durable placement store, the Project's history rows

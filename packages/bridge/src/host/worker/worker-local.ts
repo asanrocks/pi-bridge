@@ -25,6 +25,11 @@
 // (`controlled-agent.ts`), which binds a registered Activation's runtime to the
 // control plane's `ControlledAgent` and hands the record back to the registry
 // on close; spawn and resume share it, so both answer alike.
+//
+// The address-addressed lifecycle verbs — stop, Trash, placement — are their own
+// capability (`session-lifecycle.ts`): they change what an address is rather than
+// what its runtime is doing, so their ordering (wait out a creation, stop before
+// moving, write the placement last) lives with them.
 // ============================================================================
 
 import { randomUUID } from "node:crypto";
@@ -36,7 +41,7 @@ import {
 	SessionManager,
 	type SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import type { SessionListCursor, SessionLocation, SessionOutcome, SessionRef } from "../../core/index.ts";
+import type { SessionListCursor, SessionOutcome, SessionRef } from "../../core/index.ts";
 import {
 	type AgentAddress,
 	type AgentResumeContext,
@@ -70,20 +75,18 @@ import {
 import type { ProjectConfig, StorageLock } from "../storage/contract.ts";
 import {
 	acquireStorageLock,
-	containedSessionFile,
 	migrateLegacyTrashDir,
 	normalizeStem,
 	reserveSessionFile,
 	resolveStemPath,
 	stemFromSessionPath,
-	subtreeStemsUnder,
-	trashStemFile,
 } from "../storage/index.ts";
 import { type ActivationRecord, ActivationRegistry } from "./activation-registry.ts";
-import type { SessionAddress, SessionPage, WorkerEvent, WorkerRegistration, WorkerService } from "./contract.ts";
+import type { SessionPage, WorkerEvent, WorkerRegistration, WorkerService } from "./contract.ts";
 import { bindControlledAgent, lastAssistantText } from "./controlled-agent.ts";
 import { createObservationTable } from "./observation-table.ts";
 import { createSessionCreation } from "./session-creation.ts";
+import { createSessionLifecycle } from "./session-lifecycle.ts";
 import { createTargetCommands } from "./target-commands.ts";
 import { createLocalEnvironment, loadExtensionProviders } from "./worker-environment.ts";
 /** How the Worker builds a Session runtime, unbound. The default is the
@@ -369,6 +372,23 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		note: (change) => listings.note(change),
 	});
 
+	/** Session lifecycle: the address-addressed stop, Trash, and placement verbs.
+	 * They own the ordering a creation in flight and a finalized turn impose, so
+	 * the Worker only supplies the seams. */
+	const lifecycle = createSessionLifecycle({
+		project: requireProject,
+		registry,
+		liveStems: (projectId) =>
+			registry
+				.live()
+				.filter((record) => record.ref.projectId === projectId)
+				.map((record) => record.ref.stem),
+		durableStems: (projectId) => listings.durableStems(projectId),
+		note: (change) => listings.note(change),
+		place: (address, location) => listings.place(address, location),
+		prune: (addresses) => listings.prune(addresses),
+	});
+
 	// ── Agent control (Codex-style multi-agent tools) ────────────────────
 	//
 	// The tools are one presentation of a normal Session. Spawning reuses the
@@ -594,16 +614,6 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		},
 	});
 
-	/** A session exists at this stem: a live activation (any phase — the
-	 * caller may need to wait out a collection), else a contained durable
-	 * file. False when neither exists — the stem names no session this
-	 * Worker serves. */
-	const sessionExistsAt = async (project: ProjectConfig, stem: string): Promise<boolean> => {
-		const record = await registry.awaitSettled(project.id, stem);
-		if (record) return true;
-		return containedSessionFile(project, resolveStemPath(project, stem)) !== null;
-	};
-
 	return {
 		registration,
 		...environment.service,
@@ -636,64 +646,8 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			return { target: observation.target, observation };
 		},
 
-		closeSession: async (address) => {
-			const project = requireProject(address.projectId);
-			const stem = normalizeStem(address.stem);
-			const record = await registry.awaitSettled(project.id, stem);
-			if (record) {
-				// Disposal aborts and finalizes the in-flight turn; the placement is
-				// untouched, because a stop says nothing about where a Session
-				// belongs. The finalized execution reports as aborted, which every
-				// client can read for itself.
-				await registry.collect(record);
-			} else if (!(await sessionExistsAt(project, stem))) {
-				throw new Error(`No such session: ${stem}`);
-			}
-			listings.note({ kind: "closed", address: { projectId: project.id, stem } });
-		},
-
-		trashSession: async (address) => {
-			const project = requireProject(address.projectId);
-			// Rejects the trash prefix itself, so a trashed stem can never be
-			// re-addressed.
-			const stem = normalizeStem(address.stem);
-			// Children are stored under their spawner's stem, so a trash takes the
-			// subtree: a child left behind would keep a parent address that no longer
-			// resolves, and would keep running with no one to report to.
-			const subtree = (): string[] =>
-				subtreeStemsUnder(
-					[
-						...liveEntries()
-							.filter((entry) => entry.ref.projectId === project.id)
-							.map((entry) => entry.ref.stem),
-						...listings.durableStems(project.id),
-					],
-					stem,
-				);
-			// Stop first, unconditionally: disposal finalizes an in-flight turn,
-			// which can create or advance the file, so the move must follow it.
-			for (const target of subtree()) {
-				const record = await registry.awaitSettled(project.id, target);
-				if (record) await registry.collect(record);
-			}
-			// Re-read after the stop: a finalized turn may have created its file.
-			const durable = listings.durableStems(project.id);
-			// The addressed Session must have a file to move. A descendant may not — a
-			// child whose first turn never flushed has no file, but its runtime is gone
-			// and its placement is all that is left to drop — and that is not a failure.
-			if (!durable.has(stem)) throw new Error(`Session has no file to trash: ${stem}`);
-			const pruned: SessionAddress[] = [];
-			for (const target of subtree()) {
-				// A Session that never flushed has no file to move: its runtime is gone
-				// and the placement is all that is left to drop.
-				if (durable.has(target)) trashStemFile(project, target);
-				// The trashed Sessions leave discovery and the queue together: the move
-				// takes the file out of the Project's namespace and the prune drops the
-				// placement record keyed by the stem it was addressed at.
-				pruned.push({ projectId: project.id, stem: target });
-			}
-			listings.prune(pruned);
-		},
+		// ── Session lifecycle (address-addressed) ───────────────────────
+		...lifecycle.service,
 
 		// ── Session commands (target-addressed) ─────────────────────────
 		...commands.service,
@@ -706,23 +660,6 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		// full rebuild, which is also where external filesystem edits are
 		// discovered — they publish as an ordinary delta (host/runtime.md §Queue publication).
 		listQueue: async () => listings.listQueue(),
-
-		setSessionLocation: async (address: SessionAddress, location: SessionLocation): Promise<void> => {
-			const project = requireProject(address.projectId);
-			const stem = normalizeStem(address.stem);
-			// Archived history is not being worked on, so the move ends the
-			// runtime first — disposal flushes the turn, which is also what makes
-			// the existence probe below see an unflushed Session's file.
-			if (location === "archive") {
-				const record = await registry.awaitSettled(project.id, stem);
-				if (record) await registry.collect(record);
-			}
-			if (!(await sessionExistsAt(project, stem))) throw new Error(`No such session: ${stem}`);
-			// Durable-or-fail: a failed write leaves the store untouched, so a retry
-			// re-attempts it instead of reporting a move that never landed. The
-			// component publishes the row's move and the history notice.
-			listings.place({ projectId: project.id, stem }, location);
-		},
 
 		onEvent: (listener) => {
 			listeners.add(listener);
