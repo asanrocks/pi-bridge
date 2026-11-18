@@ -12,7 +12,10 @@ are described in [sync.md](sync.md). The vocabulary follows
 
 The model and its pure transformations are the Document component
 (`src/core/document/`): `index.ts` exposes values and the type-only
-`contract.ts` exposes types. The wire envelopes that carry a Document live in
+`contract.ts` exposes types. The entry wraps only its declared modules — the
+model, its pure transformations, the path grammar, and the seal check — so a
+helper beside them cannot become public by being added to the barrel. The wire
+envelopes that carry a Document live in
 the Protocol component's type-only `src/core/protocol/contract.ts`. `Document`
 has two fields:
 

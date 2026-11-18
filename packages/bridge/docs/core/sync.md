@@ -70,9 +70,10 @@ not altered its local record contents.
 ## Initial-sync construction
 
 `buildInitialSync(view, session, cursor)` in the Replication component
-(`src/core/replication/`) consumes the projection's typed view — the canonical
-Document, persisted entries in file order, and live forms — and emits exactly
-one address-bearing frame. It never re-projects pi's entry list, so an
+(`src/core/replication/`, whose entry wraps only the declared replica, sync,
+demand, and cache-store modules) consumes the projection's typed view — the
+canonical Document, persisted entries in file order, and live forms — and emits
+exactly one address-bearing frame. It never re-projects pi's entry list, so an
 uninstalled or stale read cannot invent an entry. The frame's envelopes are the
 Protocol component's type-only contract (`src/core/protocol/contract.ts`): sync
 policy names the wire vocabulary without the client that composes it.

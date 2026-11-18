@@ -58,6 +58,10 @@ export function createComponents(packageRoot) {
 			name: "Document",
 			directory: join(sourceRoot, "core", "document"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
+			// The entry wraps the model, its pure transformations, the path grammar,
+			// and the seal check. Internal helpers beside them (the projection of pi
+			// entries, the invariant machinery) are not a caller's surface.
+			exportedModules: new Set(["contract", "document", "document-path", "entry"]),
 			testDoors: new Set(),
 			// The canonical Document, its Entry and Patch model, the path grammar,
 			// and their pure transformations. It names no outside world at all: no
@@ -69,6 +73,10 @@ export function createComponents(packageRoot) {
 			name: "Replication",
 			directory: join(sourceRoot, "core", "replication"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
+			// The entry wraps the replica, initial-sync planning, lazy demand, and
+			// cache projection with its store seam. The decode and record builders
+			// stay internal to that policy.
+			exportedModules: new Set(["cache", "cache-store", "contract", "mirror", "pull", "sync"]),
 			testDoors: new Set(),
 			// The client replica, initial-sync planning and cursor validation, lazy
 			// demand, and cache projection policy with its injected store seam. It

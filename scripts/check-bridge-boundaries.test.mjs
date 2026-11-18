@@ -110,8 +110,7 @@ test("rejects an outside private import", async (t) => {
 
 test("accepts an outside import of the Document public entry and contract", async (t) => {
 	const root = await fixture(t, {
-		"src/core/document/impl.ts": "export const value = 1;\n",
-		"src/core/document/index.ts": 'export { value } from "./impl.ts";\n',
+		"src/core/document/index.ts": "export const value = 1;\n",
 		"src/core/document/contract.ts": "export interface Contract {}\n",
 		"src/viewmodel/projection.ts": [
 			'import { value } from "../core/document/index.ts";',
@@ -530,8 +529,8 @@ test("accepts a declared relative dependency and its subpaths", async (t) => {
 			"export type Value = Shape;",
 		].join("\n"),
 		"src/core/document/contract.ts": "export interface Shape {}\n",
-		"src/core/document/index.ts": 'export { helper, sub } from "./impl.ts";\n',
-		"src/core/document/impl.ts": "export const helper = 1;\nexport const sub = 1;\n",
+		"src/core/document/index.ts": 'export { helper, sub } from "./document-path.ts";\n',
+		"src/core/document/document-path.ts": "export const helper = 1;\nexport const sub = 1;\n",
 	});
 	assert.deepEqual(violations(root), []);
 });
@@ -929,6 +928,32 @@ test("rejects a Protocol entry re-exporting its private push table", async (t) =
 	assert.equal(found.length, 1);
 	assert.match(found[0], /src\/core\/protocol\/index\.ts re-exports "\.\/pushes\.ts"/);
 	assert.match(found[0], /Protocol declares only/);
+});
+
+test("rejects a Document entry re-exporting a private module", async (t) => {
+	// The entry promises the model, its transformations, the path grammar, and
+	// the seal check; a helper beside them becomes public only by being named.
+	const root = await fixture(t, {
+		"src/core/document/internal.ts": "export const helper = 1;\n",
+		"src/core/document/index.ts": 'export { helper } from "./internal.ts";\n',
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /src\/core\/document\/index\.ts re-exports "\.\/internal\.ts"/);
+	assert.match(found[0], /Document declares only/);
+});
+
+test("rejects a Replication entry re-exporting a private module", async (t) => {
+	// Cache decode and record builders are policy internals: the entry promises
+	// the replica, sync planning, lazy demand, and the store seam.
+	const root = await fixture(t, {
+		"src/core/replication/internal.ts": "export const helper = 1;\n",
+		"src/core/replication/index.ts": 'export { helper } from "./internal.ts";\n',
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /src\/core\/replication\/index\.ts re-exports "\.\/internal\.ts"/);
+	assert.match(found[0], /Replication declares only/);
 });
 
 test("rejects a layer importing a package entry point", async (t) => {
