@@ -25,11 +25,12 @@
 	},
 	"files": [
 		"dist",
+		"!dist/.tsbuildinfo",
 		"README.md"
 	],
 	"scripts": {
 		"clean": "shx rm -rf dist",
-		"build": "tsc -p tsconfig.build.json",
+		"build": "tsc -b tsconfig.build.json",
 		"build:web": "vite build --config web/vite.config.ts web",
 		"build:web:dev": "NODE_ENV=development vite build --mode development --config web/vite.config.ts web",
 		"dev": "npm run build && npm run build:web:dev && node ./dist/cli.js --port 33339",

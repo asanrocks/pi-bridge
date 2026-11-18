@@ -1,19 +1,12 @@
 {
-	"extends": "../../tsconfig.base.json",
-	"compilerOptions": {
-		"outDir": "./dist",
-		"paths": {
-			"@earendil-works/pi-coding-agent": ["../coding-agent/dist/index.d.ts"],
-			"@earendil-works/pi-coding-agent/*": ["../coding-agent/dist/*.d.ts"],
-			"@earendil-works/pi-agent-core": ["../agent/dist/index.d.ts"],
-			"@earendil-works/pi-agent-core/*": ["../agent/dist/*.d.ts"],
-			"@earendil-works/pi-ai": ["../ai/dist/index.d.ts"],
-			"@earendil-works/pi-ai/*": ["../ai/dist/*.d.ts", "../ai/dist/providers/*.d.ts"],
-			"@earendil-works/pi-asr": ["../asr/dist/index.d.ts"],
-			"@earendil-works/pi-asr/*": ["../asr/dist/*.d.ts"]
-		},
-		"rootDir": "./src"
-	},
-	"include": ["src/**/*.ts", "src/**/*.d.ts"],
-	"exclude": ["node_modules", "dist"]
+	// Solution file: `npm run build` builds every layer in reference order. The
+	// emitted layout is unchanged (`dist/core`, `dist/viewmodel`, `dist/host`,
+	// and the package entries beside them).
+	"files": [],
+	"references": [
+		{ "path": "./tsconfig.core.json" },
+		{ "path": "./tsconfig.viewmodel.json" },
+		{ "path": "./tsconfig.host.json" },
+		{ "path": "./tsconfig.shell.json" }
+	]
 }
