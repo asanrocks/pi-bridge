@@ -185,11 +185,8 @@ export interface QueueSnapshot {
 	readonly version: number;
 }
 
-/** The environment a Worker owns and a Daemon serves verbatim: Project
- * configuration, the model catalogue, the pinned and visible scopes, and the
- * repository read surface. The Daemon must not read Project files or keep a
- * second model runtime, because a remote Worker's filesystem is not the
- * Daemon's. */
+/** The aggregate a Daemon serves verbatim and never recomputes: Project
+ * configuration, the model catalogue, and the pinned and visible scopes. */
 export interface WorkerInfo {
 	readonly projects: ProjectInfo[];
 	readonly models: ModelInfo[];
@@ -198,9 +195,9 @@ export interface WorkerInfo {
 	readonly thinkingLevels: string[];
 }
 
-/** Worker-owned reads and daemon-global settings. Every call is addressed by
- * Project or by absolute path, never by a runtime handle. */
-export interface WorkerEnvironment {
+/** Worker-owned daemon-global settings: the aggregate the Daemon serves
+ * verbatim, and the sole writer of the pinned scope. */
+export interface WorkerSettings {
 	info(): Promise<WorkerInfo>;
 	/** Replace the global `enabledModels` scope with this ordered list. The
 	 * scope IS the pinned list (ADR 15), so position is meaning; entries the
@@ -209,6 +206,11 @@ export interface WorkerEnvironment {
 	 * re-reads the aggregate, which is the one place the resolved list (and the
 	 * catalogue it sits beside) is assembled for the wire. */
 	setPinnedModels(models: PinnedModelSelection[]): Promise<void>;
+}
+
+/** The repository read surface. Every call names a Project or an absolute path,
+ * never a runtime handle or an attachment: a read needs no Session. */
+export interface WorkerRepository {
 	/** Project-cwd path completion. */
 	listFiles(prefix: string, projectId: string): Promise<Array<{ path: string; isDirectory: boolean }>>;
 	readFile(path: string, state?: string): Promise<SnapshotFile>;
@@ -221,6 +223,13 @@ export interface WorkerEnvironment {
 		newState: string,
 	): Promise<{ files: GitDiffFileStat[]; filesOmitted?: number; untrackedOmitted: number }>;
 }
+
+/** The environment a Worker owns and a Daemon serves verbatim: Project
+ * configuration, the model catalogue, the pinned and visible scopes, and the
+ * repository read surface. The Daemon must not read Project files or keep a
+ * second model runtime, because a remote Worker's filesystem is not the
+ * Daemon's. */
+export interface WorkerEnvironment extends WorkerSettings, WorkerRepository {}
 
 /** What a Worker reports when its served state changes. Delivery is the
  * Daemon's job: a Worker never encodes browser frames. */
@@ -270,7 +279,10 @@ export type WorkerEvent =
 // ---------------------------------------------------------------------------
 
 /**
- * Everything the Daemon needs from one serving Worker.
+ * Everything the Daemon needs from one serving Worker: the composition of the
+ * capabilities that follow, each named for what it owns. A consumer asks for the
+ * capability it uses, so a handler that only reads a file cannot reach command
+ * admission.
  *
  * Ordering rules a remote implementation must preserve:
  *
@@ -283,24 +295,27 @@ export type WorkerEvent =
  *   - `release` (on an observation) and `closeSession` are the only ways a
  *     caller ends delivery; `closeSession` also ends the runtime.
  */
-export interface WorkerService extends WorkerEnvironment {
-	readonly registration: WorkerRegistration;
+export interface WorkerService
+	extends WorkerEnvironment,
+		WorkerObservations,
+		WorkerSessionCommands,
+		WorkerQueries,
+		WorkerLifecycle {}
 
+/** Starting one Document observation: resolve-or-activate an address, or create
+ * a fresh Session, and hand back the stream plus the target its commands name. */
+export interface WorkerObservations {
 	/** Resolve-or-activate the address and start one observation. */
 	observeSession(address: SessionAddress, options: ObserveSessionOptions): Promise<ObservedSession>;
 	/** Create a fresh Session in `projectId`, admit its first prompt, and
 	 * start the observation. Nothing is created when admission is refused. */
 	createSession(projectId: string, options: CreateSessionOptions): Promise<ObservedSession>;
+}
 
-	/** Terminate the live Activation for the address: a kill, not an idle
-	 * collection. Every observation's terminal frame is delivered before this
-	 * resolves. The Session's location is untouched: a stop is not a move. */
-	closeSession(address: SessionAddress): Promise<void>;
-	/** Kill the live Activation, then move the Session's file into the reserved
-	 * trash prefix and drop its location record. */
-	trashSession(address: SessionAddress): Promise<void>;
-
-	// ── Session commands (target-addressed) ─────────────────────────────
+/** The target-addressed commands. Every call names the Activation it was
+ * composed for, so a command whose identity ended is refused rather than
+ * retargeted at its successor. */
+export interface WorkerSessionCommands {
 	/** A turn: immediate admitted work, so a Stop never queues behind it, and
 	 * admission-style — it resolves at preflight admission, not at turn settle
 	 * (ADR 12 Reply semantics). Carries the send's model selection (the
@@ -326,8 +341,10 @@ export interface WorkerService extends WorkerEnvironment {
 	navigate(target: SessionTarget, entryId: string | null): Promise<void>;
 	/** Recover the broken tail turn (ADR 16); reports which repair ran. */
 	recoverTurn(target: SessionTarget): Promise<"retry" | "continue">;
+}
 
-	// ── Project and Session queries ─────────────────────────────────────
+/** Materialized reads and the placement a Session's row states. */
+export interface WorkerQueries {
 	listSessions(projectId: string, max?: number, cursor?: SessionListCursor | null): Promise<SessionPage>;
 	/** The materialized queue slice: every Inbox and Later Session, ordered
 	 * Inbox → Later, then placement stamp descending. Read from materialized
@@ -336,7 +353,20 @@ export interface WorkerService extends WorkerEnvironment {
 	/** Place a Session in Inbox, Later, or Archive. Legal on a dormant Session
 	 * (a storage write needs no runtime); Archive also ends the runtime. */
 	setSessionLocation(address: SessionAddress, location: SessionLocation): Promise<void>;
+}
 
+/** The address-addressed lifetime: which registration this is, the two verbs
+ * that end an Activation or move its file, the served-state stream, and the
+ * terminal drain. */
+export interface WorkerLifecycle {
+	readonly registration: WorkerRegistration;
+	/** Terminate the live Activation for the address: a kill, not an idle
+	 * collection. Every observation's terminal frame is delivered before this
+	 * resolves. The Session's location is untouched: a stop is not a move. */
+	closeSession(address: SessionAddress): Promise<void>;
+	/** Kill the live Activation, then move the Session's file into the reserved
+	 * trash prefix and drop its location record. */
+	trashSession(address: SessionAddress): Promise<void>;
 	/** Served-state changes. Returns an unsubscribe. */
 	onEvent(listener: (event: WorkerEvent) => void): () => void;
 	/** Stop admitting, drain observations and admitted work, dispose every

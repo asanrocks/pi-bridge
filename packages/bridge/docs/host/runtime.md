@@ -22,12 +22,23 @@ filesystem handle, or registry object crosses it, so a Worker could move
 behind a socket without the Daemon branching on locality.
 
 `WorkerEnvironment` is the part of the contract that owns state rather than
-Sessions: `info()` (Projects, model catalogue, pinned and visible scopes,
-thinking levels), `setPinnedModels`, and the repository surface (`listFiles`,
-`readFile`, `listDirectory`, `gitShow`, `gitBase`, `gitDiff`). The Daemon keeps
-no second model runtime and reads no Project file, because a remote Worker's
-filesystem is not the Daemon's; it forwards these calls and serves the replies
-verbatim.
+Sessions, and it is composed of two named capabilities: `WorkerSettings`
+(`info()` — Projects, model catalogue, pinned and visible scopes, thinking
+levels — and `setPinnedModels`) and `WorkerRepository` (`listFiles`, `readFile`,
+`listDirectory`, `gitShow`, `gitBase`, `gitDiff`). The Daemon keeps no second
+model runtime and reads no Project file, because a remote Worker's filesystem
+is not the Daemon's; it forwards these calls and serves the replies verbatim.
+
+The rest of the contract is likewise named by capability rather than declared
+as one surface: `WorkerObservations` starts a Document observation,
+`WorkerSessionCommands` is the target-addressed command set, `WorkerQueries` is
+the materialized reads and placements, and `WorkerLifecycle` is the registration
+identity, the two address-addressed endings, the event stream, and the terminal
+drain. `WorkerService` is their composition, so a consumer names what it uses:
+the local Daemon's command adapter takes `WorkerSessionCommands` and cannot
+reach an observation, a query, or `dispose`; the lifecycle verbs take the two
+endings they own. A capability added to the service is therefore visible to
+exactly the callers that ask for it.
 
 In-process, that surface is one capability of the Worker
 (`worker/worker-environment.ts`): Project settings, the catalogue, the pinned
@@ -803,9 +814,13 @@ that is not an attachment transition is a typed handler in
 `src/host/transport/connection-verbs.ts`: a seam function typed by its verb
 (`msg` is that verb's declared payload, already validated), capturing its
 target at handler entry (before any await), and replying
-through a `VerbContext` exposing only the daemon seam, the attachment
-target-bound commands, and the reply path — no socket, no transition state,
-no runtime. The table is typed by the protocol's verb list
+through a `VerbContext` exposing only the daemon capabilities the verb implies
+(the address-addressed state verbs, the attachment-free reads, the repository
+reads, the daemon aggregate, and the two daemon-global services are separate
+fields), the attachment target-bound commands, and the reply path — no socket,
+no transition state, no runtime, and no attachment transition: `openSession`,
+`newSession`, and `detach` are reachable only from the Connection's own
+serialized transition line. The table is typed by the protocol's verb list
 (`RpcHandlerVerb`), and a handler's reply goes through `send`, which accepts
 only that verb's declared success reply (`RpcReplyFor<V>`). Dispatch is a
 switch that narrows the admitted message to one verb per arm, so the handler

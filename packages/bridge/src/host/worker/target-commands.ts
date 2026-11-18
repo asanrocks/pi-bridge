@@ -18,14 +18,11 @@
 import type { SessionListings } from "../listings/index.ts";
 import type { RuntimeCommands } from "../session-runtime/index.ts";
 import type { ActivationRecord } from "./activation-registry.ts";
-import type { SessionTarget, WorkerRegistration, WorkerService } from "./contract.ts";
+import type { SessionTarget, WorkerRegistration, WorkerSessionCommands } from "./contract.ts";
 
-/** The target-addressed half of `WorkerService`. Picked from the contract so
- * the capability and the wire-facing service cannot drift. */
-export type TargetCommandService = Pick<
-	WorkerService,
-	"prompt" | "abort" | "discardSteer" | "compact" | "renameSession" | "setLabel" | "navigate" | "recoverTurn"
->;
+/** The target-addressed half of the Worker contract, named so the capability
+ * and the wire-facing service cannot drift. */
+export type TargetCommandService = WorkerSessionCommands;
 
 /** What the capability needs from the Worker: the registration it admits
  * against, the registry's address index, and the listing consequences of a

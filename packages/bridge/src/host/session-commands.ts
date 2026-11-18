@@ -15,7 +15,7 @@
 // ============================================================================
 
 import type { ImageContent, ModelRef, PullRequestItem } from "../core/index.ts";
-import type { SessionTarget, WorkerObservation, WorkerPulledValue, WorkerService } from "./worker/contract.ts";
+import type { SessionTarget, WorkerObservation, WorkerPulledValue, WorkerSessionCommands } from "./worker/contract.ts";
 
 /** The typed commands of one Session, unbound: what any owner of a runtime can
  * offer. A Worker implements it per target; an actor admission implements it
@@ -62,9 +62,11 @@ export function bindSessionCommands(target: SessionTarget, surface: SessionComma
 
 /** The Worker's view of one target: its contract methods take the target, so
  * the adapter re-supplies the bound one. This is the local Daemon's binding;
- * a remote Daemon's link client supplies the same shape over the socket. */
+ * a remote Daemon's link client supplies the same shape over the socket. It
+ * names the command capability, not the whole service: an adapter cannot reach
+ * an observation, a query, or the Worker's lifetime from here. */
 export function bindWorkerCommands(
-	worker: WorkerService,
+	worker: WorkerSessionCommands,
 	target: SessionTarget,
 	observation: WorkerObservation,
 ): SessionCommands {

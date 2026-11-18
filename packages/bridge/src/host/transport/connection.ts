@@ -283,13 +283,21 @@ export class Connection {
 		return this.attachment.target;
 	}
 
-	/** The verb handlers' context for one request: the daemon seam, the
-	 * attachment capture, subscription registration, the reply path, and the
-	 * attachment generation current when the request was admitted — nothing
-	 * else of the Connection's state. */
+	/** The verb handlers' context for one request: the daemon capabilities a
+	 * handler may reach, the attachment capture, subscription registration, the
+	 * reply path, and the attachment generation current when the request was
+	 * admitted — nothing else of the Connection's state.
+	 *
+	 * One daemon implementation, five narrowed views: each field is the same
+	 * value, so handing a handler only the capability its verb implies costs no
+	 * allocation. */
 	private verbsFor(attachmentGeneration: number): VerbContext {
 		return {
-			daemonVerbs: this.daemonVerbs,
+			sessions: this.daemonVerbs,
+			queries: this.daemonVerbs,
+			repository: this.daemonVerbs,
+			settings: this.daemonVerbs,
+			services: this.daemonVerbs,
 			devMode: this.devMode,
 			requireCommands: () => this.requireCommands(),
 			requireTarget: () => this.requireTarget(),

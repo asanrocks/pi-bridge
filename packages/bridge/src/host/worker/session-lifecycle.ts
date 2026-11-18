@@ -33,11 +33,13 @@ import {
 	trashStemFile,
 } from "../storage/index.ts";
 import type { ActivationRegistry } from "./activation-registry.ts";
-import type { WorkerService } from "./contract.ts";
+import type { WorkerLifecycle, WorkerQueries } from "./contract.ts";
 
-/** The address-addressed half of `WorkerService`. Picked from the contract so
- * the capability and the wire-facing service cannot drift. */
-export type SessionLifecycleService = Pick<WorkerService, "closeSession" | "trashSession" | "setSessionLocation">;
+/** The address-addressed half of the Worker contract: the two lifetime verbs and
+ * the placement a move publishes. Named from the capabilities so the surface and
+ * the wire-facing service cannot drift. */
+export type SessionLifecycleService = Pick<WorkerLifecycle, "closeSession" | "trashSession"> &
+	Pick<WorkerQueries, "setSessionLocation">;
 
 /** What the lifecycle verbs need: the Project resolver, the address index (so a
  * creation in flight is waited out and a live Activation is collected), and the

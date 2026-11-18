@@ -29,12 +29,18 @@ export type {
 	WorkerEnvironment,
 	WorkerEvent,
 	WorkerInfo,
+	WorkerLifecycle,
 	WorkerObservation,
 	WorkerObservationFrame,
 	WorkerObservationSink,
+	WorkerObservations,
 	WorkerPulledValue,
+	WorkerQueries,
 	WorkerRegistration,
+	WorkerRepository,
 	WorkerService,
+	WorkerSessionCommands,
+	WorkerSettings,
 } from "./contract.ts";
 export type { DaemonSocket, DaemonSocketOptions } from "./daemon-socket.ts";
 export {

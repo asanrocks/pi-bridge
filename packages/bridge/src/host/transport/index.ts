@@ -5,8 +5,9 @@
 // serializes the three attachment-changing transitions, stamps observation
 // frames with the attachment generation, and dispatches every other verb to a
 // handler table. `contract.ts` is the surface the daemon implements
-// (`DaemonVerbs`) and what a handler may touch (`VerbContext`), so neither side
-// reaches the other's implementation.
+// (`DaemonVerbs`, composed of the six capabilities a verb can address) and what
+// a handler may touch (`VerbContext`, which names them separately), so neither
+// side reaches the other's implementation.
 //
 // Private here: the handler tables, the socket decoder, and the Connection's
 // transition machinery — a caller imports this door, never `connection.ts`.
@@ -17,4 +18,13 @@
 // ============================================================================
 
 export { Connection } from "./connection.ts";
-export type { DaemonVerbs, VerbContext } from "./contract.ts";
+export type {
+	DaemonAttachmentVerbs,
+	DaemonQueryVerbs,
+	DaemonRepositoryVerbs,
+	DaemonServiceVerbs,
+	DaemonSessionVerbs,
+	DaemonSettingsVerbs,
+	DaemonVerbs,
+	VerbContext,
+} from "./contract.ts";

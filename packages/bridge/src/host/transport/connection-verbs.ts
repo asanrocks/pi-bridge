@@ -69,7 +69,7 @@ const sessionVerbs = {
 		const target = ctx.requireTarget();
 		await commands.renameSession(msg.name);
 		ctx.reply(msg.id, true);
-		ctx.daemonVerbs.sessionsChanged(target.projectId);
+		ctx.sessions.sessionsChanged(target.projectId);
 	},
 	setLabel: async (ctx, msg) => {
 		const commands = ctx.requireCommands();
@@ -93,7 +93,7 @@ const sessionVerbs = {
 		// session's repository, so its reported cwd is the query base. The target
 		// is captured before the await for the same reason every verb is.
 		const target = ctx.requireTarget();
-		const result = await ctx.daemonVerbs.gitShow(msg.commit, target.cwd);
+		const result = await ctx.repository.gitShow(msg.commit, target.cwd);
 		ctx.send({ id: msg.id, ok: true, ...result });
 	},
 	// Connection-local (glossary B.6): reads the attached observation's lazy
@@ -116,11 +116,11 @@ const sessionVerbs = {
 
 const daemonVerbs = {
 	trashSession: async (ctx, msg) => {
-		const result = await ctx.daemonVerbs.trashSession(msg.projectId, msg.stem);
+		const result = await ctx.sessions.trashSession(msg.projectId, msg.stem);
 		ctx.reply(msg.id, result.ok, result.error);
 	},
 	listSessions: async (ctx, msg) => {
-		const result = await ctx.daemonVerbs.listSessions(msg.projectId, msg.max ?? undefined, msg.cursor ?? null);
+		const result = await ctx.queries.listSessions(msg.projectId, msg.max ?? undefined, msg.cursor ?? null);
 		const reply: ListSessionsReply = {
 			id: msg.id,
 			ok: true,
@@ -131,14 +131,14 @@ const daemonVerbs = {
 		ctx.send(reply);
 	},
 	listQueue: async (ctx, msg) => {
-		ctx.send({ id: msg.id, ok: true, sessions: await ctx.daemonVerbs.listQueue() });
+		ctx.send({ id: msg.id, ok: true, sessions: await ctx.queries.listQueue() });
 	},
 	setSessionLocation: async (ctx, msg) => {
-		const result = await ctx.daemonVerbs.setSessionLocation(msg.projectId, msg.stem, msg.location);
+		const result = await ctx.sessions.setSessionLocation(msg.projectId, msg.stem, msg.location);
 		ctx.reply(msg.id, result.ok, result.error);
 	},
 	getDaemonInfo: async (ctx, msg) => {
-		const info = await ctx.daemonVerbs.getDaemonInfo();
+		const info = await ctx.settings.getDaemonInfo();
 		const reply: GetDaemonInfoReply = { id: msg.id, ok: true, ...info };
 		ctx.send(reply);
 	},
@@ -146,49 +146,49 @@ const daemonVerbs = {
 		// Shape only at the boundary: an entry the catalogue cannot resolve is the
 		// host's to filter, so a replace is a proposal and the pushed list is the
 		// verdict.
-		await ctx.daemonVerbs.setPinnedModels(msg.models);
+		await ctx.settings.setPinnedModels(msg.models);
 		ctx.send({ id: msg.id, ok: true });
 	},
 	// Daemon-global and attachment-free, like getDaemonInfo: the ASR stream
 	// belongs to the browser, so this socket carries only the credential. A
 	// failure here is a plain RPC error the client shows.
 	asrCredentials: async (ctx, msg) => {
-		const auth = await ctx.daemonVerbs.asrCredentials();
+		const auth = await ctx.services.asrCredentials();
 		ctx.send({ id: msg.id, ok: true, auth });
 	},
 	// Daemon-global like asrCredentials, and for the same reason: the browser
 	// cannot speak the upstream protocol, so the daemon does. The draft is
 	// the only payload; the credential never leaves the host.
 	textPolish: async (ctx, msg) => {
-		const text = await ctx.daemonVerbs.textPolish(msg.text);
+		const text = await ctx.services.textPolish(msg.text);
 		ctx.send({ id: msg.id, ok: true, text });
 	},
 	// Project-addressed, not attachment-scoped (ADR 12): relative paths
 	// resolve against the Project cwd, so the Project home's pre-send
 	// completion needs no attachment.
 	listFiles: async (ctx, msg) => {
-		const entries = await ctx.daemonVerbs.listFiles(msg.prefix, msg.projectId);
+		const entries = await ctx.queries.listFiles(msg.prefix, msg.projectId);
 		ctx.send({ id: msg.id, ok: true, entries });
 	},
 	// Attachment-free (ADR 14): the path is absolute, so no Session is needed
 	// to resolve it. An omitted state reads the live filesystem.
 	readFile: async (ctx, msg) => {
-		const result = await ctx.daemonVerbs.readFile(msg.path, msg.state);
+		const result = await ctx.repository.readFile(msg.path, msg.state);
 		ctx.send({ id: msg.id, ok: true, ...result });
 	},
 	// Attachment-free, like readFile.
 	listDirectory: async (ctx, msg) => {
-		const listing = await ctx.daemonVerbs.listDirectory(msg.path, msg.state);
+		const listing = await ctx.repository.listDirectory(msg.path, msg.state);
 		ctx.send({ id: msg.id, ok: true, ...listing });
 	},
 	// Attachment-free: the absolute directory owns the commit.
 	gitBase: async (ctx, msg) => {
-		const result = await ctx.daemonVerbs.gitBase(msg.directory, msg.commit);
+		const result = await ctx.repository.gitBase(msg.directory, msg.commit);
 		ctx.send({ id: msg.id, ok: true, ...result });
 	},
 	// Attachment-free (ADR 14): the absolute directory scopes the diff.
 	gitDiff: async (ctx, msg) => {
-		const result = await ctx.daemonVerbs.gitDiff(msg.directory, msg.old, msg.new);
+		const result = await ctx.repository.gitDiff(msg.directory, msg.old, msg.new);
 		ctx.send({ id: msg.id, ok: true, ...result });
 	},
 	// Dev-mode console relay.

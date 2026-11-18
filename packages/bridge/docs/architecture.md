@@ -167,8 +167,12 @@ the attachment generation. The same contract's server half — decoding and
 refusing one client frame — is the transport's socket decoder (`decode.ts`), so
 a handler runs on an admitted payload and re-checks nothing. The transport's
 own contract (`contract.ts`) names the two seams it is built
-against (`DaemonVerbs`, `VerbContext`), so the handler tables stay private and
-the daemon implements a value surface. Lazy demand and the filtering
+against (`DaemonVerbs`, `VerbContext`), and each of those names the daemon
+capabilities separately — attachment transitions, address-addressed state,
+attachment-free queries, repository reads, the daemon aggregate, and the two
+daemon-global services — so a handler reaches only the ones its verb implies,
+while the handler tables stay private and the daemon implements a value
+surface. Lazy demand and the filtering
 it implies belong to the observation (the Worker), so a Connection holds no
 subscription set: `pull` reads through its observation, which also decides
 which later patches that stream receives. A third component, the repository
