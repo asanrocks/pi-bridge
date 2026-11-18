@@ -20,8 +20,28 @@
 // patches, and listings on either side.
 // ============================================================================
 
+import { firstFailure, type SchemaFailure } from "./wire-failure.ts";
+import { requestSchemas } from "./wire-verbs.ts";
+
+/** The runtime half of these declarations: a boundary checks a frame with
+ * `checkSchema`, words the refusal with `firstFailure`, and reaches one verb's
+ * own schema through the lookups below rather than indexing the tables with an
+ * unchecked name. */
 export { Check as checkSchema } from "typebox/value";
+export { firstFailure, type SchemaFailure, type SchemaFailureKind } from "./wire-failure.ts";
 export * from "./wire-pushes.ts";
 export * from "./wire-values.ts";
 export type { WireReply, WireRequest } from "./wire-verbs.ts";
 export * from "./wire-verbs.ts";
+
+/** True for a verb the protocol declares a request for. */
+export function isRequestVerb(verb: string): verb is keyof typeof requestSchemas {
+	return Object.hasOwn(requestSchemas, verb);
+}
+
+/** The first reason `payload` is outside `verb`'s request schema, or null. The
+ * name is checked first, so a caller that narrowed with `isRequestVerb` never
+ * indexes the table with an undeclared verb. */
+export function requestFailure(verb: keyof typeof requestSchemas, payload: unknown): SchemaFailure | null {
+	return firstFailure(requestSchemas[verb], payload);
+}

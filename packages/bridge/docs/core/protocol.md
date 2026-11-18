@@ -29,25 +29,28 @@ Document state. Document state is delivered only by server push.
 
 **The socket boundary is one decoder** (`host/transport/decode.ts`). A frame
 arrives from a page, so nothing about it is known until it is read there: the
-decoder checks the envelope and the verb's declared payload against the
-Protocol contract, and produces
-either the protocol's own type (`RpcRequestFor<"itsVerb">`) or a refusal in the
-protocol's error words (`Missing `x``, `Invalid `x``). A handler therefore
-receives a value it may use, and validation is stated once instead of being
-re-implemented per handler; the handler table has no shape checks and the
-dispatcher has no assertion between the wire and a handler.
+decoder selects the verb's payload schema from the Protocol's runtime
+declarations and checks the frame against it, and produces either the protocol's
+own type (`RpcRequestFor<"itsVerb">`) or a refusal in the protocol's error words
+(`Missing `x``, `Invalid `x``). A handler therefore receives a value it may use,
+and the check is stated once — in the schema — instead of being re-implemented
+per handler; the handler table has no shape checks and the dispatcher has no
+assertion between the wire and a handler.
 
 Three outcomes, and what each is for:
 
-- **Admitted**: the decoded message runs. Unknown extra keys are dropped, so a
-  newer client can talk to an older daemon and a handler never reads a field
-  the protocol does not name. A declared value is rebuilt as its type rather
-  than forwarded, so an `ImageContent` carries `type: "image"` whatever the
-  page wrote.
+- **Admitted**: the decoded message runs. It is the declared shape exactly — a
+  property the protocol does not name is a refusal, not a field quietly
+  dropped — so a handler can rely on its message, and a client that sends a
+  field this daemon does not know hears about it instead of being ignored. The
+  value is checked, not rebuilt: the schema is what says an `ImageContent`
+  carries `type: "image"`, and a frame that omits it is refused.
 - **Refused** (`{ id, ok: false, error }`): the frame named a request the
   protocol does not admit — an unknown verb, a missing required field, a value
-  of the wrong type, or a limit the wire enforces. The reply carries the
-  request's `id`, so the client correlates it like any other failure.
+  of the wrong type, an undeclared property, or a limit the wire enforces. The
+  reply carries the request's `id`, so the client correlates it like any other
+  failure. The first failure reported is the earliest declared field (see
+  *Runtime schemas*).
 - **Discarded**: the frame named no request at all — not JSON, not an object,
   or no non-empty string `id`. There is nothing to correlate an answer with, so
   the Connection logs it and sends nothing.
@@ -64,9 +67,12 @@ A server push has no `id`. The connection demultiplexes by the presence of
 `id`: an id is RPC reply traffic, and no id is push traffic. The protocol owns
 the push-kind table (`core/protocol/pushes.ts`), exhaustive over
 `ServerPushMessage`, so a declared kind is recognized without a second
-hand-written set and a new kind fails to compile until it is named. The client
-`BridgeClient` applies `replace` and `patch` pushes to its `DocumentMirror`,
-while exposing all pushes to the web store.
+hand-written set and a new kind fails to compile until it is named. A recognized
+kind is not an admission: `BridgeClient` checks the frame against
+`ServerPushMessageSchema` before the mirror applies it or a listener sees it, and
+a violated frame is a protocol violation (`malformed session_closed push`) that
+reaches neither. The client `BridgeClient` applies `replace` and `patch` pushes
+to its `DocumentMirror`, while exposing all pushes to the web store.
 
 Correlation precedes transmission: the client installs an RPC's pending record
 before the request leaves, because a transport may deliver a reply inside
@@ -244,19 +250,23 @@ Every verb has one reply type, shared by the handler that builds it and the
 client that consumes it: `RpcReplyMap` names it, and `BridgeClient` answers
 each verb with `RpcReplyOutcomeFor<"thatVerb">` — the declared success shape or
 the refusal the host stated. `core/protocol/replies.ts` is the browser's one reply
-decoder: it unwraps a refusal, checks the fields a caller reads, and builds
-the declared reply from them, so no call site re-reads a generic bag or
-re-asserts a shape, and a field the protocol does not declare does not survive
-the boundary. Record-shaped replies are validated to the same depth as their
-scalars — a listing row's location, clocks, and activity line, a catalogue
-entry's identity and level list, a diff row's status and counts — because a
-view keys on exactly those, and a present field of the wrong type is a
-violation rather than an absent one. A success outside its contract is a bug in this repository (both sides
-ship together) and throws into the caller's failure path. `RpcReply` survives
-only as the envelope the decoder receives, and as the loose form the wire
-carries; the client's own message intake checks that envelope (`id`,
-`ok`, and a string `error` when present) and reports anything else as a
-protocol violation rather than handing a caller a frame it cannot read.
+decoder: it unwraps a refusal and otherwise checks the frame against that verb's
+reply schema, so no call site re-reads a generic bag or re-asserts a shape, and a
+field the protocol does not declare is a violation rather than a field quietly
+dropped. Record-shaped replies are covered by the same schema, at the same depth
+as their scalars — a listing row's location, clocks, and activity line, a
+catalogue entry's identity and level list, a diff row's status and counts —
+because a view keys on exactly those. What stays in the decoder is what a schema
+cannot state: a creation reply's operation id must be non-empty, a refused pull
+surfaces the host's own words, a snapshot must name one of its three kinds, and a
+credential must be a device or a token. A success outside its contract is a bug
+in this repository (both sides ship together) and throws into the caller's
+failure path, naming the path that failed (`listSessions reply carried a
+malformed sessions[0].messageCount`). `RpcReply` survives only as the envelope
+the decoder receives, and as the loose form the wire carries; the client's own
+message intake checks that envelope against `ReplyEnvelopeSchema` and reports
+anything else as a protocol violation rather than handing a caller a frame it
+cannot read.
 
 | Verb | Address / binding | Successful reply and effects |
 | --- | --- | --- |
@@ -320,18 +330,46 @@ a decoder looks its verb's schema up instead of re-stating the field list.
 
 Three rules follow from the schemas being the runtime truth:
 
-- An object is closed. A frame is admitted only if it is exactly the declared
-  shape, so a handler cannot come to depend on a field the protocol does not
-  name. Objects are built through `closedObject` for that reason; TypeBox's
-  `Type.Object` does not forbid extra properties unless asked.
+- An object is closed, and a closed object is enforced. A frame is admitted
+  only if it is exactly the declared shape, so a handler cannot come to depend
+  on a field the protocol does not name, and a client that sends one hears about
+  it (`Unexpected `futureField``) instead of having it silently ignored. Objects
+  are built through `closedObject` for that reason; TypeBox's `Type.Object` does
+  not forbid extra properties unless asked.
 - Refusing is still the boundary's job. The schemas say what is admissible; the
-  socket decoder and the worker link say what to *say* about a refused frame
-  (`Missing `x``, `Invalid `x``), because those words are what clients match on.
+  socket decoder says what to *say* about a refused frame (`Missing `x``,
+  `Invalid `x``), because those words are what clients match on. Which failure is
+  reported is decided, not incidental: `firstFailure` names the earliest
+  declared property that failed, an undeclared property last, so a client fixing
+  one field hears about the first one it would read. A field whose absence and
+  whose wrong type are both "missing" (`projectId`, `stem`, `path`, an
+  `entryId`, prose) is stated by the decoder's `MISSING_FIELDS`, which is the
+  whole of the difference between the two words. A reply's diagnostic names the
+  path that failed (`listSessions reply carried a malformed
+  sessions[0].messageCount`) instead of a per-field sentence.
 - The Daemon↔Worker socket is a second wire with its own owner. Its frames are
   declared in `host/worker/worker-schema.ts`, because a Worker frame carries
   Project configuration and runtime envelopes that `core` may not name, and
   `core` may not import `host`. It reuses the value schemas here, so the
   Document, patches, and listings are declared once for both sockets.
+
+Every frame is checked in the direction it crosses, and nothing below the seam
+re-checks one: a payload that reaches a handler, the mirror, or a listener has
+already been validated, and the layers under the boundary work with the declared
+type.
+
+Checking has a cost, and it is the frame's own size. A request is a small control
+frame and a reply is at most one page of rows. A push is the expensive direction
+because it carries bulk: a `replace` measures 5 ms at 50 entries and 35 ms at 500,
+and a queue frame 2–6 ms, all on the client's thread at attach and at each
+publication; a patch, which is most of the stream, is tens of microseconds. That
+cost is accepted rather than avoided: it is the price of the same guarantee in
+both directions, and the alternative — trusting a frame because the same build
+produced it — leaves the mirror open to a frame no type describes.
+`test/suite/wire-producer.test.ts` remains as drift detection in the other
+direction: it runs the real Manager and daemon verbs through a Connection and
+checks every frame they emit, so a producer that stops matching the declaration
+fails in the suite instead of at a user's socket.
 
 ## Patch operations
 

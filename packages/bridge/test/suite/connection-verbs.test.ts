@@ -108,12 +108,13 @@ describe("connection verb dispatch", () => {
 		});
 	});
 
-	it("runs a well-formed frame that carries fields the protocol does not name", async () => {
+	it("refuses a frame that carries a field the protocol does not name", async () => {
 		await withConnection(async (clientWs, frames) => {
-			// Forward compatibility: unknown keys are dropped, not refused, so a
-			// newer client can talk to an older daemon.
+			// A frame is the declared shape or it is refused: a handler may rely
+			// on its message, and a client hears about a field this daemon does
+			// not know instead of having it ignored.
 			const reply = await call(clientWs, frames, "f1", { verb: "listQueue", futureField: { a: [1] } });
-			expect(reply).toMatchObject({ id: "f1", ok: true });
+			expect(reply).toEqual({ id: "f1", ok: false, error: "Unexpected `futureField`" });
 		});
 	});
 });

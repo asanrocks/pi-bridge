@@ -49,6 +49,8 @@ import {
 	decodeRecoverTurnReply,
 	decodeTextPolishReply,
 } from "./replies.ts";
+import { checkSchema, ServerPushMessageSchema } from "./wire-schema.ts";
+import { ReplyEnvelopeSchema } from "./wire-verbs.ts";
 
 // ---------------------------------------------------------------------------
 // Transport interface (constructor-injected, browser-safe)
@@ -382,10 +384,23 @@ export class BridgeClient {
 	private handleMessage(msg: Record<string, unknown>): void {
 		// Push frames have no `id`
 		if (!("id" in msg) || msg.id === undefined) {
-			// The daemon and the app ship together; an unrecognized frame means a
-			// version skew nothing below this seam can recover from.
+			// A push is the second half of the wire's trust boundary: the daemon's
+			// frames are checked against the same declarations a request is, before
+			// the mirror applies one or a listener sees it. The cost is the frame's
+			// own size — a Document-bearing replace measures 5 ms at 50 entries and
+			// 35 ms at 500, a queue frame 2–6 ms — paid once per frame, on attach
+			// and on each publication; patches, the bulk of the stream, are tens of
+			// microseconds. Nothing below this seam re-checks a frame: the payload
+			// arrives typed.
 			if (!isServerPushMessage(msg)) {
 				this.protocolError(`unknown frame kind: ${String(msg.kind)}`);
+				return;
+			}
+			// `kind` names the frame in the diagnostic even after the check
+			// narrowed the value away: a violated frame is not the union's type.
+			const kind = msg.kind;
+			if (!checkSchema(ServerPushMessageSchema, msg)) {
+				this.protocolError(`malformed ${kind} push`);
 				return;
 			}
 			const push = msg;
@@ -420,7 +435,7 @@ export class BridgeClient {
 		// malformed frame is reported as a protocol violation rather than
 		// resolving a caller with a shape it cannot read; the verb's own fields
 		// are its decoder's business.
-		if (!isReplyEnvelope(msg)) {
+		if (!checkSchema(ReplyEnvelopeSchema, msg)) {
 			this.protocolError("malformed reply");
 			return;
 		}
@@ -430,19 +445,4 @@ export class BridgeClient {
 			pending.resolve(msg);
 		}
 	}
-}
-
-// ---------------------------------------------------------------------------
-// Internal
-// ---------------------------------------------------------------------------
-
-/** A reply's envelope: the correlation id, the outcome, and the host's reason
- * when it refused. The remaining keys are the verb's payload, which its own
- * decoder reads; they are JSON because the frame is parsed JSON. */
-function isReplyEnvelope(msg: Record<string, unknown>): msg is Record<string, unknown> & RpcReply {
-	return (
-		typeof msg.id === "string" &&
-		typeof msg.ok === "boolean" &&
-		(msg.error === undefined || typeof msg.error === "string")
-	);
 }

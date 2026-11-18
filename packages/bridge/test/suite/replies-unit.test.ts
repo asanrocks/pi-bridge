@@ -44,13 +44,13 @@ describe("decodePullReply", () => {
 
 	it("keeps an explicit null value: an unfilled field, not an absent one", () => {
 		const decoded = decodePullReply(
-			reply({ values: [{ entryId: "e1", fieldPath: "/entries/e1/sections" }], generation: 1 }),
+			reply({ values: [{ entryId: "e1", fieldPath: "/entries/e1/sections", value: null }], generation: 1 }),
 		);
 		expect(decoded.values[0].value).toBeNull();
 	});
 
 	it("fails a reply with no attachment generation", () => {
-		expect(() => decodePullReply(reply({ values: [] }))).toThrow(/attachment generation/);
+		expect(() => decodePullReply(reply({ values: [] }))).toThrow(/no generation/);
 	});
 
 	it("fails a reply with no values array", () => {
@@ -58,11 +58,13 @@ describe("decodePullReply", () => {
 	});
 
 	it("fails a value that is not an object", () => {
-		expect(() => decodePullReply(reply({ values: ["nope"], generation: 1 }))).toThrow(/is not an object/);
+		expect(() => decodePullReply(reply({ values: ["nope"], generation: 1 }))).toThrow(/values\[0\]/);
 	});
 
 	it("fails a value that names no field", () => {
-		expect(() => decodePullReply(reply({ values: [{ entryId: 1 }], generation: 1 }))).toThrow(/names no field/);
+		expect(() => decodePullReply(reply({ values: [{ entryId: 1 }], generation: 1 }))).toThrow(
+			/values\[0\]\.fieldPath/,
+		);
 	});
 
 	it("surfaces the daemon's reason for a refused pull", () => {
@@ -88,12 +90,12 @@ describe("decodeOpenSessionReply", () => {
 	});
 
 	it("fails a success with no address", () => {
-		expect(() => decodeOpenSessionReply(reply({ session: null }))).toThrow(/no session/);
+		expect(() => decodeOpenSessionReply(reply({ session: null }))).toThrow(/malformed session/);
 	});
 
 	it("fails a success with an incomplete address", () => {
 		expect(() => decodeOpenSessionReply(reply({ session: { projectId: "proj", stem: "a" } }))).toThrow(
-			/malformed session/,
+			/session\.sessionId/,
 		);
 	});
 });
@@ -174,7 +176,7 @@ describe("decodeListSessionsReply", () => {
 
 	it("fails a row that names no address: the client keys its cache on it", () => {
 		expect(() => decodeListSessionsReply(reply({ sessions: [{ projectId: "p", stem: "a" }] }))).toThrow(
-			/sessionId is not a string/,
+			/sessions\[0\]\.sessionId/,
 		);
 	});
 
@@ -186,7 +188,7 @@ describe("decodeListSessionsReply", () => {
 
 	it("fails a malformed cursor", () => {
 		expect(() => decodeListSessionsReply(reply({ sessions: [], nextCursor: { stem: "a" } }))).toThrow(
-			/malformed cursor/,
+			/nextCursor\.sortTimeMs/,
 		);
 	});
 });
@@ -238,28 +240,31 @@ describe("nested record validation", () => {
 		});
 	});
 
-	it("drops a field the protocol does not declare", () => {
-		const decoded = decodeListSessionsReply(reply({ sessions: [{ ...row, surprise: 1 }] }));
-		expect(decoded.ok && "surprise" in decoded.sessions[0]).toBe(false);
+	it("refuses a field the protocol does not declare", () => {
+		// The reply is the declared shape or it is a repository bug: a renderer
+		// keying on a foreign field is exactly what this check removes.
+		expect(() => decodeListSessionsReply(reply({ sessions: [{ ...row, surprise: 1 }] }))).toThrow(
+			/undeclared sessions\[0\]\.surprise/,
+		);
 	});
 
 	it("fails a row with no location, clock, or known location", () => {
 		expect(() => decodeListSessionsReply(reply({ sessions: [{ ...row, location: "pinned" }] }))).toThrow(
-			/names no location/,
+			/sessions\[0\]\.location/,
 		);
 		expect(() => decodeListSessionsReply(reply({ sessions: [{ ...row, location: undefined }] }))).toThrow(
-			/names no location/,
+			/sessions\[0\]\.location/,
 		);
 		expect(() => decodeListSessionsReply(reply({ sessions: [{ ...row, timestamp: 5 }] }))).toThrow(
-			/timestamp is not a string/,
+			/sessions\[0\]\.timestamp/,
 		);
 	});
 
 	it("fails a malformed optional field rather than treating it as absent", () => {
 		expect(() => decodeListSessionsReply(reply({ sessions: [{ ...row, messageCount: "7" }] }))).toThrow(
-			/malformed messageCount/,
+			/sessions\[0\]\.messageCount/,
 		);
-		expect(() => decodeListSessionsReply(reply({ sessions: [{ ...row, name: 7 }] }))).toThrow(/malformed name/);
+		expect(() => decodeListSessionsReply(reply({ sessions: [{ ...row, name: 7 }] }))).toThrow(/sessions\[0\]\.name/);
 	});
 
 	it("fails an activity line the status renderer cannot draw", () => {
@@ -267,7 +272,7 @@ describe("nested record validation", () => {
 			decodeListSessionsReply(reply({ sessions: [{ ...row, activity: { kind: "tool", name: "Bash" } }] })),
 		).toThrow(/startedAt/);
 		expect(() => decodeListSessionsReply(reply({ sessions: [{ ...row, activity: { kind: "thinking" } }] }))).toThrow(
-			/names no activity/,
+			/sessions\[0\]\.activity/,
 		);
 		expect(decodeListQueueReply(reply({ sessions: [{ ...row, activity: { kind: "responding" } }] }))).toMatchObject({
 			ok: true,
@@ -318,14 +323,14 @@ describe("decodeDaemonInfoReply elements", () => {
 	});
 
 	it("fails a malformed build stamp: absence is tolerated, a broken stamp is not", () => {
-		expect(() => decodeDaemonInfoReply(reply({ ...info, build: { version: "1" } }))).toThrow(/build commit/);
+		expect(() => decodeDaemonInfoReply(reply({ ...info, build: { version: "1" } }))).toThrow(/build\.commit/);
 		expect(decodeDaemonInfoReply(reply({ ...info, build: undefined }))).toMatchObject({ ok: true });
 	});
 
 	it("fails a Project, model, or pin whose declared fields do not hold", () => {
 		expect(() =>
 			decodeDaemonInfoReply(reply({ ...info, projects: [{ id: "p", cwd: "/p", defaultModel: null }] })),
-		).toThrow(/malformed thinking level/);
+		).toThrow(/projects\[0\]\.defaultThinkingLevel/);
 		expect(() =>
 			decodeDaemonInfoReply(
 				reply({
@@ -333,23 +338,21 @@ describe("decodeDaemonInfoReply elements", () => {
 					projects: [{ id: "p", cwd: "/p", defaultModel: { provider: "x" }, defaultThinkingLevel: null }],
 				}),
 			),
-		).toThrow(/modelId/);
+		).toThrow(/projects\[0\]\.defaultModel\.modelId/);
 		expect(() => decodeDaemonInfoReply(reply({ ...info, models: [{ provider: "x", id: "m", name: "M" }] }))).toThrow(
 			/reasoning/,
 		);
 		expect(() =>
 			decodeDaemonInfoReply(reply({ ...info, models: [{ ...info.models[0], contextWindow: "1k" }] })),
-		).toThrow(/malformed contextWindow/);
+		).toThrow(/malformed models\[0\]\.contextWindow/);
 		expect(() => decodeDaemonInfoReply(reply({ ...info, pinnedModels: [{ provider: "x", id: "m" }] }))).toThrow(
 			/name/,
 		);
 	});
 
 	it("fails a catalogue key or level list with a non-string element", () => {
-		expect(() => decodeDaemonInfoReply(reply({ ...info, visibleModels: [7] }))).toThrow(/visibleModels element 0/);
-		expect(() => decodeDaemonInfoReply(reply({ ...info, thinkingLevels: [null] }))).toThrow(
-			/thinkingLevels element 0/,
-		);
+		expect(() => decodeDaemonInfoReply(reply({ ...info, visibleModels: [7] }))).toThrow(/visibleModels\[0\]/);
+		expect(() => decodeDaemonInfoReply(reply({ ...info, thinkingLevels: [null] }))).toThrow(/thinkingLevels\[0\]/);
 	});
 });
 
@@ -366,19 +369,54 @@ describe("decodeGitDiffReply rows", () => {
 	});
 
 	it("fails a status outside the review's vocabulary", () => {
-		expect(() => decodeGitDiffReply(reply({ files: [{ ...file, status: "moved" }] }))).toThrow(/names no status/);
+		expect(() => decodeGitDiffReply(reply({ files: [{ ...file, status: "moved" }] }))).toThrow(/files\[0\]\.status/);
 	});
 
 	it("fails a rename without a readable old path, or a non-boolean untracked flag", () => {
-		expect(() => decodeGitDiffReply(reply({ files: [{ ...file, oldPath: 7 }] }))).toThrow(/malformed oldPath/);
+		expect(() => decodeGitDiffReply(reply({ files: [{ ...file, oldPath: 7 }] }))).toThrow(/files\[0\]\.oldPath/);
 		expect(() => decodeGitDiffReply(reply({ files: [{ ...file, untracked: "yes" }] }))).toThrow(
-			/malformed untracked/,
+			/files\[0\]\.untracked/,
 		);
 	});
 
 	it("fails a line count that is not a number", () => {
 		expect(() => decodeGitDiffReply(reply({ files: [{ ...file, deletions: "-" }] }))).toThrow(
-			/deletions is not a number/,
+			/files\[0\]\.deletions/,
+		);
+	});
+});
+
+describe("refusals", () => {
+	// A refusal is a closed shape like any other: the host's reason is a string
+	// or absent, and a frame carrying anything else is a repository bug rather
+	// than a refusal to hand a caller.
+	it("returns the refusal the host stated, unchanged", () => {
+		expect(decodeAckReply({ id: "r1", ok: false, error: "no session attached" })).toEqual({
+			id: "r1",
+			ok: false,
+			error: "no session attached",
+		});
+		expect(decodeAckReply({ id: "r1", ok: false })).toEqual({ id: "r1", ok: false, error: undefined });
+	});
+
+	it("fails a refusal that carries a field the protocol does not declare", () => {
+		expect(() => decodeAckReply({ id: "r1", ok: false, error: "x", code: 7 })).toThrow(
+			/refusal reply carried an undeclared code/,
+		);
+		expect(() => decodeListSessionsReply({ id: "r1", ok: false, sessions: [] })).toThrow(
+			/refusal reply carried an undeclared sessions/,
+		);
+	});
+
+	it("fails a refusal whose reason is not a string", () => {
+		expect(() => decodeAckReply({ id: "r1", ok: false, error: 7 })).toThrow(
+			/refusal reply carried a malformed error/,
+		);
+	});
+
+	it("fails a refused pull whose words are outside the envelope", () => {
+		expect(() => decodePullReply({ id: "r1", ok: false, error: "gone", detail: { retry: true } })).toThrow(
+			/refusal reply carried an undeclared detail/,
 		);
 	});
 });
@@ -402,9 +440,7 @@ describe("decodeListFilesReply", () => {
 	});
 
 	it("fails a candidate without its directory bit", () => {
-		expect(() => decodeListFilesReply(reply({ entries: [{ path: "/p/a" }] }))).toThrow(
-			/isDirectory is not a boolean/,
-		);
+		expect(() => decodeListFilesReply(reply({ entries: [{ path: "/p/a" }] }))).toThrow(/entries\[0\]\.isDirectory/);
 	});
 });
 
@@ -422,12 +458,12 @@ describe("decodeListDirectoryReply", () => {
 	});
 
 	it("fails a listing without its entry count", () => {
-		expect(() => decodeListDirectoryReply(reply({ ...listing, omitted: undefined }))).toThrow(/no omitted/);
+		expect(() => decodeListDirectoryReply(reply({ ...listing, omitted: undefined }))).toThrow(/omitted/);
 	});
 
 	it("fails an entry that is not a directory entry", () => {
 		expect(() => decodeListDirectoryReply(reply({ ...listing, entries: [{ path: "/p/a" }] }))).toThrow(
-			/name is not a string/,
+			/entries\[0\]\.name/,
 		);
 	});
 });
@@ -480,7 +516,7 @@ describe("decodeGitShowReply / decodeGitBaseReply / decodeGitDiffReply", () => {
 
 	it("fails a diff file without its line counts", () => {
 		expect(() => decodeGitDiffReply(reply({ files: [{ path: "a.ts", status: "modified" }] }))).toThrow(
-			/additions is not a number/,
+			/files\[0\]\.additions/,
 		);
 	});
 
@@ -511,11 +547,11 @@ describe("decodeDaemonInfoReply", () => {
 	});
 
 	it("fails an aggregate with no thinking levels", () => {
-		expect(() => decodeDaemonInfoReply(reply({ ...info, thinkingLevels: undefined }))).toThrow(/no thinkingLevels/);
+		expect(() => decodeDaemonInfoReply(reply({ ...info, thinkingLevels: undefined }))).toThrow(/thinkingLevels/);
 	});
 
 	it("fails an aggregate with no devMode bit", () => {
-		expect(() => decodeDaemonInfoReply(reply({ ...info, devMode: null }))).toThrow(/no devMode/);
+		expect(() => decodeDaemonInfoReply(reply({ ...info, devMode: null }))).toThrow(/devMode/);
 	});
 });
 
@@ -533,7 +569,7 @@ describe("decodeAsrCredentialsReply", () => {
 
 	it("fails a reply that carries no credential", () => {
 		expect(() => decodeAsrCredentialsReply(reply({ auth: { kind: "shared-key" } }))).toThrow(/no credential/);
-		expect(() => decodeAsrCredentialsReply(reply({ auth: { kind: "token" } }))).toThrow(/token is not a string/);
+		expect(() => decodeAsrCredentialsReply(reply({ auth: { kind: "token" } }))).toThrow(/auth/);
 	});
 });
 
@@ -560,6 +596,6 @@ describe("decodeTextPolishReply / decodeCompactReply / decodeRecoverTurnReply", 
 
 	it("reads which repair the recovery ran, and refuses an unknown one", () => {
 		expect(decodeRecoverTurnReply(reply({ action: "retry" }))).toMatchObject({ ok: true, action: "retry" });
-		expect(() => decodeRecoverTurnReply(reply({ action: "resume" }))).toThrow(/no action/);
+		expect(() => decodeRecoverTurnReply(reply({ action: "resume" }))).toThrow(/malformed action/);
 	});
 });

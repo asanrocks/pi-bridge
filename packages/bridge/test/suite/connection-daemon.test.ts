@@ -820,7 +820,16 @@ describe("Connection + Daemon", () => {
 				pendingSteer: [],
 			},
 			entries: {
-				e1: { id: "e1", kind: "message", isSealed: true, ord: 0, content: [{ type: "text", text: "" }] },
+				e1: {
+					id: "e1",
+					parentId: null,
+					timestamp: "2024-01-01T00:00:00Z",
+					kind: "message",
+					role: "assistant",
+					content: [{ type: "text", text: "" }],
+					isSealed: true,
+					ord: 0,
+				},
 			},
 		} as unknown as Document;
 		const handles: SessionObserver[] = [];

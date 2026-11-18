@@ -106,7 +106,7 @@ const sessionVerbs = {
 		ctx.send({
 			id: msg.id,
 			ok: true,
-			values: pulled.map(({ entryId, fieldPath, value }) => ({ entryId, fieldPath, value })),
+			values: pulled.map(({ entryId, fieldPath, value }) => ({ entryId, fieldPath, value: value ?? null })),
 			generation: ctx.attachmentGeneration,
 		});
 	},

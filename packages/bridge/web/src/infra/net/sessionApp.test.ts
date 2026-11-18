@@ -233,7 +233,7 @@ describe("Navigation", () => {
 		const okA = gate<RpcReply>();
 		fake.openReplies.push(okA.promise);
 		const first = sessionOpen({ projectId: "proj", stem: "a" });
-		okA.open({ ok: true, session: REF_A } as unknown as RpcReply);
+		okA.open({ id: "x", ok: true, session: REF_A } as unknown as RpcReply);
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		await first;
 
@@ -300,7 +300,7 @@ describe("Navigation", () => {
 		// while B was still in flight.
 		openA.open({ id: "x", ok: false, error: "gone" } as unknown as RpcReply);
 		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: null, generation: 1 });
-		openB.open({ ok: true, session: REF_B } as unknown as RpcReply);
+		openB.open({ id: "x", ok: true, session: REF_B } as unknown as RpcReply);
 
 		const result = await openedB;
 		expect(result.kind).toBe("settled");
@@ -480,7 +480,7 @@ describe("Navigation", () => {
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, operationId: op, generation: 1 });
 		// A creation's reply always carries its operation id: the decoder
 		// refuses one that does not.
-		reply.open({ ok: true, session: REF_A, operationId: op } as unknown as RpcReply);
+		reply.open({ id: "x", ok: true, session: REF_A, operationId: op } as unknown as RpcReply);
 		expect((await created).kind).toBe("settled");
 		const s = getStore().getState();
 		expect(s.currentStem).toBe("a");
@@ -517,7 +517,12 @@ describe("Navigation", () => {
 		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: null, generation: 1 });
 		await openedB;
 		expect(getStore().getState().currentStem).toBe("b");
-		reply.open({ ok: true, session: REF_A, operationId: fake.createCalls[0]!.operationId } as unknown as RpcReply);
+		reply.open({
+			id: "x",
+			ok: true,
+			session: REF_A,
+			operationId: fake.createCalls[0]!.operationId,
+		} as unknown as RpcReply);
 		expect((await created).kind).toBe("settled"); // the RPC itself succeeded
 		// Its settlement committed nothing over the newer view.
 		const s = getStore().getState();
@@ -553,8 +558,8 @@ describe("Navigation", () => {
 		// A's RPC is admitted before B supersedes it.
 		await vi.waitFor(() => expect(fake.openCalls.length).toBe(1));
 		const openedB = sessionOpen({ projectId: "proj", stem: "b" });
-		openA.open({ ok: true, session: REF_A } as unknown as RpcReply);
-		openB.open({ ok: true, session: REF_B } as unknown as RpcReply);
+		openA.open({ id: "x", ok: true, session: REF_A } as unknown as RpcReply);
+		openB.open({ id: "x", ok: true, session: REF_B } as unknown as RpcReply);
 		// Let both settlements apply: B committed (defensively, from its
 		// reply's ref — no sync arrived yet), A was superseded.
 		await openedA;
@@ -953,7 +958,7 @@ describe("Navigation", () => {
 		const okB = gate<RpcReply>();
 		fake.openReplies.push(okB.promise);
 		const first = sessionOpen({ projectId: "proj", stem: "b" });
-		okB.open({ ok: true, session: REF_B } as unknown as RpcReply);
+		okB.open({ id: "x", ok: true, session: REF_B } as unknown as RpcReply);
 		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: null, generation: 1 });
 		await first;
 
@@ -982,7 +987,7 @@ describe("Navigation", () => {
 		const okA = gate<RpcReply>();
 		fake.openReplies.push(okA.promise);
 		const first = sessionOpen({ projectId: "proj", stem: "a" });
-		okA.open({ ok: true, session: REF_A } as unknown as RpcReply);
+		okA.open({ id: "x", ok: true, session: REF_A } as unknown as RpcReply);
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		await first;
 

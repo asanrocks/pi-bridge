@@ -78,20 +78,17 @@ describe("decodeClientFrame: admitted requests", () => {
 		}
 	});
 
-	it("admits a frame carrying fields the protocol does not name, and drops them", () => {
-		// Forward compatibility: a newer client may send extra keys, and a
-		// handler must never see what the protocol does not declare.
-		const msg = admitted({ id: "r1", verb: "abort", futureField: { deeply: ["nested"] } });
-		expect(msg).toEqual({ id: "r1", verb: "abort" });
+	it("refuses a field the protocol does not declare", () => {
+		// The frame is the declared shape or it is refused: a handler can rely on
+		// its message, and a client that sends a field this daemon does not know
+		// hears about it instead of being silently ignored.
+		expect(refusal({ id: "r1", verb: "abort", futureField: { deeply: ["nested"] } })).toBe(
+			"Unexpected `futureField`",
+		);
 	});
 
-	it("rebuilds an image attachment as the declared wire type", () => {
-		const msg = admitted({
-			id: "r1",
-			verb: "prompt",
-			text: "hi",
-			images: [{ data: "aGk=", mimeType: "image/png", extra: 1 }],
-		});
+	it("admits an image attachment in the declared wire type", () => {
+		const msg = admitted({ id: "r1", verb: "prompt", text: "hi", images: [image] });
 		expect(msg).toMatchObject({ images: [image] });
 	});
 
@@ -172,6 +169,10 @@ describe("decodeClientFrame: refusals", () => {
 		expect(refusal({ ...prompt, images: [null] })).toBe("Invalid `images`");
 		expect(refusal({ ...prompt, images: [{ data: 1, mimeType: "image/png" }] })).toBe("Invalid `images`");
 		expect(refusal({ ...prompt, images: [{ data: "aGk=" }] })).toBe("Invalid `images`");
+		// `type` is part of the declared wire type, so an attachment without one
+		// is a frame outside the protocol rather than one to repair.
+		expect(refusal({ ...prompt, images: [{ data: "aGk=", mimeType: "image/png" }] })).toBe("Invalid `images`");
+		expect(refusal({ ...prompt, images: [{ ...image, extra: 1 }] })).toBe("Unexpected `images[0].extra`");
 		expect(refusal({ ...prompt, images: Array.from({ length: MAX_IMAGES_PER_MESSAGE + 1 }, () => image) })).toBe(
 			"Invalid `images`",
 		);

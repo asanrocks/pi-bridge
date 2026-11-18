@@ -127,11 +127,14 @@ export const OpenSessionRequestSchema = closedObject({
 	cursor: Type.Optional(PrefixCursorSchema),
 });
 
+/** The creation's payload. The property order is the order a refusal reports a
+ * missing field in (`text` identifies the creation before `operationId` names
+ * it), because the socket boundary reports the schema's first failure. */
 export const NewSessionRequestSchema = closedObject({
 	verb: Type.Literal("newSession"),
 	projectId: addressPart(),
-	operationId: addressPart(),
 	text: prose(),
+	operationId: addressPart(),
 	...carriesProperties,
 });
 
@@ -284,6 +287,17 @@ const okEnvelope = { id: Type.String(), ok: Type.Literal(true) };
 /** The acknowledgement most verbs answer with: `error` when the host completed
  * the call but has something to report about it. */
 export const VerbReplySchema = closedObject({
+	id: Type.String(),
+	ok: Type.Boolean(),
+	error: Type.Optional(Type.String()),
+});
+
+/** The routing envelope every reply shares: the correlation id, the outcome,
+ * and the host's reason when it refused. Deliberately open — the verb's own
+ * fields follow it, and the verb's decoder is what validates those. A client
+ * resolving a pending call needs only this much to route the reply.
+ */
+export const ReplyEnvelopeSchema = Type.Object({
 	id: Type.String(),
 	ok: Type.Boolean(),
 	error: Type.Optional(Type.String()),

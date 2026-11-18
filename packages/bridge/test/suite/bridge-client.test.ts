@@ -36,9 +36,37 @@ function emptyDoc(): Record<string, unknown> {
 			isStreaming: false,
 			isCompacting: false,
 			stats: { tokens: { input: 0, output: 0, total: 0 }, cost: { total: 0 }, messages: 0 },
+			// Declared, nullable status fields: a push is checked against the
+			// Protocol's own Document before the mirror applies it.
+			contextUsage: null,
+			pendingSteer: [],
 		},
 		entries: {},
 	};
+}
+
+/** A sealed message entry: the durable form a Document's entry map holds. */
+function sealedMessage(id: string, text: string, ord = 0): Record<string, unknown> {
+	return {
+		id,
+		parentId: null,
+		timestamp: "2024-01-01T00:00:00Z",
+		kind: "message",
+		role: "assistant",
+		content: [{ type: "text", text }],
+		isSealed: true,
+		ord,
+	};
+}
+
+/** A replace push as the daemon emits one: address, generation, Document. */
+function replacePush(document: Record<string, unknown>, generation = 1): Record<string, unknown> {
+	return { kind: "replace", session, document, generation };
+}
+
+/** A live patch push bound to the attachment a replace installed. */
+function patchPush(ops: unknown[], generation = 1): Record<string, unknown> {
+	return { kind: "patch", ops, generation };
 }
 
 // ---------------------------------------------------------------------------
@@ -121,14 +149,13 @@ describe("BridgeClient", () => {
 		const transport = new MockTransport();
 		transport.send = (data: string) => {
 			const { id } = JSON.parse(data) as { id: string };
-			transport.onMessage?.(JSON.stringify({ id, ok: true, answered: "inside-send" }));
+			transport.onMessage?.(JSON.stringify({ id, ok: true }));
 		};
 		const client = new BridgeClient(transport);
 
 		// The reply arrived while `send` ran, before `prompt` returned. A record
 		// installed after transmission would leave this promise unsettled, so
-		// resolving at all is the property under test; the decoded ack carries
-		// only the fields the protocol declares.
+		// resolving at all is the property under test.
 		await expect(client.prompt("hello")).resolves.toEqual({ id: "1", ok: true });
 	});
 
@@ -186,30 +213,13 @@ describe("BridgeClient", () => {
 	it("applyReplace on replace push", () => {
 		const { client, transport } = makeClient();
 
-		transport.inject({
-			kind: "replace",
-			document: {
-				status: {
-					leafId: "e1",
-					name: "test",
-					model: { provider: "openai", modelId: "gpt-5" },
-					thinkingLevel: "off",
-					isStreaming: false,
-					isCompacting: false,
-					stats: { tokens: { input: 0, output: 0, total: 0 }, cost: { total: 0 }, messages: 0 },
-				},
-				entries: {
-					e1: {
-						kind: "message",
-						role: "user",
-						id: "e1",
-						parentId: null,
-						timestamp: "2024-01-01T00:00:00Z",
-						content: [{ type: "text", text: "hello" }],
-					},
-				},
-			},
-		});
+		const document = emptyDoc();
+		(document.status as Record<string, unknown>).leafId = "e1";
+		(document.status as Record<string, unknown>).name = "test";
+		(document.status as Record<string, unknown>).model = { provider: "openai", modelId: "gpt-5" };
+		(document.entries as Record<string, unknown>).e1 = sealedMessage("e1", "hello");
+
+		transport.inject(replacePush(document));
 
 		expect(client.mirror.document.status.leafId).toBe("e1");
 		expect(client.mirror.document.status.name).toBe("test");
@@ -219,26 +229,10 @@ describe("BridgeClient", () => {
 	it("applyPatch on patch push", () => {
 		const { client, transport } = makeClient();
 
-		transport.inject({
-			kind: "replace",
-			document: {
-				status: {
-					leafId: null,
-					name: "",
-					model: { provider: "", modelId: "" },
-					thinkingLevel: "off",
-					isStreaming: false,
-					isCompacting: false,
-					stats: { tokens: { input: 0, output: 0, total: 0 }, cost: { total: 0 }, messages: 0 },
-				},
-				entries: {},
-			},
-		});
-
-		transport.inject({
-			kind: "patch",
-			ops: [{ op: "replace", path: "/status/model", value: { provider: "anthropic", modelId: "claude" } }],
-		});
+		transport.inject(replacePush(emptyDoc()));
+		transport.inject(
+			patchPush([{ op: "replace", path: "/status/model", value: { provider: "anthropic", modelId: "claude" } }]),
+		);
 
 		expect(client.mirror.document.status.model).toEqual({ provider: "anthropic", modelId: "claude" });
 	});
@@ -250,41 +244,22 @@ describe("BridgeClient", () => {
 		// the mirror's revision.
 		const { client, transport } = makeClient();
 
-		const emptyStatus = {
-			leafId: null,
-			name: "",
-			model: { provider: "", modelId: "" },
-			thinkingLevel: "off",
-			isStreaming: false,
-			isCompacting: false,
-			stats: { tokens: { input: 0, output: 0, total: 0 }, cost: { total: 0 }, messages: 0 },
-		};
-		const entry = (text: string): Record<string, unknown> => ({
-			kind: "message",
-			id: "e1",
-			parentId: null,
-			timestamp: "t",
-			role: "assistant",
-			content: [{ type: "text", text }],
-		});
-
 		// A wholesale replace is a revision of everything the mirror holds.
-		transport.inject({ kind: "replace", document: { status: emptyStatus, entries: { e1: entry("streamed") } } });
+		const first = emptyDoc();
+		(first.entries as Record<string, unknown>).e1 = sealedMessage("e1", "streamed");
+		transport.inject(replacePush(first));
 		expect(client.mirror.revision).toBe(1);
 
 		// A block-level update inside the entry is not a replacement.
-		transport.inject({
-			kind: "patch",
-			ops: [{ op: "replace", path: "/entries/e1/content/0/text", value: "more" }],
-		});
+		transport.inject(patchPush([{ op: "replace", path: "/entries/e1/content/0/text", value: "more" }]));
 		expect(client.mirror.revision).toBe(1);
 
 		// Sealing in place — an entry-root add on an existing id — is one.
-		transport.inject({ kind: "patch", ops: [{ op: "add", path: "/entries/e1", value: entry("final") }] });
+		transport.inject(patchPush([{ op: "add", path: "/entries/e1", value: sealedMessage("e1", "final") }]));
 		expect(client.mirror.revision).toBe(2);
 
 		// A genuinely new entry is not.
-		transport.inject({ kind: "patch", ops: [{ op: "add", path: "/entries/e2", value: entry("new") }] });
+		transport.inject(patchPush([{ op: "add", path: "/entries/e2", value: sealedMessage("e2", "new", 1) }]));
 		expect(client.mirror.revision).toBe(2);
 	});
 
@@ -294,25 +269,8 @@ describe("BridgeClient", () => {
 		const pushes: string[] = [];
 		client.onPush = (msg) => pushes.push(msg.kind);
 
-		transport.inject({
-			kind: "replace",
-			document: {
-				status: {
-					leafId: null,
-					name: "",
-					model: { provider: "", modelId: "" },
-					thinkingLevel: "off",
-					isStreaming: false,
-					isCompacting: false,
-					stats: { tokens: { input: 0, output: 0, total: 0 }, cost: { total: 0 }, messages: 0 },
-				},
-				entries: {},
-			},
-		});
-		transport.inject({
-			kind: "patch",
-			ops: [{ op: "replace", path: "/status/model", value: { provider: "x", modelId: "m" } }],
-		});
+		transport.inject(replacePush(emptyDoc()));
+		transport.inject(patchPush([{ op: "replace", path: "/status/model", value: { provider: "x", modelId: "m" } }]));
 
 		expect(pushes).toEqual(["replace", "patch"]);
 	});
@@ -503,11 +461,11 @@ describe("BridgeClient", () => {
 
 	it("decodes a compacted run onto the mirror", () => {
 		const { client, transport, errors } = makeWatched();
-		const doc = emptyDoc() as { entries: Record<string, unknown> };
-		doc.entries.e1 = { id: "e1", kind: "message", isSealed: true, ord: 0, content: [{ type: "text", text: "" }] };
-		transport.inject({ kind: "replace", session, document: doc, generation: 1 });
+		const document = emptyDoc();
+		(document.entries as Record<string, unknown>).e1 = sealedMessage("e1", "");
+		transport.inject(replacePush(document, 1));
 		// The first frame of the run arrives in full form and primes the decoder.
-		transport.inject({ kind: "patch", ops: [appendOp("Hello")], generation: 1 });
+		transport.inject(patchPush([appendOp("Hello")], 1));
 		// The rest arrive as bare JSON strings.
 		transport.inject(" world");
 		transport.inject("!");
@@ -541,14 +499,40 @@ describe("BridgeClient", () => {
 		const { client, transport, errors } = makeWatched();
 		const seen: string[] = [];
 		client.onPush = (push) => seen.push(push.kind);
-		// The kinds the mirror does not apply need no payload to be identified:
-		// `kind` is the union's discriminant (`pushes.ts`). A kind the protocol
-		// declares but the table forgot would be reported as unknown here.
-		transport.inject({ kind: "daemon_info_changed" });
-		transport.inject({ kind: "worker_unavailable" });
-		transport.inject({ kind: "session_closed" });
+		// Each kind is forwarded once its payload is the declared shape; the
+		// kinds the mirror does not apply are still checked like any other.
+		transport.inject({
+			kind: "daemon_info_changed",
+			revision: 1,
+			projects: [],
+			models: [],
+			pinnedModels: [],
+			visibleModels: [],
+			thinkingLevels: ["off"],
+		});
+		transport.inject({ kind: "worker_unavailable", projectIds: ["p"], reason: "worker link closed" });
+		transport.inject({ kind: "session_closed", projectId: "p", stem: "s", generation: 1 });
 		expect(seen).toEqual(["daemon_info_changed", "worker_unavailable", "session_closed"]);
 		expect(errors).toEqual([]);
+	});
+
+	it("rejects a recognized push whose payload is not the declared shape", () => {
+		const { client, transport, errors } = makeWatched();
+		const seen: string[] = [];
+		client.onPush = (push) => seen.push(push.kind);
+		// A known kind is not an admission: the frame is checked against the
+		// same declaration a well-formed one passes, and a violated frame never
+		// reaches the mirror or a listener.
+		transport.inject({ kind: "session_closed", projectId: "p", stem: "s" });
+		expect(errors).toEqual(["malformed session_closed push"]);
+		expect(seen).toEqual([]);
+		// A violated observation frame does not install a generation either.
+		transport.inject({ kind: "replace", session, generation: "one" });
+		expect(errors).toEqual(["malformed session_closed push"]);
+		expect(client.mirror.generation).toBeNull();
+		// Latched, not blocking: further traffic is still delivered.
+		transport.inject({ kind: "session_closed", projectId: "p", stem: "s", generation: 2 });
+		expect(seen).toEqual(["session_closed"]);
 	});
 
 	it("surfaces an unknown push kind and keeps processing recognized frames", () => {
