@@ -129,8 +129,9 @@ test("rejects an outside private import or re-export of the Document component",
 			'import { value } from "../core/document/impl.ts";\nexport const project = value;\n',
 	});
 	const found = violations(imported);
-	assert.equal(found.length, 1);
-	assert.match(found[0], /Document internals are private/);
+	// The component's dependency allowlist also rejects this path (it declares only
+	// the door), so the case pins the privacy message instead of a total count.
+	assert.equal(found.filter((failure) => /Document internals are private/.test(failure)).length, 1);
 
 	// A re-export is the same crossing as an import.
 	const reexported = await fixture(t, {
@@ -138,8 +139,7 @@ test("rejects an outside private import or re-export of the Document component",
 		"src/viewmodel/projection.ts": 'export { value } from "../core/document/impl.ts";\n',
 	});
 	const reexportFailures = violations(reexported);
-	assert.equal(reexportFailures.length, 1);
-	assert.match(reexportFailures[0], /Document internals are private/);
+	assert.equal(reexportFailures.filter((failure) => /Document internals are private/.test(failure)).length, 1);
 });
 
 test("rejects the Document component reaching wire types or the pi runtime", async (t) => {
@@ -458,8 +458,9 @@ test("rejects an outside private import of Session storage", async (t) => {
 			'import { normalizeStem } from "../storage/addressing.ts";\nexport const stem = normalizeStem("a");\n',
 	});
 	const found = violations(root);
-	assert.equal(found.length, 1);
-	assert.match(found[0], /Session storage internals are private/);
+	// The Worker's dependency allowlist rejects this path as well; the case pins
+	// the privacy message rather than a total count.
+	assert.equal(found.filter((failure) => /Session storage internals are private/.test(failure)).length, 1);
 });
 
 test("rejects Session storage reaching execution, listings, or the wire", async (t) => {
@@ -778,17 +779,47 @@ test("rejects the browser client reaching the host layer", async (t) => {
 
 test("accepts the host layer and the browser client reaching the pure layers", async (t) => {
 	const root = await fixture(t, {
-		"src/core/document.ts": "export const document = 1;\n",
-		"src/viewmodel/index.ts": 'export { document as projection } from "../core/document.ts";\n',
+		// `git-stamp` is one of the layer modules `core` declares, and the one the
+		// ViewModel component also names, so the case pins the layer rule alone.
+		"src/core/git-stamp.ts": "export const stamp = 1;\n",
+		"src/viewmodel/index.ts": 'export { stamp as projection } from "../core/git-stamp.ts";\n',
 		"src/host/worker.ts": [
-			'import { document } from "../core/document.ts";',
+			'import { stamp } from "../core/git-stamp.ts";',
 			'import { projection } from "../viewmodel/index.ts";',
-			"export const worker = document + projection;",
+			"export const worker = stamp + projection;",
 		].join("\n"),
 		"web/src/features/Consumer.tsx": [
-			'import { document } from "../../../src/core/document.ts";',
+			'import { stamp } from "../../../src/core/git-stamp.ts";',
 			'import { projection } from "../../../src/viewmodel/index.ts";',
-			"export const Consumer = () => document + projection;",
+			"export const Consumer = () => stamp + projection;",
+		].join("\n"),
+	});
+	assert.deepEqual(violations(root), []);
+});
+
+test("rejects a cross-layer import of an undeclared layer module", async (t) => {
+	// A module at a layer's root is not reachable just by existing: `core`
+	// declares its surface, so a new `core/helper.ts` stays private until the
+	// table names it. The layer entry and a component door remain importable.
+	const root = await fixture(t, {
+		"src/core/helper.ts": "export const helper = 1;\n",
+		"src/host/consumer.ts": 'import { helper } from "../core/helper.ts";\nexport const value = helper;\n',
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /core declares no layer module "helper"/);
+});
+
+test("accepts the layer entry and a component door across layers", async (t) => {
+	const root = await fixture(t, {
+		"src/core/index.ts": 'export { helper } from "./helper.ts";\n',
+		"src/core/helper.ts": "export const helper = 1;\n",
+		"src/core/document/contract.ts": "export interface Shape {}\n",
+		"src/host/consumer.ts": [
+			'import { helper } from "../core/index.ts";',
+			'import type { Shape } from "../core/document/contract.ts";',
+			"export const value = helper;\n",
+			"export type Value = Shape;",
 		].join("\n"),
 	});
 	assert.deepEqual(violations(root), []);

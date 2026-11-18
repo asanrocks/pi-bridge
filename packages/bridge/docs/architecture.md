@@ -112,9 +112,18 @@ the separation is stated by `scripts/check-bridge-boundaries.mjs` rather than by
 module resolution: a component table names every component directory, its
 public entries (`index.ts` and a type-only `contract.ts` where one exists), the
 modules those entries may wrap, its sanctioned test doors, and its exhaustive
-outside world, while a layer rule orders `core` → `viewmodel` → `host` and the
-web client and confines `node:*` to the host. The rule is checked rather than
-impossible, because a private file stays reachable by relative path.
+outside world — the exact files it may reach, not the directories they live in.
+A layer rule orders `core` → `viewmodel` → `host` and the web client, confines
+`node:*` to the host, and treats a layer's root modules as surface only where
+that layer declares them (`core` declares `agent-contract`, `build-identity`,
+`git-stamp`, `reactor`, and `recovery`; its components are reached through
+their doors and its remaining root files stay private). The rule is checked
+rather than impossible, because a private file stays reachable by relative
+path. `packages/bridge/tsconfig.*.json` additionally compiles one TypeScript
+project per layer, so `tsc -b` and the editor report a cross-layer import as a
+resolution error; that partition needs the built `dist/` declarations of the
+`pi-*` packages, which is why the checked table remains authoritative in
+`npm run check`.
 
 **Core and ViewModel.** `core` is pure and browser-safe. Its Document component
 (`src/core/document/`) owns the canonical Document, Entry, and Patch model and

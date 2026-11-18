@@ -32,8 +32,8 @@ Three costs follow, all measurable today:
    test notices.
 3. **The rules that do exist cannot be enforced by the compiler.** They are
    checked by `scripts/check-bridge-boundaries.mjs`, which parses imports and
-   compares them with a component table. It is thorough, and it is 1,207 lines
-   of bespoke analysis standing in for a linker.
+   compares them with a component table. It is thorough, and it is roughly
+   1,250 lines of bespoke analysis standing in for a linker.
 
 What already works and must survive this change:
 
@@ -72,7 +72,7 @@ Nine commits, each of which compiles and leaves the suite green:
 | --- | --- | --- |
 | 1 | `docs(bridge): define compiler boundary plan` | This record and one current-truth paragraph in `architecture.md §3`. No behavior change. `check:bridge-doc-refs` passes. |
 | 2 | `build(bridge): add internal project boundaries` | Per-layer TypeScript projects (`core`, `viewmodel`, `host`) with declaration output and references; the existing graph still compiles; no emitted runtime change. `tsc -b packages/bridge/tsconfig.build.json` passes and enforces the project graph. The repository's existing root `tsc --noEmit` still compiles bridge sources as one program, so the boundary gate remains authoritative there until commit 3 maps cross-layer imports to project declarations. |
-| 3 | `refactor(bridge): close core and viewmodel surfaces` | Cross-layer imports resolve through the layer projects, while component-private-file and public-entry rules remain enforced by the boundary gate until they are separately made compiler-visible. `core` imports nothing from `viewmodel` or `host`; `viewmodel` imports only `core`; neither reaches `node:*`. The boundary gate still passes with its allowlists narrowed, not widened. |
+| 3 | `refactor(bridge): close core and viewmodel surfaces` | Cross-layer imports resolve through the layer projects, while component-private-file and public-entry rules remain enforced by the boundary gate. Cross-layer and cross-component dependencies name exact public files; intentionally shared package-local leaves remain explicit directory allowances. Each layer declares the root modules that form its surface, so a new `core/*.ts` cannot become importable by existing consumers. `core` imports nothing from `viewmodel` or `host`; `viewmodel` imports only `core`; neither reaches `node:*`; no allowlist widened. |
 | 4 | `refactor(bridge): narrow host capability contracts` | Session commands, observations, listings, repository reads, and lifecycle are named as separate capabilities instead of one broad service. Consumers stop importing `manager.ts`, `daemon.ts`, and worker internals. Behavior unchanged; focused host tests pass. |
 | 5 | `feat(bridge): add bridge-owned protocol schemas` | One browser-safe module declares request, reply, push, and worker-frame shapes and derives both static types and runtime checks from it. The wire stays bridge-owned: pi's types are mapped at the projection boundary, never the wire's source of truth. Malformed-frame tests cover missing discriminators, wrong payload types, and unknown variants. |
 | 6 | `refactor(bridge): migrate browser RPC validation` | Socket decode, reply decode, and the typed client read the shared schemas. `replies.ts` keeps only the checks a schema cannot state (for example a creation reply that must carry an operation id). Adding a verb edits one declaration plus its wiring. |
@@ -112,7 +112,12 @@ Those stay with `scripts/check-bridge-boundaries.mjs`,
 `scripts/check-bridge-doc-refs.mjs`, and their siblings. During the migration
 the gate remains authoritative for the doors it already checks, and every
 narrowing of a TypeScript project must be matched by a narrowing of the table,
-so the two mechanisms agree while both exist.
+so the two mechanisms agree while both exist. The composite projects are
+checked with `tsc -p packages/bridge/tsconfig.<layer>.json --noEmit`: TypeScript
+7 allows a no-emit run of a composite project and still reports TS6307 for a
+file that belongs to another project. That command resolves the `pi-*` packages
+through their built declarations, so it is not part of `npm run check`, which
+must not require a build.
 
 ## Consequences
 

@@ -13,7 +13,9 @@
 // make the table authoritative over the rest of the tree. `createLayers` orders
 // the built-in layers: a file may import the layers its own entry names, which
 // keeps `core` and `viewmodel` pure, keeps the host out of the browser client,
-// and refuses Node builtins everywhere but the host. `createComponentRoots`
+// and refuses Node builtins everywhere but the host. A layer also declares the
+// root modules that are part of its surface (`publicModules`), so a new module
+// beside its components is private until the table names it. `createComponentRoots`
 // names the directories whose immediate subdirectories are all components, so a
 // new one cannot appear without a table entry. `createEntryPoints` closes the
 // one bypass path resolution cannot see: the barrels that re-export layers.
@@ -43,7 +45,7 @@
 // trees through the same code path the repository uses.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const defaultPackageRoot = resolve(import.meta.dirname, "..", "packages", "bridge");
@@ -88,7 +90,12 @@ export function createComponents(packageRoot) {
 			// client. The wire envelopes come through the Protocol contract only: a
 			// type-only import, so the client that composes this component cannot be
 			// reached back through it.
-			allowedDependencies: ["../document/", "../projection/", "../protocol/contract.ts"],
+			allowedDependencies: [
+				"../document/contract.ts",
+				"../document/index.ts",
+				"../projection/index.ts",
+				"../protocol/contract.ts",
+			],
 			allowNodeBuiltins: false,
 		},
 		{
@@ -106,7 +113,7 @@ export function createComponents(packageRoot) {
 			// composes the Document model and the Replication component its client
 			// carries, plus the build stamp identity the daemon aggregate reports; it
 			// names no socket implementation, store, host, or UI module.
-			allowedDependencies: ["../build-identity.ts", "../document/", "../replication/"],
+			allowedDependencies: ["../build-identity.ts", "../document/contract.ts", "../replication/index.ts"],
 			allowNodeBuiltins: false,
 		},
 		{
@@ -120,7 +127,7 @@ export function createComponents(packageRoot) {
 			testDoors: new Set(),
 			// The persisted conversion boundary and the Document model it composes:
 			// no host, store, socket, cache, or feature module.
-			allowedDependencies: ["../document/", "@earendil-works/pi-coding-agent"],
+			allowedDependencies: ["../document/contract.ts", "../document/index.ts", "@earendil-works/pi-coding-agent"],
 			allowNodeBuiltins: false,
 		},
 		{
@@ -138,13 +145,15 @@ export function createComponents(packageRoot) {
 			// as the type-only tool provider: the runtime cannot reach the
 			// agent-control entry, its records, or its delivery.
 			allowedDependencies: [
-				"../../core/",
+				"../../core/index.ts",
+				"../../core/recovery.ts",
 				"@earendil-works/pi-ai",
 				"@earendil-works/pi-coding-agent",
 				"../agent-control/contract.ts",
 				"../lifecycle-scope.ts",
 				"../preview.ts",
-				"../git-stamps/",
+				"../git-stamps/contract.ts",
+				"../git-stamps/index.ts",
 				"../process-title.ts",
 			],
 			allowNodeBuiltins: true,
@@ -162,7 +171,7 @@ export function createComponents(packageRoot) {
 			// stamp creation, and the terminal drain. It composes the core payload
 			// model and the shared lifecycle scope; it owns no Manager, listing,
 			// Connection, or wire type. The process seam is the only Node half.
-			allowedDependencies: ["../../core/", "../lifecycle-scope.ts", "@earendil-works/pi-coding-agent"],
+			allowedDependencies: ["../../core/git-stamp.ts", "../lifecycle-scope.ts", "@earendil-works/pi-coding-agent"],
 			allowNodeBuiltins: true,
 		},
 		{
@@ -181,7 +190,7 @@ export function createComponents(packageRoot) {
 			// and the role briefs. Creation, delivery, probing, and the path/stem
 			// mapping enter as `AgentControlDeps` from the Worker; no runtime, listing,
 			// Connection, or wire type may be reached from here.
-			allowedDependencies: ["../../core/", "@earendil-works/pi-coding-agent", "typebox"],
+			allowedDependencies: ["../../core/index.ts", "@earendil-works/pi-coding-agent", "typebox"],
 			allowNodeBuiltins: true,
 		},
 		{
@@ -193,10 +202,11 @@ export function createComponents(packageRoot) {
 			exportedModules: new Set(["component", "contract"]),
 			testDoors: new Set([join(testRoot, "suite", "session-locations.test.ts")]),
 			allowedDependencies: [
-				"../../core/",
+				"../../core/index.ts",
 				"../preview.ts",
-				"../session-runtime/",
-				"../storage/",
+				"../session-runtime/index.ts",
+				"../storage/contract.ts",
+				"../storage/index.ts",
 				"../worker/contract.ts",
 			],
 			allowNodeBuiltins: true,
@@ -212,7 +222,7 @@ export function createComponents(packageRoot) {
 			// The read surface behind the attachment-free verbs: the pure wire
 			// model, Node's filesystem and process APIs, and nothing that owns a
 			// Session, a listing, a Connection, or Project configuration.
-			allowedDependencies: ["../../core/"],
+			allowedDependencies: ["../../core/index.ts"],
 			allowNodeBuiltins: true,
 		},
 		{
@@ -248,7 +258,7 @@ export function createComponents(packageRoot) {
 			// Connection is built on, and the Worker contract it dispatches against.
 			// It owns no runtime, no daemon state, and no filesystem.
 			allowedDependencies: [
-				"../../core/",
+				"../../core/index.ts",
 				"../lifecycle-scope.ts",
 				"../logger.ts",
 				"../session-commands.ts",
@@ -290,18 +300,20 @@ export function createComponents(packageRoot) {
 			// composes: the Session storage component, the repository read surface,
 			// settings, the listing component, and the Session runtime component.
 			allowedDependencies: [
-				"../../core/",
+				"../../core/build-identity.ts",
+				"../../core/index.ts",
 				"../../version.ts",
-				"../agent-control/",
+				"../agent-control/index.ts",
 				"../lifecycle-scope.ts",
-				"../listings/",
+				"../listings/index.ts",
 				"../model-visibility.ts",
 				"../process-title.ts",
-				"../repository/",
+				"../repository/index.ts",
 				"../session-commands.ts",
-				"../session-runtime/",
+				"../session-runtime/index.ts",
 				"../settings.ts",
-				"../storage/",
+				"../storage/contract.ts",
+				"../storage/index.ts",
 				"@earendil-works/pi-ai",
 				"@earendil-works/pi-coding-agent",
 				"ws",
@@ -335,7 +347,14 @@ export function createComponents(packageRoot) {
 			testDoors: new Set(),
 			// The pure Document projection: browser-safe core types and helpers,
 			// nothing from the host, store, transport, persistence, or Node.
-			allowedDependencies: ["../core/"],
+			allowedDependencies: [
+				"../core/agent-contract.ts",
+				"../core/document/contract.ts",
+				"../core/document/index.ts",
+				"../core/git-stamp.ts",
+				"../core/protocol/contract.ts",
+				"../core/recovery.ts",
+			],
 			allowNodeBuiltins: false,
 		},
 		{
@@ -356,9 +375,11 @@ export function createComponents(packageRoot) {
 			// wire enters as the narrow injected `SessionWire` value — and no
 			// store, socket, cache adapter, or feature module may enter either.
 			allowedDependencies: [
-				"../../../../src/core/document/",
+				"../../../../src/core/document/contract.ts",
+				"../../../../src/core/document/index.ts",
 				"../../../../src/core/protocol/contract.ts",
-				"../../../../src/core/replication/",
+				"../../../../src/core/replication/contract.ts",
+				"../../../../src/core/replication/index.ts",
 				"../../../../src/core/reactor.ts",
 				"vitest",
 			],
@@ -398,7 +419,18 @@ export function createComponents(packageRoot) {
 			// The store and its three slices, the selectors the UI reads it through,
 			// and the capability modules that present it. It reads browser-safe path
 			// helpers (`infra/lib`) and the pure model; it reaches no socket.
-			allowedDependencies: ["../lib/", "../../../../src/core/", "../../../../src/viewmodel/", "react", "vitest", "zustand"],
+			allowedDependencies: [
+				"../lib/",
+				"../../../../src/core/build-identity.ts",
+				"../../../../src/core/document/contract.ts",
+				"../../../../src/core/index.ts",
+				"../../../../src/core/protocol/contract.ts",
+				"../../../../src/core/protocol/index.ts",
+				"../../../../src/viewmodel/index.ts",
+				"react",
+				"vitest",
+				"zustand",
+			],
 			allowNodeBuiltins: false,
 		},
 		{
@@ -430,7 +462,7 @@ export function createComponents(packageRoot) {
 				"../persist/",
 				"../session/",
 				"../state/",
-				"../../../../src/core/",
+				"../../../../src/core/index.ts",
 				"react",
 				"vitest",
 			],
@@ -446,7 +478,7 @@ export function createComponents(packageRoot) {
 			testDoors: new Set(),
 			// Browser storage adapters: IndexedDB entry cache, address index, drafts.
 			// They map durable identities and documents; they never parse frames.
-			allowedDependencies: ["../lib/", "../../../../src/core/"],
+			allowedDependencies: ["../lib/", "../../../../src/core/index.ts"],
 			allowNodeBuiltins: false,
 		},
 	];
@@ -456,11 +488,25 @@ export function createComponents(packageRoot) {
  * incidental: `host` and `web` are siblings that both see the pure layers, and
  * neither sees the other, because the browser client must not reach Node code.
  * A file outside every layer (an entry point at `src/`, a package) is not a
- * layer crossing. */
+ * layer crossing.
+ *
+ * `publicModules` is the layer's own surface for the modules that sit at its
+ * root, beside the component directories: `core/git-stamp.ts` is reachable
+ * across a layer only because it is named here. A module that is not declared
+ * is private to its layer, so creating `core/new-thing.ts` cannot silently
+ * widen what every layer above `core` may import. Components need no entry:
+ * their doors already decide what a caller reaches.
+ */
 export function createLayers(packageRoot) {
 	const sourceRoot = join(packageRoot, "src");
 	return [
-		{ name: "core", directory: join(sourceRoot, "core"), mayImport: [], allowNodeBuiltins: false },
+		{
+			name: "core",
+			directory: join(sourceRoot, "core"),
+			mayImport: [],
+			allowNodeBuiltins: false,
+			publicModules: new Set(["agent-contract", "build-identity", "git-stamp", "reactor", "recovery"]),
+		},
 		{
 			name: "viewmodel",
 			directory: join(sourceRoot, "viewmodel"),
@@ -1178,9 +1224,24 @@ export function checkBoundaries({
 					continue;
 				}
 				const reached = layers.find((candidate) => isWithin(target, candidate.directory));
-				if (reached === undefined || reached === layer || mayImport.includes(reached)) continue;
+				if (reached === undefined || reached === layer) continue;
+				if (!mayImport.includes(reached)) {
+					failures.push(
+						`${relative(packageRoot, file)} imports "${specifier}" — the ${layer.name} layer may not reach the ${reached.name} layer`,
+					);
+					continue;
+				}
+				// The reached layer's root modules are its own surface: its
+				// subdirectories are components with doors of their own, and its
+				// `index.ts` is the aggregate. Everything else at that root is private,
+				// so a new module cannot become public by existing.
+				if (target === join(reached.directory, "index.ts")) continue;
+				if (components.some((component) => isWithin(target, component.directory))) continue;
+				const layerModule = basename(target).replace(/\.(ts|tsx)$/, "");
+				if (reached.publicModules?.has(layerModule) === true) continue;
 				failures.push(
-					`${relative(packageRoot, file)} imports "${specifier}" — the ${layer.name} layer may not reach the ${reached.name} layer`,
+					`${relative(packageRoot, file)} imports "${specifier}" — ${reached.name} declares no layer module "${layerModule}"; ` +
+						`import ${relative(packageRoot, reached.directory)}/index.ts, a component door, or declare it in the layer table`,
 				);
 			}
 		}
