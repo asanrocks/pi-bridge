@@ -39,6 +39,16 @@ ordered list. The Worker supplies the Project resolver and the pinned-change
 announcement; an Activation, a listing, or a Session runtime is not reachable
 from it.
 
+The target-addressed commands are a second capability
+(`worker/target-commands.ts`): the eight commands a `SessionTarget` names, the
+target it mints from a live record, and the admission rule that refuses an
+identity which ended instead of retargeting its successor. It also owns the one
+consequence a submitted turn has outside the runtime: a prompt or a recovery
+places its Session in Inbox before admission and restores the placement when
+admission refuses it. The Worker composes the capability into its service and
+observations carry the same target the commands validate, so a target's shape
+and its validation cannot disagree.
+
 Three identities are distinct, and the distinction is what makes stale work
 recognizable without consulting a runtime:
 

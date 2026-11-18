@@ -14,11 +14,12 @@
 // owns addressing; the worker owns the observation table and ends an
 // Activation's observations when its indexes are gone.
 //
-// Commands are target-addressed: `admissionFor` resolves the target's address
-// to the record still holding that activation generation and durable session
-// id, and admits through the record's registration-scoped commands. A target
-// whose Activation was replaced is refused — never retargeted at the
-// successor — which is what lets a remote link trust its own late work.
+// Commands are target-addressed: the target capability
+// (`target-commands.ts`) resolves the address to the record still holding that
+// activation generation and durable session id, and admits through the
+// record's registration-scoped commands. A target whose Activation was
+// replaced is refused — never retargeted at the successor — which is what lets
+// a remote link trust its own late work.
 // ============================================================================
 
 import { randomUUID } from "node:crypto";
@@ -64,7 +65,6 @@ import { setWorkerTitle } from "../process-title.ts";
 import {
 	DEFAULT_IDLE_GC_MS,
 	DEFAULT_UNFLUSHED_IDLE_GC_MS,
-	type RuntimeCommands,
 	type SessionRuntime,
 	type SessionRuntimeBuilder,
 	type SessionRuntimeOptions,
@@ -82,15 +82,9 @@ import {
 	trashStemFile,
 } from "../storage/index.ts";
 import { type ActivationRecord, ActivationRegistry } from "./activation-registry.ts";
-import type {
-	SessionAddress,
-	SessionPage,
-	SessionTarget,
-	WorkerEvent,
-	WorkerRegistration,
-	WorkerService,
-} from "./contract.ts";
+import type { SessionAddress, SessionPage, WorkerEvent, WorkerRegistration, WorkerService } from "./contract.ts";
 import { createObservationTable } from "./observation-table.ts";
+import { createTargetCommands } from "./target-commands.ts";
 import { createLocalEnvironment, loadExtensionProviders } from "./worker-environment.ts";
 
 /** The last assistant text a branch produced, stopping at the entry a full fork
@@ -369,6 +363,16 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 	// after it; its publications become this Worker's events.
 	const listings: SessionListings = createSessionListings({ projects, live: liveEntries });
 	listings.onPublication(forwardPublication);
+
+	/** Target-addressed commands: the identity a client's target names, the
+	 * admission rule that refuses an identity that ended, and the placement a
+	 * submitted turn implies. */
+	const commands = createTargetCommands({
+		registration,
+		recordAt: (projectId, stem) => registry.byAddressAny(projectId, stem),
+		admit: (address, run) => listings.admit(address, run),
+		note: (change) => listings.note(change),
+	});
 
 	// ── Agent control (Codex-style multi-agent tools) ────────────────────
 	//
@@ -664,38 +668,6 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		},
 	});
 
-	/** One target for one record: the address, the durable identity, the
-	 * registration, and the activation generation the record was registered
-	 * with. */
-	const targetOf = (record: ActivationRecord): SessionTarget => ({
-		projectId: record.ref.projectId,
-		stem: record.ref.stem,
-		sessionId: record.ref.sessionId,
-		cwd: record.runtime.cwd,
-		worker: registration,
-		activation: record.authorization.generation,
-	});
-
-	/** Resolve a target to the admission of the Activation it names. A target
-	 * from a replaced registration, a replaced Activation, or another Session
-	 * at the same address is refused: work composed against an identity that
-	 * ended must not reach its successor. */
-	const admissionFor = (target: SessionTarget): RuntimeCommands => {
-		if (target.worker.incarnation !== registration.incarnation || target.worker.id !== registration.id) {
-			throw new Error("stale session target: replaced registration");
-		}
-		if (target.worker.generation !== registration.generation) {
-			throw new Error("stale session target: replaced registration");
-		}
-		const record = registry.byAddressAny(target.projectId, target.stem);
-		if (!record) throw new Error("session is closed");
-		if (record.ref.sessionId !== target.sessionId) throw new Error("stale session target: session changed");
-		if (record.authorization.generation !== target.activation) {
-			throw new Error("stale session target: replaced activation");
-		}
-		return record.runtime.commands();
-	};
-
 	/** A session exists at this stem: a live activation (any phase — the
 	 * caller may need to wait out a collection), else a contained durable
 	 * file. False when neither exists — the stem names no session this
@@ -718,7 +690,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			const record = await registry.open(project, stem, abs);
 			const observation = observations.install({
 				record,
-				target: targetOf(record),
+				target: commands.targetOf(record),
 				sink: sessionOptions.sink,
 				cursor: sessionOptions.cursor ?? null,
 			});
@@ -788,7 +760,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 				}
 				return record;
 			});
-			const observation = observations.install({ record, target: targetOf(record), sink, cursor: null });
+			const observation = observations.install({ record, target: commands.targetOf(record), sink, cursor: null });
 			return { target: observation.target, observation };
 		},
 
@@ -852,37 +824,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		},
 
 		// ── Session commands (target-addressed) ─────────────────────────
-		prompt: async (target, text, images, model, thinkingLevel) => {
-			const admission = admissionFor(target);
-			// A submitted message places the Session in Inbox before the turn
-			// starts, so the queue shows what the user is waiting on; a refused
-			// preflight restores the placement it replaced.
-			await listings.admit({ projectId: target.projectId, stem: target.stem }, () =>
-				admission.prompt(text, images, model, thinkingLevel),
-			);
-		},
-		abort: async (target) => admissionFor(target).abort(),
-		discardSteer: async (target) => admissionFor(target).discardSteer(),
-		compact: async (target, customInstructions) => {
-			const result = await admissionFor(target).compact(customInstructions);
-			// The CompactionEntry is an appended entry: the row's message count and
-			// last activity move, and the Project's cached history is stale.
-			listings.note({ kind: "compacted", address: { projectId: target.projectId, stem: target.stem } });
-			return result;
-		},
-		renameSession: async (target, name) => {
-			await admissionFor(target).renameSession(name);
-			listings.note({ kind: "renamed", address: { projectId: target.projectId, stem: target.stem } });
-		},
-		setLabel: async (target, entryId, label) => admissionFor(target).setLabel(entryId, label),
-		navigate: async (target, entryId) => admissionFor(target).navigate(entryId),
-		recoverTurn: async (target) => {
-			const admission = admissionFor(target);
-			// Recovery starts a turn on both of its paths, so it places the
-			// Session in Inbox like any other submitted work — and a refusal
-			// restores the placement it replaced.
-			return listings.admit({ projectId: target.projectId, stem: target.stem }, () => admission.recoverTurn());
-		},
+		...commands.service,
 
 		// ── Queries ─────────────────────────────────────────────────────
 		listSessions: async (projectId: string, max?: number, cursor?: SessionListCursor | null): Promise<SessionPage> =>
