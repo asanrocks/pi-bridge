@@ -26,11 +26,12 @@ import { createConnection } from "node:net";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
-import { isReleaseBuild, parseBuildStamp, sameBuild } from "../../core/index.ts";
+import { isReleaseBuild, parseBuildStamp, sameBuild, wireSchema } from "../../core/index.ts";
 import { buildStamp } from "../../version.ts";
 import type { ProbeResult } from "./discovery.ts";
 import type { WorkerHello } from "./worker-client.ts";
-import { isWorkerProbeRequest, WORKER_PROBE_ID, workerProbeReply, workerProbeRequest } from "./worker-protocol.ts";
+import { WORKER_PROBE_ID, type WorkerProbeReply, workerProbeReply, workerProbeRequest } from "./worker-protocol.ts";
+import { isWorkerProbeRequest, parseWorkerProbeReply, WorkerHelloSchema } from "./worker-schema.ts";
 
 /** A listener that does not answer is not a daemon, and one that answers slowly
  * is not one worth waiting for. */
@@ -230,10 +231,10 @@ export function openWorkerSocket(endpoint: string): Promise<WebSocket> {
 
 /** Ask one open socket for its build. A one-shot listener keeps this
  * independent of the peer a link installs later. */
-function ping(ws: WebSocket): Promise<Record<string, unknown> | null> {
+function ping(ws: WebSocket): Promise<WorkerProbeReply | null> {
 	return new Promise((resolve) => {
 		let settled = false;
-		const finish = (reply: Record<string, unknown> | null): void => {
+		const finish = (reply: WorkerProbeReply | null): void => {
 			if (settled) return;
 			settled = true;
 			clearTimeout(timer);
@@ -241,12 +242,10 @@ function ping(ws: WebSocket): Promise<Record<string, unknown> | null> {
 			resolve(reply);
 		};
 		const onMessage = (data: unknown): void => {
-			try {
-				const frame = JSON.parse(String(data)) as Record<string, unknown>;
-				if (frame !== null && typeof frame === "object" && frame.id === WORKER_PROBE_ID) finish(frame);
-			} catch {
-				// Not a protocol frame: keep waiting for the answer.
-			}
+			// The answer is wire input: its shape is checked before `build` or
+			// `web` is read, and any other frame keeps the wait going.
+			const reply = parseWorkerProbeReply(String(data));
+			if (reply !== null && reply.id === WORKER_PROBE_ID) finish(reply);
 		};
 		const timer = setTimeout(() => finish(null), PROBE_TIMEOUT_MS);
 		ws.on("message", onMessage);
@@ -279,8 +278,8 @@ export async function probeDaemonSocket(socketPath: string): Promise<ProbeResult
 	if (reply === null) {
 		return { kind: "refused", reason: `${socketPath} is live but did not answer as a pi-bridge daemon.` };
 	}
-	if (reply.ok !== true) {
-		return { kind: "refused", reason: `${socketPath} refused the handshake: ${String(reply.error)}` };
+	if (!reply.ok) {
+		return { kind: "refused", reason: `${socketPath} refused the handshake: ${reply.error ?? "no reason"}` };
 	}
 	// The Daemon is the canonical side, so its own stamp decides whether the
 	// comparison runs at all: a checkout daemon switches it off for every peer.
@@ -323,14 +322,11 @@ function parseJson(data: unknown): Record<string, unknown> | null {
 	}
 }
 
-/** A structurally valid `hello` push, or null. The adoption path validates the
- * build and the registration; this only decides whether the first frame is a
- * registration at all. */
+/** A structurally valid `hello` push, or null. The shape is the protocol's own
+ * schema; the adoption path validates the build and the registration on top of
+ * it, so this only decides whether the first frame is a registration at all. */
 function asHello(frame: Record<string, unknown>): WorkerHello | null {
-	if (frame.kind !== "hello") return null;
-	if (typeof frame.build !== "object" || frame.build === null) return null;
-	if (typeof frame.registration !== "object" || frame.registration === null) return null;
-	if (typeof frame.info !== "object" || frame.info === null) return null;
+	if (!wireSchema.checkSchema(WorkerHelloSchema, frame)) return null;
 	return frame as unknown as WorkerHello;
 }
 

@@ -311,6 +311,7 @@ export function createComponents(packageRoot) {
 				join(testRoot, "suite", "observation-table.test.ts"),
 				join(testRoot, "suite", "ownership-gates.test.ts"),
 				join(testRoot, "suite", "wire-schema.test.ts"),
+				join(testRoot, "suite", "worker-wire.test.ts"),
 			]),
 			// Everything that executes for a Session, plus the host seams it
 			// composes: the Session storage component, the repository read surface,

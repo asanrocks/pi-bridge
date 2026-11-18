@@ -3,7 +3,7 @@
 //
 // `worker-protocol.ts` declares the frames, `worker-schema.ts` declares their
 // runtime checks, and this file fails to compile when the two disagree. It is
-// the host's counterpart to `core/protocol/schema/conformance.ts`; the reason it
+// the host's counterpart to `core/protocol/wire-conformance.ts`; the reason it
 // is separate is the reason the schema is separate: `core` may not name a Worker.
 //
 // JSON Schema has no spelling for a `readonly` array, so the frames that declare
@@ -113,3 +113,8 @@ type _CompactResult = Assert<
 type _RecoverResult = Assert<
 	Exact<Static<(typeof workerResultSchemas)["recoverTurn"]>, Awaited<ReturnType<WorkerSessionCommands["recoverTurn"]>>>
 >;
+
+// A command carries no value: the wire states that as `null` rather than as an
+// absent field, so the reply is complete on its own.
+type _CommandResult = Assert<Exact<Static<(typeof workerResultSchemas)["prompt"]>, null>>;
+type _ShutdownResult = Assert<Exact<Static<(typeof workerResultSchemas)["shutdown"]>, null>>;

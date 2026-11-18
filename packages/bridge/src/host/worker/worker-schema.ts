@@ -137,15 +137,15 @@ const requestId = { id: Type.String() };
 /** `images` on the worker socket is a JSON value in the declared contract (the
  * Worker re-validates through its own runtime), so the frame states that rather
  * than importing the browser's image shape here. */
-export const WorkerRequestSchema = Type.Union([
-	closedObject({
+export const workerRequestSchemas = {
+	observeSession: closedObject({
 		...requestId,
 		kind: Type.Literal("observeSession"),
 		address: SessionAddressSchema,
 		cursor: Type.Union([PrefixCursorSchema, Type.Null()]),
 		observation: ObservationIdSchema,
 	}),
-	closedObject({
+	createSession: closedObject({
 		...requestId,
 		kind: Type.Literal("createSession"),
 		projectId: Type.String(),
@@ -157,18 +157,18 @@ export const WorkerRequestSchema = Type.Union([
 			thinkingLevel: Type.Optional(Type.String()),
 		}),
 	}),
-	closedObject({
+	releaseObservation: closedObject({
 		...requestId,
 		kind: Type.Literal("releaseObservation"),
 		observation: ObservationIdSchema,
 	}),
-	closedObject({
+	pull: closedObject({
 		...requestId,
 		kind: Type.Literal("pull"),
 		observation: ObservationIdSchema,
 		requests: Type.Array(PullRequestItemSchema),
 	}),
-	closedObject({
+	prompt: closedObject({
 		...requestId,
 		kind: Type.Literal("prompt"),
 		target: WorkerTargetSchema,
@@ -177,103 +177,116 @@ export const WorkerRequestSchema = Type.Union([
 		model: Type.Optional(ModelRefSchema),
 		thinkingLevel: Type.Optional(Type.String()),
 	}),
-	closedObject({ ...requestId, kind: Type.Literal("abort"), target: WorkerTargetSchema }),
-	closedObject({ ...requestId, kind: Type.Literal("discardSteer"), target: WorkerTargetSchema }),
-	closedObject({
+	abort: closedObject({ ...requestId, kind: Type.Literal("abort"), target: WorkerTargetSchema }),
+	discardSteer: closedObject({ ...requestId, kind: Type.Literal("discardSteer"), target: WorkerTargetSchema }),
+	compact: closedObject({
 		...requestId,
 		kind: Type.Literal("compact"),
 		target: WorkerTargetSchema,
 		customInstructions: Type.Optional(Type.String()),
 	}),
-	closedObject({
+	renameSession: closedObject({
 		...requestId,
 		kind: Type.Literal("renameSession"),
 		target: WorkerTargetSchema,
 		name: Type.String(),
 	}),
-	closedObject({
+	setLabel: closedObject({
 		...requestId,
 		kind: Type.Literal("setLabel"),
 		target: WorkerTargetSchema,
 		entryId: Type.String(),
 		label: Type.String(),
 	}),
-	closedObject({
+	navigate: closedObject({
 		...requestId,
 		kind: Type.Literal("navigate"),
 		target: WorkerTargetSchema,
 		entryId: Type.Union([Type.String(), Type.Null()]),
 	}),
-	closedObject({ ...requestId, kind: Type.Literal("recoverTurn"), target: WorkerTargetSchema }),
-	closedObject({ ...requestId, kind: Type.Literal("closeSession"), address: SessionAddressSchema }),
-	closedObject({ ...requestId, kind: Type.Literal("trashSession"), address: SessionAddressSchema }),
-	closedObject({
+	recoverTurn: closedObject({ ...requestId, kind: Type.Literal("recoverTurn"), target: WorkerTargetSchema }),
+	closeSession: closedObject({ ...requestId, kind: Type.Literal("closeSession"), address: SessionAddressSchema }),
+	trashSession: closedObject({ ...requestId, kind: Type.Literal("trashSession"), address: SessionAddressSchema }),
+	listSessions: closedObject({
 		...requestId,
 		kind: Type.Literal("listSessions"),
 		projectId: Type.String(),
 		max: Type.Optional(Type.Number()),
 		cursor: Type.Optional(Type.Union([SessionListCursorSchema, Type.Null()])),
 	}),
-	closedObject({ ...requestId, kind: Type.Literal("listQueue") }),
-	closedObject({
+	listQueue: closedObject({ ...requestId, kind: Type.Literal("listQueue") }),
+	setSessionLocation: closedObject({
 		...requestId,
 		kind: Type.Literal("setSessionLocation"),
 		address: SessionAddressSchema,
 		location: SessionLocationSchema,
 	}),
-	closedObject({ ...requestId, kind: Type.Literal("info") }),
-	closedObject({
+	info: closedObject({ ...requestId, kind: Type.Literal("info") }),
+	setPinnedModels: closedObject({
 		...requestId,
 		kind: Type.Literal("setPinnedModels"),
 		models: Type.Array(PinnedModelSelectionSchema),
 	}),
-	closedObject({
+	listFiles: closedObject({
 		...requestId,
 		kind: Type.Literal("listFiles"),
 		prefix: Type.String(),
 		projectId: Type.String(),
 	}),
-	closedObject({
+	readFile: closedObject({
 		...requestId,
 		kind: Type.Literal("readFile"),
 		path: Type.String(),
 		state: Type.Optional(Type.String()),
 	}),
-	closedObject({
+	listDirectory: closedObject({
 		...requestId,
 		kind: Type.Literal("listDirectory"),
 		path: Type.String(),
 		state: Type.Optional(Type.String()),
 	}),
-	closedObject({ ...requestId, kind: Type.Literal("gitShow"), commit: Type.String(), cwd: Type.String() }),
-	closedObject({
+	gitShow: closedObject({ ...requestId, kind: Type.Literal("gitShow"), commit: Type.String(), cwd: Type.String() }),
+	gitBase: closedObject({
 		...requestId,
 		kind: Type.Literal("gitBase"),
 		directory: Type.String(),
 		commit: Type.String(),
 	}),
-	closedObject({
+	gitDiff: closedObject({
 		...requestId,
 		kind: Type.Literal("gitDiff"),
 		directory: Type.String(),
 		oldState: Type.String(),
 		newState: Type.String(),
 	}),
-	closedObject({ ...requestId, kind: Type.Literal("shutdown") }),
-]);
+	shutdown: closedObject({ ...requestId, kind: Type.Literal("shutdown") }),
+} satisfies Record<WorkerRequest["kind"], TSchema>;
+
+/** Every request kind, from the same table the checks come from: a kind cannot
+ * be declared without a schema, and a schema cannot exist without a kind. */
+export function isWorkerRequestKind(kind: string): kind is keyof typeof workerRequestSchemas {
+	return Object.hasOwn(workerRequestSchemas, kind);
+}
+
+export const WorkerRequestSchema = Type.Union(Object.values(workerRequestSchemas));
 
 export const WorkerReplySchema = Type.Union([
 	closedObject({ ...requestId, ok: Type.Literal(true), result: JsonSchema }),
 	closedObject({ ...requestId, ok: Type.Literal(false), error: Type.String() }),
 ]);
 
+/** The registration handshake on its own: a Daemon socket peeks its first frame
+ * to tell a probe from a Worker, so the check exists apart from the push union
+ * that also carries it. */
+export const WorkerHelloSchema = closedObject({
+	kind: Type.Literal("hello"),
+	build: BuildStampSchema,
+	registration: WorkerRegistrationSchema,
+	info: WorkerInfoSchema,
+});
+
 export const WorkerPushSchema = Type.Union([
-	closedObject({
-		kind: Type.Literal("hello"),
-		build: BuildStampSchema,
-		registration: WorkerRegistrationSchema,
-		info: WorkerInfoSchema,
-	}),
+	WorkerHelloSchema,
 	closedObject({
 		kind: Type.Literal("observation"),
 		observation: ObservationIdSchema,
@@ -312,18 +325,38 @@ export const QueueSnapshotSchema = closedObject({
 	version: Type.Number(),
 });
 
-/** A reply's `result` is a `JsonValue` in the declared contract, and these are
- * the shapes the Daemon actually reads out of it. Naming them lets a boundary
- * check the value it is about to use without repeating the envelope. */
+/** The `result` each request kind carries.
+ *
+ * Keyed by the request kind, not by an arbitrary name, so a reply is checked
+ * against the request it answers: the table is complete by construction
+ * (`satisfies Record<WorkerRequest["kind"], TSchema>`) and the client proves the
+ * result before it settles the call that asked for it. A command carries no
+ * value, so its result is `null` rather than an absent field: the wire states
+ * the success it means instead of leaving it to be inferred from the request. */
 export const workerResultSchemas = {
-	info: WorkerInfoSchema,
-	listQueue: QueueSnapshotSchema,
+	observeSession: WorkerTargetSchema,
+	createSession: WorkerTargetSchema,
+	releaseObservation: Type.Null(),
+	pull: Type.Array(FieldValueSchema),
+	prompt: Type.Null(),
+	abort: Type.Null(),
+	discardSteer: Type.Null(),
+	compact: closedObject({ tokensBefore: Type.Number(), estimatedTokensAfter: Type.Optional(Type.Number()) }),
+	renameSession: Type.Null(),
+	setLabel: Type.Null(),
+	navigate: Type.Null(),
+	recoverTurn: Type.Union([Type.Literal("retry"), Type.Literal("continue")]),
+	closeSession: Type.Null(),
+	trashSession: Type.Null(),
 	listSessions: closedObject({
 		sessions: Type.Array(SessionInfoSchema),
 		hasMore: Type.Boolean(),
 		nextCursor: Type.Optional(SessionListCursorSchema),
 	}),
-	pull: Type.Array(FieldValueSchema),
+	listQueue: QueueSnapshotSchema,
+	setSessionLocation: Type.Null(),
+	info: WorkerInfoSchema,
+	setPinnedModels: Type.Null(),
 	listFiles: Type.Array(closedObject({ path: Type.String(), isDirectory: Type.Boolean() })),
 	readFile: SnapshotFileSchema,
 	listDirectory: DirectoryListingSchema,
@@ -334,9 +367,11 @@ export const workerResultSchemas = {
 		filesOmitted: Type.Optional(Type.Number()),
 		untrackedOmitted: Type.Number(),
 	}),
-	compact: closedObject({ tokensBefore: Type.Number(), estimatedTokensAfter: Type.Optional(Type.Number()) }),
-	recoverTurn: Type.Union([Type.Literal("retry"), Type.Literal("continue")]),
-} satisfies Record<string, TSchema>;
+	shutdown: Type.Null(),
+} satisfies Record<WorkerRequest["kind"], TSchema>;
+
+/** The value one request kind's reply carries, as the schema declares it. */
+export type WorkerResult<K extends keyof typeof workerResultSchemas> = Static<(typeof workerResultSchemas)[K]>;
 
 // ============================================================================
 // Schema-derived types
@@ -360,3 +395,129 @@ export type DeclaredWorkerInfo = WorkerInfo;
 export type DeclaredWorkerTarget = WorkerSessionTarget;
 export type DeclaredQueueSnapshot = WorkerQueueSnapshot;
 export type DeclaredProbeReply = WorkerProbeReply;
+
+// ============================================================================
+// Frame admission
+// ============================================================================
+
+/** One failure in a checked frame, as the schema read it. */
+type SchemaFailure = NonNullable<ReturnType<typeof wireSchema.firstFailure>>;
+
+/** A frame's declared identity: the envelope field that says which schema it
+ * must satisfy. `ok` is a reply's discriminant; otherwise the kind decides
+ * between the request table and the pushes, which is the split the protocol
+ * types use. */
+type FrameDeclaration =
+	| { readonly envelope: "request"; readonly kind: keyof typeof workerRequestSchemas }
+	| { readonly envelope: "reply" }
+	| { readonly envelope: "push" }
+	| { readonly envelope: null };
+
+/** What one socket message turned out to be. `invalid` is not a refusal: the
+ * boundary words it for its own direction (a server answers the request it
+ * could not admit, a client settles the call the frame answered). `id` is
+ * salvaged when the frame carried a usable one, so a boundary can still
+ * correlate its answer; `unknownKind` is set only when the frame named a kind
+ * neither direction declares, which is a peer/version mismatch rather than a
+ * malformed payload. */
+export type DecodedWorkerFrame =
+	| { readonly kind: "request"; readonly request: WorkerRequest }
+	| { readonly kind: "reply"; readonly reply: WorkerReply }
+	| { readonly kind: "push"; readonly push: WorkerPush }
+	| {
+			readonly kind: "invalid";
+			readonly id: string | null;
+			readonly unknownKind: string | null;
+			readonly error: string;
+	  };
+
+/** Read one socket message: parse it, then check it against the schema its
+ * envelope names. Nothing downstream trusts a field the peer wrote, and a frame
+ * that declares no envelope is refused rather than guessed at. */
+export function decodeWorkerFrame(data: string): DecodedWorkerFrame {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(data);
+	} catch {
+		return invalid(null, null, "frame is not JSON");
+	}
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+		return invalid(null, null, "frame is not a JSON object");
+	}
+
+	const frame = parsed as Record<string, unknown>;
+	const id = typeof frame.id === "string" && frame.id !== "" ? frame.id : null;
+	const declaration = declare(frame);
+
+	switch (declaration.envelope) {
+		case "reply": {
+			const failure = wireSchema.firstFailure(WorkerReplySchema, frame);
+			if (failure !== null) return invalid(id, null, `malformed worker reply: ${describe(failure)}`);
+			return { kind: "reply", reply: frame as unknown as WorkerReply };
+		}
+		case "request": {
+			if (id === null) return invalid(null, null, "worker request names no `id`");
+			const failure = wireSchema.firstFailure(workerRequestSchemas[declaration.kind], frame);
+			if (failure !== null) return invalid(id, null, `malformed worker request: ${describe(failure)}`);
+			return { kind: "request", request: frame as unknown as WorkerRequest };
+		}
+		case "push": {
+			const failure = wireSchema.firstFailure(WorkerPushSchema, frame);
+			if (failure !== null) return invalid(id, null, `malformed worker push: ${describe(failure)}`);
+			return { kind: "push", push: frame as unknown as WorkerPush };
+		}
+		default: {
+			const kind = typeof frame.kind === "string" ? frame.kind : null;
+			return invalid(id, kind, kind === null ? "frame names no kind" : `unknown worker frame kind: ${kind}`);
+		}
+	}
+}
+
+/** Which schema the frame's envelope commits it to. */
+function declare(frame: Record<string, unknown>): FrameDeclaration {
+	if (typeof frame.ok === "boolean") return { envelope: "reply" };
+	const kind = frame.kind;
+	if (typeof kind !== "string") return { envelope: null };
+	if (isWorkerRequestKind(kind)) return { envelope: "request", kind };
+	if (kind === "hello" || kind === "observation" || kind === "event" || kind === "unavailable") {
+		return { envelope: "push" };
+	}
+	return { envelope: null };
+}
+
+function invalid(id: string | null, unknownKind: string | null, error: string): DecodedWorkerFrame {
+	return { kind: "invalid", id, unknownKind, error };
+}
+
+/** A failure as a refusal names it: what is wrong and where. */
+function describe(failure: SchemaFailure): string {
+	return `${failure.kind} \`${failure.path}\``;
+}
+
+/** Why a reply's `result` is not what `kind` carries, or null when it is. The
+ * check sits beside the table, so a caller never indexes a schema it cannot see
+ * and the wording is not repeated at every call site. */
+export function workerResultFailure(kind: WorkerRequest["kind"], value: unknown): string | null {
+	const failure = wireSchema.firstFailure(workerResultSchemas[kind], value);
+	return failure === null ? null : describe(failure);
+}
+
+/** The discovery probe's request, checked rather than pattern-matched: the
+ * probe is the one frame a daemon socket reads before it knows its peer. */
+export function isWorkerProbeRequest(value: unknown): boolean {
+	return wireSchema.checkSchema(WorkerProbeRequestSchema, value);
+}
+
+/** The discovery probe's answer, or null when the peer did not send one. A
+ * launcher acts on `build` and `web`, so the shape is checked before either is
+ * read. */
+export function parseWorkerProbeReply(data: string): WorkerProbeReply | null {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(data);
+	} catch {
+		return null;
+	}
+	if (!wireSchema.checkSchema(WorkerProbeReplySchema, parsed)) return null;
+	return parsed as unknown as WorkerProbeReply;
+}

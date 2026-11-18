@@ -1,8 +1,8 @@
 // ============================================================================
 // Worker protocol — the frames one Daemon↔Worker socket carries.
 //
-// The Worker service contract (`worker-contract.ts`) is the semantic boundary;
-// this module is only its encoding. Every request carries an `id` the reply
+// The Worker service contract (`contract.ts`) is the semantic boundary; this
+// module is only its encoding. Every request carries an `id` the reply
 // echoes, so the Daemon can correlate out-of-order replies. Observation frames
 // and Worker events are pushes: they name the observation they belong to (or,
 // for events, no observation at all), never a browser attachment.
@@ -12,6 +12,10 @@
 // Project it has not accepted. A Daemon that rejects the advertised Project set
 // closes the socket: registration is all-or-nothing, which is what makes Project
 // name claiming atomic without a second protocol round trip.
+//
+// Reading a frame is not this module's job. `worker-schema.ts` declares each
+// frame's runtime shape and admits or refuses it; a peer's bytes are checked
+// there before any kind in this file is trusted.
 // ============================================================================
 
 import type { BuildStamp } from "../../core/build-identity.ts";
@@ -48,14 +52,6 @@ export const WORKER_PROBE_ID = "probe";
 /** The probe request a launcher sends as the first frame on a candidate socket. */
 export function workerProbeRequest(): string {
 	return JSON.stringify({ id: WORKER_PROBE_ID, verb: "ping" });
-}
-
-/** True for the probe request. A daemon socket answers it and keeps the socket
- * open: the probe closes it, a Worker sends `hello` next. */
-export function isWorkerProbeRequest(value: unknown): boolean {
-	if (typeof value !== "object" || value === null) return false;
-	const frame = value as { id?: unknown; verb?: unknown };
-	return frame.id === WORKER_PROBE_ID && frame.verb === "ping";
 }
 
 /** The probe reply. `ok` is false for an incompatible peer, which the launcher
@@ -214,45 +210,3 @@ export type WorkerPush =
 	| { readonly kind: "unavailable"; readonly reason: string };
 
 export type WorkerFrame = WorkerRequest | WorkerReply | WorkerPush;
-
-/** Structural discrimination of an inbound frame. Nothing here trusts a field's
- * type beyond what routing requires; the handler validates its own request
- * shape, exactly like the browser protocol's verb handlers. */
-export function isWorkerRequest(value: unknown): value is WorkerRequest {
-	if (typeof value !== "object" || value === null) return false;
-	const frame = value as { id?: unknown; kind?: unknown };
-	return typeof frame.id === "string" && typeof frame.kind === "string" && frame.kind !== "hello";
-}
-
-export function isWorkerReply(value: unknown): value is WorkerReply {
-	if (typeof value !== "object" || value === null) return false;
-	const frame = value as { id?: unknown; ok?: unknown; kind?: unknown };
-	return typeof frame.id === "string" && typeof frame.ok === "boolean" && frame.kind === undefined;
-}
-
-export function isWorkerPush(value: unknown): value is WorkerPush {
-	if (typeof value !== "object" || value === null) return false;
-	const frame = value as { kind?: unknown; id?: unknown };
-	if (frame.id !== undefined) return false;
-	return (
-		frame.kind === "hello" || frame.kind === "observation" || frame.kind === "event" || frame.kind === "unavailable"
-	);
-}
-
-/** Parse one socket message. Returns null for JSON that is not a frame, so a
- * malformed peer costs the connection and not the process. */
-export function parseWorkerFrame(data: string): WorkerFrame | null {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(data);
-	} catch {
-		return null;
-	}
-	if (isWorkerRequest(parsed) || isWorkerReply(parsed) || isWorkerPush(parsed)) return parsed;
-	return null;
-}
-
-/** The minimal shape a Worker checks on an inbound request before dispatch. */
-export function requestTarget(request: WorkerRequest): SessionTarget | null {
-	return "target" in request ? request.target : null;
-}

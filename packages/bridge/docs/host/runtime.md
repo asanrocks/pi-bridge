@@ -402,6 +402,42 @@ itself: the request registers a cancellable slot before it awaits, the close
 marks it, and the completion releases what it produced instead of installing it
 on a connection that no longer exists.
 
+### Frame validation
+
+A socket carries another process's bytes, so nothing about a frame is known
+until it is checked. `src/host/worker/worker-schema.ts` declares each frame's
+shape and `decodeWorkerFrame` is the only way in: it parses the message and
+admits it against the schema its envelope names — `ok` makes it a reply, a
+kind from the request table makes it a request, a push kind makes it a push.
+The request and result tables are keyed by request kind and complete by
+construction, so a kind cannot exist without a schema and the reply is checked
+against the request it answers: `worker-schema-conformance.ts` holds both
+against `worker-protocol.ts` and the service methods that produce them.
+
+Each direction states its own refusal, because each has a different reader. A
+server answers a request it cannot admit — with the failing path, or with
+`unknown worker request: <kind>` when the kind is not one this build serves,
+which is a peer mismatch rather than a malformed payload — and leaves the link
+usable, because a caller waiting for a reply that cannot come is worse than a
+refusal. A client validates a reply's `result` before settling the call that
+asked for it, and settles a malformed reply as that call's error instead of
+leaving it pending for the life of the link. A frame with no waiting caller is
+dropped: a malformed push never reaches an observation sink or an event
+listener, and a frame from the wrong direction is not dispatched at all.
+
+An undeclared property is refused rather than ignored, on this socket exactly
+as on the browser's: a Worker and a Daemon that disagree about a field would
+otherwise silently read different protocols. The handshake is checked the same
+way in both places that read it — the discovery peek that tells a probe from a
+registration, and the adoption that validates the registration — and a probe
+answer is checked before its build or browser address is used, so an unrelated
+service on the path is refused instead of joined.
+
+Frames this end produces are not re-checked: the service is this process's own
+code, and the schema is held to it at compile time. The tests decode real
+producer output with the peer's decoder, which is where serializer drift is
+caught.
+
 ### Environment ownership
 
 Model runtime, extensions, per-Project settings, the global `enabledModels`

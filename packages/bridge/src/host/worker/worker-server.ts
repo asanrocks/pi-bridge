@@ -7,6 +7,11 @@
 // itself knows nothing about sockets, so the same `LocalWorker` runs in-process
 // for tests and behind this server for a separate process.
 //
+// Every inbound frame is admitted by `decodeWorkerFrame` before its kind is
+// trusted (`worker-schema.ts`). A request this build cannot serve is answered
+// rather than dropped, so a caller is never left waiting on a reply that cannot
+// come; a frame from the other direction is not dispatched at all.
+//
 // A dropped socket ends every observation it owned. The Worker keeps running —
 // losing a Daemon is not a reason to kill in-flight turns — and a reconnecting
 // Daemon re-observes. Only `shutdown` disposes the service.
@@ -30,12 +35,12 @@ import type {
 	WorkerService,
 } from "./contract.ts";
 import {
-	parseWorkerFrame,
 	WORKER_HEARTBEAT_INTERVAL_MS,
 	WORKER_HEARTBEAT_TIMEOUT_MS,
 	type WorkerReply,
 	type WorkerRequest,
 } from "./worker-protocol.ts";
+import { decodeWorkerFrame } from "./worker-schema.ts";
 
 interface ConnectionState {
 	/** Installed observations, released when the connection ends. */
@@ -301,10 +306,9 @@ export async function serveWorkerConnection(
 				);
 				return;
 			default:
-				// An unknown kind is a peer/version mismatch. Answering it is what
-				// keeps the link usable: a request with no reply would leave the
-				// caller's promise pending for the life of the process.
-				throw new Error(`unknown worker request: ${(request as { kind: string }).kind}`);
+				// `decodeWorkerFrame` admits only the kinds this union declares, so a
+				// request outside it never reaches dispatch.
+				throw new Error("unreachable worker request");
 		}
 	}
 
@@ -361,13 +365,28 @@ export async function serveWorkerConnection(
 	}, heartbeatIntervalMs);
 
 	ws.on("message", (data) => {
-		const frame = parseWorkerFrame(data.toString());
-		if (frame === null || !("id" in frame)) return;
-		const request = frame as WorkerRequest;
+		const frame = decodeWorkerFrame(data.toString());
 		// No admission once the connection is ending (a close, a terminal
 		// withdrawal, or a shutdown drain): a late request would create work
 		// nothing would own.
 		if (!state.accepting || state.closed) return;
+		if (frame.kind === "invalid") {
+			// A frame that names a request is answered even when its payload is
+			// outside the protocol: leaving the caller pending is worse than telling
+			// it why. An unknown kind is a peer/version mismatch, not a malformed
+			// payload, and keeps its own words.
+			if (frame.id !== null) {
+				replyError(
+					frame.id,
+					frame.unknownKind === null ? frame.error : `unknown worker request: ${frame.unknownKind}`,
+				);
+			}
+			return;
+		}
+		// A reply or a push is the other direction's traffic; a server has nothing
+		// to do with one.
+		if (frame.kind !== "request") return;
+		const request = frame.request;
 
 		if (request.kind === "shutdown") {
 			// Shutdown is not ordinary admitted work: it stops admission, drains

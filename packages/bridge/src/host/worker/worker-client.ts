@@ -35,28 +35,25 @@ import { buildStamp } from "../../version.ts";
 import type {
 	ObservedSession,
 	ObserveSessionOptions,
-	QueueSnapshot,
 	SessionAddress,
-	SessionPage,
 	SessionTarget,
 	WorkerEvent,
 	WorkerInfo,
 	WorkerObservation,
 	WorkerObservationSink,
-	WorkerPulledValue,
 	WorkerRegistration,
 	WorkerService,
 } from "./contract.ts";
 import { endpointUrl } from "./daemon-socket.ts";
 import {
-	parseWorkerFrame,
 	WORKER_HEARTBEAT_INTERVAL_MS,
 	WORKER_HEARTBEAT_TIMEOUT_MS,
 	WORKER_REJECTED_CLOSE_CODE,
 	type WorkerPush,
-	type WorkerReply,
+	type WorkerRequest,
 	type WorkerRequestInput,
 } from "./worker-protocol.ts";
+import { decodeWorkerFrame, type WorkerResult, workerResultFailure } from "./worker-schema.ts";
 
 /** A registration the Daemon refused (or a peer it cannot speak to). It is
  * terminal for the link: retrying the same handshake cannot succeed, so a
@@ -120,7 +117,10 @@ export interface RemoteWorker extends WorkerService {
 }
 
 interface Pending {
-	resolve: (result: JsonValue) => void;
+	/** The request kind, so the reply is checked against the result that kind
+	 * declares before it settles this call. */
+	readonly kind: WorkerRequest["kind"];
+	resolve: (result: unknown) => void;
 	reject: (error: Error) => void;
 }
 
@@ -208,12 +208,19 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 			}
 		};
 
-		const request = <R>(body: WorkerRequestInput): Promise<R> => {
+		const request = <K extends WorkerRequest["kind"]>(
+			body: WorkerRequestInput & { readonly kind: K },
+		): Promise<WorkerResult<K>> => {
 			if (unavailable) return Promise.reject(new Error("worker is unavailable"));
 			const id = randomUUID();
-			return new Promise<R>((resolve, reject) => {
+			return new Promise<WorkerResult<K>>((resolve, reject) => {
 				pending.set(id, {
-					resolve: (result) => resolve(result as R),
+					kind: body.kind,
+					// The reply's result is checked against this kind's schema before it
+					// lands here, and `worker-schema-conformance.ts` holds that schema
+					// equal to the service method's return type. This assertion is the
+					// one place the two are joined at run time.
+					resolve: (result) => resolve(result as WorkerResult<K>),
 					reject,
 				});
 				try {
@@ -223,6 +230,11 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 					reject(error instanceof Error ? error : new Error(String(error)));
 				}
 			});
+		};
+
+		/** A request whose reply carries no value (the protocol's `null`). */
+		const command = async (body: WorkerRequestInput & { readonly kind: WorkerRequest["kind"] }): Promise<void> => {
+			await request(body);
 		};
 
 		const handlePush = (push: WorkerPush): void => {
@@ -298,21 +310,41 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 		};
 
 		ws.on("message", (data) => {
-			const frame = parseWorkerFrame(data.toString());
-			if (frame === null) return;
+			const frame = decodeWorkerFrame(data.toString());
 
-			// Replies carry `ok`; the handshake is the first push.
-			if ("ok" in frame) {
-				const reply = frame as WorkerReply;
+			if (frame.kind === "reply") {
+				const reply = frame.reply;
 				const entry = pending.get(reply.id);
 				if (entry === undefined) return;
 				pending.delete(reply.id);
-				if (reply.ok) entry.resolve(reply.result);
-				else entry.reject(new Error(reply.error));
+				if (!reply.ok) {
+					entry.reject(new Error(reply.error));
+					return;
+				}
+				const malformed = workerResultFailure(entry.kind, reply.result);
+				if (malformed !== null) {
+					entry.reject(new Error(`malformed worker reply: ${malformed}`));
+					return;
+				}
+				entry.resolve(reply.result);
 				return;
 			}
 
-			const push = frame as WorkerPush;
+			if (frame.kind === "invalid") {
+				// A malformed reply still names the call it answers: settle that call
+				// instead of leaving it pending for the life of the link. Anything else
+				// is dropped, because no caller is waiting on it.
+				if (frame.id === null) return;
+				const entry = pending.get(frame.id);
+				if (entry === undefined) return;
+				pending.delete(frame.id);
+				entry.reject(new Error(frame.error));
+				return;
+			}
+
+			// A request is the other direction's traffic: this end only sends them.
+			if (frame.kind !== "push") return;
+			const push = frame.push;
 			if (push.kind === "hello") {
 				acceptHello({ build: push.build, registration: push.registration, info: push.info });
 				return;
@@ -377,7 +409,7 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 				const observation = randomUUID();
 				observations.set(observation, { sink: observeOptions.sink, address });
 				try {
-					const target = await request<SessionTarget>({
+					const target = await request({
 						kind: "observeSession",
 						address,
 						cursor: observeOptions.cursor ?? null,
@@ -394,7 +426,7 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 				const observation = randomUUID();
 				observations.set(observation, { sink: createOptions.sink, address: null });
 				try {
-					const target = await request<SessionTarget>({
+					const target = await request({
 						kind: "createSession",
 						projectId,
 						observation,
@@ -414,11 +446,11 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 				}
 			},
 
-			closeSession: (address) => request<void>({ kind: "closeSession", address }),
-			trashSession: (address) => request<void>({ kind: "trashSession", address }),
+			closeSession: (address) => command({ kind: "closeSession", address }),
+			trashSession: (address) => command({ kind: "trashSession", address }),
 
 			prompt: (target, text, images, model, thinkingLevel) =>
-				request<void>({
+				command({
 					kind: "prompt",
 					target,
 					text,
@@ -426,26 +458,21 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 					model,
 					thinkingLevel,
 				}),
-			abort: (target) => request<void>({ kind: "abort", target }),
-			discardSteer: (target) => request<void>({ kind: "discardSteer", target }),
-			compact: (target, customInstructions) =>
-				request<{ tokensBefore: number; estimatedTokensAfter?: number }>({
-					kind: "compact",
-					target,
-					customInstructions,
-				}),
-			renameSession: (target, name) => request<void>({ kind: "renameSession", target, name }),
-			setLabel: (target, entryId, label) => request<void>({ kind: "setLabel", target, entryId, label }),
-			navigate: (target, entryId) => request<void>({ kind: "navigate", target, entryId }),
-			recoverTurn: async (target) => request<"retry" | "continue">({ kind: "recoverTurn", target }),
+			abort: (target) => command({ kind: "abort", target }),
+			discardSteer: (target) => command({ kind: "discardSteer", target }),
+			compact: (target, customInstructions) => request({ kind: "compact", target, customInstructions }),
+			renameSession: (target, name) => command({ kind: "renameSession", target, name }),
+			setLabel: (target, entryId, label) => command({ kind: "setLabel", target, entryId, label }),
+			navigate: (target, entryId) => command({ kind: "navigate", target, entryId }),
+			recoverTurn: (target) => request({ kind: "recoverTurn", target }),
 
 			listSessions: (projectId, max, cursor) =>
-				request<SessionPage>({ kind: "listSessions", projectId, max, cursor: cursor ?? null }),
-			listQueue: () => request<QueueSnapshot>({ kind: "listQueue" }),
-			setSessionLocation: (address, location) => request<void>({ kind: "setSessionLocation", address, location }),
+				request({ kind: "listSessions", projectId, max, cursor: cursor ?? null }),
+			listQueue: () => request({ kind: "listQueue" }),
+			setSessionLocation: (address, location) => command({ kind: "setSessionLocation", address, location }),
 
-			info: () => request<WorkerInfo>({ kind: "info" }),
-			setPinnedModels: (models) => request<void>({ kind: "setPinnedModels", models }),
+			info: () => request({ kind: "info" }),
+			setPinnedModels: (models) => command({ kind: "setPinnedModels", models }),
 			listFiles: (prefix, projectId) => request({ kind: "listFiles", prefix, projectId }),
 			readFile: (path, state) => request({ kind: "readFile", path, state }),
 			listDirectory: (path, state) => request({ kind: "listDirectory", path, state }),
@@ -476,7 +503,7 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 
 			dispose: async () => {
 				try {
-					await request<void>({ kind: "shutdown" });
+					await command({ kind: "shutdown" });
 				} catch {
 					// An already-dead link is not an error for the caller that wanted
 					// it gone.
@@ -501,12 +528,11 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 			return {
 				id,
 				target,
-				pull: (requests: readonly PullRequestItem[]) =>
-					request<WorkerPulledValue[]>({ kind: "pull", observation: id, requests }),
+				pull: (requests: readonly PullRequestItem[]) => request({ kind: "pull", observation: id, requests }),
 				release: async () => {
 					if (!observations.delete(id)) return;
 					try {
-						await request<void>({ kind: "releaseObservation", observation: id });
+						await command({ kind: "releaseObservation", observation: id });
 					} catch {
 						// The link is gone; the server side released it with the socket.
 					}

@@ -43,11 +43,26 @@ function fakeWorker(
 		pull: async () => [],
 		release: async () => {},
 	} satisfies WorkerObservation;
+	/** A command target the protocol declares: the address plus the durable id,
+	 * the reported cwd, the registration that resolved it, and its activation. */
+	const targetOf = (address: SessionAddress): SessionTarget => ({
+		...address,
+		sessionId: `session-${address.stem}`,
+		cwd: `/tmp/${address.projectId}`,
+		worker: registration,
+		activation: 1,
+	});
 	return {
 		registration,
 		info: async () => info,
-		observeSession: async (): Promise<ObservedSession> => ({ target: {} as SessionTarget, observation }),
-		createSession: async (): Promise<ObservedSession> => ({ target: {} as SessionTarget, observation }),
+		observeSession: async (address): Promise<ObservedSession> => ({
+			target: targetOf(address),
+			observation: { ...observation, target: targetOf(address) },
+		}),
+		createSession: async (projectId): Promise<ObservedSession> => {
+			const target = targetOf({ projectId, stem: "created" });
+			return { target, observation: { ...observation, target } };
+		},
 		closeSession: notImplemented,
 		trashSession: notImplemented,
 		prompt: notImplemented,
