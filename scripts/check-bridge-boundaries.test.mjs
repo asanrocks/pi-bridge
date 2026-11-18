@@ -879,6 +879,19 @@ test("rejects an outside import of a Worker capability module", async (t) => {
 	assert.match(found[0], /Worker internals are private/);
 });
 
+test("rejects a Transport entry re-exporting its private decoder", async (t) => {
+	// The decoder turns an untrusted frame into a message; a caller reaches it
+	// through `Connection`, never by name from the entry.
+	const root = await fixture(t, {
+		"src/host/transport/decode.ts": "export const decodeClientFrame = () => {};\n",
+		"src/host/transport/index.ts": 'export { decodeClientFrame } from "./decode.ts";\n',
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /src\/host\/transport\/index\.ts re-exports "\.\/decode\.ts"/);
+	assert.match(found[0], /Transport declares only/);
+});
+
 test("rejects a Protocol entry re-exporting its private push table", async (t) => {
 	// `pushes.ts` narrows parsed frames for the client; it is not part of the
 	// envelopes, limits, decoders, codec, or client the entry promises.

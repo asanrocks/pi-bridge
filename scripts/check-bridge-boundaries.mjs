@@ -201,6 +201,10 @@ export function createComponents(packageRoot) {
 			name: "Transport",
 			directory: join(sourceRoot, "host", "transport"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
+			// The entry carries `Connection` and the two type-only seams. The decoder,
+			// the verb table, and the transition machinery are not a caller's surface,
+			// so re-exporting one from `index.ts` fails the gate.
+			exportedModules: new Set(["connection", "contract"]),
 			// The socket decoder has no public entry of its own: a caller reaches
 			// it through a Connection, and its unit test is the door.
 			testDoors: new Set([join(testRoot, "suite", "decode.test.ts")]),

@@ -783,6 +783,11 @@ terminal frame ends the Connection's attachment — a close of the observation
 a switch just left, whose release can race a concurrent `closeSession`, must
 not detach the successor.
 
+`src/host/transport/index.ts` is the component's only door: `Connection` and
+the type-only `DaemonVerbs`/`VerbContext` seams. The decoder, the verb table,
+and the Connection's transition machinery stay private, and the boundary gate
+declares `connection` and `contract` as the entry's only modules.
+
 The Connection demultiplexes RPC frames by verb. The socket boundary is one
 decoder (`src/host/transport/decode.ts`): a frame arrives as JSON, so it is
 checked against the protocol's own type before anything runs, and the result is
