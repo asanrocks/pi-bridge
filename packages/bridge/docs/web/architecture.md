@@ -22,14 +22,21 @@ The web source is divided by responsibility:
   surface; it does not own feature-specific RPC or state wiring.
 - `infra/net/` owns the WebSocket, BridgeClient, RPC wrappers, route-driven
   boot, push ingestion, lazy pulls, and connection recovery. Its public entry is
-  `index.ts`; features and the app reach the transport only through it.
+  `index.ts`, which wraps only the app hooks (`useConnection`, `useRpc`,
+  `useBranchSelect`, `useServiceWorkerSessionOpen`), the RPC verbs features call,
+  and `enqueuePulls`; the connection pipeline, the session application, the boot
+  policy, and the view port stay private. Features and the app reach the
+  transport only through it.
 - `infra/state/` owns the single client store, its three slices, and the
   memoized store-to-ViewModel projection. It exposes two entries: `index.ts`
   (the store, the selectors, and the capability modules — no JSX, so the bridge
   suite can drive it under Node) and `react.ts` (the store context and the
-  hooks). A slice can be split or renamed without touching feature imports.
+  hooks). A slice can be split or renamed without touching feature imports. Both
+  doors declare the modules they wrap; `index.ts` is additionally declared
+  DOM-free, so re-exporting a `.tsx` module from it fails the boundary check
+  rather than breaking the Node suite.
 - `infra/persist/` owns the browser persistence adapters — the entry cache and
-  the address index — behind `index.ts`.
+  the address index — behind `index.ts`, which wraps exactly those two modules.
 - `infra/lib/` contains small browser or store-free utilities such as routes,
   unread counting, media queries, notification permission, clipboard writes,
   secure-context guidance, image preparation, and the one OS-notification path
@@ -514,9 +521,11 @@ field that outlived its own supersession. A caller settles once — the reply a
 transition carries is idempotent — so the two paths that can reach it (the step
 that cancels or supersedes it, and its own late completion) cannot resolve it
 twice. The component's
-public surface is `session/index.ts` and `session/contract.ts`; everything
-else in the directory is private (`scripts/check-bridge-boundaries.mjs`
-enforces it). The component is split by mechanism rather than by size: the step
+public surface is `session/index.ts` and `session/contract.ts`; the entry wraps
+only the controller factory, the candidate promotion, the address projection,
+and the contract, and everything else in the directory is private
+(`scripts/check-bridge-boundaries.mjs` enforces both the door and the declared
+module list). The component is split by mechanism rather than by size: the step
 that decides is separate from the value-only effects that await, and the replica
 publication schedule, the lazy demand and its retry cadence, and the cache
 write-through are instance mechanisms beside the machine, reached by the step

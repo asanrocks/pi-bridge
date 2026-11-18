@@ -1,22 +1,23 @@
-// The browser transport component's public door: the connection pipeline, the
-// session application wiring, the tab-visible pull queue, and the RPC hooks the
-// UI steers a Session through.
+// The browser transport component's public door: the app hooks, the RPC verbs,
+// and the pull queue a feature enqueues into.
 //
-// The component owns the socket, the boot policy, and the publications that
-// follow from them. It reads the store and the cache through their doors; the
-// UI reads this one, so the pipeline can be reshaped without the features
-// learning its file layout.
-export * from "./browserScheduler.ts";
-export * from "./buildMismatch.ts";
-export * from "./connectionPipeline.ts";
-export * from "./connectionTransport.ts";
-export * from "./devConsole.ts";
-export * from "./pullQueue.ts";
-export * from "./pushGate.ts";
-export * from "./sessionApp.ts";
-export * from "./sessionBoot.ts";
-export * from "./sessionList.ts";
-export * from "./useConnection.ts";
-export * from "./useRpc.ts";
-export * from "./useServiceWorkerSessionOpen.ts";
-export * from "./viewPort.ts";
+// The component owns the socket, the boot policy, the connection pipeline, the
+// session application, and the publications that follow from them. Those are
+// implementation: the hooks compose them, and features never reach them. The
+// boundary gate declares the four wrapping modules, so a new module cannot
+// become public by being added here.
+export { enqueuePulls } from "./pullQueue.ts";
+export { useConnection } from "./useConnection.ts";
+export {
+	asrCredentialsRpc,
+	gitBaseRpc,
+	gitDiffRpc,
+	gitShowRpc,
+	listDirectoryRpc,
+	listFilesRpc,
+	readFileRpc,
+	textPolishRpc,
+	useBranchSelect,
+	useRpc,
+} from "./useRpc.ts";
+export { useServiceWorkerSessionOpen } from "./useServiceWorkerSessionOpen.ts";

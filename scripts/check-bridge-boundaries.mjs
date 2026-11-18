@@ -18,12 +18,15 @@
 // new one cannot appear without a table entry. `createEntryPoints` closes the
 // one bypass path resolution cannot see: the barrels that re-export layers.
 //
-// A component may also declare the modules its public entry is allowed to wrap
-// (`exportedModules`). Every relative re-export in that entry must name one of
-// them, so a new implementation file cannot become public by being added to the
-// barrel, and a declared module that was renamed fails instead of leaving a
-// stale allowance. Only components that declare the set are checked: the door
-// itself is still `index.ts` / `contract.ts`.
+// A component may also declare the modules its public entries are allowed to
+// wrap (`exportedModules`). Every relative re-export in a wrapping door must
+// name one of them, so a new implementation file cannot become public by being
+// added to a barrel, and a declared module that was renamed fails instead of
+// leaving a stale allowance. The type-only `contract.ts` door is excluded: it
+// declares the component's types rather than wrapping implementation files.
+// A wrapping door may be declared DOM-free (`domFreeEntries`), which rejects a
+// re-export of a `.tsx` module: that is how the Browser state entry stays
+// importable from Node tests that have no JSX setting.
 //
 // Tests are covered by the same rule so a cross-component test cannot grow a
 // private dependency on an implementation. Each component names its sanctioned
@@ -339,6 +342,12 @@ export function createComponents(packageRoot) {
 			name: "Browser Session",
 			directory: join(webRoot, "infra", "session"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
+			// The entry wraps the controller factory, the candidate promotion used by
+			// the cache path, the address projection the store adapter shares, and the
+			// contract. The reactor, the decisions, the effects, the publication, the
+			// pull demand, and the cache writer stay private: they are mechanisms the
+			// controller composes, not surfaces a caller may call.
+			exportedModules: new Set(["candidate", "contract", "controller", "state"]),
 			testDoors: new Set(),
 			// Pure selection and replication: the Document model, the replication
 			// values it seeds and plans pulls with, the reactor primitive, and the
@@ -359,6 +368,21 @@ export function createComponents(packageRoot) {
 			name: "Browser state",
 			directory: join(webRoot, "infra", "state"),
 			publicEntries: new Set(["index.ts", "react.ts"]),
+			// The two doors wrap the store, the slice capabilities and selectors the UI
+			// reads, and the React bindings. `protocol.ts`, `ui.ts`, and `composer.ts`
+			// are wrapping modules; their slice internals are not part of the door.
+			exportedModules: new Set([
+				"composer",
+				"connectionStatus",
+				"protocol",
+				"secureContext",
+				"store",
+				"ui",
+				"useViewModel",
+			]),
+			// `index.ts` must stay importable from Node tests that compile without a
+			// JSX setting; only `react.ts` may wrap a `.tsx` module.
+			domFreeEntries: new Set(["index.ts"]),
 			// The root tsconfig compiles `test/suite` without a JSX setting, so a
 			// Node-side integration test cannot import a door that re-exports the
 			// React binding. These files exercise the vanilla store and its
@@ -381,6 +405,16 @@ export function createComponents(packageRoot) {
 			name: "Browser transport",
 			directory: join(webRoot, "infra", "net"),
 			publicEntries: new Set(["index.ts"]),
+			// The door wraps the app hooks and the RPC verbs features call. The
+			// connection pipeline, the session application, the boot policy, the view
+			// port, and the push/demand machinery are the component's implementation:
+			// they are composed by the hooks, not called by a feature.
+			exportedModules: new Set([
+				"pullQueue",
+				"useConnection",
+				"useRpc",
+				"useServiceWorkerSessionOpen",
+			]),
 			// Same JSX constraint as Browser state: these integration tests drive
 			// the pipeline under Node and name the modules they exercise.
 			testDoors: new Set([
@@ -406,6 +440,9 @@ export function createComponents(packageRoot) {
 			name: "Browser persistence",
 			directory: join(webRoot, "infra", "persist"),
 			publicEntries: new Set(["index.ts"]),
+			// The adapter pair: the address index and the entry cache. Both are wrapped
+			// by the door; neither may grow a second exported mechanism unnoticed.
+			exportedModules: new Set(["addressIndex", "entryCache"]),
 			testDoors: new Set(),
 			// Browser storage adapters: IndexedDB entry cache, address index, drafts.
 			// They map durable identities and documents; they never parse frames.
@@ -962,28 +999,44 @@ export function checkBoundaries({
 		}
 	}
 
-	// A declared module surface: the public entry wraps only what the component
-	// names, and every named module still exists. Without the first rule a new
-	// implementation file becomes public the moment it is added to the barrel;
-	// without the second a rename leaves an allowance for a file nobody ships.
+	// A declared module surface: each wrapping door exports only what the
+	// component names, and every named module still exists. Without the first
+	// rule a new implementation file becomes public the moment it is added to a
+	// barrel; without the second a rename leaves an allowance for a file nobody
+	// ships. `contract.ts` is a declaration door, not a barrel, so it is checked
+	// by the type-only rule below instead.
 	for (const component of components) {
 		if (component.exportedModules === undefined) continue;
-		const entry = join(component.directory, "index.ts");
-		if (!existsSync(entry)) continue; // the missing-door rule already reports it
-		for (const specifier of exportSpecifiers(readFileSync(entry, "utf8"))) {
-			if (!specifier.startsWith(".")) continue;
-			const target = resolve(join(entry, ".."), specifier);
-			// A re-export outside the component is the private-import rule's case.
-			if (!isWithin(target, component.directory)) continue;
-			const name = relative(component.directory, target)
-				.replace(/\.(ts|tsx)$/, "")
-				.split(sep)
-				.join("/");
-			if (component.exportedModules.has(name)) continue;
-			failures.push(
-				`${relative(packageRoot, entry)} re-exports "${specifier}" — ${component.name} declares only ` +
-					`${[...component.exportedModules].join(", ")} as its public modules`,
-			);
+		for (const door of component.publicEntries) {
+			if (door === "contract.ts") continue;
+			const entry = join(component.directory, door);
+			if (!existsSync(entry)) continue; // the missing-door rule already reports it
+			const specifiers = exportSpecifiers(readFileSync(entry, "utf8"));
+			for (const specifier of specifiers) {
+				if (!specifier.startsWith(".")) continue;
+				const target = resolve(join(entry, ".."), specifier);
+				// A re-export outside the component is the private-import rule's case.
+				if (!isWithin(target, component.directory)) continue;
+				const name = relative(component.directory, target)
+					.replace(/\.(ts|tsx)$/, "")
+					.split(sep)
+					.join("/");
+				if (!component.exportedModules.has(name)) {
+					failures.push(
+						`${relative(packageRoot, entry)} re-exports "${specifier}" — ${component.name} declares only ` +
+							`${[...component.exportedModules].join(", ")} as its public modules`,
+					);
+				}
+			}
+			if (component.domFreeEntries?.has(door)) {
+				for (const specifier of specifiers) {
+					if (!specifier.endsWith(".tsx")) continue;
+					failures.push(
+						`${relative(packageRoot, entry)} re-exports "${specifier}" — ${component.name} declares ` +
+							`${door} DOM-free, so it must not wrap a JSX module`,
+					);
+				}
+			}
 		}
 		for (const name of component.exportedModules) {
 			if (sourceExtensions.some((extension) => existsSync(join(component.directory, `${name}${extension}`)))) continue;

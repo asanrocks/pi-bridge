@@ -980,6 +980,45 @@ test("rejects a Replication entry re-exporting a private module", async (t) => {
 	assert.match(found[0], /Replication declares only/);
 });
 
+test("rejects a browser component door re-exporting a module it does not declare", async (t) => {
+	// Each browser component names the modules its doors wrap. The socket
+	// pipeline, the boot policy, the reactor, and an adapter's internals are
+	// implementation: adding one to a barrel is a decision, not an accident.
+	const cases = [
+		["web/src/infra/session", "reactor-internal.ts", "internal", "Browser Session"],
+		["web/src/infra/net", "socket-internal.ts", "internal", "Browser transport"],
+		["web/src/infra/state", "slice-internal.ts", "internal", "Browser state"],
+		["web/src/infra/persist", "idb-internal.ts", "internal", "Browser persistence"],
+	];
+	for (const [directory, file, symbol, name] of cases) {
+		const root = await fixture(t, {
+			[`${directory}/${file}`]: `export const ${symbol} = 1;\n`,
+			[`${directory}/index.ts`]: `export { ${symbol} } from "./${file}";\n`,
+		});
+		const found = violations(root);
+		assert.equal(found.length, 1, `${name}: ${found.join("; ")}`);
+		assert.match(found[0], new RegExp(`${name} declares only`));
+	}
+});
+
+test("rejects a DOM-free door re-exporting a JSX module", async (t) => {
+	// The store must stay importable from Node tests without a JSX setting. The
+	// React binding belongs in `react.ts`; putting it in the DOM-free door is the
+	// mistake the rule catches, and the same re-export through `react.ts` is fine.
+	const domFree = await fixture(t, {
+		"web/src/infra/state/index.ts": 'export { useStore } from "./store.tsx";\n',
+	});
+	const found = violations(domFree);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /web\/src\/infra\/state\/index\.ts re-exports "\.\/store\.tsx"/);
+	assert.match(found[0], /index\.ts DOM-free/);
+
+	const reactDoor = await fixture(t, {
+		"web/src/infra/state/react.ts": 'export { useStore } from "./store.tsx";\n',
+	});
+	assert.deepEqual(violations(reactDoor), []);
+});
+
 test("rejects a layer importing a package entry point", async (t) => {
 	// Resolving the path lands on `src/index.ts`, outside every layer, so only a
 	// named entry point can catch the barrel that re-exports the ViewModel.
