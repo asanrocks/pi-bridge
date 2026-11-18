@@ -421,7 +421,7 @@ test("rejects a private inline import", async (t) => {
 test("accepts a component importing its own files", async (t) => {
 	const root = await fixture(t, {
 		"src/core/projection/impl.ts": "export const value = 1;\n",
-		"src/core/projection/index.ts": 'export { value } from "./impl.ts";\n',
+		"src/core/projection/index.ts": 'import { value } from "./impl.ts";\nexport const doubled = value * 2;\n',
 	});
 	assert.deepEqual(violations(root), []);
 });
@@ -890,6 +890,19 @@ test("rejects a Transport entry re-exporting its private decoder", async (t) => 
 	assert.equal(found.length, 1);
 	assert.match(found[0], /src\/host\/transport\/index\.ts re-exports "\.\/decode\.ts"/);
 	assert.match(found[0], /Transport declares only/);
+});
+
+test("rejects an Entry projection entry re-exporting its private conversion", async (t) => {
+	// The conversion reads pi's on-disk entry shapes; the entry promises the
+	// transitions and lifecycle types, not the reader.
+	const root = await fixture(t, {
+		"src/core/projection/convert.ts": "export const convert = 1;\n",
+		"src/core/projection/index.ts": 'export { convert } from "./convert.ts";\n',
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /src\/core\/projection\/index\.ts re-exports "\.\/convert\.ts"/);
+	assert.match(found[0], /Entry projection declares only/);
 });
 
 test("rejects a Protocol entry re-exporting its private push table", async (t) => {

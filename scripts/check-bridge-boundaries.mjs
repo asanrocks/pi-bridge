@@ -102,6 +102,10 @@ export function createComponents(packageRoot) {
 			name: "Entry projection",
 			directory: join(sourceRoot, "core", "projection"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
+			// The entry wraps the transitions and the lifecycle types a caller
+			// observes. The persisted conversion and live-event reconciliation are
+			// internals, so re-exporting one from `index.ts` fails the gate.
+			exportedModules: new Set(["contract", "projection"]),
 			testDoors: new Set(),
 			// The persisted conversion boundary and the Document model it composes:
 			// no host, store, socket, cache, or feature module.

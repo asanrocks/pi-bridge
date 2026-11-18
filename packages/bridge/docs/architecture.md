@@ -114,7 +114,9 @@ Node process.
 the JSON-Pointer path grammar, exposing values through `index.ts` and types
 through a type-only `contract.ts`; it names no wire envelope, cache adapter,
 transport, or pi runtime type. The projection component turns pi's entry list
-and live events into that model. The Replication component
+and live events into that model; its `index.ts` wraps the transitions and the
+lifecycle types a caller observes, and the boundary gate keeps the persisted
+conversion and live-event reconciliation internal. The Replication component
 (`src/core/replication/`) owns the client replica (`DocumentMirror`),
 initial-sync planning and cursor validation, lazy demand, and cache projection
 policy with its injected store seam; it composes the public Document and

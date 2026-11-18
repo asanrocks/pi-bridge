@@ -104,9 +104,7 @@ export function createEntryProjection(): EntryProjection {
 		document: Document,
 		leaf: string | null,
 	): { op: "replace"; path: string; value: JsonValue } | null =>
-		(document.status.leafId ?? null) === leaf
-			? null
-			: { op: "replace", path: "/status/leafId", value: (leaf ?? null) as unknown as JsonValue };
+		(document.status.leafId ?? null) === leaf ? null : { op: "replace", path: "/status/leafId", value: leaf };
 
 	const refresh = (starting: Document, snapshot: EntrySnapshot): ProjectionTransition => {
 		const doc = starting;
@@ -183,7 +181,7 @@ export function createEntryProjection(): EntryProjection {
 			}
 		}
 		if ((status.leafId ?? null) !== leaf) {
-			ops.push({ op: "replace", path: "/status/leafId", value: (leaf ?? null) as unknown as JsonValue });
+			ops.push({ op: "replace", path: "/status/leafId", value: leaf });
 			status = { ...status, leafId: leaf };
 		}
 		if (ops.length === 0) return unchanged(doc);
@@ -263,7 +261,7 @@ export function createEntryProjection(): EntryProjection {
 			...((doc.status.leafId ?? null) === leaf ? {} : { leafId: leaf }),
 		};
 		if ((doc.status.leafId ?? null) !== leaf) {
-			ops.push({ op: "replace", path: "/status/leafId", value: (leaf ?? null) as unknown as JsonValue });
+			ops.push({ op: "replace", path: "/status/leafId", value: leaf });
 		}
 		return { document: { status, entries: after }, patch: { ops } };
 	};
