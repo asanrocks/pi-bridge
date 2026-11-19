@@ -125,6 +125,46 @@ resolution error; that partition needs the built `dist/` declarations of the
 `pi-*` packages, which is why the checked table remains authoritative in
 `npm run check`.
 
+### Component surfaces
+
+Every component is one directory in one layer, with one runtime entry and, where
+it has a seam, one type-only contract. Nothing else in the directory is
+importable from outside it: `index.ts` is the runtime door, `contract.ts` the
+type-only door that lets a consumer name a seam without pulling in the
+implementation behind it. A component with no contract exposes its types from
+the runtime entry. The last column is the outside world the component may name:
+another component's door, a package-local shared leaf, or an `@earendil-works`
+package. `core` there means the layer's aggregate entry (`core/index.ts`), the
+one module a layer publishes for its neighbours as a whole.
+
+| Component | Layer | Runtime entry | Type-only contract | May depend on |
+| --- | --- | --- | --- | --- |
+| Document (`core/document/`) | core | `index.ts` | `contract.ts` | — |
+| Entry projection (`core/projection/`) | core | `index.ts` | `contract.ts` | Document; `pi-coding-agent` |
+| Replication (`core/replication/`) | core | `index.ts` | `contract.ts` | Document; Entry projection; Protocol (`contract.ts` only) |
+| Protocol (`core/protocol/`) | core | `index.ts` | `contract.ts` | Document (`contract.ts`); Replication; `build-identity.ts`; `typebox` |
+| ViewModel (`viewmodel/`) | viewmodel | `index.ts` | `contract.ts` | Document; `agent-contract.ts`, `git-stamp.ts`, `recovery.ts`; Protocol (`contract.ts`) |
+| Session runtime (`host/session-runtime/`) | host | `index.ts` | `contract.ts` | core; Agent control (`contract.ts`); Git stamps; `lifecycle-scope.ts`, `preview.ts`, `process-title.ts`; pi packages |
+| Git stamps (`host/git-stamps/`) | host | `index.ts` | `contract.ts` | `core/git-stamp.ts`; `lifecycle-scope.ts`; `pi-coding-agent` |
+| Agent control (`host/agent-control/`) | host | `index.ts` | `contract.ts` | core; `typebox`; `pi-coding-agent` |
+| Session listings (`host/listings/`) | host | `index.ts` | `contract.ts` | core; Session runtime; Session storage; Worker (`contract.ts`); `preview.ts` |
+| Repository reads (`host/repository/`) | host | `index.ts` | `contract.ts` | core |
+| Session storage (`host/storage/`) | host | `index.ts` | `contract.ts` | `path-containment.ts`; `pi-coding-agent` |
+| Transport (`host/transport/`) | host | `index.ts` | `contract.ts` | core; Worker (`contract.ts`); `lifecycle-scope.ts`, `logger.ts`, `session-commands.ts`; `ws` |
+| Worker (`host/worker/`) | host | `index.ts` | `contract.ts` | core, `version.ts`; Session runtime, Agent control, Session listings, Repository reads, Session storage; `lifecycle-scope.ts`, `model-visibility.ts`, `process-title.ts`, `session-commands.ts`, `settings.ts`; `typebox`, `ws` |
+| Queue publication (`host/queue-publication/`) | host | `index.ts` | `contract.ts` | core |
+| Daemon info (`host/daemon-info/`) | host | `index.ts` | `contract.ts` | core |
+| Worker routing (`host/worker-routing/`) | host | `index.ts` | `contract.ts` | core; Worker |
+| Browser Session (`web/src/infra/session/`) | web | `index.ts` | `contract.ts` | Document; Replication; Protocol (`contract.ts`); `reactor.ts` |
+| Browser state (`web/src/infra/state/`) | web | `index.ts`, `react.ts` | — | core; ViewModel; `infra/lib/`; `react`, `zustand` |
+| Browser transport (`web/src/infra/net/`) | web | `index.ts` | — | core; `infra/lib/`, `infra/persist/`, `infra/session/`, `infra/state/`; `react` |
+| Browser persistence (`web/src/infra/persist/`) | web | `index.ts` | — | core; `infra/lib/` |
+
+`scripts/check-bridge-boundaries.mjs` remains the exhaustive form of this table:
+it holds the exact file allowances rather than the component names above, the
+sanctioned test doors, and the modules each wrapping entry may re-export. A
+layer's root modules are surface only where the layer declares them.
+
 **Core and ViewModel.** `core` is pure and browser-safe. Its Document component
 (`src/core/document/`) owns the canonical Document, Entry, and Patch model and
 the JSON-Pointer path grammar, exposing values through `index.ts` and types
