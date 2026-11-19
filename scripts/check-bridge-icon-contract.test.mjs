@@ -22,6 +22,10 @@ async function fixture(t, files) {
 	const src = join(root, "packages", "bridge", "web", "src");
 	await mkdir(join(src, "render"), { recursive: true });
 	await mkdir(join(src, "features", "demo"), { recursive: true });
+	await mkdir(join(src, "app"), { recursive: true });
+	// The hidden-element rule reads the unlayered Streamdown seam as well as the
+	// modules, so the fixture needs the file even though it holds no violation.
+	await writeFile(join(src, "app", "index.css"), "");
 	await cp(realIconSet, join(src, "render", "icons.tsx"));
 	for (const [path, content] of Object.entries(files)) {
 		await writeFile(join(src, path), content);
