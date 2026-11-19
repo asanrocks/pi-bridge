@@ -134,14 +134,22 @@ so the build-free check verifies the partition's shape and
 `check-bridge-layers.test.mjs` proves on a fixture pair that this shape yields
 the resolution error.
 
-Component doors and public entries remain the table's rules, and no TypeScript
-project can carry them: a sibling component's private file is in the same
-project, `web/tsconfig.json` resolves any bridge source as an out-of-project
-file, and a reference exposes every file of the referenced project
-([ADR 25](adr/0025-component-doors-and-the-compiler.md) has the probes). The
-compiler enforces the layer direction; the table enforces the doors inside a
-layer. A door that must be a resolution error needs a package per component,
-which the one-package rule excludes.
+Component doors and public entries are not the projects' to carry: a sibling
+component's private file is in the same project, `web/tsconfig.json` resolves
+any bridge source as an out-of-project file, and a reference exposes every file
+of the referenced project ([ADR 25](adr/0025-component-doors-and-the-compiler.md)
+has the probes). The compiler enforces the layer direction;
+`scripts/check-bridge-doors.mjs` enforces the doors inside a layer. It builds a
+Biome `noRestrictedImports` rule from the same component table — one
+`**/<component>/*` glob per directory with the declared entries negated — and
+runs it over the bridge's production sources in `npm run check`, so a private
+file fails the lint pass rather than only the boundary scan. The rule matches
+the specifier as written, which is why each component keeps reaching its own
+files as `./name.ts`; it also catches a re-export and a dynamic `import()` of a
+private file, which the boundary scan's static read does not. Test files stay
+with the table because their sanctioned doors are not expressible as a glob. A
+door that must be a resolution error needs a package per component, which the
+one-package rule excludes.
 
 ### Component surfaces
 

@@ -1,9 +1,10 @@
 # ADR 25: Component Doors and the Compiler
 
-**Status:** Proposed. This record measures what TypeScript can and cannot
-enforce about a component's private files, and asks for a decision on where the
-door rule lives. The enforcement mechanisms already exist; only the policy is
-open.
+**Status:** Accepted. TypeScript cannot express a door inside one package
+(evidence 1–3); a linter can (evidence 4), so declare-door rules moved to
+`scripts/check-bridge-doors.mjs` in the same run as the boundary scan. The
+plumbing differs from this record's first recommendation, for the reason given
+under Decision, and is recorded there.
 
 ## Context
 
@@ -71,27 +72,34 @@ deleted after measuring, and probe 3 is pinned by the test
 | --- | --- | --- |
 | Per-component TypeScript projects | No (evidence 3) | 20 projects, disjoint includes, and a build order; buys nothing for doors |
 | Per-component workspace packages with `exports` | Yes | A package per component (~20), a lockfile change, and `web/` HMR imports move behind aliases; conflicts with the one-package rule in the package guide |
-| One linter rule with per-directory globs | Yes, at lint time (evidence 4) | `noRestrictedImports.patterns` plus overrides express declare-door rules; barrel re-export and test-door rules still need the script, and specifier text (not the resolved path) is matched |
+| One linter rule with per-directory globs | Yes, at lint time (evidence 4) | `noRestrictedImports.patterns` in one rule expresses declare-door rules; barrel re-export and test-door rules still need the script, and specifier text (not the resolved path) is matched |
 | Keep the table | No | Already paid: one 1,330-line gate, one table entry per component |
 
 ## Decision
 
-Pending. Two findings constrain the choice: TypeScript cannot express a door
-inside one package (evidence 1–3), and a linter can (evidence 4). The
-recommendation is therefore to keep one manifest and let each engine do what it
-is good at:
+Declare-door rules are a lint rule built from the component table at run time;
+layer direction, disjointness, and the `pi-*` declaration rule stay compiler
+facts.
 
-- Layer direction, disjointness, and the `pi-*` declaration rule are compiler
-  facts and stay in `check-bridge-layers.mjs` and `tsc -b`.
-- Declare-door rules move to generated `noRestrictedImports` overrides, which
-  run in the existing `biome-check` step: the table stays the source of truth,
-  and a small generator writes the overrides from it.
+- `scripts/check-bridge-doors.mjs` turns the table into one Biome
+  `noRestrictedImports` configuration — one `**/<component>/*` glob per
+  directory with the declared entries negated — and runs it over the bridge's
+  production sources in `npm run check`. A private import fails the check with
+  the import's location, and no second copy of the table exists to drift.
+- The per-component `overrides` this record first recommended do not work:
+  Biome applies the options of the last matching override rather than merging
+  them, so a file matched by every component's override is policed by exactly
+  one of them. A single rule holding every pattern is what makes all doors
+  apply at once, and it needs no generated config file. The test
+  `close every component at once, not only the last one configured` pins that.
 - Barrel re-export rules, test doors, `node:*` placement, and the web client's
   layer rules stay in `check-bridge-boundaries.mjs`, which is what the linter
-  cannot see. The web client has no project in the partition, so its layer
-  rules have no compiler to move to.
-- The table's `core`/`viewmodel`/`host` layer-order rules become redundant with
-  the projects and can be deleted in the same change.
+  cannot see: a test door is a file allowance, not a specifier glob, and the web
+  client has no project in the partition.
+- The table's `core`/`viewmodel`/`host` layer-order rules stay as well for this
+  change. They are redundant with the projects for `src/`, but the projects
+  cover neither `web/src/` nor the `test/` trees, and deleting half a gate is
+  not part of moving the doors.
 
 A package per component would make the door a resolution error, but it is a
 repository-policy change (the bridge stays one package), not a refactor, so it
@@ -101,11 +109,12 @@ needs an explicit decision rather than a migration commit.
 
 - A moved symbol across a door fails `npm run check` in the lint pass rather
   than in the editor. The feedback loop stays one run.
-- The generator becomes the place a door rule is defined twice, so the gate
-  must compare the generated overrides with the table and fail on drift — the
-  same discipline ADR 24 asked of the projects and the table.
-- Deleting the scanner half of `check-bridge-boundaries.mjs` is the measurable
-  outcome: the import parser and its specifier-resolution tests go, the
-  manifest and the re-export rules stay.
+- There is no generated copy of the rules, so there is nothing to compare for
+  drift: the configuration is built from the table on every run and the table
+  stays the single place a door is declared.
+- The boundary scan still holds the rules the linter cannot express, so this
+  change does not shrink it. Its private-import half now overlaps the door
+  rule; deleting that half is a later, separate simplification with its own
+  test pass, not a consequence of this decision.
 - The refactor in ADR 24's follow-ups (session ownership, smaller closures) can
   proceed on the gate's feedback; nothing here needs a package split.

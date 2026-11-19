@@ -33,9 +33,10 @@ Then read the docs for the area being changed:
   exposes only its declared
   entries: `index.ts`, a type-only `contract.ts` where the component has one, and `react.ts` for the
   state component's React bindings. Importing any other file in it is an error:
-  `scripts/check-bridge-boundaries.mjs` (part of the root `npm run check`)
-  enforces the rule for production code and tests, and each component's
-  sanctioned test door is listed there. A component also declares its
+  `scripts/check-bridge-doors.mjs` fails the root `npm run check` for a
+  production import of a private file, and `scripts/check-bridge-boundaries.mjs`
+  holds the rest — re-exports, the layers, each component's outside world, and
+  the sanctioned test door tests may use. A component also declares its
   outside world: its files may import only the dependencies listed in
   `scripts/check-bridge-boundaries.mjs`. Inside a component, state belongs to
   the instance: no module-level mutable state, and dependencies enter through
