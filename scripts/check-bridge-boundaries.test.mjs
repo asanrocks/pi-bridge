@@ -1,12 +1,11 @@
 // Tests for the component boundary gate (scripts/check-bridge-boundaries.mjs).
 //
 // Each case builds a package tree in a temp directory and runs the same
-// `checkBoundaries` the repository gate runs. The fixtures pin both directions:
-// private imports from outside a component, and a component reaching an
-// undeclared dependency. The coarser rules are pinned too: the layer order, the
-// component-root coverage, and a declared public door that does not exist. A
-// scanner case pins that comments, strings, and regexes cannot manufacture an
-// import.
+// `checkBoundaries` the repository gate runs. Production doors belong to
+// `check-bridge-doors.mjs` (its own suite); these fixtures pin what this scan
+// still owns: the test tree's declared doors, each component's declared
+// outside world, the layer order, and the coarser table rules. A scanner case
+// pins that comments, strings, and regexes cannot manufacture an import.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -100,17 +99,6 @@ test("accepts an outside import of a public entry or contract", async (t) => {
 	assert.deepEqual(violations(root), []);
 });
 
-test("rejects an outside private import", async (t) => {
-	const root = await fixture(t, {
-		"src/core/projection/impl.ts": "export const value = 1;\n",
-		"src/host/consumer.ts": 'import { value } from "../core/projection/impl.ts";\nexport const consumer = value;\n',
-	});
-	const found = violations(root);
-	assert.equal(found.length, 1);
-	assert.match(found[0], /src\/host\/consumer\.ts imports "\.\.\/core\/projection\/impl\.ts"/);
-	assert.match(found[0], /Entry projection internals are private/);
-});
-
 test("accepts an outside import of the Document public entry and contract", async (t) => {
 	const root = await fixture(t, {
 		"src/core/document/index.ts": "export const value = 1;\n",
@@ -123,26 +111,6 @@ test("accepts an outside import of the Document public entry and contract", asyn
 		].join("\n"),
 	});
 	assert.deepEqual(violations(root), []);
-});
-
-test("rejects an outside private import or re-export of the Document component", async (t) => {
-	const imported = await fixture(t, {
-		"src/core/document/impl.ts": "export const value = 1;\n",
-		"src/viewmodel/projection.ts":
-			'import { value } from "../core/document/impl.ts";\nexport const project = value;\n',
-	});
-	const found = violations(imported);
-	// The component's dependency allowlist also rejects this path (it declares only
-	// the door), so the case pins the privacy message instead of a total count.
-	assert.equal(found.filter((failure) => /Document internals are private/.test(failure)).length, 1);
-
-	// A re-export is the same crossing as an import.
-	const reexported = await fixture(t, {
-		"src/core/document/impl.ts": "export const value = 1;\n",
-		"src/viewmodel/projection.ts": 'export { value } from "../core/document/impl.ts";\n',
-	});
-	const reexportFailures = violations(reexported);
-	assert.equal(reexportFailures.filter((failure) => /Document internals are private/.test(failure)).length, 1);
 });
 
 test("rejects the Document component reaching wire types or the pi runtime", async (t) => {
@@ -178,17 +146,6 @@ test("accepts Replication reaching the Document, projection, and wire types", as
 	assert.deepEqual(violations(root), []);
 });
 
-test("rejects an outside private import of the Replication component", async (t) => {
-	const root = await fixture(t, {
-		"src/core/replication/mirror.ts": "export const mirror = 1;\n",
-		"src/host/consumer.ts":
-			'import { mirror } from "../core/replication/mirror.ts";\nexport const consumer = mirror;\n',
-	});
-	const found = violations(root);
-	assert.equal(found.length, 1);
-	assert.match(found[0], /Replication internals are private/);
-});
-
 test("rejects Replication reaching a wire client or a storage implementation", async (t) => {
 	// The component is sync policy, not the transport: a concrete client or a
 	// browser storage adapter would put a socket or IndexedDB behind the
@@ -221,26 +178,6 @@ test("accepts an outside import of the Protocol public entry and type-only contr
 		].join("\n"),
 	});
 	assert.deepEqual(violations(root), []);
-});
-
-test("rejects an outside private import or re-export of the Protocol component", async (t) => {
-	const imported = await fixture(t, {
-		"src/core/protocol/client.ts": "export const BridgeClient = 1;\n",
-		"src/host/consumer.ts":
-			'import { BridgeClient } from "../core/protocol/client.ts";\nexport const consumer = BridgeClient;\n',
-	});
-	const found = violations(imported);
-	assert.equal(found.length, 1);
-	assert.match(found[0], /Protocol internals are private/);
-
-	// A re-export is the same crossing as an import.
-	const reexported = await fixture(t, {
-		"src/core/protocol/client.ts": "export const BridgeClient = 1;\n",
-		"src/host/consumer.ts": 'export { BridgeClient } from "../core/protocol/client.ts";\n',
-	});
-	const reexportFailures = violations(reexported);
-	assert.equal(reexportFailures.length, 1);
-	assert.match(reexportFailures[0], /Protocol internals are private/);
 });
 
 test("rejects the Protocol component reaching a socket implementation or a store", async (t) => {
@@ -290,30 +227,6 @@ test("accepts named type-only re-exports but rejects mixed exports in a type-onl
 	assert.match(found[0], /type-only contract but declares an export of {/);
 });
 
-test("rejects a private import reached by a sibling-directory prefix", async (t) => {
-	// `session-extra` shares a component directory's prefix but is not part of
-	// it; a string prefix check would either block it or let it through. The
-	// consumer lives in `web/src/render`, outside every component root, so the
-	// only rule in play is the component one.
-	const root = await fixture(t, {
-		"web/src/features/session-extra/impl.ts": "export const value = 1;\n",
-		"web/src/render/Consumer.tsx":
-			'import { value } from "../features/session-extra/impl.ts";\nexport const Consumer = () => value;\n',
-	});
-	assert.deepEqual(violations(root), []);
-});
-
-test("rejects a private import of a browser component", async (t) => {
-	const root = await fixture(t, {
-		"web/src/infra/state/store.ts": "export const getStore = 1;\n",
-		"web/src/features/Consumer.tsx":
-			'import { getStore } from "../infra/state/store.ts";\nexport const Consumer = () => getStore;\n',
-	});
-	const found = violations(root);
-	assert.equal(found.length, 1);
-	assert.match(found[0], /infra\/state\/store\.ts" — Browser state internals are private/);
-});
-
 test("rejects an undeclared directory in the web infra component root", async (t) => {
 	const root = await fixture(t, {
 		"web/src/infra/widgets/impl.ts": "export const widget = 1;\n",
@@ -343,10 +256,9 @@ test("rejects the browser Session component reaching the protocol client entry",
 	});
 	const found = violations(root);
 	// Both files are undeclared dependencies of Browser Session; the private
-	// client import additionally trips the Protocol privacy rule.
+	// client path itself is the door lint's case.
 	const dependencyFailures = found.filter((failure) => /Browser Session may reach only:/.test(failure));
 	assert.equal(dependencyFailures.length, 2);
-	assert.ok(found.some((failure) => /Protocol internals are private/.test(failure)));
 });
 
 test("accepts the browser Session component's document, replication, and wire-type imports", async (t) => {
@@ -396,10 +308,21 @@ test("accepts a declared test door for its own component", async (t) => {
 	assert.deepEqual(violations(root), []);
 });
 
+test("leaves production doors to the lint rule", async (t) => {
+	// `check-bridge-doors.mjs` closes production doors from this table. The scan
+	// must not report the same crossing a second time, or the two mechanisms
+	// drift into two messages for one mistake.
+	const root = await fixture(t, {
+		"src/core/projection/impl.ts": "export const value = 1;\n",
+		"src/host/consumer.ts": 'import { value } from "../core/projection/impl.ts";\nexport const consumer = value;\n',
+	});
+	assert.deepEqual(violations(root), []);
+});
+
 test("rejects a private side-effect import", async (t) => {
 	const root = await fixture(t, {
 		"src/core/projection/impl.ts": "export const value = 1;\n",
-		"src/host/consumer.ts": 'import "../core/projection/impl.ts";\n',
+		"test/suite/consumer.ts": 'import "../../src/core/projection/impl.ts";\n',
 	});
 	assert.match(violations(root)[0], /internals are private/);
 });
@@ -407,7 +330,7 @@ test("rejects a private side-effect import", async (t) => {
 test("rejects a private re-export", async (t) => {
 	const root = await fixture(t, {
 		"src/core/projection/impl.ts": "export const value = 1;\n",
-		"src/host/consumer.ts": 'export { value } from "../core/projection/impl.ts";\n',
+		"test/suite/consumer.ts": 'export { value } from "../../src/core/projection/impl.ts";\n',
 	});
 	assert.match(violations(root)[0], /internals are private/);
 });
@@ -415,7 +338,7 @@ test("rejects a private re-export", async (t) => {
 test("rejects a private inline import", async (t) => {
 	const root = await fixture(t, {
 		"src/core/projection/impl.ts": "export const value = 1;\n",
-		"src/host/consumer.ts": 'export const load = () => import("../core/projection/impl.ts");\n',
+		"test/suite/consumer.ts": 'export const load = () => import("../../src/core/projection/impl.ts");\n',
 	});
 	assert.match(violations(root)[0], /internals are private/);
 });
@@ -451,21 +374,6 @@ test("rejects a repository read reaching Session storage", async (t) => {
 	assert.match(found[0], /Repository reads may reach only:/);
 });
 
-test("rejects an outside private import of Session storage", async (t) => {
-	// The path grammar, containment rule, and reservation are one component's
-	// implementation: a caller uses the declared operations so a raw path cannot
-	// bypass the address validation.
-	const root = await fixture(t, {
-		"src/host/storage/addressing.ts": "export const normalizeStem = (value: string) => value;\n",
-		"src/host/worker/worker-local.ts":
-			'import { normalizeStem } from "../storage/addressing.ts";\nexport const stem = normalizeStem("a");\n',
-	});
-	const found = violations(root);
-	// The Worker's dependency allowlist rejects this path as well; the case pins
-	// the privacy message rather than a total count.
-	assert.equal(found.filter((failure) => /Session storage internals are private/.test(failure)).length, 1);
-});
-
 test("rejects Session storage reaching execution, listings, or the wire", async (t) => {
 	// The component owns configuration and files, not what a Session is doing:
 	// a runtime, a listing store, or a wire type behind this door would make the
@@ -480,19 +388,6 @@ test("rejects Session storage reaching execution, listings, or the wire", async 
 	const found = violations(root);
 	assert.equal(found.length, 2);
 	assert.ok(found.every((failure) => /Session storage may reach only:/.test(failure)));
-});
-
-test("rejects an outside private import of Agent control", async (t) => {
-	// The live tree, capacity claims, and delivery are the component's: a caller
-	// uses the tool surface and the dependency seam, never a record operation.
-	const root = await fixture(t, {
-		"src/host/agent-control/control.ts": "export const createAgentControl = 1;\n",
-		"src/host/daemon.ts":
-			'import { createAgentControl } from "./agent-control/control.ts";\nexport const control = createAgentControl;\n',
-	});
-	const found = violations(root);
-	assert.equal(found.length, 1);
-	assert.match(found[0], /Agent control internals are private/);
 });
 
 test("rejects the Session runtime reaching the Agent control service", async (t) => {
@@ -577,14 +472,9 @@ test("allows Node builtins only where the component opts in", async (t) => {
 	assert.deepEqual(violations(root), []);
 });
 
-test("gates the ViewModel component: public entry, core-only world", async (t) => {
-	const privateRoot = await fixture(t, {
-		"src/viewmodel/projection.ts": "export const project = 1;\n",
-		"web/src/features/Consumer.tsx":
-			'import { project } from "../../../src/viewmodel/projection.ts";\nexport const Consumer = () => project;\n',
-	});
-	assert.match(violations(privateRoot)[0], /ViewModel internals are private/);
-
+test("gates the ViewModel component: core-only world", async (t) => {
+	// The component's doors are the door lint's case. What this scan keeps is the
+	// component's outside world: `react` is not in it, and core is.
 	const reactRoot = await fixture(t, {
 		"src/viewmodel/projection.ts": 'import { useState } from "react";\nexport const project = useState;\n',
 	});
@@ -597,32 +487,6 @@ test("gates the ViewModel component: public entry, core-only world", async (t) =
 			'import type { Document } from "../core/protocol/contract.ts";\nexport const project = (d: Document) => d;\n',
 	});
 	assert.deepEqual(violations(coreRoot), []);
-});
-
-test("rejects a private import from a .tsx consumer", async (t) => {
-	const root = await fixture(t, {
-		"src/core/projection/impl.ts": "export const value = 1;\n",
-		"web/src/features/Consumer.tsx":
-			'import { value } from "../../../src/core/projection/impl.ts";\nexport const Consumer = () => value;\n',
-	});
-	const found = violations(root);
-	assert.equal(found.length, 1);
-	assert.match(found[0], /Consumer\.tsx/);
-});
-
-test("ignores imports written inside comments, strings, templates, and regexes", async (t) => {
-	const root = await fixture(t, {
-		"src/core/projection/impl.ts": "export const value = 1;\n",
-		"src/host/consumer.ts": [
-			'// import { value } from "../core/projection/impl.ts";',
-			"/* export { value } from '../core/projection/impl.ts'; */",
-			'const text = "import x from \\"../core/projection/impl.ts\\"";',
-			"const template = `import '../core/projection/impl.ts'`;",
-			'const pattern = /from "\\.\\.\\/core\\/projection\\/impl\\.ts"/;',
-			"export const consumer = text + template + pattern.source;",
-		].join("\n"),
-	});
-	assert.deepEqual(violations(root), []);
 });
 
 test("scanner reads every module-specifier form", () => {
@@ -653,7 +517,8 @@ test("scanner reads every module-specifier form", () => {
 test("rejects a standalone require of a private file", async (t) => {
 	const root = await fixture(t, {
 		"src/core/projection/impl.ts": "export const value = 1;\n",
-		"src/host/consumer.ts": 'const value = require("../core/projection/impl.ts");\nexport const consumer = value;\n',
+		"test/suite/consumer.ts":
+			'const value = require("../../src/core/projection/impl.ts");\nexport const consumer = value;\n',
 	});
 	const found = violations(root);
 	assert.equal(found.length, 1);
@@ -672,12 +537,12 @@ test("rejects a standalone require of an undeclared package", async (t) => {
 test("ignores require in comments, strings, templates, and method calls", async (t) => {
 	const root = await fixture(t, {
 		"src/core/projection/impl.ts": "export const value = 1;\n",
-		"src/host/consumer.ts": [
-			'// require("../core/projection/impl.ts")',
-			'const text = \'require("../core/projection/impl.ts")\';',
-			"const template = `require('../core/projection/impl.ts')`;",
+		"test/suite/consumer.ts": [
+			'// require("../../src/core/projection/impl.ts")',
+			'const text = \'require("../../src/core/projection/impl.ts")\';',
+			"const template = `require('../../src/core/projection/impl.ts')`;",
 			"const obj = { require: () => 1 };",
-			'obj.require("../core/projection/impl.ts");',
+			'obj.require("../../src/core/projection/impl.ts");',
 			"export const consumer = text + template;",
 		].join("\n"),
 	});
@@ -687,9 +552,9 @@ test("ignores require in comments, strings, templates, and method calls", async 
 test("finds an executable import inside a template interpolation", async (t) => {
 	const root = await fixture(t, {
 		"src/core/projection/impl.ts": "export const value = 1;\n",
-		"src/host/consumer.ts": [
-			'const ignored = `import x from "../core/projection/impl.ts"`;',
-			'const executed = `${import("../core/projection/impl.ts")}`;',
+		"test/suite/consumer.ts": [
+			'const ignored = `import x from "../../src/core/projection/impl.ts"`;',
+			'const executed = `${import("../../src/core/projection/impl.ts")}`;',
 			"export const consumer = [ignored, executed];",
 		].join("\n"),
 	});
@@ -701,8 +566,8 @@ test("finds an executable import inside a template interpolation", async (t) => 
 test("finds an import in a nested template interpolation", async (t) => {
 	const root = await fixture(t, {
 		"src/core/projection/impl.ts": "export const value = 1;\n",
-		"src/host/consumer.ts": [
-			"const nested = `${`text import('./ignored.ts')` + import('../core/projection/impl.ts')}`;",
+		"test/suite/consumer.ts": [
+			"const nested = `${`text import('./ignored.ts')` + import('../../src/core/projection/impl.ts')}`;",
 			"export const consumer = nested;",
 		].join("\n"),
 	});
@@ -713,7 +578,7 @@ test("reads a long import clause without a token cap", async (t) => {
 	const names = Array.from({ length: 80 }, (_, index) => `name${index}`).join(", ");
 	const root = await fixture(t, {
 		"src/core/projection/impl.ts": "export const value = 1;\n",
-		"src/host/consumer.ts": `import { ${names} } from "../core/projection/impl.ts";\nexport const consumer = name0;\n`,
+		"test/suite/consumer.ts": `import { ${names} } from "../../src/core/projection/impl.ts";\nexport const consumer = name0;\n`,
 	});
 	assert.equal(violations(root).length, 1);
 });
@@ -722,7 +587,7 @@ test("reads a long re-export clause without a token cap", async (t) => {
 	const names = Array.from({ length: 80 }, (_, index) => `name${index}`).join(", ");
 	const root = await fixture(t, {
 		"src/core/projection/impl.ts": "export const value = 1;\n",
-		"src/host/consumer.ts": `export { ${names} } from "../core/projection/impl.ts";\n`,
+		"test/suite/consumer.ts": `export { ${names} } from "../../src/core/projection/impl.ts";\n`,
 	});
 	assert.equal(violations(root).length, 1);
 });
@@ -737,8 +602,8 @@ test("does not read a value export into the next statement's import", () => {
 test("decodes escaped module specifiers", async (t) => {
 	const root = await fixture(t, {
 		"src/core/projection/impl.ts": "export const value = 1;\n",
-		"src/host/consumer.ts": [
-			'import { value } from "../core/projection/impl\\u002Ets";',
+		"test/suite/consumer.ts": [
+			'import { value } from "../../src/core/projection/impl\\u002Ets";',
 			"export const consumer = value;",
 		].join("\n"),
 	});
@@ -896,20 +761,6 @@ test("rejects a declared public module that no longer exists", async (t) => {
 	const found = violations(root);
 	assert.equal(found.length, 1);
 	assert.match(found[0], /src\/host\/worker\/worker-local\.ts is missing — Worker declares it as a public module/);
-});
-
-test("rejects an outside import of a Worker capability module", async (t) => {
-	// The capability modules are internal seams: a caller outside the component
-	// reaches the Worker through its entry, or the type-only contract.
-	const root = await fixture(t, {
-		"src/host/worker/agent-coordinator.ts": "export const coordinator = 1;\n",
-		"src/host/consumer.ts":
-			'import { coordinator } from "./worker/agent-coordinator.ts";\nexport const consumer = coordinator;\n',
-	});
-	const found = violations(root);
-	assert.equal(found.length, 1);
-	assert.match(found[0], /src\/host\/consumer\.ts imports "\.\/worker\/agent-coordinator\.ts"/);
-	assert.match(found[0], /Worker internals are private/);
 });
 
 test("rejects a Transport entry re-exporting its private decoder", async (t) => {
@@ -1091,7 +942,8 @@ test("rejects a layer importing its own aggregate barrel", async (t) => {
 test("the CLI reports the fixture failures and exits non-zero", async (t) => {
 	const root = await fixture(t, {
 		"src/core/projection/impl.ts": "export const value = 1;\n",
-		"src/host/consumer.ts": 'import { value } from "../core/projection/impl.ts";\nexport const consumer = value;\n',
+		"test/suite/private.test.ts":
+			'import { value } from "../../src/core/projection/impl.ts";\nexport const testValue = value;\n',
 	});
 	const result = spawnSync(process.execPath, [script, "--root", root], { encoding: "utf8" });
 	assert.equal(result.status, 1);

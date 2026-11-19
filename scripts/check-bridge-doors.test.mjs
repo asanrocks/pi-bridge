@@ -63,11 +63,31 @@ describe("a component's private files", () => {
 	it("are refused in every specifier form, not only a static import", () => {
 		const violations = violationsFor(
 			`${PREFIX}/core/replication/probe.ts`,
-			'export * from "../document/document.ts";\n' +
+			'import "../document/document.ts";\n' +
+				'export * from "../document/document.ts";\n' +
 				'const loaded = await import("../document/document.ts");\n' +
 				"export const probe = loaded;\n",
 		);
-		assert.equal(violations.length, 2);
+		assert.equal(violations.length, 3);
+	});
+
+	it("are refused from a .tsx consumer as well", () => {
+		const violations = violationsFor(
+			"packages/bridge/web/src/features/Probe.tsx",
+			'import { useStore } from "../infra/state/protocol.ts";\nexport const Probe = () => useStore;\n',
+		);
+		assert.equal(violations.length, 1);
+		assert.match(violations[0], /features\/Probe\.tsx:1:\d+ Browser state internals are private/);
+	});
+
+	it("do not treat a shared directory prefix as a door", () => {
+		// `session-extra` shares a component directory's name prefix but is not
+		// inside it; a prefix match would close a directory no component owns.
+		const violations = violationsFor(
+			"packages/bridge/web/src/features/Probe.tsx",
+			'import { value } from "../features/session-extra/impl.ts";\nexport const Probe = () => value;\n',
+		);
+		assert.deepEqual(violations, []);
 	});
 
 	it("close every component at once, not only the last one configured", () => {

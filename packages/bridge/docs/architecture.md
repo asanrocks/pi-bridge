@@ -143,13 +143,14 @@ has the probes). The compiler enforces the layer direction;
 Biome `noRestrictedImports` rule from the same component table — one
 `**/<component>/*` glob per directory with the declared entries negated — and
 runs it over the bridge's production sources in `npm run check`, so a private
-file fails the lint pass rather than only the boundary scan. The rule matches
-the specifier as written, which is why each component keeps reaching its own
-files as `./name.ts`; it also catches a re-export and a dynamic `import()` of a
-private file, which the boundary scan's static read does not. Test files stay
-with the table because their sanctioned doors are not expressible as a glob. A
-door that must be a resolution error needs a package per component, which the
-one-package rule excludes.
+file fails the lint pass with a location. The rule matches the specifier as
+written, which is why each component keeps reaching its own files as
+`./name.ts`; it reads every specifier form, so a re-export, a side-effect
+import, and a dynamic `import()` are refused like a static import. Test files
+stay with the table because their sanctioned doors are not expressible as a
+glob: `check-bridge-boundaries.mjs` holds that half and no longer repeats the
+production scan, so one rule has one owner. A door that must be a resolution
+error needs a package per component, which the one-package rule excludes.
 
 ### Component surfaces
 

@@ -4,9 +4,10 @@
 // A component boundary that only prose protects is not a boundary. Outside a
 // component's directory, production code may import its public entry
 // (`index.ts`) or its type-only contract (`contract.ts`); every other file in
-// the directory is an implementation detail. A component that needs an
-// outside world names it: `allowedDependencies` is the exhaustive list of
-// non-relative imports its files may reach, so a component cannot quietly
+// the directory is an implementation detail, refused for production sources by
+// `check-bridge-doors.mjs` and for tests by the scan below. A component that
+// needs an outside world names it: `allowedDependencies` is the exhaustive list
+// of non-relative imports its files may reach, so a component cannot quietly
 // grow a dependency on the store, the socket, or a feature module.
 //
 // Components only cover the directories the table names, so two coarser rules
@@ -30,11 +31,10 @@
 // re-export of a `.tsx` module: that is how the Browser state entry stays
 // importable from Node tests that have no JSX setting.
 //
-// Tests are covered by the same rule so a cross-component test cannot grow a
-// private dependency on an implementation. Each component names its sanctioned
-// test doors explicitly: a test double that installs fixtures through the
-// production binding path, or a unit test of a mechanism that has no public
-// entry of its own.
+// Tests are covered by the same scan for the one rule the door lint cannot
+// express: a test file reaches a component's internals only through a declared
+// `testDoors` entry, because a sanctioned exception is a table decision rather
+// than a pattern. Production doors are the lint's (`check-bridge-doors.mjs`).
 //
 // Node builtins are not a free allowance. A browser-safe component (core, the
 // browser Session) must not reach `node:*` at all, so `allowNodeBuiltins` is
@@ -1082,7 +1082,6 @@ export function checkBoundaries({
 	const testRoot = join(packageRoot, "test");
 	const webRoot = join(packageRoot, "web", "src");
 	const failures = [];
-	const sourceFiles = [...collect(sourceRoot), ...collect(testRoot), ...collect(webRoot)];
 
 	// A table entry naming a missing directory would silently disable that
 	// component's gate, so treat it as a failure of the check itself.
@@ -1187,8 +1186,16 @@ export function checkBoundaries({
 		}
 	}
 
+	// Production doors are closed by `scripts/check-bridge-doors.mjs`: it reads
+	// this same table and reports an import of a private file with a location,
+	// which a resolved-path read here would only repeat. The test tree is what
+	// that lint cannot see — its doors are declared (`testDoors`), not a glob —
+	// so the scan keeps that half.
+	const testFiles = [...collect(sourceRoot), ...collect(testRoot), ...collect(webRoot)].filter(
+		(file) => isWithin(file, testRoot) || /\.test\.tsx?$/.test(file),
+	);
 	for (const component of components) {
-		for (const file of sourceFiles) {
+		for (const file of testFiles) {
 			// The component's own files are allowed to reach each other.
 			if (isWithin(file, component.directory)) continue;
 			if (component.testDoors.has(file)) continue;
@@ -1201,7 +1208,7 @@ export function checkBoundaries({
 				if (component.publicEntries.has(entry)) continue;
 				failures.push(
 					`${relative(packageRoot, file)} imports "${specifier}" — ${component.name} internals are private; ` +
-						`import ${relative(packageRoot, component.directory)}/{${[...component.publicEntries].join(", ")}}`,
+						"a test reaches them only through a declared test door",
 				);
 			}
 		}
