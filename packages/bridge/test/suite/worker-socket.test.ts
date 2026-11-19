@@ -15,7 +15,13 @@ import { WebSocket, WebSocketServer } from "ws";
 import type { Document, Patch } from "../../src/core/index.ts";
 import type { SessionObserver } from "../../src/host/session-runtime/index.ts";
 import type { ProjectConfig } from "../../src/host/storage/contract.ts";
-import type { LocalRuntimeFactory, LocalWorker, WorkerObservationFrame } from "../../src/host/worker/index.ts";
+import type {
+	LocalRuntimeFactory,
+	LocalWorker,
+	SessionTarget,
+	WorkerObservationFrame,
+	WorkerSessionCommands,
+} from "../../src/host/worker/index.ts";
 import {
 	connectWorker,
 	createLocalWorker,
@@ -34,6 +40,9 @@ afterEach(async () => {
 interface StubManager extends Manager {
 	emitPatch: (patch: Patch) => void;
 	disposeCalls: () => number;
+	/** Every command the runtime was asked to run, in order, with its arguments:
+	 * the record two adapters are compared by. */
+	calls: () => string[];
 }
 
 function stubManager(sessionPath: string | undefined): StubManager {
@@ -65,6 +74,14 @@ function stubManager(sessionPath: string | undefined): StubManager {
 		},
 	} as unknown as Document;
 
+	const calls: string[] = [];
+	const record = (name: string, ...args: unknown[]): void => {
+		// `undefined` is displayed rather than dropped: an omitted carry is the
+		// value the runtime receives, and the two adapters must agree on it.
+		const shown = args.map((arg) => (arg === undefined ? "undefined" : JSON.stringify(arg)));
+		calls.push(args.length === 0 ? name : `${name}(${shown.join(", ")})`);
+	};
+
 	const base = {
 		document,
 		liveSessionId: sessionId,
@@ -82,18 +99,26 @@ function stubManager(sessionPath: string | undefined): StubManager {
 		onSettled: () => () => {},
 		activity: () => ({ phase: "idle" as const, tool: null, recoverable: false }),
 		onActivityChange: () => () => {},
-		prompt: async () => {},
-		promptAdmitted: async () => {},
+		prompt: async (...args: unknown[]) => record("prompt", ...args),
+		// The wire verb resolves at admission (the Manager's `prompt` waits for the
+		// whole turn instead), so this is the method a command reaches.
+		promptAdmitted: async (...args: unknown[]) => record("promptAdmitted", ...args),
 		executeBash: async () => {},
-		abort: async () => {},
-		discardSteer: async () => {},
-		compact: async () => ({ tokensBefore: 0, estimatedTokensAfter: 0 }),
+		abort: async () => record("abort"),
+		discardSteer: async () => record("discardSteer"),
+		compact: async (...args: unknown[]) => {
+			record("compact", ...args);
+			return { tokensBefore: 0, estimatedTokensAfter: 0 };
+		},
 		setModel: async () => {},
 		setThinkingLevel: async () => {},
-		renameSession: async () => {},
-		setLabel: async () => {},
-		navigate: async () => {},
-		recoverTurn: async () => "retry" as const,
+		renameSession: async (...args: unknown[]) => record("renameSession", ...args),
+		setLabel: async (...args: unknown[]) => record("setLabel", ...args),
+		navigate: async (...args: unknown[]) => record("navigate", ...args),
+		recoverTurn: async () => {
+			record("recoverTurn");
+			return "retry" as const;
+		},
 		dispose: async () => {
 			disposed += 1;
 		},
@@ -104,6 +129,7 @@ function stubManager(sessionPath: string | undefined): StubManager {
 			for (const handle of handles) handle.onPatch(patch);
 		},
 		disposeCalls: () => disposed,
+		calls: () => [...calls],
 	} as unknown as StubManager;
 }
 
@@ -268,6 +294,86 @@ describe("worker socket transport", () => {
 		expect(frames.some((frame) => frame.kind === "closed")).toBe(true);
 		// The target now names an Activation that ended.
 		await expect(remote.abort(observed.target)).rejects.toThrow(/closed|stale/);
+	});
+
+	it("runs the same eight commands through either adapter, in the same order", async () => {
+		// The deployment choice must not be observable: the same targets and the
+		// same verbs reach the same runtime calls whether the caller holds the
+		// in-process Worker or a link to it.
+		const fixture = await makeServedWorker();
+		writeSession(fixture, "local");
+		writeSession(fixture, "remote");
+		const remote = await connectWorker({ endpoint: fixture.endpoint });
+		cleanups.push(() => remote.dispose());
+
+		// Two Sessions, so each adapter has its own runtime to record. Their
+		// frames are not the subject here, so the sinks are discarded.
+		const localIndex = fixture.managers.length;
+		const local = await fixture.worker.observeSession(
+			{ projectId: "proj", stem: "local" },
+			{ cursor: null, sink: framesOf().sink },
+		);
+		const remoteIndex = fixture.managers.length;
+		const linked = await remote.observeSession(
+			{ projectId: "proj", stem: "remote" },
+			{ cursor: null, sink: framesOf().sink },
+		);
+
+		/** The verbs in the shared specification's order, as argument lists. */
+		const run = async (commands: WorkerSessionCommands, target: SessionTarget): Promise<void> => {
+			await commands.prompt(
+				target,
+				"hello",
+				[{ type: "image", data: "AAAA", mimeType: "image/png" }],
+				undefined,
+				undefined,
+			);
+			await commands.abort(target);
+			await commands.discardSteer(target);
+			await commands.compact(target, "be brief");
+			await commands.renameSession(target, "renamed");
+			await commands.setLabel(target, "entry-1", "label");
+			await commands.navigate(target, null);
+			await commands.recoverTurn(target);
+		};
+
+		await run(fixture.worker, local.target);
+		await run(remote, linked.target);
+
+		const localManager = fixture.managers[localIndex];
+		const remoteManager = fixture.managers[remoteIndex];
+		if (localManager === undefined || remoteManager === undefined) throw new Error("no runtime to compare");
+		// The image travels as the payload the connection admitted, not as an
+		// opaque JSON blob: the same value reaches the runtime through the link.
+		expect(remoteManager.calls()).toEqual(localManager.calls());
+		expect(localManager.calls()).toEqual([
+			'promptAdmitted("hello", [{"type":"image","data":"AAAA","mimeType":"image/png"}], undefined, undefined)',
+			"abort",
+			"discardSteer",
+			'compact("be brief")',
+			'renameSession("renamed")',
+			'setLabel("entry-1", "label")',
+			"navigate(null)",
+			"recoverTurn",
+		]);
+	});
+
+	it("refuses a stale target with the same words on either adapter", async () => {
+		const fixture = await makeServedWorker();
+		writeSession(fixture, "s9");
+		const remote = await connectWorker({ endpoint: fixture.endpoint });
+		cleanups.push(() => remote.dispose());
+		const observed = await remote.observeSession(
+			{ projectId: "proj", stem: "s9" },
+			{ cursor: null, sink: framesOf().sink },
+		);
+		await fixture.worker.closeSession({ projectId: "proj", stem: "s9" });
+		await new Promise((resolve) => setTimeout(resolve, 50));
+
+		const localError = await fixture.worker.abort(observed.target).catch((error: Error) => error.message);
+		const remoteError = await remote.abort(observed.target).catch((error: Error) => error.message);
+		expect(remoteError).toBe(localError);
+		expect(remoteError).toMatch(/closed/);
 	});
 
 	it("a shutdown drains and disposes the Worker through the link", async () => {

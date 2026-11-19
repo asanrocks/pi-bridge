@@ -72,8 +72,10 @@ const images = () =>
 	);
 
 /** The optional carries a prompt and a creation share: images, a model, and a
- * thinking level. Declared once because both verbs admit exactly these three. */
-const carriesProperties = {
+ * thinking level. A factory, so both verbs — and the Worker's second socket,
+ * which relays the same payload — admit exactly these three with the same caps
+ * instead of restating them. */
+export const messageCarries = () => ({
 	images: Type.Optional(images()),
 	model: Type.Optional(
 		closedObject({
@@ -82,7 +84,7 @@ const carriesProperties = {
 		}),
 	),
 	thinkingLevel: Type.Optional(thinkingLevel()),
-};
+});
 
 // ============================================================================
 // Request payloads, by verb
@@ -91,7 +93,7 @@ const carriesProperties = {
 export const PromptRequestSchema = closedObject({
 	verb: Type.Literal("prompt"),
 	text: Type.String(),
-	...carriesProperties,
+	...messageCarries(),
 });
 
 export const AbortRequestSchema = closedObject({ verb: Type.Literal("abort") });
@@ -135,7 +137,7 @@ export const NewSessionRequestSchema = closedObject({
 	projectId: addressPart(),
 	text: prose(),
 	operationId: addressPart(),
-	...carriesProperties,
+	...messageCarries(),
 });
 
 export const DetachRequestSchema = closedObject({ verb: Type.Literal("detach") });

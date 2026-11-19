@@ -13,7 +13,9 @@
 // ============================================================================
 
 import type { Static } from "typebox";
+import type { SessionCommandName, SessionCommandPayload } from "../../core/index.ts";
 import type {
+	CreateSessionOptions,
 	QueueSnapshot,
 	SessionTarget,
 	WorkerEvent,
@@ -26,8 +28,15 @@ import type {
 	WorkerSessionCommands,
 	WorkerSettings,
 } from "./contract.ts";
-import type { WorkerProbeReply, WorkerPush, WorkerReply, WorkerRequest } from "./worker-protocol.ts";
 import type {
+	WorkerCommandRequest,
+	WorkerProbeReply,
+	WorkerPush,
+	WorkerReply,
+	WorkerRequest,
+} from "./worker-protocol.ts";
+import type {
+	CreateSessionOptionsSchema,
 	QueueSnapshotSchema,
 	WorkerEventSchema,
 	WorkerFrameSchema,
@@ -39,6 +48,7 @@ import type {
 	WorkerReplySchema,
 	WorkerRequestSchema,
 	WorkerTargetSchema,
+	workerRequestSchemas,
 	workerResultSchemas,
 } from "./worker-schema.ts";
 
@@ -118,3 +128,54 @@ type _RecoverResult = Assert<
 // absent field, so the reply is complete on its own.
 type _CommandResult = Assert<Exact<Static<(typeof workerResultSchemas)["prompt"]>, null>>;
 type _ShutdownResult = Assert<Exact<Static<(typeof workerResultSchemas)["shutdown"]>, null>>;
+
+// ============================================================================
+// Command frames, held to the shared specification
+//
+// A command frame's schema must state exactly the fields the shared spec derives
+// for that verb (ADR 26): the browser payload's own fields, plus this socket's
+// `id` and `target`. The field *sets* are compared both ways, and the schema's
+// value must be one the declared frame accepts; a schema may narrow a value (the
+// thinking level is an enumeration where the declaration says `string`), but it
+// may not omit a field or invent one.
+//
+// This is what makes the derivation bite: a payload field added to
+// `PromptRequest` reaches `WorkerCommandRequest` automatically, and fails here
+// until this socket's schema admits it too — so a command cannot be carried by
+// one wire and silently dropped by the other.
+// ============================================================================
+
+/** One command frame as declared: the derived payload plus this envelope. */
+type DeclaredCommandFrame<K extends SessionCommandName> = {
+	readonly id: string;
+	readonly kind: K;
+	readonly target: SessionTarget;
+} & SessionCommandPayload<K>;
+
+/** The field set a frame declares, and the narrower value its schema admits. */
+type FrameMatchesSchema<K extends SessionCommandName> = Exact<
+	keyof Static<(typeof workerRequestSchemas)[K]>,
+	keyof DeclaredCommandFrame<K>
+> extends true
+	? Narrow<Static<(typeof workerRequestSchemas)[K]>, DeclaredCommandFrame<K>>
+	: false;
+
+type _CommandFrameConformance = Assert<
+	{
+		[K in SessionCommandName]: FrameMatchesSchema<K>;
+	}[SessionCommandName] extends true
+		? true
+		: false
+>;
+
+/** Every frame in the union is one of the spec's verbs, and every verb in the
+ * spec has a frame: the two lists are the same list. */
+type _CommandFrameKinds = Assert<Exact<WorkerCommandRequest["kind"], SessionCommandName>>;
+
+/** A creation's option bag is the in-process one minus the sink: the socket
+ * cannot carry a delivery callback, so it names the value fields instead. */
+type _CreateSessionOptions = Assert<
+	Exact<keyof Static<typeof CreateSessionOptionsSchema>, keyof Omit<CreateSessionOptions, "sink">> extends true
+		? Narrow<Static<typeof CreateSessionOptionsSchema>, Omit<CreateSessionOptions, "sink">>
+		: false
+>;

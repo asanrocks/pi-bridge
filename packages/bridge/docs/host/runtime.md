@@ -414,6 +414,20 @@ construction, so a kind cannot exist without a schema and the reply is checked
 against the request it answers: `worker-schema-conformance.ts` holds both
 against `worker-protocol.ts` and the service methods that produce them.
 
+The eight Session commands are not restated on this socket. `worker-protocol.ts`
+derives each command frame from the shared specification
+([ADR 26](../adr/0026-logical-components-and-physical-deployment.md)): the
+browser's own request payload (`SessionCommandPayload`, which indexes
+`core/command-spec.ts`'s verbs) plus the two fields this envelope adds, the
+correlation `id` and the `target` the work was composed for. The optional
+carries — images, a model, a thinking level — are the connection's declarations
+and its caps, spread into the worker schema rather than re-invented, so an image
+this socket admits is one the browser already admitted. The conformance file
+compares each frame's field set against the derived payload in both directions,
+which is what makes the derivation hold: a field added to a prompt reaches the
+worker frame automatically and fails to compile until this socket's schema
+admits it, so the two wires cannot describe different payloads.
+
 Each direction states its own refusal, because each has a different reader. A
 server answers a request it cannot admit — with the failing path, or with
 `unknown worker request: <kind>` when the kind is not one this build serves,

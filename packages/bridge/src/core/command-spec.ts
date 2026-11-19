@@ -20,6 +20,7 @@ import type {
 	NavigateRequest,
 	PromptRequest,
 	RenameSessionRequest,
+	RpcPayloadFor,
 	SetLabelRequest,
 } from "./protocol/contract.ts";
 
@@ -82,6 +83,18 @@ export type SessionCommandName = keyof SessionCommandSpec;
 
 /** One verb's argument tuple. */
 export type SessionCommandArgs<K extends SessionCommandName> = SessionCommandSpec[K]["args"];
+
+/** One verb's payload, as the browser socket declares it, minus the
+ * discriminant.
+ *
+ * A second socket that carries the same command re-encodes exactly these fields,
+ * so it derives its payload from here instead of restating them: a field added
+ * to the browser's request reaches the other frame automatically, and the
+ * conformance check that holds each frame's field set to this one refuses to
+ * compile until the second socket's schema admits it too. `RpcPayloadFor` needs
+ * `K` to be a browser verb, so this declaration also holds `SessionCommandName`
+ * inside `RpcVerb` without a separate assertion. */
+export type SessionCommandPayload<K extends SessionCommandName> = Omit<RpcPayloadFor<K>, "verb">;
 
 /** One verb's awaited value. */
 export type SessionCommandResult<K extends SessionCommandName> = SessionCommandSpec[K]["result"];

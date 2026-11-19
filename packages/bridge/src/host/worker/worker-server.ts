@@ -155,7 +155,11 @@ export async function serveWorkerConnection(
 		return true;
 	}
 
-	async function dispatch(request: WorkerRequest): Promise<void> {
+	/** The requests `dispatch` serves: everything but `shutdown`, which the socket
+	 * handler owns because it stops admission and drains before it replies. */
+	type DispatchedRequest = Exclude<WorkerRequest, { readonly kind: "shutdown" }>;
+
+	async function dispatch(request: DispatchedRequest): Promise<void> {
 		switch (request.kind) {
 			case "observeSession": {
 				// The acquisition is registered before the await so a close during it
@@ -186,7 +190,7 @@ export async function serveWorkerConnection(
 				try {
 					observed = await service.createSession(request.projectId, {
 						text: request.options.text,
-						images: request.options.images as never,
+						images: request.options.images,
 						model: request.options.model,
 						thinkingLevel: request.options.thinkingLevel,
 						sink: sinkFor(request.observation),
@@ -210,13 +214,7 @@ export async function serveWorkerConnection(
 				return;
 			}
 			case "prompt":
-				await service.prompt(
-					request.target,
-					request.text,
-					request.images as never,
-					request.model,
-					request.thinkingLevel,
-				);
+				await service.prompt(request.target, request.text, request.images, request.model, request.thinkingLevel);
 				replyOk(request.id, null);
 				return;
 			case "abort":
@@ -305,10 +303,14 @@ export async function serveWorkerConnection(
 					(await service.gitDiff(request.directory, request.oldState, request.newState)) as unknown as JsonValue,
 				);
 				return;
-			default:
-				// `decodeWorkerFrame` admits only the kinds this union declares, so a
-				// request outside it never reaches dispatch.
-				throw new Error("unreachable worker request");
+			default: {
+				// Every kind the decoder admits is dispatched above, so this arm is
+				// unreachable by type. It stays so a command added to the shared
+				// specification without an arm here is a compile error rather than a
+				// request that is admitted and silently never answered.
+				const unhandled: never = request;
+				throw new Error(`unhandled worker request: ${JSON.stringify(unhandled)}`);
+			}
 		}
 	}
 

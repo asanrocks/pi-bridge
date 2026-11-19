@@ -38,7 +38,7 @@ const {
 	FieldValueSchema,
 	GitDiffFileStatSchema,
 	JsonSchema,
-	ModelRefSchema,
+	messageCarries,
 	PatchOpSchema,
 	PinnedModelSelectionSchema,
 	PrefixCursorSchema,
@@ -134,9 +134,18 @@ export const WorkerInfoSchema = closedObject({
 
 const requestId = { id: Type.String() };
 
-/** `images` on the worker socket is a JSON value in the declared contract (the
- * Worker re-validates through its own runtime), so the frame states that rather
- * than importing the browser's image shape here. */
+/** A creation's payload: the text, and the three optional choices a prompt also
+ * carries. It has its own declaration because the conformance file holds it
+ * equal to the option bag the in-process Worker takes.
+ *
+ * The three carries come from `messageCarries` — the browser's own declaration
+ * and its caps — because the Worker relays what the connection admitted: a
+ * second, weaker check here would admit an image the first wire refused. */
+export const CreateSessionOptionsSchema = closedObject({
+	text: Type.String(),
+	...messageCarries(),
+});
+
 export const workerRequestSchemas = {
 	observeSession: closedObject({
 		...requestId,
@@ -150,12 +159,7 @@ export const workerRequestSchemas = {
 		kind: Type.Literal("createSession"),
 		projectId: Type.String(),
 		observation: ObservationIdSchema,
-		options: closedObject({
-			text: Type.String(),
-			images: Type.Optional(JsonSchema),
-			model: Type.Optional(ModelRefSchema),
-			thinkingLevel: Type.Optional(Type.String()),
-		}),
+		options: CreateSessionOptionsSchema,
 	}),
 	releaseObservation: closedObject({
 		...requestId,
@@ -173,9 +177,7 @@ export const workerRequestSchemas = {
 		kind: Type.Literal("prompt"),
 		target: WorkerTargetSchema,
 		text: Type.String(),
-		images: Type.Optional(JsonSchema),
-		model: Type.Optional(ModelRefSchema),
-		thinkingLevel: Type.Optional(Type.String()),
+		...messageCarries(),
 	}),
 	abort: closedObject({ ...requestId, kind: Type.Literal("abort"), target: WorkerTargetSchema }),
 	discardSteer: closedObject({ ...requestId, kind: Type.Literal("discardSteer"), target: WorkerTargetSchema }),

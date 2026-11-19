@@ -140,6 +140,7 @@ export type {
 	SessionAddress,
 	SessionCommandArgs,
 	SessionCommandName,
+	SessionCommandPayload,
 	SessionCommandResult,
 	SessionCommandSpec,
 	SessionCommandSurface,

@@ -21,15 +21,17 @@
 import type { BuildStamp } from "../../core/build-identity.ts";
 import type {
 	JsonValue,
-	ModelRef,
 	PinnedModelSelection,
 	PrefixCursor,
 	PullRequestItem,
+	SessionCommandName,
+	SessionCommandPayload,
 	SessionListCursor,
 	SessionLocation,
 } from "../../core/index.ts";
 import { buildStamp } from "../../version.ts";
 import type {
+	CreateSessionOptions,
 	ObservationId,
 	SessionAddress,
 	SessionTarget,
@@ -77,6 +79,26 @@ export function workerProbeReply(web: string | null): string {
 export const WORKER_HEARTBEAT_INTERVAL_MS = 5_000;
 export const WORKER_HEARTBEAT_TIMEOUT_MS = 15_000;
 
+/** One target-addressed Session command, as this socket carries it.
+ *
+ * The verb set, the argument names, and the payload types are the shared
+ * specification's (`core/command-spec.ts`, ADR 26): the browser declares the
+ * payload once, and this socket adds only what its envelope needs — a
+ * correlation `id` and the target the caller composed the work for. A command
+ * therefore cannot be carried here without being carried by the browser first,
+ * and `worker-schema-conformance.ts` holds each frame's field set to this
+ * derivation, so the two wires cannot describe different payloads.
+ *
+ * `createSession` carries the same three optional choices and derives them the
+ * same way, from the option bag the in-process Worker already takes. */
+export type WorkerCommandRequest = {
+	[K in SessionCommandName]: {
+		readonly id: string;
+		readonly kind: K;
+		readonly target: SessionTarget;
+	} & SessionCommandPayload<K>;
+}[SessionCommandName];
+
 /** One Unit of work the Daemon asks of a Worker. */
 export type WorkerRequest =
 	// ── Observations ────────────────────────────────────────────────────
@@ -93,12 +115,7 @@ export type WorkerRequest =
 			readonly kind: "createSession";
 			readonly projectId: string;
 			readonly observation: ObservationId;
-			readonly options: {
-				readonly text: string;
-				readonly images?: JsonValue;
-				readonly model?: { readonly provider: string; readonly modelId: string };
-				readonly thinkingLevel?: string;
-			};
+			readonly options: Omit<CreateSessionOptions, "sink">;
 	  }
 	| { readonly id: string; readonly kind: "releaseObservation"; readonly observation: ObservationId }
 	| {
@@ -108,33 +125,7 @@ export type WorkerRequest =
 			readonly requests: readonly PullRequestItem[];
 	  }
 	// ── Session commands (target-addressed) ─────────────────────────────
-	| {
-			readonly id: string;
-			readonly kind: "prompt";
-			readonly target: SessionTarget;
-			readonly text: string;
-			readonly images?: JsonValue;
-			readonly model?: ModelRef;
-			readonly thinkingLevel?: string;
-	  }
-	| { readonly id: string; readonly kind: "abort"; readonly target: SessionTarget }
-	| { readonly id: string; readonly kind: "discardSteer"; readonly target: SessionTarget }
-	| {
-			readonly id: string;
-			readonly kind: "compact";
-			readonly target: SessionTarget;
-			readonly customInstructions?: string;
-	  }
-	| { readonly id: string; readonly kind: "renameSession"; readonly target: SessionTarget; readonly name: string }
-	| {
-			readonly id: string;
-			readonly kind: "setLabel";
-			readonly target: SessionTarget;
-			readonly entryId: string;
-			readonly label: string;
-	  }
-	| { readonly id: string; readonly kind: "navigate"; readonly target: SessionTarget; readonly entryId: string | null }
-	| { readonly id: string; readonly kind: "recoverTurn"; readonly target: SessionTarget }
+	| WorkerCommandRequest
 	// ── Lifecycle ───────────────────────────────────────────────────────
 	| { readonly id: string; readonly kind: "closeSession"; readonly address: SessionAddress }
 	| { readonly id: string; readonly kind: "trashSession"; readonly address: SessionAddress }

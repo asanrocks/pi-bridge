@@ -19,6 +19,7 @@ export type {
 	RecoverAction,
 	SessionCommandArgs,
 	SessionCommandName,
+	SessionCommandPayload,
 	SessionCommandResult,
 	SessionCommandSpec,
 	SessionCommandSurface,

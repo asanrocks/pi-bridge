@@ -26,7 +26,6 @@ import {
 	type BuildMismatch,
 	type ImageContent,
 	isReleaseBuild,
-	type JsonValue,
 	type PullRequestItem,
 	parseBuildStamp,
 	sameBuild,
@@ -432,7 +431,7 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 						observation,
 						options: {
 							text: createOptions.text,
-							images: createOptions.images as unknown as JsonValue,
+							images: createOptions.images,
 							model: createOptions.model,
 							thinkingLevel: createOptions.thinkingLevel,
 						},
@@ -454,7 +453,7 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 					kind: "prompt",
 					target,
 					text,
-					images: images as unknown as JsonValue,
+					images,
 					model,
 					thinkingLevel,
 				}),
@@ -546,5 +545,5 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 	});
 }
 
-/** Convenience for the Daemon's typed verbs: images travel as opaque JSON. */
+/** Convenience for the Daemon's typed verbs. */
 export type WorkerImages = ImageContent[];

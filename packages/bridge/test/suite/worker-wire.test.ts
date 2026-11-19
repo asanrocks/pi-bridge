@@ -59,21 +59,27 @@ const target: SessionTarget = {
 };
 
 /** The smallest Worker that can serve the requests these tests send. */
-function stubService(): WorkerService & { labelled: string[] } {
+function stubService(): WorkerService & { labelled: string[]; images: unknown[] } {
 	const listeners = new Set<(event: WorkerEvent) => void>();
 	const labelled: string[] = [];
+	/** The image payload the service actually received, so a test can tell an
+	 * admitted value from a refused one. */
+	const images: unknown[] = [];
 	const notImplemented = (): never => {
 		throw new Error("not implemented");
 	};
 	return {
 		registration,
 		labelled,
+		images,
 		info: async () => info(),
 		observeSession: notImplemented,
 		createSession: notImplemented,
 		closeSession: notImplemented,
 		trashSession: notImplemented,
-		prompt: notImplemented,
+		prompt: async (_target, _text, received) => {
+			images.push(received);
+		},
 		abort: notImplemented,
 		discardSteer: notImplemented,
 		compact: notImplemented,
@@ -179,6 +185,32 @@ describe("worker wire admission: server", () => {
 		client.send({ id: "ok-1", kind: "setLabel", target, entryId: "e", label: "y" });
 		expect((await client.reply("ok-1")).ok).toBe(true);
 		expect(service.labelled).toEqual(["y"]);
+	});
+
+	it("checks an image payload rather than admitting any JSON", async () => {
+		// The carries are the connection's own declarations, reused on this
+		// socket: the Worker relays what the browser admitted, so an image the
+		// first wire would refuse cannot arrive here as opaque JSON.
+		const { endpoint, service } = await servedWorker();
+		const client = await rawClient(endpoint);
+
+		client.send({
+			id: "img-1",
+			kind: "prompt",
+			target,
+			text: "hi",
+			images: [{ type: "image", data: "AAAA", mimeType: "image/png" }],
+		});
+		expect((await client.reply("img-1")).ok).toBe(true);
+		expect(service.images).toEqual([[{ type: "image", data: "AAAA", mimeType: "image/png" }]]);
+
+		// A base64 blob with no mime type is not an image the client could have
+		// sent, and it does not reach the runtime.
+		client.send({ id: "img-2", kind: "prompt", target, text: "hi", images: [{ data: "AAAA" }] });
+		const refused = await client.reply("img-2");
+		expect(refused.ok).toBe(false);
+		expect(String(refused.error)).toMatch(/malformed worker request/);
+		expect(service.images).toHaveLength(1);
 	});
 
 	it("names an unknown kind as a peer mismatch, not a malformed payload", async () => {
