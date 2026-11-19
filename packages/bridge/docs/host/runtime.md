@@ -547,8 +547,12 @@ header supplies the durable cache identity.
 `src/host/session-runtime/` is one component: it owns everything that executes
 for one Session. Its public surface is `session-runtime/index.ts` (the runtime
 handle and factory) and `session-runtime/contract.ts` (the types). The entry
-wraps the constants in `actor.ts` and the factory in `create.ts`; `manager.ts`
-is the private execution core. A source-level check
+wraps the constants in `actor.ts` and the factory in `create.ts`. Inside, the
+component splits on what is pi and what is not: `manager.ts` is the private
+execution core (the runtime, its verbs, recovery, disposal), and
+`publication.ts` owns the canonical Document, the refresh boundary, and the
+fan-out; `activity.ts` owns the interpretation of pi's event stream. A
+source-level check
 (`scripts/check-bridge-boundaries.mjs`, part of the root `npm run check`)
 rejects an import of an internal file from outside the component, and the
 entry's own re-export list is declared there, so a second module cannot become
@@ -612,20 +616,28 @@ Session selected when it was created. This one-to-one rule prevents one
 Connection or a group of Connections from changing the Session served by an
 existing Activation.
 
-The Manager applies pi events to its Document and emits patches to registered
-listeners. pi is an asynchronous machine: an event describes the item in
-flight, while pi's entry list is authoritative. The entry-projection component
-(`src/core/projection/`) owns that merge: each transition returns the next
-Document and the Patch that produced it together, so installing state and
-publishing the patch cannot diverge. The Manager owns runtime status — the
+The publication owner applies pi events to its Document and emits patches to
+registered listeners. pi is an asynchronous machine: an event describes the
+item in flight, while pi's entry list is authoritative. The entry-projection
+component (`src/core/projection/`) owns that merge: each transition returns the
+next Document and the Patch that produced it together, so installing state and
+publishing the patch cannot diverge. The Manager derives runtime status — the
 streaming/compaction flags, model, thinking level, context usage, in-flight
-tool anchors, pending steer, and recovery kind — and merges those operations
-with the projection's transition.
+tool anchors, pending steer, and recovery kind — and hands those operations to
+the publication owner, which applies them to the same held root and in the same
+patch as the projection's transition.
 
-The Manager merges two inputs through one refresh boundary —
+The publication owner merges two inputs through one refresh boundary —
 `SessionManager.readEntries(from)` returns the appended entries, the next
 position, the selected leaf, and a list version — and never treats an event
-payload as proof that an entry exists.
+payload as proof that an entry exists. Everything it reads from pi enters
+through one injected source: that entry-list read plus a status sample (model,
+thinking level, and — only when the caller asks — context usage). The recovery
+kind is not sampled: it is re-derived from the Document at settle boundaries.
+The pi runtime itself never reaches the owner, so the boundary is exercised
+without one: `test/suite/session-publication.test.ts` pins one event is one
+patch, the entry list as the only installer of persisted entries, the attach
+order, and the settle boundary against a fake source.
 
 A refresh installs each persisted entry under its own id (content, parent,
 timestamp, `isSealed: true`, and `ord`), including entries no event announced,
@@ -665,9 +677,10 @@ are readings of pi's event stream rather than Document state. It hands the
 operations an event implies back to the Manager, which applies them and only
 then lets the phase be published: a listener that reads `activity()` therefore
 sees a Document whose `isStreaming`, `isCompacting`, and `inFlightTools` agree
-with the word it is reconciled against. The Manager keeps the Document, the
-refresh boundary, and the fan-out; the interpretation and its two clocks leave
-with this owner.
+with the word it is reconciled against. The interpretation and its two clocks
+leave with this owner; the Document, the refresh boundary, and the fan-out
+belong to the publication owner, which the activity plan reaches through the
+callback that folds one event into one patch.
 
 An `entry_appended` payload is an invalidation hint, not content: the entry is
 installed by the next refresh, which reads it from pi's list in file order. A

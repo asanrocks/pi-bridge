@@ -16,23 +16,15 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import {
-	applyPatch,
-	applyStatus,
-	buildInitialSync,
 	type ContextUsage,
 	computeRecoverableTurn,
-	createEntryProjection,
-	createProjectionView,
 	type Document,
 	GIT_STAMP_CUSTOM_TYPE,
 	type ImageContent,
-	initFromEntries,
 	type ModelRef,
 	type Patch,
-	type PatchOp,
 	type PrefixCursor,
 	type RecoverableTurnKind,
-	type ReplaceOp,
 	type SessionCommandArgs,
 	type SessionCommandName,
 	type SessionCommandResult,
@@ -46,6 +38,7 @@ import type { GitStampDeps } from "../git-stamps/contract.ts";
 import { createGitStampExtensionWithTrigger } from "../git-stamps/index.ts";
 import { createRuntimeActivity } from "./activity.ts";
 import type { ContextMail, SessionActivity, SessionObserver, Settlement } from "./contract.ts";
+import { createSessionPublication } from "./publication.ts";
 
 // ============================================================================
 // Helpers
@@ -332,14 +325,11 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		sessionManager.setSessionFile(options.sessionPath);
 	}
 
-	const patchListeners = new Set<(patch: Patch) => void>();
-	const settledListeners = new Set<(settlement: Settlement) => void>();
 	const activityListeners = new Set<() => void>();
 	/** Text admitted into this Session, for a blocked agent wait to yield on. */
 	const inputListeners = new Set<() => void>();
 	/** Ends of a compaction, for a context fragment that must survive it. */
 	const compactedListeners = new Set<() => void>();
-	const connectionHandles = new Set<ConnectionHandle>();
 	// host/git-stamps.md: one bundle per Manager that enables stamps. An activation
 	// serves exactly one session for its lifetime (architecture.md §2), so the host
 	// trigger never rebinds. The bundle is the whole runtime seam: factory, host
@@ -360,10 +350,6 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	// ── Event processing (captured in closure) ──
 
 	let unsubscribe: (() => void) | null = null;
-	const emitPatch = (patch: Patch) => {
-		for (const l of patchListeners) l(patch);
-		for (const h of connectionHandles) h.onPatch(patch);
-	};
 
 	/** Admission is the signal: a refused prompt never woke an agent wait, and the
 	 * count is what a blocked wait compares against its own snapshot. */
@@ -377,42 +363,31 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		// The projection owns both halves: the live form of the item in flight and
 		// the persisted entries, which the refresh below reads from pi's list. An
 		// event payload is never treated as proof that an entry exists.
-		const activityOps: PatchOp[] = [];
-		const transition = projection.applyEvent(state.document, event);
-		state.document = transition.document;
-		const ops: PatchOp[] = [...(transition.patch?.ops ?? [])];
-		// The activity owner hands back the status and anchor operations it derived;
-		// they are applied here, before it publishes the phase word, so a listener
-		// reading `activity()` sees the phase and the liveness anchors it is
-		// reconciled against (`isStreaming`, `inFlightTools`) agree with each other.
-		const compacted = liveActivity.onEvent(event, (plan) => {
-			if (plan.statusOps.length > 0) {
-				state.document = applyPatch(state.document, plan.statusOps);
-				activityOps.push(...plan.statusOps);
-			}
-			if (plan.inFlightOps.length > 0) {
-				state.document = applyPatch(state.document, plan.inFlightOps);
-				activityOps.push(...plan.inFlightOps);
-			}
+		let compacted = false;
+		// The activity owner hands back the status and anchor operations it derived.
+		// They land in the same patch as the projection's transition, before it
+		// publishes the phase word, so a listener reading `activity()` sees a
+		// Document whose `isStreaming`, `isCompacting`, and `inFlightTools` agree
+		// with the word it is reconciled against.
+		publication.foldEvent(event, (install) => {
+			compacted = liveActivity.onEvent(event, (plan) => {
+				install([...plan.statusOps, ...plan.inFlightOps]);
+			});
 		});
-		ops.push(...activityOps);
 		if (compacted) {
 			// The summary replaced the history the collaboration brief lived in;
 			// listeners re-inject what must stay in front of the model.
 			for (const listener of [...compactedListeners]) listener();
 		}
-		// Emit before the boundary refresh runs: a later patch mutates the
-		// canonical Document, and a mirror that received this one only must
-		// still match it at this point.
-		if (ops.length > 0) emitPatch({ ops });
 		// Read pi's entry list now: a refresh that finds nothing new is O(live
 		// forms), and the Document and its patches stay in lockstep per event.
-		refresh();
+		publication.refresh();
 
 		if (event.type === "turn_end" || event.type === "agent_settled") {
 			const execution = event.type === "agent_settled";
-			const recPatch = boundaryReconcile(execution);
-			if (recPatch) emitPatch(recPatch);
+			// Settle boundary: drop live forms that will never persist and re-derive
+			// the recovery kind, except while a recovery continuation still runs.
+			publication.refresh({ settle: execution && recoveryRun === null });
 			// Notify connections that the session has settled — the first turn
 			// after newSession writes the session file, and listeners can rescan
 			// to pick up the now-on-disk metadata (name, message count, etc.).
@@ -423,7 +398,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 				? { boundary: "execution", outcome: event.aborted ? "aborted" : runOutcome }
 				: { boundary: "turn" };
 			if (execution) runOutcome = "completed";
-			for (const l of settledListeners) l(settlement);
+			publication.notifySettled(settlement);
 		}
 
 		// host/git-stamps.md: a persisted user bash entry (a `!`/`!!` command) is a Git
@@ -485,106 +460,6 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	const session = runtime.session;
 	await session.bindExtensions({});
 
-	// Bootstrap the canonical Document from pi's entry list. The projection owns
-	// every later merge of live forms and persisted entries.
-	const state: { document: Document } = { document: initFromEntries([]) };
-	const projection = createEntryProjection();
-	state.document = projection.refresh(state.document, sessionManager.readEntries(0)).document;
-	if (session.model) {
-		state.document = applyStatus(
-			state.document,
-			statusOp("model", { provider: session.model.provider, modelId: session.model.id }),
-		);
-	}
-	state.document = applyStatus(state.document, statusOp("thinkingLevel", session.thinkingLevel));
-	// Sync initial context usage into the document (no listeners subscribed yet
-	// during bootstrap, so this doesn't emit a patch). The first `replace` push
-	// sent by addConnection will include the value.
-	{
-		const cu = getContextUsageOption(session);
-		if (cu !== null) state.document = applyStatus(state.document, statusOp("contextUsage", cu));
-	}
-	// ADR 16: a resumed session can carry a broken tail (terminal error or
-	// dangling tool calls) — the first replace a client receives already
-	// carries the recovery kind, so the affordance is there on first paint.
-	const recoveryKind = computeRecoverableTurn(state.document)?.kind ?? null;
-	state.document = applyStatus(state.document, statusOp("recoverableTurn", recoveryKind));
-
-	// Subscribe to pi events
-	unsubscribe = session.subscribe(processEvent);
-
-	// ADR 16: the recovery kind of the current leaf path's tail. Recomputed at
-	// every idle boundary (settle, tryReconcile), on navigate, and at boot.
-	const recoverableTurnKindOf = (doc: Document): RecoverableTurnKind | null =>
-		computeRecoverableTurn(doc)?.kind ?? null;
-
-	/**
-	 * Bring the Document up to date with pi's entry list and live status.
-	 *
-	 * This is the single publication boundary. Events, idle verbs, and attach
-	 * all funnel here, so a consumer never sees a child before its parent nor an
-	 * entry that only an event payload claimed exists. `settle` is for a boundary
-	 * where pi proves no further persistence will happen: live forms without an
-	 * entry are then dropped. A recovery continuation (ADR 16) runs outside pi's
-	 * settle events while the Document reports idle, so its live forms survive
-	 * until the continuation's own compensated end drops them.
-	 *
-	 * Context usage is sampled only where it can move — settle boundaries and
-	 * attach — because pi derives it from a full session projection and the
-	 * per-event refresh runs at token cadence.
-	 */
-	const refresh = (options: { settle?: boolean; emit?: boolean; usage?: boolean } = {}): Patch | null => {
-		const ops: PatchOp[] = [];
-		const settling = options.settle === true && recoveryRun === null;
-		if (settling) {
-			const settled = projection.settle(state.document);
-			state.document = settled.document;
-			if (settled.patch) ops.push(...settled.patch.ops);
-		}
-		const refreshed = projection.refreshFrom(state.document, (from) => sessionManager.readEntries(from));
-		state.document = refreshed.document;
-		if (refreshed.patch) ops.push(...refreshed.patch.ops);
-
-		// Status fields the entry list cannot supply. `publish` applies the write
-		// to the held root and queues the same op, so the two halves cannot
-		// disagree about a field's value.
-		const publish = (op: ReplaceOp): void => {
-			state.document = applyStatus(state.document, op);
-			ops.push(op);
-		};
-		const modelRef = session?.model ? { provider: session.model.provider, modelId: session.model.id } : undefined;
-		if (modelRef) {
-			const current = state.document.status.model;
-			if (current.provider !== modelRef.provider || current.modelId !== modelRef.modelId) {
-				publish(statusOp("model", modelRef));
-			}
-		}
-		if (session) {
-			const level = session.thinkingLevel;
-			if (state.document.status.thinkingLevel !== level) publish(statusOp("thinkingLevel", level));
-		}
-		if (options.settle === true || options.usage === true) {
-			const cu = getContextUsageOption(session);
-			if (JSON.stringify(cu) !== JSON.stringify(state.document.status.contextUsage)) {
-				publish(statusOp("contextUsage", cu));
-			}
-		}
-		if (settling) {
-			const kind = recoverableTurnKindOf(state.document);
-			if ((state.document.status.recoverableTurn ?? null) !== kind) publish(statusOp("recoverableTurn", kind));
-		}
-
-		if (ops.length === 0) return null;
-		const patch: Patch = { ops };
-		if (options.emit !== false) emitPatch(patch);
-		return patch;
-	};
-
-	/** Turn-boundary refresh shared by the event path and the recovery
-	 * continuation's compensation (ADR 16). Drops live forms that will never
-	 * persist and re-derives the recovery kind. */
-	const boundaryReconcile = (settle: boolean): Patch | null => refresh({ settle, emit: false });
-
 	// ADR 16: an in-flight recovery continuation (agent.continue(), which runs
 	// outside pi's _runAgentPrompt wrapper). AgentSession.isStreaming stays
 	// false while it runs, so session.abort()'s idle-wait does not cover it —
@@ -598,6 +473,43 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	 * recovery continuation's end is reported here rather than by pi, so it has
 	 * to know a stop caused it. */
 	let stopping = false;
+
+	/** The canonical Document and its publication boundary. pi enters only
+	 * through this source: the authoritative entry read and the status sample.
+	 * The Manager keeps execution — the runtime, the verbs, recovery, disposal —
+	 * and asks this owner for every Document write and publication decision. */
+	const publication = createSessionPublication({
+		source: {
+			readEntries: (from) => sessionManager.readEntries(from),
+			status: (usage) => ({
+				model: session.model ? { provider: session.model.provider, modelId: session.model.id } : undefined,
+				thinkingLevel: session.thinkingLevel,
+				contextUsage: usage ? getContextUsageOption(session) : undefined,
+			}),
+		},
+	});
+
+	// Subscribe to pi events
+	unsubscribe = session.subscribe(processEvent);
+
+	/**
+	 * Bring the Document up to date with pi's entry list and live status.
+	 *
+	 * The single publication boundary (`publication.refresh`) does the work; this
+	 * wrapper is the Manager's own caller of it, adding the recovery gate: a
+	 * recovery continuation (ADR 16) runs outside pi's settle events while the
+	 * Document reports idle, so its live forms survive until the continuation's
+	 * own compensated end asks for a settle boundary.
+	 */
+	const refresh = (options: { settle?: boolean; emit?: boolean; usage?: boolean } = {}): Patch | null =>
+		publication.refresh({
+			settle: options.settle === true && recoveryRun === null,
+			...(options.emit === undefined ? {} : { emit: options.emit }),
+			// A settle request samples usage even when the recovery gate suppresses the
+			// settle itself: the readout moved, and only the live forms must survive.
+			...(options.usage === true || options.settle === true ? { usage: true } : {}),
+		});
+
 	// The memoized teardown (see dispose): null until the first call.
 	let disposed: Promise<void> | null = null;
 	const settleRecoveryRun = async (): Promise<void> => {
@@ -607,7 +519,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	/** Idle boundary: install silent entries (labels, extension entries) and
 	 * refresh status. Refused mid-run, where the event path owns publication. */
 	function tryReconcile(): void {
-		if (state.document.status.isStreaming || state.document.status.isCompacting) return;
+		if (publication.document.status.isStreaming || publication.document.status.isCompacting) return;
 		refresh({ settle: true });
 	}
 
@@ -623,7 +535,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	 */
 	async function applySelection(model?: ModelRef, thinkingLevel?: string): Promise<void> {
 		if (model === undefined && thinkingLevel === undefined) return;
-		const busy = state.document.status.isStreaming || state.document.status.isCompacting;
+		const busy = publication.document.status.isStreaming || publication.document.status.isCompacting;
 		if (busy) return;
 		const same =
 			model !== undefined &&
@@ -638,7 +550,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 
 	const mgr: Manager = {
 		get document() {
-			return state.document;
+			return publication.document;
 		},
 
 		get liveSessionId() {
@@ -660,35 +572,29 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		},
 
 		onPatch(listener) {
-			patchListeners.add(listener);
-			return () => patchListeners.delete(listener);
+			return publication.onPatch(listener);
 		},
 		addConnection(handle, sessionRef, cursor = null) {
 			// Refresh the in-flight anchors so a (re)connecting client recovers the
-			// elapsed of tools already running. Not emitted as a patch: live clients
-			// tick from their own local anchor, and only the fresh snapshot needs it.
+			// elapsed of tools already running. Installed without a patch: live
+			// clients tick from their own local anchor, and only the fresh snapshot
+			// needs it.
 			const anchors = liveActivity.inFlightOps();
-			if (anchors !== null) state.document = applyPatch(state.document, anchors);
-			// Attach is a publication boundary. Refresh first, sampling context
-			// usage for the frame, and publish what the refresh discovers to the
-			// clients already attached: their mirrors must not miss entries the
-			// refresh consumes, and the read position advances with it — a later
-			// refresh would never resend them. The new connection is registered
-			// after, so it receives the same state once, as its initial sync,
-			// before any later live patch (core/sync.md §Convergence rules).
-			refresh({ usage: true });
-			connectionHandles.add(handle);
-			handle.onInitialSync(buildInitialSync(createProjectionView(state.document), sessionRef, cursor));
+			if (anchors !== null) publication.install(anchors);
+			// Attach is a publication boundary: the owner refreshes (sampling context
+			// usage), publishes the discovery to the clients already attached, then
+			// registers the new handle so it receives that state once as its initial
+			// sync rather than as a later live patch (core/sync.md §Convergence rules).
+			publication.addConnection(handle, sessionRef, cursor);
 		},
 		removeConnection(handle) {
-			connectionHandles.delete(handle);
+			publication.removeConnection(handle);
 		},
 		onSettled(listener) {
-			settledListeners.add(listener);
-			return () => settledListeners.delete(listener);
+			return publication.onSettled(listener);
 		},
 		activity() {
-			const status = state.document.status;
+			const status = publication.document.status;
 			return liveActivity.word({
 				streaming: status.isStreaming,
 				compacting: status.isCompacting,
@@ -818,10 +724,10 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			// enforcement point for second tabs and raw RPC. A recovery
 			// continuation (ADR 16) runs outside pi's streaming flag, so it is
 			// checked separately.
-			if (state.document.status.isStreaming || recoveryRun !== null) {
+			if (publication.document.status.isStreaming || recoveryRun !== null) {
 				throw new Error("Cannot compact while a turn is running");
 			}
-			if (state.document.status.isCompacting) {
+			if (publication.document.status.isCompacting) {
 				throw new Error("Compaction already in progress");
 			}
 			const result = await session.compact(customInstructions);
@@ -854,7 +760,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			// session leaf, and interleaving a metadata entry with a pending turn
 			// buys nothing — labels are never urgent. The client guards too, but
 			// the daemon is the enforcement point for second tabs and raw RPC.
-			if (state.document.status.isStreaming || state.document.status.isCompacting) {
+			if (publication.document.status.isStreaming || publication.document.status.isCompacting) {
 				throw new Error("Cannot set a label while a turn is in flight");
 			}
 			sessionManager.appendLabelChange(entryId, label === "" ? undefined : label);
@@ -870,7 +776,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			// during an in-flight turn or compaction would corrupt the run. The
 			// client disables this path, but the daemon is the enforcement point —
 			// a second tab or raw RPC must not fork mid-turn either.
-			if (state.document.status.isStreaming || state.document.status.isCompacting) {
+			if (publication.document.status.isStreaming || publication.document.status.isCompacting) {
 				throw new Error("Cannot navigate while a turn is in flight");
 			}
 			if (entryId === null) {
@@ -893,10 +799,10 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		async recoverTurn(): Promise<"retry" | "continue"> {
 			// Same mutation lock as navigate: recovery branches (swapping the LLM
 			// context) and then starts a run.
-			if (state.document.status.isStreaming || state.document.status.isCompacting) {
+			if (publication.document.status.isStreaming || publication.document.status.isCompacting) {
 				throw new Error("Cannot recover while a turn is in flight");
 			}
-			const info = computeRecoverableTurn(state.document);
+			const info = computeRecoverableTurn(publication.document);
 			if (!info) {
 				throw new Error("No failed or interrupted turn to recover");
 			}
@@ -906,14 +812,15 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			// branches past them, and the relay carries bounded copies of exactly
 			// those. ("Continue." is the interruptedTools fallback for the
 			// killed-mid-run shape, whose results stay on the path.)
-			const relay = repair.restart === "prompt" ? buildInterruptedToolsRelay(state.document, info) : "Continue.";
+			const relay =
+				repair.restart === "prompt" ? buildInterruptedToolsRelay(publication.document, info) : "Continue.";
 
 			// Branch past the dead entry — the navigate verb's exact machinery —
 			// except unfinishedTurn, whose tail is already a valid continuation
 			// boundary (fully-answered tool results, no final assistant), so the
 			// run is simply continued from where it stopped.
 			if (repair.branch) {
-				const target = state.document.entries[info.entryId];
+				const target = publication.document.entries[info.entryId];
 				if (!target || target.parentId === null) {
 					throw new Error("Recovery target has no parent to branch to");
 				}
@@ -957,20 +864,19 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 				throw err;
 			} finally {
 				recoveryRun = null;
-				const ops: PatchOp[] = [];
-				if (state.document.status.isStreaming) {
-					const streamingOp = statusOp("isStreaming", false);
-					state.document = applyStatus(state.document, streamingOp);
-					ops.push(streamingOp);
+				if (publication.document.status.isStreaming) {
+					publication.publish([statusOp("isStreaming", false)]);
 				}
-				if (ops.length > 0) emitPatch({ ops });
-				const recPatch = boundaryReconcile(true);
-				if (recPatch) emitPatch(recPatch);
+				// The continuation's own compensated end drops the live forms pi never
+				// settled, now that the recovery gate no longer holds them.
+				refresh({ settle: true });
 				// The recovery run's own end is the execution boundary: its
 				// continuation runs outside pi's turn loop (ADR 16), which is also
 				// why its outcome comes from this scope rather than a stop reason.
-				for (const l of settledListeners)
-					l({ boundary: "execution", outcome: stopping ? "aborted" : failed ? "error" : "completed" });
+				publication.notifySettled({
+					boundary: "execution",
+					outcome: stopping ? "aborted" : failed ? "error" : "completed",
+				});
 			}
 			return "retry";
 		},

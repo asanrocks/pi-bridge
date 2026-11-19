@@ -1,7 +1,8 @@
 # Document Data Model
 
 The bridge synchronizes a canonical `Document`, not an event stream. The
-Manager owns the canonical value for one Session; the Replication component's
+Session runtime owns the canonical value for one Session (its publication
+owner holds it; the Manager executes against it); the Replication component's
 `DocumentMirror` (`src/core/replication/`) is a client replica. The wire
 representation and RPC envelope are described in
 [protocol.md](protocol.md), and cursor-based initial sync and cache projection

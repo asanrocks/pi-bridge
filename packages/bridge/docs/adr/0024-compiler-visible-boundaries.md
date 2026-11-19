@@ -181,14 +181,16 @@ What moved, and what deliberately did not:
   the owner and broadcasts what the owner decided. The `WorkerHost` values it
   holds are still its own — the routing component owns the table, not the
   lifetimes.
-- **The Manager keeps the Document.** `activity.ts` owns the interpretation of
+- **The Manager kept the Document.** `activity.ts` owns the interpretation of
   pi's stream (the phase word, the tool that names it, the two in-flight maps and
   their clock) because those are readings, not Document state. It hands the
   operations an event implies to the Manager, which applies them before the phase
   is published, so a listener never sees a word the Document does not agree
   with. The projection, the refresh boundary, the mutation line, and the
-  fan-out stay together: they share the Document, which is the reason the file
-  is still large and the reason it is one owner.
+  fan-out stayed together: they share the Document. Later slices moved the
+  Document, the refresh boundary, and the fan-out to
+  `host/session-runtime/publication.ts` and kept execution with the Manager
+  ([ADR 26](0026-logical-components-and-physical-deployment.md)).
 - **Residual limitations, unchanged by this slice.** The repository's root
   `tsc --noEmit` still compiles the bridge as one program, so the checked
   component table remains authoritative there (commit 3's note); the

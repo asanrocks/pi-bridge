@@ -503,8 +503,10 @@ compaction conditions are checked; collection never deletes the Session file.
 
 These are the load-bearing rules for changes across layers:
 
-1. **The Manager owns the canonical Document.** No other path writes that
-   canonical root; pi is the durable backing store.
+1. **The Session runtime owns the canonical Document.** No other path writes
+   that canonical root; pi is the durable backing store. Inside the component,
+   `publication.ts` holds it and the Manager (execution, verbs, recovery)
+   reaches it only for Document writes and publication decisions.
 2. **Sealed entries are immutable.** Only live forms change during streaming,
    and every live form either seals or is removed at a settle boundary.
 3. **A Patch is the transaction boundary.** Every complete Patch leaves a

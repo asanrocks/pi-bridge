@@ -12,9 +12,10 @@ import { createSessionActor, type SessionActor } from "../../src/host/session-ru
 import { builderForManager } from "../../src/host/session-runtime/create.ts";
 import type { SessionRuntimeBuilder, SessionRuntimeOptions } from "../../src/host/session-runtime/index.ts";
 import { type CompletionTimedCommands, createManager, type Manager } from "../../src/host/session-runtime/manager.ts";
+import { createSessionPublication } from "../../src/host/session-runtime/publication.ts";
 import type { LocalRuntimeFactory } from "../../src/host/worker/index.ts";
 
-export { createManager, createSessionActor, builderForManager };
+export { builderForManager, createManager, createSessionActor, createSessionPublication };
 export type { CompletionTimedCommands, Manager, SessionActor };
 
 export function runtimeBuilderFromManager(manager: Manager): SessionRuntimeBuilder {
