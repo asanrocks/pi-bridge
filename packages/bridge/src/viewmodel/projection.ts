@@ -727,7 +727,7 @@ function buildAssistantTurn(
 		blocks,
 		model: lastMessage?.model,
 		provider: lastMessage?.provider,
-		usage: lastMessage?.usage,
+		usage: lastMessage?.usage ?? undefined,
 		stopReason: closesEntry && lastRef.kind === "block" ? lastRef.entry.stopReason : undefined,
 		errorMessage: closesEntry && lastRef.kind === "block" ? (lastRef.entry.errorMessage ?? undefined) : undefined,
 		parsedError:

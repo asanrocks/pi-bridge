@@ -99,6 +99,8 @@ export const UsageSchema = closedObject({
 	output: Type.Number(),
 	cacheRead: Type.Number(),
 	cacheWrite: Type.Number(),
+	cacheWrite1h: Type.Optional(Type.Number()),
+	reasoning: Type.Optional(Type.Number()),
 	totalTokens: Type.Number(),
 	cost: closedObject({
 		input: Type.Number(),
@@ -106,6 +108,7 @@ export const UsageSchema = closedObject({
 		cacheRead: Type.Number(),
 		cacheWrite: Type.Number(),
 		total: Type.Number(),
+		totalFromProvider: Type.Optional(Type.Boolean()),
 	}),
 });
 
@@ -154,7 +157,7 @@ export const MessageEntrySchema = entryVariants({
 	model: Type.Optional(Type.String()),
 	responseModel: Type.Optional(Type.Union([Type.String(), Type.Null()])),
 	responseId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
-	usage: Type.Optional(UsageSchema),
+	usage: Type.Optional(Type.Union([UsageSchema, Type.Null()])),
 	stopReason: Type.Optional(Type.String()),
 	errorMessage: Type.Optional(Type.Union([Type.String(), Type.Null()])),
 	durationMs: Type.Optional(Type.Union([Type.Number(), Type.Null()])),

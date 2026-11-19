@@ -50,6 +50,31 @@ describe("wire value schemas", () => {
 		expect(check(wireSchema.DocumentSchema, { ...document, entries: { e1: { kind: "message" } } })).toBe(false);
 	});
 
+	it("admits persisted assistant metadata with no usage", () => {
+		const entry = {
+			...sealedMessage,
+			role: "assistant",
+			usage: {
+				input: 1,
+				output: 2,
+				cacheRead: 3,
+				cacheWrite: 4,
+				reasoning: 5,
+				totalTokens: 6,
+				cost: {
+					input: 0.1,
+					output: 0.2,
+					cacheRead: 0.3,
+					cacheWrite: 0.4,
+					total: 1,
+					totalFromProvider: false,
+				},
+			},
+		};
+		expect(check(wireSchema.EntrySchema, entry)).toBe(true);
+		expect(check(wireSchema.EntrySchema, { ...entry, usage: null })).toBe(true);
+	});
+
 	it("treats a cleared label as absent, not as an undefined value", () => {
 		const label = {
 			id: "e1",

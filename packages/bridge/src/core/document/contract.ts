@@ -53,6 +53,8 @@ export interface Usage {
 	output: number;
 	cacheRead: number;
 	cacheWrite: number;
+	cacheWrite1h?: number;
+	reasoning?: number;
 	totalTokens: number;
 	cost: {
 		input: number;
@@ -60,6 +62,7 @@ export interface Usage {
 		cacheRead: number;
 		cacheWrite: number;
 		total: number;
+		totalFromProvider?: boolean;
 	};
 }
 
@@ -131,7 +134,7 @@ export interface MessageEntryBody extends EntryBase {
 	model?: string;
 	responseModel?: string | null;
 	responseId?: string | null;
-	usage?: Usage;
+	usage?: Usage | null;
 	stopReason?: string;
 	errorMessage?: string | null;
 	/** Milliseconds the generation took (pi `AssistantMessage.durationMs`),
