@@ -17,6 +17,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
 	applyPatch,
+	applyStatus,
 	buildInitialSync,
 	type ContextUsage,
 	computeRecoverableTurn,
@@ -26,15 +27,15 @@ import {
 	GIT_STAMP_CUSTOM_TYPE,
 	type ImageContent,
 	initFromEntries,
-	type JsonValue,
 	type ModelRef,
 	type Patch,
 	type PatchOp,
 	type PrefixCursor,
 	type RecoverableTurnKind,
+	type ReplaceOp,
 	type SessionOutcome,
 	type SessionRef,
-	setAtPath,
+	statusOp,
 } from "../../core/index.ts";
 import { buildInterruptedToolsRelay } from "../../core/recovery.ts";
 import type { AgentToolProvider } from "../agent-control/contract.ts";
@@ -469,29 +470,24 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 	const projection = createEntryProjection();
 	state.document = projection.refresh(state.document, sessionManager.readEntries(0)).document;
 	if (session.model) {
-		state.document = setAtPath(state.document, "/status/model", {
-			provider: session.model.provider,
-			modelId: session.model.id,
-		} as unknown as JsonValue);
+		state.document = applyStatus(
+			state.document,
+			statusOp("model", { provider: session.model.provider, modelId: session.model.id }),
+		);
 	}
-	state.document = setAtPath(state.document, "/status/thinkingLevel", session.thinkingLevel);
+	state.document = applyStatus(state.document, statusOp("thinkingLevel", session.thinkingLevel));
 	// Sync initial context usage into the document (no listeners subscribed yet
 	// during bootstrap, so this doesn't emit a patch). The first `replace` push
 	// sent by addConnection will include the value.
 	{
 		const cu = getContextUsageOption(session);
-		if (cu !== null) {
-			state.document = setAtPath(state.document, "/status/contextUsage", cu as unknown as JsonValue);
-		}
+		if (cu !== null) state.document = applyStatus(state.document, statusOp("contextUsage", cu));
 	}
 	// ADR 16: a resumed session can carry a broken tail (terminal error or
 	// dangling tool calls) — the first replace a client receives already
 	// carries the recovery kind, so the affordance is there on first paint.
-	state.document = setAtPath(
-		state.document,
-		"/status/recoverableTurn",
-		computeRecoverableTurn(state.document)?.kind ?? null,
-	);
+	const recoveryKind = computeRecoverableTurn(state.document)?.kind ?? null;
+	state.document = applyStatus(state.document, statusOp("recoverableTurn", recoveryKind));
 
 	// Subscribe to pi events
 	unsubscribe = session.subscribe(processEvent);
@@ -528,35 +524,33 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		state.document = refreshed.document;
 		if (refreshed.patch) ops.push(...refreshed.patch.ops);
 
-		// Status fields the entry list cannot supply.
+		// Status fields the entry list cannot supply. `publish` applies the write
+		// to the held root and queues the same op, so the two halves cannot
+		// disagree about a field's value.
+		const publish = (op: ReplaceOp): void => {
+			state.document = applyStatus(state.document, op);
+			ops.push(op);
+		};
 		const modelRef = session?.model ? { provider: session.model.provider, modelId: session.model.id } : undefined;
 		if (modelRef) {
 			const current = state.document.status.model;
 			if (current.provider !== modelRef.provider || current.modelId !== modelRef.modelId) {
-				state.document = setAtPath(state.document, "/status/model", modelRef as unknown as JsonValue);
-				ops.push({ op: "replace", path: "/status/model", value: modelRef as unknown as JsonValue });
+				publish(statusOp("model", modelRef));
 			}
 		}
 		if (session) {
 			const level = session.thinkingLevel;
-			if (state.document.status.thinkingLevel !== level) {
-				state.document = setAtPath(state.document, "/status/thinkingLevel", level);
-				ops.push({ op: "replace", path: "/status/thinkingLevel", value: level });
-			}
+			if (state.document.status.thinkingLevel !== level) publish(statusOp("thinkingLevel", level));
 		}
 		if (options.settle === true || options.usage === true) {
 			const cu = getContextUsageOption(session);
 			if (JSON.stringify(cu) !== JSON.stringify(state.document.status.contextUsage)) {
-				state.document = setAtPath(state.document, "/status/contextUsage", cu as unknown as JsonValue);
-				ops.push({ op: "replace", path: "/status/contextUsage", value: cu as unknown as JsonValue });
+				publish(statusOp("contextUsage", cu));
 			}
 		}
 		if (settling) {
 			const kind = recoverableTurnKindOf(state.document);
-			if ((state.document.status.recoverableTurn ?? null) !== kind) {
-				state.document = setAtPath(state.document, "/status/recoverableTurn", kind);
-				ops.push({ op: "replace", path: "/status/recoverableTurn", value: kind as unknown as JsonValue });
-			}
+			if ((state.document.status.recoverableTurn ?? null) !== kind) publish(statusOp("recoverableTurn", kind));
 		}
 
 		if (ops.length === 0) return null;
@@ -944,8 +938,9 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 				recoveryRun = null;
 				const ops: PatchOp[] = [];
 				if (state.document.status.isStreaming) {
-					state.document = setAtPath(state.document, "/status/isStreaming", false);
-					ops.push({ op: "replace", path: "/status/isStreaming", value: false });
+					const streamingOp = statusOp("isStreaming", false);
+					state.document = applyStatus(state.document, streamingOp);
+					ops.push(streamingOp);
 				}
 				if (ops.length > 0) emitPatch({ ops });
 				const recPatch = boundaryReconcile(true);

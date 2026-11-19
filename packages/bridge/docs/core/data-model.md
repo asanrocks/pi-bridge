@@ -222,6 +222,17 @@ Paths are built and parsed only by `core/document/document-path.ts`:
 and entry ids are escaped (`~` → `~0`, `/` → `~1`, per JSON Pointer) so an
 opaque id survives the round trip. Nothing else pastes an id into a path.
 
+A write is named by its address, not by a pasted string: `core/document/writes.ts`
+holds the only `/status/<field>` address and the only cast from a model value to
+the op's `JsonValue`. `statusOp(field, value)` derives both halves from
+`keyof Status`, so a renamed status field fails to build instead of patching a
+place nothing reads; `statusReplaceAll` writes the whole status for an initial
+sync, and `entryAddOp`/`entryRemoveOp` install and drop an entry root. A host
+that holds the canonical document applies the same op it publishes
+(`applyStatus`), so the held root and the wire cannot disagree about one field.
+`isStatusPath` is the reader's side of that one address, used where a consumer
+classifies ops rather than writes one.
+
 Laziness is a wire projection and delivery policy, not a property of the
 canonical document. `snapshotForWire` strips these fields from every entry:
 

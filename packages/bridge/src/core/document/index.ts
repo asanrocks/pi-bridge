@@ -83,9 +83,12 @@ export {
 	entryPath,
 	isContentBlockPath,
 	isLazyFieldPath,
+	isStatusPath,
 	isSubscribedPath,
 	LAZY_FIELD_PATTERNS,
 	resolveFieldPath,
+	STATUS_PATH,
 	splitPath,
 } from "./document-path.ts";
 export { isEntrySealed } from "./entry.ts";
+export { applyStatus, entryAddOp, entryRemoveOp, statusOp, statusReplaceAll } from "./writes.ts";

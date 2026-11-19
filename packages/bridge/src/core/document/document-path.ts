@@ -32,6 +32,17 @@ const LAZY_OBJECT_PATTERNS: RegExp[] = [
 
 const ENTRIES = "entries";
 
+/** The Status object's root: the one non-entry address a producer writes, and
+ * the prefix every `statusOp` field path is built from. */
+export const STATUS_PATH = "/status";
+
+/** True for a path inside the Status object, root included. A reader that
+ * classifies ops (the browser's status flush) asks here rather than comparing
+ * the prefix itself. */
+export function isStatusPath(path: string): boolean {
+	return path === STATUS_PATH || path.startsWith(`${STATUS_PATH}/`);
+}
+
 /** The document path of one entry, followed by any field segments:
  * `entryPath(id)`, `entryPath(id, "content", 0, "thinking")`. */
 export function entryPath(id: string, ...segments: (string | number)[]): string {

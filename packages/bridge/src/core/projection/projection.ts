@@ -20,14 +20,17 @@
 // ============================================================================
 
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import type { Document, Entry, JsonValue, LiveEntry, PatchOp, PersistedEntry } from "../document/contract.ts";
+import type { Document, Entry, LiveEntry, PatchOp, PersistedEntry } from "../document/contract.ts";
 import {
 	applyPatch,
 	deriveSessionName,
 	deriveStatsForEntries,
 	deriveStatus,
+	entryAddOp,
 	entryPath,
+	entryRemoveOp,
 	isEntrySealed,
+	statusOp,
 } from "../document/index.ts";
 import type {
 	EntryProjection,
@@ -100,11 +103,8 @@ export function createEntryProjection(): EntryProjection {
 		return piLeaf;
 	};
 
-	const leafOp = (
-		document: Document,
-		leaf: string | null,
-	): { op: "replace"; path: string; value: JsonValue } | null =>
-		(document.status.leafId ?? null) === leaf ? null : { op: "replace", path: "/status/leafId", value: leaf };
+	const leafOp = (document: Document, leaf: string | null): PatchOp | null =>
+		(document.status.leafId ?? null) === leaf ? null : statusOp("leafId", leaf);
 
 	const refresh = (starting: Document, snapshot: EntrySnapshot): ProjectionTransition => {
 		const doc = starting;
@@ -138,7 +138,7 @@ export function createEntryProjection(): EntryProjection {
 			// Replace wholesale: the persisted entry is authoritative for its
 			// content, metadata, and position, and a live form may differ in all
 			// three.
-			ops.push({ op: "add", path: entryPath(entry.id), value: entry as unknown as JsonValue });
+			ops.push(entryAddOp(entry));
 		}
 		// The suffix ends at the snapshot's own next position: it is the length
 		// of the whole list, so a reader that clamped or lied about `from` still
@@ -151,7 +151,7 @@ export function createEntryProjection(): EntryProjection {
 			for (const id of Object.keys(after)) {
 				if (authoritative.has(id) || live.has(id)) continue;
 				delete after[id];
-				ops.push({ op: "remove", path: entryPath(id) });
+				ops.push(entryRemoveOp(id));
 			}
 		}
 
@@ -164,7 +164,7 @@ export function createEntryProjection(): EntryProjection {
 		if (ops.length > 0 || (status.leafId ?? null) !== leaf) {
 			const stats = deriveStatsForEntries(after, leaf);
 			if (JSON.stringify(stats) !== JSON.stringify(status.stats)) {
-				ops.push({ op: "replace", path: "/status/stats", value: stats as unknown as JsonValue });
+				ops.push(statusOp("stats", stats));
 				status = { ...status, stats };
 			}
 		}
@@ -176,12 +176,12 @@ export function createEntryProjection(): EntryProjection {
 		if (snapshot.entries.some((entry) => entry.type === "session_info")) {
 			const name = deriveSessionName(after);
 			if (name !== status.name) {
-				ops.push({ op: "replace", path: "/status/name", value: name });
+				ops.push(statusOp("name", name));
 				status = { ...status, name };
 			}
 		}
 		if ((status.leafId ?? null) !== leaf) {
-			ops.push({ op: "replace", path: "/status/leafId", value: leaf });
+			ops.push(statusOp("leafId", leaf));
 			status = { ...status, leafId: leaf };
 		}
 		if (ops.length === 0) return unchanged(doc);
@@ -249,19 +249,19 @@ export function createEntryProjection(): EntryProjection {
 			live.delete(id);
 			if (after[id] === undefined) continue;
 			delete after[id];
-			ops.push({ op: "remove", path: entryPath(id) });
+			ops.push(entryRemoveOp(id));
 		}
 		if (ops.length === 0) return unchanged(doc);
 
 		const leaf = effectiveLeaf((id) => after[id]);
 		const stats = deriveStatsForEntries(after, leaf);
-		ops.push({ op: "replace", path: "/status/stats", value: stats as unknown as JsonValue });
+		ops.push(statusOp("stats", stats));
 		const status = {
 			...doc.status,
 			...((doc.status.leafId ?? null) === leaf ? {} : { leafId: leaf }),
 		};
 		if ((doc.status.leafId ?? null) !== leaf) {
-			ops.push({ op: "replace", path: "/status/leafId", value: leaf });
+			ops.push(statusOp("leafId", leaf));
 		}
 		return { document: { status, entries: after }, patch: { ops } };
 	};

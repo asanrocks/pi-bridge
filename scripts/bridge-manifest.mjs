@@ -25,10 +25,11 @@ export function createComponents(packageRoot) {
 			name: "Document",
 			directory: join(sourceRoot, "core", "document"),
 			publicEntries: new Set(["index.ts", "contract.ts"]),
-			// The entry wraps the model, its pure transformations, the path grammar,
-			// and the seal check. Internal helpers beside them (the projection of pi
-			// entries, the invariant machinery) are not a caller's surface.
-			exportedModules: new Set(["contract", "document", "document-path", "entry"]),
+			// The entry wraps the model, its pure transformations, the path grammar, the
+			// seal check, and the typed write constructors. Internal helpers beside
+			// them (the projection of pi entries, the invariant machinery) are not a
+			// caller's surface.
+			exportedModules: new Set(["contract", "document", "document-path", "entry", "writes"]),
 			testDoors: new Set(),
 			// The canonical Document, its Entry and Patch model, the path grammar,
 			// and their pure transformations. It names no outside world at all: no

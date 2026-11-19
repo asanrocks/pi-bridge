@@ -7,7 +7,7 @@
 // ============================================================================
 
 import type { Document, JsonValue, LiveEntry, Patch, PatchOp } from "../document/contract.ts";
-import { computeObjectDiff, entryPath, getAtPath } from "../document/index.ts";
+import { computeObjectDiff, entryAddOp, entryPath, getAtPath, statusOp } from "../document/index.ts";
 import type { SessionLifecycleEvent } from "./contract.ts";
 import { jsonValue, toContent } from "./convert.ts";
 
@@ -36,22 +36,10 @@ export function applyEvent(doc: Document, event: SessionLifecycleEvent): Patch |
 			if (event.entryId === undefined) break;
 			const id = event.entryId;
 			if (msg.role === "user") {
-				ops.push({
-					op: "add",
-					path: entryPath(id),
-					value: userMessageSkeleton(id, doc.status.leafId, msg as unknown as AnyRecord) as unknown as JsonValue,
-				});
+				ops.push(entryAddOp(userMessageSkeleton(id, doc.status.leafId, msg as unknown as AnyRecord)));
 			} else if (msg.role === "assistant") {
-				ops.push({
-					op: "add",
-					path: entryPath(id),
-					value: assistantMessageSkeleton(
-						id,
-						doc.status.leafId,
-						msg as unknown as AnyRecord,
-					) as unknown as JsonValue,
-				});
-				ops.push({ op: "replace", path: "/status/leafId", value: id });
+				ops.push(entryAddOp(assistantMessageSkeleton(id, doc.status.leafId, msg as unknown as AnyRecord)));
+				ops.push(statusOp("leafId", id));
 			}
 			break;
 		}
@@ -183,11 +171,11 @@ export function applyEvent(doc: Document, event: SessionLifecycleEvent): Patch |
 				if (am.usage) ops.push({ op: "replace", path: `${prefix}/usage`, value: am.usage as JsonValue });
 				if (typeof am.durationMs === "number")
 					ops.push({ op: "replace", path: `${prefix}/durationMs`, value: am.durationMs });
-				ops.push({ op: "replace", path: "/status/leafId", value: event.entryId });
+				ops.push(statusOp("leafId", event.entryId));
 			} else if (event.entryId !== undefined && doc.entries[event.entryId]) {
 				// A user/system/tool-result message advances the leaf to its own
 				// entry. The id names it, so no lookup by role is needed.
-				ops.push({ op: "replace", path: "/status/leafId", value: event.entryId });
+				ops.push(statusOp("leafId", event.entryId));
 			}
 			break;
 		}
@@ -198,11 +186,7 @@ export function applyEvent(doc: Document, event: SessionLifecycleEvent): Patch |
 			if (event.parentToolCallId !== undefined) break;
 			if (event.entryId === undefined) break;
 			const id = event.entryId;
-			ops.push({
-				op: "add",
-				path: entryPath(id),
-				value: toolResultSkeleton(id, doc.status.leafId, event.toolCallId, event.toolName) as unknown as JsonValue,
-			});
+			ops.push(entryAddOp(toolResultSkeleton(id, doc.status.leafId, event.toolCallId, event.toolName)));
 			break;
 		}
 

@@ -8,8 +8,8 @@
 // yields a full replace snapshot. Both carry the session reference.
 // ============================================================================
 
-import type { Entry, JsonValue, PatchOp, PersistedEntry } from "../document/contract.ts";
-import { entryPath, stripLazyFields } from "../document/index.ts";
+import type { Entry, PatchOp, PersistedEntry } from "../document/contract.ts";
+import { entryAddOp, statusReplaceAll, stripLazyFields } from "../document/index.ts";
 import type { ProjectionView } from "../projection/index.ts";
 import type { InitialSyncFrame, PrefixCursor, SessionRef } from "../protocol/contract.ts";
 
@@ -57,11 +57,11 @@ export function buildInitialSync(
 	const ops: PatchOp[] = [];
 	for (const persisted of view.persisted) {
 		if (persisted.ord < cursor.entryCount) continue;
-		ops.push({ op: "add", path: entryPath(persisted.id), value: wireEntry(persisted) as unknown as JsonValue });
+		ops.push(entryAddOp(wireEntry(persisted)));
 	}
 	for (const live of view.live) {
-		ops.push({ op: "add", path: entryPath(live.id), value: wireEntry(live) as unknown as JsonValue });
+		ops.push(entryAddOp(wireEntry(live)));
 	}
-	ops.push({ op: "replace", path: "/status", value: status as unknown as JsonValue });
+	ops.push(statusReplaceAll(status));
 	return { kind: "patch", session, ops };
 }

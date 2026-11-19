@@ -15,6 +15,7 @@
 
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { PatchOp } from "../../core/index.ts";
+import { statusOp } from "../../core/index.ts";
 import { resolveActivity } from "../process-title.ts";
 import type { SessionActivity, SessionPhase } from "./contract.ts";
 
@@ -102,21 +103,21 @@ export function createRuntimeActivity(options: RuntimeActivityOptions): RuntimeA
 	const statusOps = (event: AgentSessionEvent): PatchOp[] => {
 		switch (event.type) {
 			case "agent_start":
-				return [{ op: "replace", path: "/status/isStreaming", value: true }];
+				return [statusOp("isStreaming", true)];
 			case "agent_settled":
-				return [{ op: "replace", path: "/status/isStreaming", value: false }];
+				return [statusOp("isStreaming", false)];
 			case "compaction_start":
-				return [{ op: "replace", path: "/status/isCompacting", value: true }];
+				return [statusOp("isCompacting", true)];
 			case "compaction_end":
-				return [{ op: "replace", path: "/status/isCompacting", value: false }];
+				return [statusOp("isCompacting", false)];
 			case "thinking_level_changed":
-				return [{ op: "replace", path: "/status/thinkingLevel", value: event.level }];
+				return [statusOp("thinkingLevel", event.level)];
 			case "session_info_changed":
-				return event.name === undefined ? [] : [{ op: "replace", path: "/status/name", value: event.name }];
+				return event.name === undefined ? [] : [statusOp("name", event.name)];
 			case "queue_update":
 				// Wire-eager steer state: a client renders pending draft chips.
 				// followUp is not surfaced (steer-only MVP).
-				return [{ op: "replace", path: "/status/pendingSteer", value: [...event.steering] }];
+				return [statusOp("pendingSteer", [...event.steering])];
 			default:
 				return [];
 		}
@@ -127,10 +128,10 @@ export function createRuntimeActivity(options: RuntimeActivityOptions): RuntimeA
 	const anchorOps = (event: AgentSessionEvent): PatchOp[] => {
 		if (event.type === "tool_execution_start") {
 			inFlightStart.set(event.toolCallId, now());
-			return [{ op: "replace", path: "/status/inFlightTools", value: elapsed() }];
+			return [statusOp("inFlightTools", elapsed())];
 		}
 		if (event.type === "tool_execution_end" && inFlightStart.delete(event.toolCallId)) {
-			return [{ op: "replace", path: "/status/inFlightTools", value: elapsed() }];
+			return [statusOp("inFlightTools", elapsed())];
 		}
 		return [];
 	};
@@ -194,7 +195,7 @@ export function createRuntimeActivity(options: RuntimeActivityOptions): RuntimeA
 
 		inFlightOps() {
 			if (inFlightStart.size === 0) return null;
-			return [{ op: "replace", path: "/status/inFlightTools", value: elapsed() }];
+			return [statusOp("inFlightTools", elapsed())];
 		},
 
 		hasRunningTool: () => inFlightStart.size > 0,

@@ -55,21 +55,28 @@ export type {
 export {
 	__enableInvariantChecks,
 	applyPatch,
+	applyStatus,
 	computeObjectDiff,
 	deriveStatsForEntries,
+	entryAddOp,
 	entryIdOf,
 	entryPath,
+	entryRemoveOp,
 	filterPatchForSocket,
 	getAtPath,
 	isContentBlockPath,
 	isEntrySealed,
 	isLazyFieldPath,
+	isStatusPath,
 	isSubscribedPath,
 	LAZY_FIELD_PATTERNS,
 	resolveFieldPath,
+	STATUS_PATH,
 	setAtPath,
 	snapshotForWire,
 	splitPath,
+	statusOp,
+	statusReplaceAll,
 } from "./document/index.ts";
 export type { GitIdentity, GitStampAnchor, GitStampData, GitStampDataV1, GitStampDataV2 } from "./git-stamp.ts";
 export {

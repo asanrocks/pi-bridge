@@ -21,6 +21,7 @@
 // ============================================================================
 
 import type { Document, PatchOp } from "../../../../src/core/document/contract.ts";
+import { isStatusPath } from "../../../../src/core/document/index.ts";
 import type { SessionDeps, SessionWire } from "./contract.ts";
 
 /** The hidden-tab publication interval: backgrounded tabs suspend animation
@@ -142,7 +143,7 @@ export function createReplicaPublication(options: ReplicaPublicationOptions): Re
 				pendingOps = [];
 			}
 			for (const op of ops) pendingOps?.push(op);
-			if (ops.some((op) => op.path.startsWith("/status"))) flush();
+			if (ops.some((op) => isStatusPath(op.path))) flush();
 			else scheduleFlush();
 		},
 
