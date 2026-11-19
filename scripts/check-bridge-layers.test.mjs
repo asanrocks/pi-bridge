@@ -168,6 +168,26 @@ describe("the resolution error the partition relies on", () => {
 		assert.match(output, /viewmodel\/index\.ts/);
 	});
 
+	test("does not confine a referenced project's private files", () => {
+		// A reference makes the import legal and exposes every file the referenced
+		// project lists, private ones included: a file inside a project list is not
+		// "outside" that list. Two components in one layer are one project, so they
+		// are even less confined. This is why component doors stay in
+		// `scripts/check-bridge-boundaries.mjs` (ADR 25); the test pins the limit so
+		// a TypeScript change that would confine them is noticed.
+		const root = fixture("tsc-referenced-private", { layers: fourLayers() });
+		write(root, "src/core/private.ts", "export const secret = 1;\n");
+		write(
+			root,
+			"src/viewmodel/index.ts",
+			'import { secret } from "../core/private.ts";\nexport const viewmodel = secret;\n',
+		);
+		const result = spawnSync(process.execPath, [TSC_PATH, "-b", join(root, "tsconfig.viewmodel.json")], {
+			encoding: "utf8",
+		});
+		assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+	});
+
 	test("accepts an import in the referenced direction", () => {
 		const root = fixture("tsc-legal", { layers: fourLayers() });
 		write(root, "src/viewmodel/index.ts", 'import { core } from "../core/index.ts";\nexport const viewmodel = core;\n');

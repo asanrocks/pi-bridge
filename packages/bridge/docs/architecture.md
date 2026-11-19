@@ -132,8 +132,16 @@ so `npm run check` runs it; the root `tsc --noEmit` still compiles `src/` as one
 program, and the projects themselves resolve `pi-*` through built declarations,
 so the build-free check verifies the partition's shape and
 `check-bridge-layers.test.mjs` proves on a fixture pair that this shape yields
-the resolution error. Component doors and public entries remain the table's
-rules, because the compiler cannot see inside one project's directory.
+the resolution error.
+
+Component doors and public entries remain the table's rules, and no TypeScript
+project can carry them: a sibling component's private file is in the same
+project, `web/tsconfig.json` resolves any bridge source as an out-of-project
+file, and a reference exposes every file of the referenced project
+([ADR 25](adr/0025-component-doors-and-the-compiler.md) has the probes). The
+compiler enforces the layer direction; the table enforces the doors inside a
+layer. A door that must be a resolution error needs a package per component,
+which the one-package rule excludes.
 
 ### Component surfaces
 
