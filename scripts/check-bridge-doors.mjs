@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Make every component's private files unreachable except through its door.
 //
-// The component table in `check-bridge-boundaries.mjs` already says which
-// modules a component publishes; this check turns that table into a lint rule
-// so an import of a private file fails `npm run check` as a lint error with the
+// The component manifest (`bridge-manifest.mjs`) already says which modules a
+// component publishes; this check turns that table into a lint rule so an
+// import of a private file fails `npm run check` as a lint error with the
 // import's location, instead of only as a boundary-scan line. TypeScript cannot
 // express the rule:
 // project references confine a component's files to one project, and inside a
@@ -18,13 +18,13 @@
 // The configuration lives in memory instead of a generated file. Biome applies
 // the last matching override's rule options, so per-component overrides would
 // silently collapse into one; a single rule with every pattern is both correct
-// and impossible to drift from the table, because it is built from the table on
+// and impossible to drift from the manifest, because it is built from it on
 // every run.
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MemoryFileSystem, Workspace, main } from "@biomejs/wasm-nodejs";
-import { createComponents } from "./check-bridge-boundaries.mjs";
+import { createComponents } from "./bridge-manifest.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PACKAGE_ROOT = join(ROOT, "packages", "bridge");

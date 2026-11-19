@@ -14,8 +14,8 @@ than a rule the component table has to remember. The layer projects are in
 `npm run check` through `scripts/check-bridge-layers.mjs` (shape) and in the
 build and editor through `tsc -b` (resolution).
 
-That leaves the finer boundary — a component's private modules. The table in
-`scripts/check-bridge-boundaries.mjs` says `src/core/document/document.ts` is
+That leaves the finer boundary — a component's private modules. The manifest in
+`scripts/bridge-manifest.mjs` says `src/core/document/document.ts` is
 reachable only through `src/core/document/index.ts` or `contract.ts`. The
 question this record answers: can a compiler project carry that rule instead,
 so the door is a resolution error and the table can shrink?
@@ -58,8 +58,9 @@ splitting the package.
    consumer's directory, so self-imports inside the component stay legal. It
    matches specifier text, not resolved paths.
 
-For the two real-tree probes, `scripts/check-bridge-boundaries.mjs` rejects the
-same import in the same second with `Document internals are private`. Probes 3
+For the two real-tree probes, the boundary gate rejected the
+same import in the same second with `Document internals are private`; the door
+lint owns that rule now. Probes 3
 and 4 ran in temporary directories outside the repository; probe 3's
 in-repository analogue is probe 1, which the table rejects. The probes were
 deleted after measuring, and probe 3 is pinned by the test
@@ -77,15 +78,17 @@ deleted after measuring, and probe 3 is pinned by the test
 
 ## Decision
 
-Declare-door rules are a lint rule built from the component table at run time;
-layer direction, disjointness, and the `pi-*` declaration rule stay compiler
-facts.
+Declare-door rules are a lint rule built from the component manifest at run
+time; layer direction, disjointness, and the `pi-*` declaration rule stay
+compiler facts.
 
-- `scripts/check-bridge-doors.mjs` turns the table into one Biome
-  `noRestrictedImports` configuration — one `**/<component>/*` glob per
-  directory with the declared entries negated — and runs it over the bridge's
-  production sources in `npm run check`. A private import fails the check with
-  the import's location, and no second copy of the table exists to drift.
+- `scripts/check-bridge-doors.mjs` turns the manifest
+  (`scripts/bridge-manifest.mjs`, the one policy module both gates read) into
+  one Biome `noRestrictedImports` configuration — one `**/<component>/*` glob
+  per directory with the declared entries negated — and runs it over the
+  bridge's production sources in `npm run check`. A private import fails the
+  check with the import's location, and no second copy of the table exists to
+  drift.
 - The per-component `overrides` this record first recommended do not work:
   Biome applies the options of the last matching override rather than merging
   them, so a file matched by every component's override is policed by exactly

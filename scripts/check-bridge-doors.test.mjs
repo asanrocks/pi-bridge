@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createComponents } from "./check-bridge-boundaries.mjs";
+import { createComponents } from "./bridge-manifest.mjs";
 import { checkDoorTable, doorConfiguration, doorSources, findDoorViolations } from "./check-bridge-doors.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));

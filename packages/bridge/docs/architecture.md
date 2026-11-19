@@ -110,17 +110,16 @@ The layers are logically separate even though the daemon runs them in one
 Node process. Two mechanisms keep them apart. Four composite TypeScript
 projects (`tsconfig.<layer>.json`, one per layer) split `src/` into disjoint
 file lists with references only to lower layers, so `tsc -b` and the editor
-report an import across layers as a resolution error. A component table in
-`scripts/check-bridge-boundaries.mjs` states what the projects cannot: every
-component directory, its public entries (`index.ts` and a type-only
-`contract.ts` where one exists), the modules those entries may wrap, its
-sanctioned test doors, and its exhaustive outside world — the exact files it
-may reach, not the directories they live in. A layer rule orders `core` →
-`viewmodel` → `host` and the web client, confines `node:*` to the host, and
-treats a layer's root modules as surface only where that layer declares them
-(`core` declares `agent-contract`, `build-identity`, `git-stamp`, `reactor`,
-and `recovery`; its components are reached through their doors and its
-remaining root files stay private).
+report an import across layers as a resolution error. A component manifest in
+`scripts/bridge-manifest.mjs` states what the projects cannot: every component
+directory, its public entries (`index.ts` and a type-only `contract.ts` where
+one exists), the modules those entries may wrap, its sanctioned test doors, and
+its exhaustive outside world — the exact files it may reach, not the
+directories they live in. A layer rule orders `core` → `viewmodel` → `host` and
+the web client, confines `node:*` to the host, and treats a layer's root modules
+as surface only where that layer declares them (`core` declares `agent-contract`,
+`build-identity`, `git-stamp`, `reactor`, and `recovery`; its components are
+reached through their doors and its remaining root files stay private).
 
 The projects are only a boundary while they stay disjoint and ordered: a file
 listed twice is importable from either side, and a reference upward makes the
@@ -140,7 +139,7 @@ any bridge source as an out-of-project file, and a reference exposes every file
 of the referenced project ([ADR 25](adr/0025-component-doors-and-the-compiler.md)
 has the probes). The compiler enforces the layer direction;
 `scripts/check-bridge-doors.mjs` enforces the doors inside a layer. It builds a
-Biome `noRestrictedImports` rule from the same component table — one
+Biome `noRestrictedImports` rule from the same manifest — one
 `**/<component>/*` glob per directory with the declared entries negated — and
 runs it over the bridge's production sources in `npm run check`, so a private
 file fails the lint pass with a location. The rule matches the specifier as
@@ -149,8 +148,10 @@ written, which is why each component keeps reaching its own files as
 import, and a dynamic `import()` are refused like a static import. Test files
 stay with the table because their sanctioned doors are not expressible as a
 glob: `check-bridge-boundaries.mjs` holds that half and no longer repeats the
-production scan, so one rule has one owner. A door that must be a resolution
-error needs a package per component, which the one-package rule excludes.
+production scan, so one rule has one owner. It also checks the manifest's
+structure: the declared dependencies, the layer order, and each door's declared
+re-exports. A door that must be a resolution error needs a package per
+component, which the one-package rule excludes.
 
 ### Component surfaces
 
@@ -187,10 +188,12 @@ one module a layer publishes for its neighbours as a whole.
 | Browser transport (`web/src/infra/net/`) | web | `index.ts` | — | core; `infra/lib/`, `infra/persist/`, `infra/session/`, `infra/state/`; `react` |
 | Browser persistence (`web/src/infra/persist/`) | web | `index.ts` | — | core; `infra/lib/` |
 
-`scripts/check-bridge-boundaries.mjs` remains the exhaustive form of this table:
-it holds the exact file allowances rather than the component names above, the
-sanctioned test doors, and the modules each wrapping entry may re-export. A
-layer's root modules are surface only where the layer declares them.
+`scripts/bridge-manifest.mjs` holds the exhaustive form of this table: the exact
+file allowances rather than the component names above, the sanctioned test
+doors, and the modules each wrapping entry may re-export.
+`scripts/check-bridge-boundaries.mjs` checks the structure, and
+`scripts/check-bridge-doors.mjs` derives the production door rule from the same
+entries. A layer's root modules are surface only where the layer declares them.
 
 **Core and ViewModel.** `core` is pure and browser-safe. Its Document component
 (`src/core/document/`) owns the canonical Document, Entry, and Patch model and

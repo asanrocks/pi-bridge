@@ -37,11 +37,12 @@ Then read the docs for the area being changed:
   production import of a private file (every specifier form), and
   `scripts/check-bridge-boundaries.mjs`
   holds the rest — each door's declared re-exports, the layers, each component's
-  outside world, and the sanctioned test door tests may use. A component also declares its
-  outside world: its files may import only the dependencies listed in
-  `scripts/check-bridge-boundaries.mjs`. Inside a component, state belongs to
-  the instance: no module-level mutable state, and dependencies enter through
-  the contract's injected seams. The same gate orders the layers for the files
+  outside world, and the sanctioned test door tests may use. A component also
+  declares its outside world: its files may import only the dependencies listed
+  for it in `scripts/bridge-manifest.mjs`, the one policy module both gates
+  read. Inside a component, state belongs to the instance: no module-level
+  mutable state, and dependencies enter through the contract's injected seams.
+  The same gate orders the layers for the files
   no component owns: `core` imports nothing above it, `viewmodel` only `core`,
   `host` both, and the web client both but never `host`; `node:*` is the host's
   alone. `src/core/`, `src/host/`, and `web/src/infra/` are component roots —

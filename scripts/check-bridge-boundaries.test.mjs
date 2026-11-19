@@ -14,7 +14,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { checkBoundaries, createComponents, importSpecifiers } from "./check-bridge-boundaries.mjs";
+import { createComponents } from "./bridge-manifest.mjs";
+import { checkBoundaries, importSpecifiers } from "./check-bridge-boundaries.mjs";
 
 const script = fileURLToPath(new URL("./check-bridge-boundaries.mjs", import.meta.url));
 
