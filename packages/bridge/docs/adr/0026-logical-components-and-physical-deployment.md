@@ -1,0 +1,277 @@
+# ADR 26: Logical Components and Physical Deployment
+
+**Status:** Proposed. This record states a target shape; architecture.md §3 keeps
+describing the current one-package form until the change lands, so nothing here
+is current behavior.
+
+## Context
+
+The component table in architecture.md §3 answers two questions with one
+column. Some rows are components because they own an invariant — the Document,
+the Session runtime, the queue publication. Other rows are there because they
+run somewhere: Browser Session, Browser state, Browser transport. The second
+kind exists only because a browser is a different runtime from the daemon, and
+the table has no way to say so.
+
+That conflation has three visible costs.
+
+1. **The environment boundary is enforced by a gate, not by resolution.** The
+   web project resolves any bridge source file as an out-of-project input, so
+   `web/src` importing a host module — `src/host/daemon.ts` included — compiles
+   clean ([ADR 25](0025-component-doors-and-the-compiler.md), evidence 2, which
+   proves the mechanism on a core file and states the reason it covers every
+   one). What stops it is the layer rule in
+   `scripts/check-bridge-boundaries.mjs`, which means the rule is a scan of the
+   tree rather than a property of the code.
+2. **One entry has three representations, and the cache one is unconnected at
+   run time.** The canonical `Entry` is the model. `WireEntry`
+   (`src/core/protocol/wire-values.ts`, `EntrySchema`) is the stripped wire
+   projection the socket validates, held to its declared interface by
+   `src/core/protocol/wire-conformance.ts`. `CacheEntry`
+   (`src/core/replication/contract.ts`) is a third, separately stripped
+   projection — persisted lifecycle, lazy fields null, keyed by
+   `(sessionId, ord)` — and it is neither the wire entry nor the canonical one.
+   Its type derives from the model (`Omit` over `PersistedEntry`), but its
+   runtime validator, `isCacheEntry` in `src/core/replication/cache.ts`, is
+   written by hand field by field, because the Replication component may name
+   the Protocol contract and nothing else. A field added to the model therefore
+   lands in three places, and the third has no schema, no conformance
+   assertion, and no conversion the compiler can check.
+3. **A placement is encoded as a dependency edge.** `tsconfig.host.json`
+   references the viewmodel project, and no host module names a viewmodel
+   module: the edge exists because "browser-safe" was ordered below "Node", not
+   because the host computes a ViewModel. The layer graph therefore says the
+   host depends on rendering, which is the opposite of the intended rule.
+
+None of this is a review failure. It follows from one rule: the package is the
+deployment, so every other boundary inside it is a lint rule, and a lint rule
+cannot hand a consumer a type.
+
+## Decision
+
+**The package boundary follows the environment. The door follows ownership.**
+
+A package exists where two bodies of code must not link against each other's
+runtime. A component exists where one body of code owns an invariant that no
+other body may write. The two are decided by different questions, and each gets
+the enforcement mechanism that can actually express it.
+
+### The two axes
+
+| Axis | Question | Decides | Enforced by |
+| --- | --- | --- | --- |
+| Logical component | Who owns this invariant? | The values, the pure transitions, the effect seams it requires, its door | `index.ts`/`contract.ts` doors, the manifest, and the door lint ([ADR 25](0025-component-doors-and-the-compiler.md)) |
+| Physical deployment | Where does an instance of it run? | Its adapter, its lifetime, the effects it may perform | Package resolution and project references: an import the environment cannot honour fails `tsc` |
+
+### One package per environment, not per component
+
+The repository already distinguishes exactly three environments, in the
+compiler options of its four layer projects:
+
+- **pure** — `lib: ["ES2024"], types: []` (`tsconfig.core.json`,
+  `tsconfig.viewmodel.json`). No `node:`, no DOM.
+- **Node** — `types: ["node"]` (`tsconfig.host.json`, `tsconfig.shell.json`).
+- **browser** — DOM libs and `vite/client` (`web/tsconfig.json`).
+
+Those three are the intended packages, and every arrow points at the package a
+module imports — the model is the dependency, and neither placement depends on
+the other:
+
+```text
+pi-bridge      (Node)     ──depends on──▶ pi-bridge-model (pure)
+pi-bridge-web  (browser)  ──depends on──▶ pi-bridge-model (pure)
+```
+
+The model imports neither placement: it has no environment to reach into. What
+each holds:
+
+| Package | Environment | Holds |
+| --- | --- | --- |
+| `@earendil-works/pi-bridge-model` | pure | Document, entry projection, replication, wire values and their decoders, the cache projection, ViewModel |
+| `@earendil-works/pi-bridge` | Node | Session runtime, Worker and its deployment modes, transport, Daemon, storage, listings, repository reads, agent control, git stamps, CLI |
+| `@earendil-works/pi-bridge-web` | browser | store, browser Session selection, network, features, rendering |
+
+The pure package keeps the contents of today's browser-safe surface. The model
+package owns the browser-safe `.` entry, while the Node package owns the
+Node-only `./node` and `./cli` entries. The curated browser-smoke entry keeps
+resolving the same browser-safe symbols. What changes is that the pure half is
+now a package the browser *depends on* rather than a directory the browser
+reaches into, so an environment cannot be named by accident.
+
+Membership has one test: **a module belongs to the pure package when a second
+placement must agree with it.** Purity is a precondition, not a reason — a host
+module that happens to be pure stays with the host, because no browser has to
+agree with it. The ViewModel stays, although the host never computes one, for
+the opposite reason: it is pure, and a second client that wants the same
+projection must not have to depend on the browser package to get it.
+
+A package per logical component is explicitly not the target: a door inside a
+package is a lint rule however many packages surround it, so fifteen packages
+would pay versioning and resolution cost for the same enforcement the manifest
+already gives — the finding ADR 25 recorded, which this record keeps at
+component granularity.
+
+### What is shared, and what is not
+
+An instance of a component is never shared across a placement; its module is.
+
+Shared by `pi-bridge-model`, because both placements need the same answer:
+
+- the Document, Entry, and Patch model with the JSON-Pointer path grammar;
+- `applyEvent`, refresh, seal, and the entry projection;
+- the client replica, initial-sync planning, cursor validation, and cache
+  projection policy;
+- the wire values and the browser socket's frame decoder — the frame format
+  that crosses an environment boundary; the Daemon↔Worker frames are Node to
+  Node and stay with the Node package;
+- the cache projection (`CacheEntry`, `CacheEntryRecord`) and its record
+  decoder, which are a projection of the model and not a second wire entry;
+- the *description* of each command: its name, argument tuple, and result type;
+- the ViewModel, which the host does not consume but must not withhold from a
+  second client.
+
+Not shared, because they are the placement:
+
+- the Manager, the Activation, and the Session runtime's admission — a browser
+  holds an attachment, not a runtime;
+- sockets, child processes, filesystem, git, and pi runtimes — the Node
+  adapters;
+- IndexedDB, the DOM, and React — the browser adapters;
+- the lifetimes themselves: an Activation's collection and a browser
+  attachment's rollback are different state machines that agree on the model.
+
+### Effects enter through seams
+
+A shared module may not perform an effect. It declares the seam it needs,
+beside the values it owns, and the placement supplies the implementation —
+`capability` is the Activation handle ([glossary](../glossary.md) B.8) and is not
+reused for this.
+
+This is already the house pattern — `GitStampExtensionBundle`,
+`AgentToolProvider`, `SessionObserver`, and the replication store seam are all
+of it — and it becomes the rule rather than a habit:
+
+```ts
+/** A shared module names the effect it needs; a placement implements it. */
+interface SessionFileStore {
+	read(projectId: string, stem: string): Promise<Uint8Array | null>;
+	write(projectId: string, stem: string, bytes: Uint8Array): Promise<void>;
+}
+```
+
+A seam carries authority, not only data. The browser is handed the replica and
+the pull path; it is not handed a mutation surface it cannot legally call, and a
+browser seam whose verb would reach a host runtime is not expressible instead of
+being refused at runtime.
+
+### Derivation, not transcription
+
+A declaration that adds no policy is derived from the one that does. The
+command set is declared once; a placement's method type, a handler table, and a
+reply type are mapped types over that declaration, so a command with no
+implementation is a compile error at the boundary that owes it:
+
+```ts
+export type SessionCommands = {
+	[K in keyof SessionCommandSpec]: (
+		target: SessionTarget,
+		...args: SessionCommandSpec[K]["args"]
+	) => Promise<SessionCommandSpec[K]["result"]>;
+};
+```
+
+The same rule answers a door that is in the wrong place: **a door that forces a
+second expression of a value is a misplaced door.** Move the value to the shared
+side instead of restating it behind the door.
+
+### Runtime validation belongs to ingress
+
+Types govern code that shares a program. They say nothing about bytes. Four
+places receive bytes, and each has exactly one decoder that produces a typed
+value:
+
+| Ingress | Decoder | Produces |
+| --- | --- | --- |
+| Browser socket frame | the Protocol frame decoder (`EntrySchema`) | a typed push or reply |
+| Daemon ↔ Worker frame | the Worker wire decoder | a typed request, reply, or event |
+| Session file and Project listings | the storage reader | a validated `SessionRef` and entry list |
+| IndexedDB cache record | the cache record decoder (`isCacheEntry`, `decodeCacheRecord`) | a validated `CacheEntryRecord` — the cache projection, not the wire entry |
+
+Every seam past a decoder takes the typed value and re-checks nothing; a
+`typeof` guard inside the program names the boundary it serves or it does not
+belong.
+
+What a decoder validates is the projection it produces, which is why the three
+representations need a stated relation rather than three independent
+validators. Two forms are admissible, and the choice is per projection:
+
+- **One canonical schema, views over it.** The model's shape is declared once as
+  a schema; the wire schema and the cache schema are views over it, each
+  expressing only its own escape (a wire entry carries both lifecycle forms and
+  nulls its lazy fields; a cache record is sealed-only, keyed by
+  `(sessionId, ord)`), so a model field adds itself to both.
+  `wire-conformance.ts` is the existing half of this: it holds the declared wire
+  interface and its schema together at compile time.
+- **An explicit, total conversion.** Otherwise the projection states one
+  function `model → projection` and one `projection → model` where the reverse
+  is needed, and its output type is derived from the schema rather than written
+  alongside it. The conversion is the only place the projection's shape is
+  stated.
+
+Either way the rule is the same: a projection is not a second model. A cache
+record is not a wire entry, and it is not validated by the wire schema; it is
+validated at its own ingress, by a decoder that the model's schema or the model's
+conversion produces. Writing that decoder field by field is the third form, and
+it is the one this record rejects — it is a hand-maintained copy of the model's
+shape with nothing tying it to it.
+
+## Consequences
+
+- The browser package cannot name a host module at all: it does not depend on the
+  Node package, so the import fails to resolve (`TS2307`), and declaring the
+  dependency would fail a browser-targeted build on the `node:` imports inside
+  it. The layer scan loses the rule it cannot enforce.
+- The wire values, the projection, and the replica compile once and are
+  consumed by both placements, so a protocol change breaks both sides at build
+  time rather than at run time. The cache projection gains the same treatment:
+  its decoder is derived from the model instead of maintained beside it.
+- The manifest keeps its job — doors, entries, and each component's outside
+  world — and loses the cross-environment rows, because a package entry is
+  enough to state them.
+- `AGENTS.md`'s "keep bridge as one package" constraint becomes one package per
+  environment. That is a deliberate reversal of a documented rule, taken because
+  the rule is what makes the environment boundary a scan.
+- The `pi-*` declaration aliasing in `tsconfig.layer.json` stays as it is; the
+  packages consume built declarations exactly as the layer projects already do.
+- Cost: three workspaces instead of one, and one more resolution step in the
+  web build. Only a package an outside consumer installs has to be published;
+  the browser package can stay a workspace-private build target, which removes
+  most of the cost.
+
+## Alternatives rejected
+
+- **One package per logical component.** The door tax stays identical (the lint
+  rule is the enforcement either way), and the count of versioned, resolvable,
+  publishable surfaces grows to fifteen.
+- **One package, with the environment boundary as a gate.** Current behavior;
+  it cannot express "the browser may not name the host", and it is why a door
+  rule can demand a second decoder.
+- **One decoder per representation, kept in sync by a conformance test.** The
+  cache record is a projection of the model, not a wire entry; a test asserting
+  that three hand-written shapes agree records the duplication instead of
+  removing it.
+- **Validating a cache record with the wire schema.** The two are different
+  projections — a wire entry carries both lifecycle forms, the live one with no
+  `ord`, while a cache record is sealed-only and stored under a
+  `(sessionId, ord)` key — so one schema cannot validate both.
+- **Sharing the runtime instead of the module.** A browser and a daemon cannot
+  share a Manager, an Activation's admission, or a lifetime cursor; only the
+  values and pure transitions cross.
+
+## Acceptance
+
+This record is Implemented when the model package compiles with `types: []`,
+the browser build resolves nothing from the Node package, the cache record's
+decoder is derived from the model (one canonical schema with views, or an
+explicit model → cache conversion) rather than hand-written field by field, and
+the command method types are derived from a single declaration.
