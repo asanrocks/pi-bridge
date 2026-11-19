@@ -14,11 +14,12 @@
 // require. `tsc -b .../tsconfig.build.json` still enforces the resolution error
 // for the real tree, and `check-bridge-layers.test.mjs` proves the mechanism on
 // a fixture pair.
+import { existsSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createEnvironmentEntries, createLayers } from "./bridge-manifest.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const TSC = join(dirname(createRequire(import.meta.url).resolve("typescript/package.json")), "bin", "tsc");
@@ -78,13 +79,48 @@ function sourceFiles(packageRoot) {
 	return out;
 }
 
+/** The manifest's `mayImport` must be exactly the references the compiler
+ * grants. It is compared against `LAYERS`, which `checkLayerGraph` has already
+ * proven equal to the projects' real reference sets, so the two tables cannot
+ * drift: a layer the scan allows but the compiler refuses is a rule with no
+ * enforcement, and a layer the compiler allows but the scan forbids would make
+ * a resolving path report as a violation. */
+export function checkLayerBindings(layers) {
+	const failures = [];
+	const expected = new Map(LAYERS.map(({ layer, references }) => [layer, new Set(references)]));
+	for (const layer of layers) {
+		const references = expected.get(layer.name);
+		// `web` has no project of its own: its aggregate rule is the gate's, not
+		// the compiler's, so there is no reference set to hold it to.
+		if (references === undefined) continue;
+		const declared = new Set(layer.mayImport);
+		for (const name of declared) {
+			if (!references.has(name)) {
+				failures.push(
+					`manifest: the ${layer.name} layer may import ${name}, but tsconfig.${layer.name}.json does not reference it — ` +
+						`a layer the scan permits must also be one the compiler permits`,
+				);
+			}
+		}
+		for (const name of references) {
+			if (!declared.has(name)) {
+				failures.push(
+					`manifest: tsconfig.${layer.name}.json references ${name}, but the ${layer.name} layer's mayImport omits it — ` +
+						`the scan would refuse a path the compiler resolves`,
+				);
+			}
+		}
+	}
+	return failures;
+}
+
 /** Check one bridge package's layer partition. Returns the failures as
  * messages; an empty list means the partition is sound. */
 export function checkLayerGraph(packageRoot) {
 	const failures = [];
 	const configPath = (layer) => join(packageRoot, `tsconfig.${layer}.json`);
 	const projects = LAYERS.map(({ layer }) => ({ layer, ...readProject(configPath(layer)) }));
-
+	const entries = createEnvironmentEntries(packageRoot);
 	for (const project of projects) {
 		if (project.error !== undefined) failures.push(project.error);
 		else if (project.options.composite !== true) {
@@ -130,6 +166,34 @@ export function checkLayerGraph(packageRoot) {
 	for (const file of sourceFiles(packageRoot)) {
 		if (!claims.has(file)) failures.push(`${relative(ROOT, file)}: listed by no layer project`);
 	}
+
+	// Each package entry belongs to the environment it is published for (ADR
+	// 26). A project is the only place an environment is stated (`lib`, `types`),
+	// so listing the entry there is what makes a DOM or Node reference in it a
+	// compile error rather than a review question.
+	for (const entry of [...entries.browserSafe, ...entries.node]) {
+		if (!existsSync(entry.file)) {
+			failures.push(`${relative(ROOT, entry.file)}: declared as a package entry but missing`);
+			continue;
+		}
+		const owners = claims.get(resolve(entry.file));
+		if (owners === undefined) {
+			failures.push(`${relative(ROOT, entry.file)}: listed by no layer project, so it compiles in no environment`);
+			continue;
+		}
+		if (owners.length === 1 && owners[0] !== entry.layer) {
+			failures.push(
+				`${relative(ROOT, entry.file)}: is a ${entry.layer === "model" ? "browser-safe" : "Node"} entry but ` +
+					`tsconfig.${owners[0]}.json lists it; an entry must compile in its own environment's project`,
+			);
+		}
+	}
+
+	// The manifest's layer table decides what the boundary scan allows; the
+	// project references decide what the compiler allows. A layer the scan
+	// permits beyond its references is a rule with no enforcement behind it, so
+	// the two tables are held equal instead of maintained side by side.
+	for (const failure of checkLayerBindings(createLayers(packageRoot))) failures.push(failure);
 
 	// The layer projects must stay independent of the `pi-*` sources: a path
 	// that reaches `../*/src/` would put another package's sources in the

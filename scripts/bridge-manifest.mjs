@@ -598,3 +598,27 @@ export function createEntryPoints(packageRoot) {
 	const sourceRoot = join(packageRoot, "src");
 	return [join(sourceRoot, "index.ts"), join(sourceRoot, "node.ts")];
 }
+
+/** Which environment owns each package entry (ADR 26). `layer` names the
+ * project in `tsconfig.<layer>.json` that must list the file, and that listing
+ * is the enforcement: a project compiles with one environment's `lib` and
+ * `types`, so the entry is checked in the world it is published for. The
+ * browser-safe `.` entry is compiled by the pure model project, which is what
+ * keeps a DOM reference out of it; the Node entries are compiled by the shell
+ * project, which is allowed both.
+ *
+ * `browserSafe` is also the list the boundary scan holds to `allowNodeBuiltins:
+ * false`: a `node:` *import* resolves through `@types/node` even under
+ * `types: []`, so the compiler cannot refuse it and the gate does. */
+export function createEnvironmentEntries(packageRoot) {
+	const sourceRoot = join(packageRoot, "src");
+	return {
+		browserSafe: [{ file: join(sourceRoot, "index.ts"), layer: "model" }],
+		node: [
+			{ file: join(sourceRoot, "node.ts"), layer: "shell" },
+			{ file: join(sourceRoot, "cli.ts"), layer: "shell" },
+			{ file: join(sourceRoot, "cli-args.ts"), layer: "shell" },
+			{ file: join(sourceRoot, "cli-banner.ts"), layer: "shell" },
+		],
+	};
+}

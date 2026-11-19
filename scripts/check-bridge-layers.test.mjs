@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
-import { TSC_PATH, checkLayerGraph } from "./check-bridge-layers.mjs";
+import { TSC_PATH, checkLayerBindings, checkLayerGraph } from "./check-bridge-layers.mjs";
 
 const FIXTURES = mkdtempSync(join(tmpdir(), "pi-bridge-layers-test-"));
 after(() => rmSync(FIXTURES, { recursive: true, force: true }));
@@ -77,16 +77,18 @@ const repositoryLayers = () => [
 	},
 	{
 		layer: "model",
+		// The browser-safe package entry is compiled here, not by the Node
+		// project: an entry must be checked in the environment it is published for.
 		references: ["core", "viewmodel"],
-		include: ["src/model/**/*.ts"],
-		files: ["src/model/index.ts"],
+		include: ["src/model/**/*.ts", "src/index.ts"],
+		files: ["src/model/index.ts", "src/index.ts"],
 	},
 	{ layer: "host", references: ["core", "viewmodel"], include: ["src/host/**/*.ts"], files: ["src/host/index.ts"] },
 	{
 		layer: "shell",
 		references: ["core", "viewmodel", "model", "host"],
-		include: ["src/index.ts", "src/cli.ts"],
-		files: ["src/index.ts", "src/cli.ts"],
+		include: ["src/node.ts", "src/cli.ts", "src/cli-args.ts", "src/cli-banner.ts"],
+		files: ["src/node.ts", "src/cli.ts", "src/cli-args.ts", "src/cli-banner.ts"],
 	},
 ];
 
@@ -137,6 +139,37 @@ describe("the partition check", () => {
 		const failures = checkLayerGraph(fixture("missing", { layers }));
 		assert.equal(failures.length, 1);
 		assert.match(failures[0], /tsconfig\.host\.json: missing reference to viewmodel/);
+	});
+
+	test("rejects the browser-safe entry owned by the Node project", () => {
+		const layers = repositoryLayers();
+		// Moving the `.` entry back under the Node project would compile it with
+		// Node's `types`, which is where a DOM-free browser surface stops being a
+		// property of the build.
+		layers[2].include = ["src/model/**/*.ts"];
+		layers[2].files = ["src/model/index.ts"];
+		layers[4].include.push("src/index.ts");
+		layers[4].files.push("src/index.ts");
+		const failures = checkLayerGraph(fixture("entry-in-shell", { layers }));
+		assert.equal(failures.length, 1);
+		assert.match(
+			failures[0],
+			/src\/index\.ts: is a browser-safe entry but tsconfig\.shell\.json lists it/,
+		);
+	});
+
+	test("rejects a manifest layer that claims more than the compiler grants", () => {
+		// The host project references core and viewmodel; a manifest that also
+		// allows `model` would bless an import the compiler refuses.
+		const failures = checkLayerBindings([{ name: "host", mayImport: ["core", "viewmodel", "model"] }]);
+		assert.equal(failures.length, 1);
+		assert.match(failures[0], /manifest: the host layer may import model/);
+	});
+
+	test("rejects a project reference the manifest does not allow", () => {
+		const failures = checkLayerBindings([{ name: "host", mayImport: [] }]);
+		assert.equal(failures.length, 2);
+		assert.match(failures[0], /tsconfig\.host\.json references core, but the host layer's mayImport omits it/);
 	});
 
 	test("rejects a project that is not composite", () => {

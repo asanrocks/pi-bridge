@@ -12,6 +12,6 @@
 		"lib": ["ES2024"],
 		"types": []
 	},
-	"include": ["src/model/**/*.ts"],
+	"include": ["src/model/**/*.ts", "src/index.ts"],
 	"references": [{ "path": "./tsconfig.core.json" }, { "path": "./tsconfig.viewmodel.json" }]
 }

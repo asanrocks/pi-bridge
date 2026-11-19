@@ -138,15 +138,41 @@ browser's aggregate, so a web file that reaches `core/index.ts` or
 names around the door. Component internals that compose the model keep naming
 the narrower door they need (the browser Session component names the Document
 and Replication entries and the Protocol contract), which is the manifest's
-ordinary rule. The host still names the pure layers; moving it over is the rest
-of ADR 26.
+ordinary rule. What ADR 26 has landed so far is the model door and the
+environment-entry enforcement described below; workspace package isolation —
+`exports` maps and a browser build that cannot resolve the Node package — is a
+later package-split commit, and the host still names the pure layers until that
+lands. The staged acceptance is in
+[ADR 26](adr/0026-logical-components-and-physical-deployment.md).
+
+A package entry belongs to the project of the environment it is published for,
+and that listing is the enforcement: a project states one `lib` and one `types`,
+so an entry compiled there is checked in the world it ships to. The browser-safe
+`.` entry (`src/index.ts`) is therefore listed by `tsconfig.model.json`, which is
+why a DOM reference in it fails to compile, and the Node entries (`node.ts`,
+`cli.ts`, `cli-args.ts`, `cli-banner.ts`) are listed by `tsconfig.shell.json`.
+Neither the compiler nor the layer scan refuses a `node:` *import* in the `.`
+entry — it resolves through `@types/node` whatever `types` says, and the entry
+sits outside every layer directory — so the boundary scan holds the
+manifest-declared browser-safe entries to `allowNodeBuiltins: false` instead.
+
+This is the enforcement ADR 26 stage 2 accepts: entry ownership by project,
+manifest `mayImport` equal to the project references, and the browser-safe
+entry's builtin check. It is not the package split. Nothing here makes the
+browser unable to resolve a host module — that stays the layer scan until
+ADR 26 stage 3 introduces one workspace package per environment with `exports`
+maps, which is also where the host stops naming the pure layers directly.
 
 The projects are only a boundary while they stay disjoint and ordered: a file
 listed twice is importable from either side, and a reference upward makes the
 illegal direction compile. `scripts/check-bridge-layers.mjs` reads the partition
 with `tsc --showConfig` and fails on an overlap, an unlisted source file, a
-reference that is not a lower layer, a project that is not composite, or a
-`pi-*` path that resolves to sources instead of declarations. It needs no build,
+reference that is not a lower layer, a project that is not composite, a `pi-*`
+path that resolves to sources instead of declarations, a package entry listed by
+the wrong environment's project, or a manifest `mayImport` that disagrees with
+the project references. That last rule is what keeps one table authoritative:
+the layer rule the scan applies and the graph the compiler enforces are the same
+set of edges, so neither can be widened alone. It needs no build,
 so `npm run check` runs it; the root `tsc --noEmit` still compiles `src/` as one
 program, and the projects themselves resolve `pi-*` through built declarations,
 so the build-free check verifies the partition's shape and

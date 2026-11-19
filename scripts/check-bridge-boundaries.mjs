@@ -51,7 +51,13 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createComponents, createComponentRoots, createEntryPoints, createLayers } from "./bridge-manifest.mjs";
+import {
+	createComponents,
+	createComponentRoots,
+	createEntryPoints,
+	createEnvironmentEntries,
+	createLayers,
+} from "./bridge-manifest.mjs";
 
 const defaultPackageRoot = resolve(import.meta.dirname, "..", "packages", "bridge");
 const sourceExtensions = [".ts", ".tsx"];
@@ -763,6 +769,22 @@ export function checkBoundaries({
 						`import ${relative(packageRoot, reached.directory)}/index.ts, a component door, or declare it in the layer table`,
 				);
 			}
+		}
+	}
+
+	// The package's browser-safe entry is published to a placement that has no
+	// Node, so it may not reach a builtin. It sits outside every layer directory,
+	// so the layer rule above never reads it, and the compiler cannot refuse the
+	// import either: `node:fs` resolves through `@types/node` whatever `types`
+	// says. This scan is therefore the only enforcement for that one file, which
+	// is why the entry list is a manifest decision rather than a path pattern.
+	for (const entry of createEnvironmentEntries(packageRoot).browserSafe) {
+		if (!existsSync(entry.file)) continue; // the layer check reports a missing entry
+		for (const specifier of importSpecifiers(readFileSync(entry.file, "utf8"))) {
+			if (!specifier.startsWith("node:")) continue;
+			failures.push(
+				`${relative(packageRoot, entry.file)} imports "${specifier}" — the browser-safe package entry may not reach Node builtins`,
+			);
 		}
 	}
 

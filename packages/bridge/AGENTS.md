@@ -78,6 +78,16 @@ Then read the docs for the area being changed:
   by the last React owner), and implements the boot policy. Session verbs go
   through `sessionCommands` and exist only for the committed attachment;
   directory, repository, and credential verbs are connection-scoped RPCs.
+- A package entry compiles in the project of the environment it ships to, and
+  that listing is the rule: the browser-safe `.` entry (`src/index.ts`) is in
+  `tsconfig.model.json` (no DOM, `types: []`), and `node.ts`/`cli.ts` are in
+  `tsconfig.shell.json`. Do not move `src/index.ts` back under the shell project
+  to "fix" a compile error there — the error is the boundary. Because neither the
+  compiler nor the layer scan can refuse a `node:` import in that entry, the
+  boundary gate holds the manifest's `browserSafe` list to no Node builtins;
+  declaring a new browser-safe entry is an edit to `createEnvironmentEntries`.
+  The manifest's per-layer `mayImport` must equal the project references
+  (`check-bridge-layers.mjs` fails when either side is widened alone).
 - New browser-safe modules must be exported from `src/index.ts` and exercised
   in the root `scripts/browser-smoke-entry.ts` so tree-shaking cannot hide them.
   The curated smoke gate resolves exports from `dist/`; changed exports need

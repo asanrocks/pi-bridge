@@ -721,6 +721,25 @@ test("rejects Node builtins in a pure layer, wherever the file is", async (t) =>
 	assert.match(found[0], /the core layer is browser-safe and may not reach Node builtins/);
 });
 
+test("rejects Node builtins in the browser-safe package entry", async (t) => {
+	// `src/index.ts` is the `.` export a browser loads. It sits outside every layer
+	// directory, so the layer rule never reads it, and `node:fs` resolves through
+	// `@types/node` whatever `types` says: this scan is the only enforcement.
+	const root = await fixture(t, {
+		"src/index.ts": 'import { readFileSync } from "node:fs";\nexport const read = readFileSync;\n',
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /the browser-safe package entry may not reach Node builtins/);
+});
+
+test("accepts the browser-safe package entry naming only the model", async (t) => {
+	const root = await fixture(t, {
+		"src/index.ts": 'export * from "./model/index.ts";\n',
+	});
+	assert.deepEqual(violations(root), []);
+});
+
 test("allows Node builtins in the host layer", async (t) => {
 	const root = await fixture(t, {
 		"src/host/worker.ts": 'import { join } from "node:path";\nexport const path = join("a", "b");\n',

@@ -1,8 +1,11 @@
 # ADR 26: Logical Components and Physical Deployment
 
-**Status:** Proposed. This record states a target shape; architecture.md §3 keeps
-describing the current one-package form until the change lands, so nothing here
-is current behavior.
+**Status:** Proposed, partly implemented in two separate changes. The shared
+model door (architecture.md §3 describes it) and the environment-entry
+enforcement below are current behavior. Workspace package/export isolation and
+the browser-to-host resolution error are not: they are the later package-split
+commit, so read "the model package" below as the target shape. The obstacles
+that commit has to clear are recorded under "What remains gate-enforced".
 
 ## Context
 
@@ -230,6 +233,10 @@ shape with nothing tying it to it.
 
 ## Consequences
 
+These are consequences of the full decision. Where a stage has already delivered
+one, the bullet says so; the rest describe the after state of stage 3, not
+current behavior.
+
 - The browser package cannot name a host module at all: it does not depend on the
   Node package, so the import fails to resolve (`TS2307`), and declaring the
   dependency would fail a browser-targeted build on the `node:` imports inside
@@ -238,6 +245,7 @@ shape with nothing tying it to it.
   consumed by both placements, so a protocol change breaks both sides at build
   time rather than at run time. The cache projection gains the same treatment:
   its decoder is derived from the model instead of maintained beside it.
+  (Landed: stage 1 and the cache-decoder slice.)
 - The manifest keeps its job — doors, entries, and each component's outside
   world — and loses the cross-environment rows, because a package entry is
   enough to state them.
@@ -250,6 +258,31 @@ shape with nothing tying it to it.
   web build. Only a package an outside consumer installs has to be published;
   the browser package can stay a workspace-private build target, which removes
   most of the cost.
+
+### What remains gate-enforced
+
+The browser still resolves bridge sources as out-of-project files, so "the
+browser may not name the host" is the layer scan, not a resolution error. Three
+measured obstacles block the obvious fix — making `web/tsconfig.json` composite
+so an unlisted source is `TS6307`:
+
+- `web/src/infra/state/store.tsx` is not in the project's file list today:
+  `include` de-duplicates by extensionless module name, so `store.ts` wins and
+  the `.tsx` is only in the program because an import pulls it in. A composite
+  project rejects exactly that.
+- The `paths` entries for `@earendil-works/pi-asr/dictation` and `.../dom`
+  resolve another package's sources, which a composite project refuses
+  (`TS6307`), and the transitive imports from there are its whole tree.
+- `rewriteRelativeImportExtensions: true` (inherited from `tsconfig.base.json`)
+  reports `TS2878` on every source-relative import into a referenced project,
+  because the browser project does not emit and the model project does.
+
+Until those three are resolved together the rule stays in
+`check-bridge-boundaries.mjs`, which is why this record's acceptance is not met.
+What the compiler does now enforce is the part that needed no move: the
+browser-safe `.` entry compiles in the pure project, so a DOM reference or a
+Node global in the published browser surface fails `tsc`, and a package entry
+listed by the wrong environment's project fails the layer check.
 
 ## Alternatives rejected
 
@@ -273,8 +306,58 @@ shape with nothing tying it to it.
 
 ## Acceptance
 
-This record is Implemented when the model package compiles with `types: []`,
-the browser build resolves nothing from the Node package, the cache record's
-decoder is derived from the model (one canonical schema with views, or an
-explicit model → cache conversion) rather than hand-written field by field, and
-the command method types are derived from a single declaration.
+The record lands in stages, and each stage is reviewed against its own criteria.
+Nothing here is Implemented until every stage is; a stage that ships does not
+make the rest current behavior.
+
+### Stage 1 — shared model door (landed)
+
+The model door (`src/model/index.ts`) re-exports the pure layers whole, compiles
+in `tsconfig.model.json` with `lib` without `dom` and `types: []`, and is the
+aggregate the browser names, so a web file reaching `core/index.ts` or
+`viewmodel/index.ts` is refused.
+
+### Stage 2 — environment-entry enforcement (this change)
+
+Scoped to which environment compiles the package's published surfaces, and to
+the two tables that describe that graph. Accepted when all of the following
+hold:
+
+- **Model/shell entry ownership.** The browser-safe `.` entry (`src/index.ts`)
+  is listed by `tsconfig.model.json` and the Node entries (`node.ts`, `cli.ts`,
+  `cli-args.ts`, `cli-banner.ts`) by `tsconfig.shell.json`, so each entry
+  compiles with the `lib` and `types` of the environment it is published for.
+  The ownership is the manifest's `createEnvironmentEntries` decision, and
+  `check-bridge-layers.mjs` fails when an entry is listed by the wrong
+  environment's project or by none.
+- **Compiler references and manifest agreement.** A layer's `mayImport` in the
+  manifest equals the reference set its project declares, so the layer rule the
+  boundary scan applies and the graph the compiler enforces are one set of
+  edges. Widening either side alone fails the layer check.
+- **Browser-safe public entry check.** The manifest-declared browser-safe
+  entries are held to no `node:` import, which is the half of that entry's
+  purity neither the compiler nor the layer scan can reach.
+- Verified by the layer and boundary fixture suites, and by a `tsc --noEmit`
+  for the model, shell, host, and web projects plus the build solution.
+
+### Stage 3 — package split (later)
+
+Not part of this change, and the acceptance above must not be read as covering
+it. Still open:
+
+- **Workspace package/export isolation.** One package per environment
+  (`pi-bridge-model` pure, `pi-bridge` Node, `pi-bridge-web` browser) with
+  `exports` maps, so a placement's surface is a resolution surface rather than a
+  project include.
+- **Browser-to-host resolution error.** The browser build resolving nothing
+  from the Node package (`TS2307`/`TS6307`), which retires the layer scan's
+  cross-environment rows. Blocked today by the three measured obstacles listed
+  under "What remains gate-enforced".
+- **The host naming the model door.** The host still reaches the pure layers
+  directly; stage 3 is where that becomes the model door, and where the
+  host→viewmodel reference edge (context cost 3) disappears.
+
+The record is Implemented when stage 3 is accepted, and only then. The cache
+decoder derivation and the single command declaration this record also calls
+for are already current behavior, landed in earlier slices, and are not
+restated here as open work.
