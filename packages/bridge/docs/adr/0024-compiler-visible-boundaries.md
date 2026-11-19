@@ -135,12 +135,21 @@ Those stay with `scripts/check-bridge-boundaries.mjs`,
 `scripts/check-bridge-doc-refs.mjs`, and their siblings. During the migration
 the gate remains authoritative for the doors it already checks, and every
 narrowing of a TypeScript project must be matched by a narrowing of the table,
-so the two mechanisms agree while both exist. The composite projects are
-checked with `tsc -p packages/bridge/tsconfig.<layer>.json --noEmit`: TypeScript
-7 allows a no-emit run of a composite project and still reports TS6307 for a
-file that belongs to another project. That command resolves the `pi-*` packages
-through their built declarations, so it is not part of `npm run check`, which
-must not require a build.
+so the two mechanisms agree while both exist.
+
+The composite projects themselves are checked in two ways, because the full
+type check and a build-free gate need different things.
+`tsc -b packages/bridge/tsconfig.build.json` builds each project against the
+`pi-*` declarations and reports TS6307 for a file that belongs to another
+project; that is what the build and the editor run. `npm run check` must not
+require a build, so it runs `scripts/check-bridge-layers.mjs` instead: the
+script reads the same configs with `tsc --showConfig` and fails when the
+partition stops enforcing anything — a file claimed by two projects, a source
+file no project lists, a reference to a layer that is not below, a project
+without `composite`, or a `pi-*` path that reaches sources. The resolution
+error itself is proven on a two-project fixture by
+`scripts/check-bridge-layers.test.mjs`, so the mechanism is tested even when no
+`dist/` exists.
 
 ## Notes from the schema slice (5)
 

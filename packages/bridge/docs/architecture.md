@@ -107,23 +107,33 @@ React web client: Session reading, steering, and rendering
 ```
 
 The layers are logically separate even though the daemon runs them in one
-Node process. Today one TypeScript program over `src/` compiles all of them, so
-the separation is stated by `scripts/check-bridge-boundaries.mjs` rather than by
-module resolution: a component table names every component directory, its
-public entries (`index.ts` and a type-only `contract.ts` where one exists), the
-modules those entries may wrap, its sanctioned test doors, and its exhaustive
-outside world — the exact files it may reach, not the directories they live in.
-A layer rule orders `core` → `viewmodel` → `host` and the web client, confines
-`node:*` to the host, and treats a layer's root modules as surface only where
-that layer declares them (`core` declares `agent-contract`, `build-identity`,
-`git-stamp`, `reactor`, and `recovery`; its components are reached through
-their doors and its remaining root files stay private). The rule is checked
-rather than impossible, because a private file stays reachable by relative
-path. `packages/bridge/tsconfig.*.json` additionally compiles one TypeScript
-project per layer, so `tsc -b` and the editor report a cross-layer import as a
-resolution error; that partition needs the built `dist/` declarations of the
-`pi-*` packages, which is why the checked table remains authoritative in
-`npm run check`.
+Node process. Two mechanisms keep them apart. Four composite TypeScript
+projects (`tsconfig.<layer>.json`, one per layer) split `src/` into disjoint
+file lists with references only to lower layers, so `tsc -b` and the editor
+report an import across layers as a resolution error. A component table in
+`scripts/check-bridge-boundaries.mjs` states what the projects cannot: every
+component directory, its public entries (`index.ts` and a type-only
+`contract.ts` where one exists), the modules those entries may wrap, its
+sanctioned test doors, and its exhaustive outside world — the exact files it
+may reach, not the directories they live in. A layer rule orders `core` →
+`viewmodel` → `host` and the web client, confines `node:*` to the host, and
+treats a layer's root modules as surface only where that layer declares them
+(`core` declares `agent-contract`, `build-identity`, `git-stamp`, `reactor`,
+and `recovery`; its components are reached through their doors and its
+remaining root files stay private).
+
+The projects are only a boundary while they stay disjoint and ordered: a file
+listed twice is importable from either side, and a reference upward makes the
+illegal direction compile. `scripts/check-bridge-layers.mjs` reads the partition
+with `tsc --showConfig` and fails on an overlap, an unlisted source file, a
+reference that is not a lower layer, a project that is not composite, or a
+`pi-*` path that resolves to sources instead of declarations. It needs no build,
+so `npm run check` runs it; the root `tsc --noEmit` still compiles `src/` as one
+program, and the projects themselves resolve `pi-*` through built declarations,
+so the build-free check verifies the partition's shape and
+`check-bridge-layers.test.mjs` proves on a fixture pair that this shape yields
+the resolution error. Component doors and public entries remain the table's
+rules, because the compiler cannot see inside one project's directory.
 
 ### Component surfaces
 
