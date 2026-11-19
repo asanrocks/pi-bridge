@@ -20,10 +20,6 @@ import type { RuntimeCommands } from "../session-runtime/index.ts";
 import type { ActivationRecord } from "./activation-registry.ts";
 import type { SessionTarget, WorkerRegistration, WorkerSessionCommands } from "./contract.ts";
 
-/** The target-addressed half of the Worker contract, named so the capability
- * and the wire-facing service cannot drift. */
-export type TargetCommandService = WorkerSessionCommands;
-
 /** What the capability needs from the Worker: the registration it admits
  * against, the registry's address index, and the listing consequences of a
  * submitted turn. */
@@ -45,7 +41,7 @@ export interface TargetCommandDeps {
  * minting observations carry. Both sides of the identity decision are here, so
  * a target's shape and its validation cannot disagree. */
 export interface TargetCommands {
-	readonly service: TargetCommandService;
+	readonly service: WorkerSessionCommands;
 	/** One target for one record: the address, the durable identity, the
 	 * registration, and the activation generation the record was registered
 	 * with. */

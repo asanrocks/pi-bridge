@@ -118,12 +118,6 @@ export interface ObservationCapability {
 	release(): Promise<void>;
 }
 
-/** One lazy value read by the pull verb: the resolved value, plus whether
- * the entry it came from is still live (unsealed) — a live value keeps
- * streaming, so later patches on that path must keep flowing to the
- * pulling client. */
-export type PulledValue = FieldValue;
-
 /** The registration-scoped admission surface of one Activation: the typed
  * session verbs, lazy reads, and the generic `command`/`mutate` seam for
  * anything else. It is valid while the actor is live and rejects once `close`
@@ -137,7 +131,7 @@ export interface SessionAdmission extends RuntimeCommands {
 	 * reads (gitShow's query base), not a runtime handle. */
 	readonly cwd: string;
 	/** Read lazy values at field paths (the pull verb). */
-	pull(requests: readonly PullRequestItem[]): Promise<PulledValue[]>;
+	pull(requests: readonly PullRequestItem[]): Promise<FieldValue[]>;
 	// ── Admission for everything else (reads, tests) ─────────────────
 	command<T>(operation: (session: Manager) => Promise<T>): Promise<T>;
 	mutate<T>(operation: (session: Manager) => Promise<T>): Promise<T>;
@@ -390,7 +384,7 @@ export function createSessionActor(options: SessionActorOptions): SessionActor {
 				commandOp((session) => session.startWithContextMessage(customType, content, mail)),
 			pull: (requests) =>
 				commandOp((session) => {
-					const out: PulledValue[] = [];
+					const out: FieldValue[] = [];
 					for (const req of requests) {
 						const entry = session.document.entries[req.entryId];
 						if (!entry) continue;

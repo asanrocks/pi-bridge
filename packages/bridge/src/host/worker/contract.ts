@@ -43,6 +43,7 @@ import type {
 	PrefixCursor,
 	ProjectInfo,
 	PullRequestItem,
+	SessionAddress,
 	SessionInfo,
 	SessionListCursor,
 	SessionLocation,
@@ -51,6 +52,11 @@ import type {
 	SnapshotFile,
 	TargetedSessionCommands,
 } from "../../core/index.ts";
+
+/** The client-facing Session address. Re-exported from core so callers of the
+ * Worker contract reach one declaration rather than restating `projectId` and
+ * `stem` beside it. */
+export type { SessionAddress };
 
 // ---------------------------------------------------------------------------
 // Identity
@@ -65,14 +71,6 @@ export interface WorkerRegistration {
 	readonly incarnation: string;
 	/** The registration's generation within the incarnation. */
 	readonly generation: number;
-}
-
-/** A Session's client-facing address: the address space and the normalized
- * relative stem below the Project's Session directory. Remote-safe by
- * construction — resolving it to a file is the Worker's business. */
-export interface SessionAddress {
-	readonly projectId: string;
-	readonly stem: string;
 }
 
 /** One Session a caller may command.

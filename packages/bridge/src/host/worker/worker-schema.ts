@@ -19,14 +19,6 @@
 
 import { type Static, type TSchema, Type } from "typebox";
 import { wireSchema } from "../../core/index.ts";
-import type {
-	WorkerEvent,
-	WorkerInfo,
-	WorkerObservationFrame,
-	QueueSnapshot as WorkerQueueSnapshot,
-	WorkerRegistration,
-	SessionTarget as WorkerSessionTarget,
-} from "./contract.ts";
 import type { WorkerProbeReply, WorkerPush, WorkerReply, WorkerRequest } from "./worker-protocol.ts";
 
 const {
@@ -47,6 +39,7 @@ const {
 	SessionInfoSchema,
 	SessionListCursorSchema,
 	SessionLocationSchema,
+	SessionOutcomeSchema,
 	SessionRefSchema,
 	SnapshotFileSchema,
 } = wireSchema;
@@ -92,12 +85,6 @@ export const WorkerObservationFrameSchema = Type.Union([
 // ============================================================================
 // Events
 // ============================================================================
-
-export const SessionOutcomeSchema = Type.Union([
-	Type.Literal("completed"),
-	Type.Literal("aborted"),
-	Type.Literal("error"),
-]);
 
 export const WorkerEventSchema = Type.Union([
 	closedObject({
@@ -385,18 +372,6 @@ export type WireWorkerPush = Static<typeof WorkerPushSchema>;
 export type WireWorkerFrame = Static<typeof WorkerFrameSchema>;
 export type WireWorkerObservationFrame = Static<typeof WorkerObservationFrameSchema>;
 export type WireWorkerEvent = Static<typeof WorkerEventSchema>;
-
-/** The frame union the protocol declares, for the conformance check in
- * `worker-schema-conformance.ts`. */
-export type DeclaredWorkerFrame = WorkerRequest | WorkerReply | WorkerPush;
-export type DeclaredWorkerRequest = WorkerRequest;
-export type DeclaredWorkerRegistration = WorkerRegistration;
-export type DeclaredWorkerObservationFrame = WorkerObservationFrame;
-export type DeclaredWorkerEvent = WorkerEvent;
-export type DeclaredWorkerInfo = WorkerInfo;
-export type DeclaredWorkerTarget = WorkerSessionTarget;
-export type DeclaredQueueSnapshot = WorkerQueueSnapshot;
-export type DeclaredProbeReply = WorkerProbeReply;
 
 // ============================================================================
 // Frame admission

@@ -284,6 +284,47 @@ browser-safe `.` entry compiles in the pure project, so a DOM reference or a
 Node global in the published browser surface fails `tsc`, and a package entry
 listed by the wrong environment's project fails the layer check.
 
+### Duplication removed, and duplication retained
+
+The declarations that restated a decided value have been deleted rather than
+kept beside their source:
+
+- the Worker's frame schema declared `session_settled`'s outcome a second time;
+  it now reads `SessionOutcomeSchema` from the protocol's schema namespace,
+  which already carried it;
+- the Worker contract declared its own `projectId`/`stem` address; it takes
+  `SessionAddress` from core and re-exports it, so the Worker door still answers
+  for the type it hands out;
+- the actor aliased `FieldValue` as `PulledValue`, a name the protocol already
+  spends on a different shape (the browser reply, which carries no `live` flag);
+  the runtime names `FieldValue` directly;
+- an unnamed alias (`TargetCommandService`) and nine `Declared*` frame aliases
+  existed only to be listed — the conformance file names the protocol's types
+  directly — and are gone;
+- binding a surface to its target is a spread, not nine forwarders, because the
+  verb set is the specification's. The one binder that must re-supply the target
+  keeps its explicit members: a runtime name table cannot be derived from a
+  type, so it is the only place a missing verb can still be caught, and it is.
+
+Retained on purpose, with the reason each is not the same value:
+
+- **`SessionTarget` has three meanings** — the browser's open request target
+  (`sessionId` optional), a Worker's admission target (`cwd`, registration,
+  activation), and the browser Session component's displayed address (which is
+  `SessionAddress` under a name that predates the split). Renaming them is an API
+  change across three placements, not the removal of a duplicate, so it is
+  carried rather than folded into this change.
+- **`PulledValue` and `FieldValue`** are separate wire shapes: the browser's pull
+  reply carries the value alone, while a Worker observation also reports whether
+  the entry is still live. `WorkerPulledValue` stays as the Worker contract's
+  name for the latter at its own door — a boundary vocabulary, not a second
+  shape.
+- **The worker's positional client and dispatch arms** name fields because a flat
+  socket payload cannot be derived from a type at runtime; the frame union and
+  the schema conformance check catch a drift.
+- **`workerResultSchemas`** stays a runtime table: it validates values arriving
+  from a socket, which a type cannot do.
+
 ## Alternatives rejected
 
 - **One package per logical component.** The door tax stays identical (the lint

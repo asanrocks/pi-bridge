@@ -40,20 +40,12 @@ export interface SessionCommands extends SessionCommandSurface {
 
 /** Bind a command surface to the target it serves. The binding is identity,
  * not liveness: admission (and therefore staleness) is decided by the surface's
- * owner, which is the only component that can see the registration's state. */
+ * owner, which is the only component that can see the registration's state.
+ *
+ * The spread is the binding: the verb set is the shared specification's, so
+ * restating each member here would be a second declaration that could drift. */
 export function bindSessionCommands(target: SessionTarget, surface: SessionCommandSurface): SessionCommands {
-	return {
-		target,
-		prompt: (text, images, model, thinkingLevel) => surface.prompt(text, images, model, thinkingLevel),
-		abort: () => surface.abort(),
-		discardSteer: () => surface.discardSteer(),
-		compact: (customInstructions) => surface.compact(customInstructions),
-		renameSession: (name) => surface.renameSession(name),
-		setLabel: (entryId, label) => surface.setLabel(entryId, label),
-		navigate: (entryId) => surface.navigate(entryId),
-		recoverTurn: () => surface.recoverTurn(),
-		pull: (requests) => surface.pull(requests),
-	};
+	return { ...surface, target };
 }
 
 /** The Worker's view of one target: its contract methods take the target, so
