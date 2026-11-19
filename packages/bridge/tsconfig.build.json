@@ -6,6 +6,7 @@
 	"references": [
 		{ "path": "./tsconfig.core.json" },
 		{ "path": "./tsconfig.viewmodel.json" },
+		{ "path": "./tsconfig.model.json" },
 		{ "path": "./tsconfig.host.json" },
 		{ "path": "./tsconfig.shell.json" }
 	]

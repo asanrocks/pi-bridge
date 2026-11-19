@@ -1,5 +1,5 @@
 {
-	// Shared options for the four layer projects. Each project compiles one layer
+	// Shared options for the five layer projects. Each project compiles one layer
 	// separately so that an import across layers is a resolution error (TS6307)
 	// rather than a rule only `scripts/check-bridge-boundaries.mjs` reads. All
 	// projects share `rootDir` and `outDir`, so a relative import between layers

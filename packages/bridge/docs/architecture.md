@@ -107,7 +107,7 @@ React web client: Session reading, steering, and rendering
 ```
 
 The layers are logically separate even though the daemon runs them in one
-Node process. Two mechanisms keep them apart. Four composite TypeScript
+Node process. Two mechanisms keep them apart. Five composite TypeScript
 projects (`tsconfig.<layer>.json`, one per layer) split `src/` into disjoint
 file lists with references only to lower layers, so `tsc -b` and the editor
 report an import across layers as a resolution error. A component manifest in
@@ -115,11 +115,23 @@ report an import across layers as a resolution error. A component manifest in
 directory, its public entries (`index.ts` and a type-only `contract.ts` where
 one exists), the modules those entries may wrap, its sanctioned test doors, and
 its exhaustive outside world — the exact files it may reach, not the
-directories they live in. A layer rule orders `core` → `viewmodel` → `host` and
-the web client, confines `node:*` to the host, and treats a layer's root modules
-as surface only where that layer declares them (`core` declares `agent-contract`,
+directories they live in. A layer rule orders `core` → `viewmodel` → `model` →
+`host` and the web client, confines `node:*` to the host, and treats a layer's
+root modules as surface only where that layer declares them (`core` declares
+`agent-contract`,
 `build-identity`, `git-stamp`, `reactor`, and `recovery`; its components are
 reached through their doors and its remaining root files stay private).
+
+The `model` layer (`src/model/index.ts`) is the shared kernel both placements
+must agree on ([ADR 26](adr/0026-logical-components-and-physical-deployment.md)).
+It is a re-export door over `core` and `viewmodel` whole — not a second model,
+so the declarations stay with the layers it wraps — and it compiles in
+`tsconfig.model.json` with `lib` without `dom` and `types: []`, which makes a
+DOM reference fail there while the host project would accept it; a `node:`
+import fails the layer rule instead, since an import resolves through
+`@types/node` whatever `types` says. Today the browser-safe package entry
+(`src/index.ts`) is its only consumer; moving each placement onto it is the
+rest of ADR 26.
 
 The projects are only a boundary while they stay disjoint and ordered: a file
 listed twice is importable from either side, and a reference upward makes the

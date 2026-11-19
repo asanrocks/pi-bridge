@@ -21,9 +21,9 @@ Then read the docs for the area being changed:
 
 ## Package constraints
 
-- Keep bridge as one package with browser-safe `core` and `viewmodel`, Node-only
-  `host`, and the web client. Neither pure layer may depend on filesystem,
-  network, DOM, terminal, or Node runtime APIs.
+- Keep bridge as one package with browser-safe `core`, `viewmodel`, and the
+  `model` door over them, Node-only `host`, and the web client. No pure layer may
+  depend on filesystem, network, DOM, terminal, or Node runtime APIs.
 - A component directory (`src/core/document/`, `src/core/projection/`,
   `src/core/replication/`, `src/core/protocol/`, `src/viewmodel/`, `src/host/session-runtime/`,
   `src/host/git-stamps/`, `src/host/agent-control/`, `src/host/listings/`,
@@ -44,8 +44,13 @@ Then read the docs for the area being changed:
   mutable state, and dependencies enter through the contract's injected seams.
   The same gate orders the layers for the files
   no component owns: `core` imports nothing above it, `viewmodel` only `core`,
-  `host` both, and the web client both but never `host`; `node:*` is the host's
-  alone. `src/core/`, `src/host/`, and `web/src/infra/` are component roots —
+  `model` only those two, and `host` and the web client both name `model` or the
+  pure layers beneath it but never each other; `node:*` is the host's alone.
+  `src/model/index.ts` is the shared kernel's door
+  ([ADR 26](docs/adr/0026-logical-components-and-physical-deployment.md)): it
+  re-exports `core` and `viewmodel` whole, so do not restate its exports beside
+  it, and keep `tsconfig.model.json` on `lib` without `dom`.
+  `src/core/`, `src/host/`, and `web/src/infra/` are component roots —
   every immediate subdirectory is a declared component or a declared shared
   leaf (`web/src/infra/lib/`), so a new directory there is a table entry, not an
   accident.

@@ -64,9 +64,10 @@ function fixture(name, { layers, paths = {} }) {
 	return root;
 }
 
-/** The four-layer fixture the repository itself uses: one directory per layer,
- * plus the package entries the shell project owns by name. */
-const fourLayers = () => [
+/** The layer fixture the repository itself uses: one directory per layer, with
+ * the shared model door between the pure layers and the placements, plus the
+ * package entries the shell project owns by name. */
+const repositoryLayers = () => [
 	{ layer: "core", references: [], include: ["src/core/**/*.ts"], files: ["src/core/index.ts"] },
 	{
 		layer: "viewmodel",
@@ -74,10 +75,16 @@ const fourLayers = () => [
 		include: ["src/viewmodel/**/*.ts"],
 		files: ["src/viewmodel/index.ts"],
 	},
+	{
+		layer: "model",
+		references: ["core", "viewmodel"],
+		include: ["src/model/**/*.ts"],
+		files: ["src/model/index.ts"],
+	},
 	{ layer: "host", references: ["core", "viewmodel"], include: ["src/host/**/*.ts"], files: ["src/host/index.ts"] },
 	{
 		layer: "shell",
-		references: ["core", "viewmodel", "host"],
+		references: ["core", "viewmodel", "model", "host"],
 		include: ["src/index.ts", "src/cli.ts"],
 		files: ["src/index.ts", "src/cli.ts"],
 	},
@@ -91,11 +98,11 @@ describe("the repository's layer partition", () => {
 
 describe("the partition check", () => {
 	test("accepts a partition that covers every source file once", () => {
-		assert.deepEqual(checkLayerGraph(fixture("clean", { layers: fourLayers() })), []);
+		assert.deepEqual(checkLayerGraph(fixture("clean", { layers: repositoryLayers() })), []);
 	});
 
 	test("rejects a file listed by two projects", () => {
-		const layers = fourLayers();
+		const layers = repositoryLayers();
 		// A second include on the core project claims a file the viewmodel
 		// project already covers, which is how a partition stops being disjoint.
 		layers[0].include.push("src/viewmodel/shared.ts");
@@ -106,7 +113,7 @@ describe("the partition check", () => {
 	});
 
 	test("rejects a file no project lists", () => {
-		const layers = fourLayers();
+		const layers = repositoryLayers();
 		layers[0].files = ["src/core/index.ts", "src/core/orphan.ts"];
 		const root = fixture("orphan", { layers });
 		write(root, "src/loose.ts", "export const loose = 1;\n");
@@ -116,7 +123,7 @@ describe("the partition check", () => {
 	});
 
 	test("rejects a reference to a layer above", () => {
-		const layers = fourLayers();
+		const layers = repositoryLayers();
 		layers[0].references = ["host"];
 		const failures = checkLayerGraph(fixture("upward", { layers }));
 		assert.equal(failures.length, 1);
@@ -124,15 +131,16 @@ describe("the partition check", () => {
 	});
 
 	test("rejects a missing reference", () => {
-		const layers = fourLayers();
-		layers[2].references = ["core"];
+		const layers = repositoryLayers();
+		// `host` sits at index 3 now that the shared model owns index 2.
+		layers[3].references = ["core"];
 		const failures = checkLayerGraph(fixture("missing", { layers }));
 		assert.equal(failures.length, 1);
 		assert.match(failures[0], /tsconfig\.host\.json: missing reference to viewmodel/);
 	});
 
 	test("rejects a project that is not composite", () => {
-		const layers = fourLayers();
+		const layers = repositoryLayers();
 		layers[1].composite = false;
 		const failures = checkLayerGraph(fixture("not-composite", { layers }));
 		assert.equal(failures.length, 1);
@@ -141,7 +149,7 @@ describe("the partition check", () => {
 
 	test("rejects a package path that resolves to sources", () => {
 		const root = fixture("paths", {
-			layers: fourLayers(),
+			layers: repositoryLayers(),
 			paths: { "@earendil-works/pi-ai": ["../ai/src/index.ts"] },
 		});
 		const failures = checkLayerGraph(root);
@@ -159,7 +167,7 @@ describe("the resolution error the partition relies on", () => {
 		);
 
 	test("rejects an import from a project to its unreferenced neighbour", () => {
-		const root = fixture("tsc-illegal", { layers: fourLayers() });
+		const root = fixture("tsc-illegal", { layers: repositoryLayers() });
 		write(root, "src/core/index.ts", 'import { viewmodel } from "../viewmodel/index.ts";\nexport const core = viewmodel;\n');
 		const result = tsc(join(root, "tsconfig.core.json"));
 		const output = `${result.stdout}${result.stderr}`;
@@ -175,7 +183,7 @@ describe("the resolution error the partition relies on", () => {
 		// are even less confined. This is why component doors stay in
 		// `scripts/check-bridge-boundaries.mjs` (ADR 25); the test pins the limit so
 		// a TypeScript change that would confine them is noticed.
-		const root = fixture("tsc-referenced-private", { layers: fourLayers() });
+		const root = fixture("tsc-referenced-private", { layers: repositoryLayers() });
 		write(root, "src/core/private.ts", "export const secret = 1;\n");
 		write(
 			root,
@@ -189,7 +197,7 @@ describe("the resolution error the partition relies on", () => {
 	});
 
 	test("accepts an import in the referenced direction", () => {
-		const root = fixture("tsc-legal", { layers: fourLayers() });
+		const root = fixture("tsc-legal", { layers: repositoryLayers() });
 		write(root, "src/viewmodel/index.ts", 'import { core } from "../core/index.ts";\nexport const viewmodel = core;\n');
 		// A referenced project is consumed through its declarations, so the legal
 		// direction is the build (`tsc -b`), which builds the reference first.

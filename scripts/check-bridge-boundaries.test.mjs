@@ -48,9 +48,11 @@ async function fixture(t, files) {
 	const root = await mkdtemp(join(tmpdir(), "pi-bridge-boundaries-"));
 	t.after(() => rm(root, { recursive: true, force: true }));
 	// The checker walks all three roots, so every fixture provides them even
-	// when a case only needs one.
+	// when a case only needs one. `src/model` is the shared kernel's layer
+	// directory (ADR 26): the layer table names it, so it must exist.
 	for (const directory of [
 		"packages/bridge/src",
+		"packages/bridge/src/model",
 		"packages/bridge/test",
 		"packages/bridge/web/src",
 		// Every table entry must exist; the checker refuses to silently ignore
@@ -644,6 +646,19 @@ test("rejects the browser client reaching the host layer", async (t) => {
 	const found = violations(root);
 	assert.equal(found.length, 1);
 	assert.match(found[0], /the web layer may not reach the host layer/);
+});
+
+test("rejects the shared model reaching a placement", async (t) => {
+	// The model door sits below both placements: it is what they agree on, so it
+	// may not name the daemon whose behaviour it would then depend on. The
+	// `node:` half of its purity is the generic pure-layer case below.
+	const root = await fixture(t, {
+		"src/host/daemon.ts": "export const daemon = 1;\n",
+		"src/model/index.ts": 'export { daemon } from "../host/daemon.ts";\n',
+	});
+	const found = violations(root);
+	assert.equal(found.length, 1);
+	assert.match(found[0], /the model layer may not reach the host layer/);
 });
 
 test("accepts the host layer and the browser client reaching the pure layers", async (t) => {

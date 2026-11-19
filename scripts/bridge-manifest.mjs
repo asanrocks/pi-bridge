@@ -538,6 +538,16 @@ export function createLayers(packageRoot) {
 			allowNodeBuiltins: false,
 		},
 		{
+			// The shared model door (ADR 26): the surface both placements must
+			// agree on. It re-exports the two pure layers, so its only reach is
+			// downward. `allowNodeBuiltins: false` is what refuses a `node:` import
+			// here; `tsconfig.model.json` refuses DOM by dropping it from `lib`.
+			name: "model",
+			directory: join(sourceRoot, "model"),
+			mayImport: ["core", "viewmodel"],
+			allowNodeBuiltins: false,
+		},
+		{
 			name: "host",
 			directory: join(sourceRoot, "host"),
 			mayImport: ["core", "viewmodel"],

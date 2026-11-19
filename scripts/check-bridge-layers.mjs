@@ -30,8 +30,9 @@ const TSC = join(dirname(createRequire(import.meta.url).resolve("typescript/pack
 export const LAYERS = [
 	{ layer: "core", references: [] },
 	{ layer: "viewmodel", references: ["core"] },
+	{ layer: "model", references: ["core", "viewmodel"] },
 	{ layer: "host", references: ["core", "viewmodel"] },
-	{ layer: "shell", references: ["core", "viewmodel", "host"] },
+	{ layer: "shell", references: ["core", "viewmodel", "model", "host"] },
 ];
 
 /** The TypeScript command the gate's fixtures run. */
