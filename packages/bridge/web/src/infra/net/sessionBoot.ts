@@ -12,8 +12,8 @@
 // gates capabilities (sync, mutation), never rendering.
 // ============================================================================
 
-import type { CacheEntryRecord, SessionStatusHint } from "../../../../src/core/index.ts";
-import { seedDocument } from "../../../../src/core/index.ts";
+import type { CacheEntryRecord, SessionStatusHint } from "../../../../src/model/index.ts";
+import { seedDocument } from "../../../../src/model/index.ts";
 import { getEntryCache, lookupSessionId } from "../persist/index.ts";
 import type { LocalSeed } from "../session/index.ts";
 

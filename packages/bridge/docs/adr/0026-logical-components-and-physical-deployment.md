@@ -31,12 +31,15 @@ That conflation has three visible costs.
    (`src/core/replication/contract.ts`) is a third, separately stripped
    projection — persisted lifecycle, lazy fields null, keyed by
    `(sessionId, ord)` — and it is neither the wire entry nor the canonical one.
-   Its type derives from the model (`Omit` over `PersistedEntry`), but its
-   runtime validator, `isCacheEntry` in `src/core/replication/cache.ts`, is
+   Its type derives from the model (`Omit` over `PersistedEntry`), and — before
+   this record was implemented — its runtime validator (`isCacheEntry`) was
    written by hand field by field, because the Replication component may name
    the Protocol contract and nothing else. A field added to the model therefore
-   lands in three places, and the third has no schema, no conformance
-   assertion, and no conversion the compiler can check.
+   landed in three places, and the third had no schema and no conformance
+   assertion the compiler could check. Slices 2 and 7 of the build close it:
+   the record decoder is now composed from the entry schema
+   (`src/core/protocol/cache-record.ts`), with the projection asserted against
+   `CacheEntry` in `wire-conformance.ts`.
 3. **A placement is encoded as a dependency edge.** `tsconfig.host.json`
    references the viewmodel project, and no host module names a viewmodel
    module: the edge exists because "browser-safe" was ordered below "Node", not
@@ -195,7 +198,7 @@ value:
 | Browser socket frame | the Protocol frame decoder (`EntrySchema`) | a typed push or reply |
 | Daemon ↔ Worker frame | the Worker wire decoder | a typed request, reply, or event |
 | Session file and Project listings | the storage reader | a validated `SessionRef` and entry list |
-| IndexedDB cache record | the cache record decoder (`isCacheEntry`, `decodeCacheRecord`) | a validated `CacheEntryRecord` — the cache projection, not the wire entry |
+| IndexedDB cache record | the cache record decoder (`isCacheEntry`, `decodeCacheRecord`, composed from the entry schema) | a validated `CacheEntryRecord` — the cache projection, not the wire entry |
 
 Every seam past a decoder takes the typed value and re-checks nothing; a
 `typeof` guard inside the program names the boundary it serves or it does not

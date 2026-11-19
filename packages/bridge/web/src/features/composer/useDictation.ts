@@ -62,7 +62,7 @@
 import { Dictation, type DictationPhase, isFatalError } from "@earendil-works/pi-asr/dictation";
 import { attachInput, type TextTarget } from "@earendil-works/pi-asr/dom";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { AsrCredential } from "../../../../src/core/index.ts";
+import type { AsrCredential } from "../../../../src/model/index.ts";
 import { asrCredentialsRpc, textPolishRpc } from "../../infra/net/index.ts";
 import { getStore, isInsecureOrigin, noteSecureContextFailure } from "../../infra/state/index.ts";
 import {

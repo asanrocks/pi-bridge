@@ -21,8 +21,8 @@ import type {
 	RpcReply,
 	SessionInfo,
 	SessionRef,
-} from "../../../../src/core/index.ts";
-import { decodeNewSessionReply, decodeOpenSessionReply, initFromEntries } from "../../../../src/core/index.ts";
+} from "../../../../src/model/index.ts";
+import { decodeNewSessionReply, decodeOpenSessionReply, initFromEntries } from "../../../../src/model/index.ts";
 import type { SessionResult } from "../session/index.ts";
 import { getStore } from "../state/index.ts";
 import {

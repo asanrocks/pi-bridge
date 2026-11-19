@@ -13,8 +13,8 @@
 // a stamped daemon is a real disagreement, and it is the page that has to move.
 // ============================================================================
 
-import type { BuildStamp, GetDaemonInfoReply } from "../../../../src/core/index.ts";
-import { isReleaseBuild, parseBuildStamp, sameBuild } from "../../../../src/core/index.ts";
+import type { BuildStamp, GetDaemonInfoReply } from "../../../../src/model/index.ts";
+import { isReleaseBuild, parseBuildStamp, sameBuild } from "../../../../src/model/index.ts";
 
 export interface BuildMismatch {
 	/** The Daemon's reported build, null when its reply carried none — a Daemon

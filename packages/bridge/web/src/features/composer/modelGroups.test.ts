@@ -6,7 +6,7 @@
 // not the raw minimatch patterns in the settings files.
 
 import { describe, expect, it } from "vitest";
-import type { ModelInfo, PinnedModelInfo } from "../../../../src/core/index.ts";
+import type { ModelInfo, PinnedModelInfo } from "../../../../src/model/index.ts";
 import { buildModelGroups } from "./modelGroups.ts";
 
 function model(provider: string, id: string): ModelInfo {

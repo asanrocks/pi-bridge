@@ -13,7 +13,7 @@
 // demands the user's action, so its icon pulses in the amber attention rhythm.
 // ============================================================================
 
-import { buildLabel } from "../../../../src/core/index.ts";
+import { buildLabel } from "../../../../src/model/index.ts";
 import type { ConnectionState } from "./store.ts";
 
 /** The one gesture a state offers. `retry` reconnects; `reload-app` replaces

@@ -6,8 +6,8 @@
 // on. The route and the alias URL stay adapter effects.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Document, SessionRef } from "../../../../src/core/index.ts";
-import { initFromEntries } from "../../../../src/core/index.ts";
+import type { Document, SessionRef } from "../../../../src/model/index.ts";
+import { initFromEntries } from "../../../../src/model/index.ts";
 import { getStore } from "../state/index.ts";
 import { createNavigationViewPort } from "./viewPort.ts";
 

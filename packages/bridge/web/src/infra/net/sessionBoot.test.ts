@@ -10,8 +10,8 @@
 // ============================================================================
 
 import { beforeEach, describe, expect, it } from "vitest";
-import type { CacheEntryRecord, Document, PersistedEntry, SessionStatusHint } from "../../../../src/core/index.ts";
-import { entryForCache, seedDocument } from "../../../../src/core/index.ts";
+import type { CacheEntryRecord, Document, PersistedEntry, SessionStatusHint } from "../../../../src/model/index.ts";
+import { entryForCache, seedDocument } from "../../../../src/model/index.ts";
 import { getStore } from "../state/index.ts";
 import { resetSessionAppForTests, sessionLocalSeed } from "./sessionApp.ts";
 import { type LocalRestoreDeps, restoreLocalSession } from "./sessionBoot.ts";

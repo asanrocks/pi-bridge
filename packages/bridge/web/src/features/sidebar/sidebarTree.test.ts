@@ -7,7 +7,7 @@
 // ============================================================================
 
 import { describe, expect, it } from "vitest";
-import type { SessionInfo, SessionLocation } from "../../../../src/core/index.ts";
+import type { SessionInfo, SessionLocation } from "../../../../src/model/index.ts";
 import { buildSidebarTree, parentStemOf, type SidebarView } from "./sidebarTree.ts";
 
 function row(stem: string, location: SessionLocation = "inbox", running = false): SessionInfo {

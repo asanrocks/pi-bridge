@@ -3,7 +3,7 @@
 // belongs to the Session being left — so its name cannot be read unconditionally
 // without leaking that Session into the Project home.
 
-import type { Document } from "../../../../src/core/index.ts";
+import type { Document } from "../../../../src/model/index.ts";
 
 /** The store slice the center slot reads. */
 export interface TopBarTitleInput {

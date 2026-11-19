@@ -7,7 +7,7 @@
 // testable without a DOM, a store, or a daemon.
 // ============================================================================
 
-import type { AsrCredential } from "../../../../src/core/index.ts";
+import type { AsrCredential } from "../../../../src/model/index.ts";
 
 export type DictationAvailability = { ready: true } | { ready: false; reason: string };
 

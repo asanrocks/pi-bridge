@@ -19,7 +19,7 @@ import {
 	type Lineage,
 	newestLeafInSubtree,
 	type PlacedNode,
-} from "../../../../src/viewmodel/index.ts";
+} from "../../../../src/model/index.ts";
 import { formatWhen, formatWhenFull } from "../../infra/lib/time.ts";
 import { useNow } from "../../infra/lib/useNow.ts";
 import { useZoomScale } from "../../infra/lib/zoom.ts";

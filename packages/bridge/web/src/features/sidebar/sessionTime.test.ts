@@ -5,7 +5,7 @@
 // ============================================================================
 
 import { describe, expect, test } from "vitest";
-import type { SessionInfo } from "../../../../src/core/index.ts";
+import type { SessionInfo } from "../../../../src/model/index.ts";
 import { sessionTime } from "./sessionTime.ts";
 
 const NOW = Date.parse("2026-11-03T14:05:00.000Z");

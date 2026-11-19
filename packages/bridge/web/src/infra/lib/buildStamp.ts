@@ -13,7 +13,7 @@
 // panel nobody reads.
 // ============================================================================
 
-import { type BuildStamp, DEV_BUILD } from "../../../../src/core/index.ts";
+import { type BuildStamp, DEV_BUILD } from "../../../../src/model/index.ts";
 
 declare const __PI_BRIDGE_BUILD__: BuildStamp;
 

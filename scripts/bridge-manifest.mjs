@@ -73,6 +73,7 @@ export function createComponents(packageRoot) {
 			// are its parts, and `wire-conformance.ts` is a type-level check rather
 			// than a caller's entry.
 			exportedModules: new Set([
+				"cache-record",
 				"client",
 				"compact-codec",
 				"contract",
@@ -91,6 +92,7 @@ export function createComponents(packageRoot) {
 				"../build-identity.ts",
 				"../command-spec.ts",
 				"../document/contract.ts",
+				"../replication/contract.ts",
 				"../replication/index.ts",
 				"typebox",
 			],
@@ -451,10 +453,9 @@ export function createComponents(packageRoot) {
 				"../lib/",
 				"../../../../src/core/build-identity.ts",
 				"../../../../src/core/document/contract.ts",
-				"../../../../src/core/index.ts",
 				"../../../../src/core/protocol/contract.ts",
 				"../../../../src/core/protocol/index.ts",
-				"../../../../src/viewmodel/index.ts",
+				"../../../../src/model/index.ts",
 				"react",
 				"vitest",
 				"zustand",
@@ -490,7 +491,7 @@ export function createComponents(packageRoot) {
 				"../persist/",
 				"../session/",
 				"../state/",
-				"../../../../src/core/index.ts",
+				"../../../../src/model/index.ts",
 				"react",
 				"vitest",
 			],
@@ -506,7 +507,7 @@ export function createComponents(packageRoot) {
 			testDoors: new Set(),
 			// Browser storage adapters: IndexedDB entry cache, address index, drafts.
 			// They map durable identities and documents; they never parse frames.
-			allowedDependencies: ["../lib/", "../../../../src/core/index.ts"],
+			allowedDependencies: ["../lib/", "../../../../src/model/index.ts"],
 			allowNodeBuiltins: false,
 		},
 	];
@@ -560,7 +561,12 @@ export function createLayers(packageRoot) {
 		{
 			name: "web",
 			directory: join(packageRoot, "web", "src"),
-			mayImport: ["core", "viewmodel"],
+			mayImport: ["core", "model"],
+			// The browser's aggregate is the shared model door (ADR 26). It may
+			// reach `core` for the type-only contracts and the root modules it
+			// declares, but not `core/index.ts` or `viewmodel/index.ts`: those
+			// barrels are what the model door replaces for a placement.
+			aggregate: "model",
 			allowNodeBuiltins: false,
 		},
 	];

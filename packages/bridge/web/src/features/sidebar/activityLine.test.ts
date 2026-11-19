@@ -3,7 +3,7 @@
 // the hover title needs.
 
 import { describe, expect, it } from "vitest";
-import type { SessionInfo } from "../../../../src/core/index.ts";
+import type { SessionInfo } from "../../../../src/model/index.ts";
 import { activityLine, activityLineTitle } from "./activityLine.ts";
 
 const NOW = Date.parse("2026-01-01T12:00:00.000Z");

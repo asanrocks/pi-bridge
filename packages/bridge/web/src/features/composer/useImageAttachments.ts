@@ -7,7 +7,7 @@
 // ============================================================================
 
 import { useCallback, useRef, useState } from "react";
-import type { ImageContent } from "../../../../src/core/index.ts";
+import type { ImageContent } from "../../../../src/model/index.ts";
 import { MAX_ATTACHMENTS, prepareImageFiles } from "../../infra/lib/imageResize.ts";
 import { selectDraftImages } from "../../infra/state/index.ts";
 import { useStore } from "../../infra/state/react.ts";

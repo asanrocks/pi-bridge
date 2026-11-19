@@ -10,7 +10,7 @@
 // pre-filter grouping exactly.
 // ============================================================================
 
-import type { ModelInfo, PinnedModelInfo } from "../../../../src/core/index.ts";
+import type { ModelInfo, PinnedModelInfo } from "../../../../src/model/index.ts";
 import { displayProviderName } from "../../render/modelNames.ts";
 
 type CatModel = ModelInfo | PinnedModelInfo;

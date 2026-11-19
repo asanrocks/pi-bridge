@@ -4,7 +4,7 @@
 // had, through dead sockets), and unhooking must restore the originals.
 
 import { afterEach, describe, expect, it } from "vitest";
-import { BridgeClient, type BridgeTransport } from "../../../../src/core/index.ts";
+import { BridgeClient, type BridgeTransport } from "../../../../src/model/index.ts";
 import { hookConsole, unhookConsole } from "./devConsole.ts";
 
 class RecordingTransport implements BridgeTransport {

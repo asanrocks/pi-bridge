@@ -18,7 +18,7 @@
 // Thinking text is lazy: null until pulled or streamed via subscription.
 
 import { memo, useCallback, useDeferredValue } from "react";
-import { actionPulls, type ThinkActionVM } from "../../../../src/viewmodel/index.ts";
+import { actionPulls, type ThinkActionVM } from "../../../../src/model/index.ts";
 import { enqueuePulls } from "../../infra/net/index.ts";
 import { useStore } from "../../infra/state/react.ts";
 import { CaretIcon } from "../../render/icons.tsx";

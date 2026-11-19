@@ -11,7 +11,7 @@
 // (non-error) content, so the body owns their visibility.
 
 import { memo } from "react";
-import { applyPatchInput, displayPath, parseApplyPatch } from "../../../../../src/viewmodel/index.ts";
+import { applyPatchInput, displayPath, parseApplyPatch } from "../../../../../src/model/index.ts";
 import { useStore } from "../../../infra/state/react.ts";
 import { CodeSnippet } from "../../../render/CodeSnippet.tsx";
 import { highlightLanguageFor } from "../../../render/lang.ts";

@@ -34,8 +34,8 @@
 // ============================================================================
 
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
-import type { ViewModel } from "../../../../src/viewmodel/index.ts";
-import { latestReplyTurnKey } from "../../../../src/viewmodel/index.ts";
+import type { ViewModel } from "../../../../src/model/index.ts";
+import { latestReplyTurnKey } from "../../../../src/model/index.ts";
 import { consumeSendAnchor, getStore, lastUserEntryIdOnPath, selectRenderDiverged } from "../../infra/state/index.ts";
 import { useStore } from "../../infra/state/react.ts";
 

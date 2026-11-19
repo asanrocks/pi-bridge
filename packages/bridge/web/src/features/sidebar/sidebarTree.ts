@@ -25,7 +25,7 @@
 // `drawnRows`.
 // ============================================================================
 
-import type { SessionInfo, SessionLocation } from "../../../../src/core/index.ts";
+import type { SessionInfo, SessionLocation } from "../../../../src/model/index.ts";
 import type { ProjectRows } from "./sessionRows.ts";
 
 export interface RowedSession {

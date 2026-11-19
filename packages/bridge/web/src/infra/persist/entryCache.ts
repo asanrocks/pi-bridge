@@ -15,11 +15,13 @@
 //
 // The interface and the in-memory implementation live in core (cache.ts) so
 // policy tests run without a DOM; this module is the only DOM-dependent piece
-// and is therefore not importable from test/suite.
+// and is therefore not importable from test/suite. Rows read back are decoded by
+// the projection's own schema (`core/protocol/cache-record.ts`) before any of
+// them becomes model state.
 // ============================================================================
 
-import type { CacheEntryRecord, EntryCacheStore, SessionStatusHint } from "../../../../src/core/index.ts";
-import { decodeCacheRecords, InMemoryEntryCacheStore } from "../../../../src/core/index.ts";
+import type { CacheEntryRecord, EntryCacheStore, SessionStatusHint } from "../../../../src/model/index.ts";
+import { decodeCacheRecords, InMemoryEntryCacheStore } from "../../../../src/model/index.ts";
 
 const DB_NAME = "pi-bridge-cache";
 const ENTRIES_STORE = "entries";

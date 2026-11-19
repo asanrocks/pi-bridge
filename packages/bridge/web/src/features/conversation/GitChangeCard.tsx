@@ -5,7 +5,7 @@
 // legend's git dot uses the same token.
 
 import { memo } from "react";
-import type { InlineGitStamp } from "../../../../src/viewmodel/index.ts";
+import type { InlineGitStamp } from "../../../../src/model/index.ts";
 import { GitChangeRow } from "./GitChangeShared.tsx";
 
 export const GitChangeCard = memo(function GitChangeCard({ change }: { change: InlineGitStamp }) {

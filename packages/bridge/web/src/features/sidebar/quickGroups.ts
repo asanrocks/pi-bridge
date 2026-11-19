@@ -5,7 +5,7 @@
 // this surface answers "what may need me now".
 // ============================================================================
 
-import type { SessionInfo } from "../../../../src/core/index.ts";
+import type { SessionInfo } from "../../../../src/model/index.ts";
 
 export function quickSwitcherGroups(queue: readonly SessionInfo[]): Array<[string, SessionInfo[]]> {
 	const byProject = new Map<string, SessionInfo[]>();

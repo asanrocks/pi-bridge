@@ -18,7 +18,7 @@
 // reconnect recovers the elapsed instead of losing it.
 
 import { useEffect, useState } from "react";
-import type { ToolActionVM } from "../../../../../src/viewmodel/index.ts";
+import type { ToolActionVM } from "../../../../../src/model/index.ts";
 
 /** One tool's local anchor plus the server value it was derived from. */
 export interface ElapsedAnchor {

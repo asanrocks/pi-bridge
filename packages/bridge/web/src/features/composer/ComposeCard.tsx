@@ -23,7 +23,7 @@ import type {
 	PinnedModelInfo,
 	PinnedModelSelection,
 	VerbReply,
-} from "../../../../src/core/index.ts";
+} from "../../../../src/model/index.ts";
 import { MAX_ATTACHMENTS } from "../../infra/lib/imageResize.ts";
 import { useMediaQuery } from "../../infra/lib/useMediaQuery.ts";
 import { ArrowUpIcon, CloseIcon, PaperclipIcon, StopIcon } from "../../render/icons.tsx";

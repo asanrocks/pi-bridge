@@ -15,7 +15,7 @@
 // ============================================================================
 
 import { memo, useMemo, useState } from "react";
-import type { SessionInfo, SessionLocation, SessionTarget } from "../../../../src/core/index.ts";
+import type { SessionInfo, SessionLocation, SessionTarget } from "../../../../src/model/index.ts";
 import { Popover } from "../../render/Popover.tsx";
 import { quickSwitcherGroups } from "./quickGroups.ts";
 import { SessionRow } from "./SessionRow.tsx";

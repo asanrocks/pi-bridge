@@ -6,8 +6,8 @@
 // repository review items are menu commands.
 
 import { type MutableRefObject, memo, useCallback, useMemo, useState } from "react";
-import type { Entry } from "../../../../src/core/index.ts";
-import { newestLeafInSubtree, type UserTurn } from "../../../../src/viewmodel/index.ts";
+import type { Entry } from "../../../../src/model/index.ts";
+import { newestLeafInSubtree, type UserTurn } from "../../../../src/model/index.ts";
 import { COPIED_FEEDBACK_MS, copyToClipboard } from "../../infra/lib/clipboard.ts";
 import { useStore } from "../../infra/state/react.ts";
 import type { MenuItem } from "../../render/AnchoredMenu.tsx";

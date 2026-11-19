@@ -22,7 +22,7 @@ import type {
 	SessionLocation,
 	SnapshotFile,
 	SnapshotState,
-} from "../../../../src/core/index.ts";
+} from "../../../../src/model/index.ts";
 import { projectPath, sessionPath } from "../lib/routes.ts";
 import { rememberAddress } from "../persist/index.ts";
 import { getStore, selectRenderDiverged } from "../state/index.ts";

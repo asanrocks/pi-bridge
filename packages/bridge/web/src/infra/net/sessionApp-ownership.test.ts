@@ -13,8 +13,8 @@ import type {
 	Document,
 	EntryCacheStore,
 	RpcReply,
-} from "../../../../src/core/index.ts";
-import { initFromEntries } from "../../../../src/core/index.ts";
+} from "../../../../src/model/index.ts";
+import { initFromEntries } from "../../../../src/model/index.ts";
 import { getStore } from "../state/index.ts";
 import {
 	resetSessionAppForTests,

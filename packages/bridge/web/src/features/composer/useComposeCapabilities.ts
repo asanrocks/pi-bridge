@@ -14,7 +14,7 @@
 // ============================================================================
 
 import { useMemo } from "react";
-import type { ImageContent } from "../../../../src/core/index.ts";
+import type { ImageContent } from "../../../../src/model/index.ts";
 import { listFilesRpc } from "../../infra/net/index.ts";
 import { useStore } from "../../infra/state/react.ts";
 import type { ComposeCardProps } from "./ComposeCard.tsx";

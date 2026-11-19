@@ -10,7 +10,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test, vi } from "vitest";
-import type { SystemTurn } from "../../../../src/viewmodel/index.ts";
+import type { SystemTurn } from "../../../../src/model/index.ts";
 
 vi.mock("../../render/markdown.tsx", () => ({
 	Markdown: ({ text }: { text: string }) => createElement("div", null, text),

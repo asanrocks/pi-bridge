@@ -15,8 +15,8 @@
 // ============================================================================
 
 import { useMemo, useRef } from "react";
-import type { ViewModel, ViewModelProjection, ViewModelProjectionInput } from "../../../../src/viewmodel/index.ts";
-import { createViewModelProjection } from "../../../../src/viewmodel/index.ts";
+import type { ViewModel, ViewModelProjection, ViewModelProjectionInput } from "../../../../src/model/index.ts";
+import { createViewModelProjection } from "../../../../src/model/index.ts";
 import { useStore } from "./store.tsx";
 
 export function useViewModel(): ViewModel {

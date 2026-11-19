@@ -15,7 +15,7 @@
 // which socket they describe.
 // ============================================================================
 
-import type { BridgeClient, ProjectInfo, PullRequestItem } from "../../../../src/core/index.ts";
+import type { BridgeClient, ProjectInfo, PullRequestItem } from "../../../../src/model/index.ts";
 import type { Route } from "../lib/routes.ts";
 import { getEntryCache, lookupSessionId } from "../persist/index.ts";
 import type {

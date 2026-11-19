@@ -12,7 +12,7 @@
 // ============================================================================
 
 import { useCallback, useRef, useState } from "react";
-import type { SessionLocation } from "../../../../src/core/index.ts";
+import type { SessionLocation } from "../../../../src/model/index.ts";
 import { useMediaQuery } from "../../infra/lib/useMediaQuery.ts";
 import { useRpc } from "../../infra/net/index.ts";
 import { useStore } from "../../infra/state/react.ts";

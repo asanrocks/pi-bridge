@@ -32,7 +32,7 @@
 // ============================================================================
 
 import { memo, useRef, useState } from "react";
-import type { SessionInfo, SessionLocation, SessionTarget } from "../../../../src/core/index.ts";
+import type { SessionInfo, SessionLocation, SessionTarget } from "../../../../src/model/index.ts";
 import { formatWhenFull } from "../../infra/lib/time.ts";
 import { useLabelClock } from "../../infra/lib/useNow.ts";
 import { AnchoredMenu, type MenuItem } from "../../render/AnchoredMenu.tsx";

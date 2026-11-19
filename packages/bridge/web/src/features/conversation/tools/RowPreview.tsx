@@ -10,7 +10,7 @@
 // pulls stay bounded by what the user actually opened.
 
 import { memo } from "react";
-import { resultPullPaths, type ToolActionVM } from "../../../../../src/viewmodel/index.ts";
+import { resultPullPaths, type ToolActionVM } from "../../../../../src/model/index.ts";
 import { enqueuePulls } from "../../../infra/net/index.ts";
 import { useStore } from "../../../infra/state/react.ts";
 import styles from "../actions.module.css";

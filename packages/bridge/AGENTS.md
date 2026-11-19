@@ -49,7 +49,11 @@ Then read the docs for the area being changed:
   `src/model/index.ts` is the shared kernel's door
   ([ADR 26](docs/adr/0026-logical-components-and-physical-deployment.md)): it
   re-exports `core` and `viewmodel` whole, so do not restate its exports beside
-  it, and keep `tsconfig.model.json` on `lib` without `dom`.
+  it, and keep `tsconfig.model.json` on `lib` without `dom`. The browser
+  aggregates there: reaching `core/index.ts` or `viewmodel/index.ts` from a web
+  file fails the layer gate, which declares `model` as that layer's aggregate
+  (a component that composes the model may still name the narrower component
+  door it needs).
   `src/core/`, `src/host/`, and `web/src/infra/` are component roots —
   every immediate subdirectory is a declared component or a declared shared
   leaf (`web/src/infra/lib/`), so a new directory there is a table entry, not an
@@ -78,9 +82,14 @@ Then read the docs for the area being changed:
   in the root `scripts/browser-smoke-entry.ts` so tree-shaking cannot hide them.
   The curated smoke gate resolves exports from `dist/`; changed exports need
   rebuilt output. Follow the root build-authorization rule.
-- The web client intentionally imports `src/core/` and `src/viewmodel/`
-  through source-relative paths for HMR. Symbols it consumes must also be
-  public package exports. `./node` and `./cli` remain Node-only.
+- The web client names the shared model door (`src/model/index.ts`) through a
+  source-relative path for HMR; reaching `core/index.ts` or `viewmodel/index.ts`
+  from a web file fails the layer gate, whose web row declares `model` as that
+  layer's aggregate. A component that composes the model may still name the
+  narrower component door its manifest row allows — the browser Session
+  component names the Document and Replication entries and the Protocol
+  contract — but not the pure layers' barrels. Symbols the web consumes must
+  also be public package exports. `./node` and `./cli` remain Node-only.
 - Keep browser code under `web/src/`. Root TypeScript checking excludes `web/`;
   `check:bridge-web`, included in root `npm run check`, checks it separately.
 - Always pass `streamingBehavior: "steer"` to `AgentSession.prompt()` so a

@@ -22,7 +22,7 @@
 // ============================================================================
 
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { sessionAccounting } from "../../../../src/viewmodel/index.ts";
+import { sessionAccounting } from "../../../../src/model/index.ts";
 import { useRpc } from "../../infra/net/index.ts";
 import { type ClientStore, type ComposerDraft, getStore, selectRenderDiverged } from "../../infra/state/index.ts";
 import { useStore } from "../../infra/state/react.ts";

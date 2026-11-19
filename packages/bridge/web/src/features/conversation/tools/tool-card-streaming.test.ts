@@ -21,7 +21,7 @@ import type { ComponentType } from "react";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test, vi } from "vitest";
-import type { ToolActionVM } from "../../../../../src/viewmodel/index.ts";
+import type { ToolActionVM } from "../../../../../src/model/index.ts";
 import type { ActionDetailsProps } from "./args.ts";
 
 // Stub CodeSnippet: isolates the gate logic and avoids loading shiki/streamdown

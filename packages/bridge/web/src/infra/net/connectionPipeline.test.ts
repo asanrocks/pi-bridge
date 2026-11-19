@@ -13,8 +13,8 @@ import type {
 	PatchOp,
 	ProjectInfo,
 	ServerPushMessage,
-} from "../../../../src/core/index.ts";
-import { initFromEntries } from "../../../../src/core/index.ts";
+} from "../../../../src/model/index.ts";
+import { initFromEntries } from "../../../../src/model/index.ts";
 import type { FlushScheduler } from "../session/index.ts";
 import { getStore } from "../state/index.ts";
 import { type ConnectionPipeline, createConnectionPipeline } from "./connectionPipeline.ts";

@@ -21,8 +21,8 @@
 // instead of being spent on a steer that could not use it.
 // ============================================================================
 
-import type { Document, ModelInfo, ModelRef } from "../../../../src/core/index.ts";
-import { inheritModelForPath, inheritThinkingLevelForPath } from "../../../../src/viewmodel/index.ts";
+import type { Document, ModelInfo, ModelRef } from "../../../../src/model/index.ts";
+import { inheritModelForPath, inheritThinkingLevelForPath } from "../../../../src/model/index.ts";
 import type { ComposerDraft, SelectionPick } from "../../infra/state/index.ts";
 import { clampToSupportedLevels } from "./thinkingLevels.ts";
 

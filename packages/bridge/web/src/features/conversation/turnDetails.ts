@@ -10,7 +10,7 @@
 // their dividers, and the turn views supply the display names they resolve from
 // the model catalog.
 
-import type { AssistantTurn, UserTurn } from "../../../../src/viewmodel/index.ts";
+import type { AssistantTurn, UserTurn } from "../../../../src/model/index.ts";
 import { formatSpan, formatWhenFull } from "../../infra/lib/time.ts";
 import { formatEstimate, formatReportedSpan } from "./format.ts";
 import type { DetailRow, DetailSection } from "./TurnDetailsPanel.tsx";

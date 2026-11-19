@@ -12,6 +12,10 @@
 // no socket implementation, store, or host.
 // ============================================================================
 
+// The cache record's decoder travels with the schema machinery it is built
+// from; the Replication component produces records and this decides a stored
+// value is still one (ADR 26: a projection is not a second model).
+export { decodeCacheRecord, decodeCacheRecords, isCacheEntry } from "./cache-record.ts";
 export type { BridgeClientOptions, BridgeTransport } from "./client.ts";
 export { BridgeClient } from "./client.ts";
 export { CompactCodec } from "./compact-codec.ts";

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionInfo } from "../../../../src/core/index.ts";
+import type { SessionInfo } from "../../../../src/model/index.ts";
 import { sortByLastActivity } from "./sortByLastActivity.ts";
 
 function row(stem: string, lastActivityAt?: string): SessionInfo {

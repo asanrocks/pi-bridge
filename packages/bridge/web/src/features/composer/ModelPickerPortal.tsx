@@ -18,8 +18,8 @@ import type {
 	PinnedModelInfo,
 	PinnedModelSelection,
 	VerbReply,
-} from "../../../../src/core/index.ts";
-import { isModelSelected } from "../../../../src/viewmodel/index.ts";
+} from "../../../../src/model/index.ts";
+import { isModelSelected } from "../../../../src/model/index.ts";
 import { GripIcon, PinIcon } from "../../render/icons.tsx";
 import styles from "./ComposeCard.module.css";
 import { buildModelGroups, type ModelGroup } from "./modelGroups.ts";

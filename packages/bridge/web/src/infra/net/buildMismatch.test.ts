@@ -4,7 +4,7 @@
 // builds on either side switch the check off.
 
 import { describe, expect, it } from "vitest";
-import type { BuildStamp, GetDaemonInfoReply } from "../../../../src/core/index.ts";
+import type { BuildStamp, GetDaemonInfoReply } from "../../../../src/model/index.ts";
 import { detectBuildMismatch } from "./buildMismatch.ts";
 
 const app: BuildStamp = { version: "1.5.0", commit: "69a37925f", date: "2026-11-11" };

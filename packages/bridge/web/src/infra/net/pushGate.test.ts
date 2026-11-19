@@ -4,7 +4,7 @@
 // beginning is already lost.
 
 import { describe, expect, it } from "vitest";
-import type { ServerPushMessage } from "../../../../src/core/index.ts";
+import type { ServerPushMessage } from "../../../../src/model/index.ts";
 import { createPushGate } from "./pushGate.ts";
 
 const frame = (revision: number): ServerPushMessage => ({

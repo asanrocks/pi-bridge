@@ -5,7 +5,7 @@
 // name in the bar and the tab title.
 
 import { describe, expect, test } from "vitest";
-import type { Document } from "../../../../src/core/index.ts";
+import type { Document } from "../../../../src/model/index.ts";
 import { topBarTitle } from "./topBarTitle.ts";
 
 /** An empty mirror state, optionally carrying a name as an attached Session's

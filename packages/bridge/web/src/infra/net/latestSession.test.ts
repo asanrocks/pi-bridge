@@ -3,7 +3,7 @@
 // recent durable Session across Projects. Fake client, hand-built rows.
 
 import { describe, expect, it, vi } from "vitest";
-import type { BridgeClient, ProjectInfo, RpcReply, SessionInfo } from "../../../../src/core/index.ts";
+import type { BridgeClient, ProjectInfo, RpcReply, SessionInfo } from "../../../../src/model/index.ts";
 import { resolveLatestSession } from "./latestSession.ts";
 
 function row(

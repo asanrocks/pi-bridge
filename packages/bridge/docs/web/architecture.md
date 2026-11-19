@@ -2,7 +2,7 @@
 
 This document describes the current web client. It covers the mechanisms and
 invariants at the boundary between the browser UI, the browser-side protocol
-client, persistence, and the browser-safe `core` and `viewmodel` packages.
+client, persistence, and the shared model package (`src/model/`, [ADR 26](../adr/0026-logical-components-and-physical-deployment.md)).
 The vocabulary is defined by the [glossary](../glossary.md). Document and wire
 semantics are specified in [core data model](../core/data-model.md), [core
 protocol](../core/protocol.md), and [incremental sync](../core/sync.md).
@@ -67,11 +67,20 @@ and `useHistoryPaneShell` keep their pane's composition and chrome handles
 (mode ownership, TopBar toggle, hover signal) in its own area.
 `ComposeDock` and `Launcher` acquire their own store and RPC dependencies.
 
-The web application imports `src/core` and `src/viewmodel` with source-relative
-paths. This is intentional: Vite can hot-reload the browser-safe source
-without a package rebuild or alias layer. The web TypeScript gate supplies the
-browser and JSX environment; the core and ViewModel remain browser-safe pure
-code. The host-side ownership model is described in [host runtime](../host/runtime.md).
+The web application imports the shared model door (`src/model/index.ts`) with
+source-relative paths. This is intentional: Vite can hot-reload the
+browser-safe source without a package rebuild or alias layer. One door rather
+than the two layers behind it is what keeps the browser from naming an
+implementation — the door re-exports `core` and `viewmodel` whole, and it is the
+aggregate the layer table allows from `web/src`: a module that reaches
+`core/index.ts` or `viewmodel/index.ts` fails the boundary gate. The building
+blocks the door does not carry (the wire envelopes' type-only contract, the
+reactor, command vocabulary, build identity) are named individually, and a
+component whose own contract is narrower — the Session component names the
+Document and Replication entries plus the Protocol contract — keeps naming that
+door, which is the manifest's ordinary outside-world rule. The web TypeScript gate supplies the browser and JSX
+environment; the model remains browser-safe pure code. The host-side ownership
+model is described in [host runtime](../host/runtime.md).
 
 `web/src/infra/` is a component root: `session/`, `net/`, `state/` (with
 `index.ts` and `react.ts`), and `persist/` are components, and `lib/` is the one

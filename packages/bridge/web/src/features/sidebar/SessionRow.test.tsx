@@ -9,7 +9,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, test, vi } from "vitest";
-import type { SessionInfo } from "../../../../src/core/index.ts";
+import type { SessionInfo } from "../../../../src/model/index.ts";
 import { formatWhenFull } from "../../infra/lib/time.ts";
 import { markOf, SessionRow, sessionMenuItems } from "./SessionRow.tsx";
 

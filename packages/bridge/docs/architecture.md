@@ -129,9 +129,17 @@ so the declarations stay with the layers it wraps — and it compiles in
 `tsconfig.model.json` with `lib` without `dom` and `types: []`, which makes a
 DOM reference fail there while the host project would accept it; a `node:`
 import fails the layer rule instead, since an import resolves through
-`@types/node` whatever `types` says. Today the browser-safe package entry
-(`src/index.ts`) is its only consumer; moving each placement onto it is the
-rest of ADR 26.
+`@types/node` whatever `types` says.
+
+The browser is its first placement: its feature, state, network, and
+persistence modules name the door, and the layer table declares `model` as the
+browser's aggregate, so a web file that reaches `core/index.ts` or
+`viewmodel/index.ts` directly is refused rather than quietly reaching the same
+names around the door. Component internals that compose the model keep naming
+the narrower door they need (the browser Session component names the Document
+and Replication entries and the Protocol contract), which is the manifest's
+ordinary rule. The host still names the pure layers; moving it over is the rest
+of ADR 26.
 
 The projects are only a boundary while they stay disjoint and ordered: a file
 listed twice is importable from either side, and a reference upward makes the
@@ -512,10 +520,11 @@ These are the load-bearing rules for changes across layers:
 3. **A Patch is the transaction boundary.** Every complete Patch leaves a
    domain-valid Document; a seal installs content and metadata in one
    transaction.
-4. **Core and ViewModel are pure and browser-safe.** They have no filesystem,
-   network, DOM, or Node runtime dependency. The layer gate holds this for every
-   file, not only inside a declared component: `core` imports nothing above it,
-   `viewmodel` only `core`, and the browser client never the host.
+4. **Core, ViewModel, and the model door are pure and browser-safe.** They have
+   no filesystem, network, DOM, or Node runtime dependency. The layer gate holds
+   this for every file, not only inside a declared component: `core` imports
+   nothing above it, `viewmodel` only `core`, `model` only those two, and the
+   browser client names `model` as its aggregate and never the host.
 5. **The pi event loop is serial.** The bridge observes event order and adds
    no competing turn lifecycle.
 6. **A Manager serves exactly one Session.** An Activation is never rebound;

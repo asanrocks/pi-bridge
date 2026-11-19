@@ -10,7 +10,7 @@
 // ordered by its durable sort time). The caller opens the result, which
 // activates a durable Session. Returns null when nothing exists in scope.
 
-import type { BridgeClient, ProjectInfo, SessionInfo } from "../../../../src/core/index.ts";
+import type { BridgeClient, ProjectInfo, SessionInfo } from "../../../../src/model/index.ts";
 import { sortByLastActivity } from "../lib/sortByLastActivity.ts";
 
 /** A Project's most recent Session (first page row), or null. */

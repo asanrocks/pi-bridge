@@ -15,7 +15,7 @@
 // change without the other.
 // ============================================================================
 
-import type { SessionAddress, SessionInfo } from "../../../../src/core/index.ts";
+import type { SessionAddress, SessionInfo } from "../../../../src/model/index.ts";
 import { addressKeyOf } from "../../infra/state/index.ts";
 
 export function waitingBadgeCount(queue: readonly SessionInfo[], current: SessionAddress | null): number {

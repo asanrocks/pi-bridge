@@ -16,7 +16,7 @@
 //                      edit mode). Unambiguous; rides along with Retry.
 // ============================================================================
 
-import type { RecoverableTurnKind } from "../../../../src/core/index.ts";
+import type { RecoverableTurnKind } from "../../../../src/model/index.ts";
 import styles from "./turns.module.css";
 
 /** Why Retry is safe, per failure mode — the tooltip picks the one that

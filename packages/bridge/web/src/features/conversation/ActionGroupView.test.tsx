@@ -12,7 +12,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import type { ActionVM, ToolActionVM } from "../../../../src/viewmodel/index.ts";
+import type { ActionVM, ToolActionVM } from "../../../../src/model/index.ts";
 
 const harness = vi.hoisted(() => ({
 	state: undefined as unknown,

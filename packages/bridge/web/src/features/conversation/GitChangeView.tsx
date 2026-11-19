@@ -5,7 +5,7 @@
 // not causal.
 
 import { memo } from "react";
-import type { GitChangeTurn } from "../../../../src/viewmodel/index.ts";
+import type { GitChangeTurn } from "../../../../src/model/index.ts";
 import { GitChangeRow } from "./GitChangeShared.tsx";
 import styles from "./turns.module.css";
 

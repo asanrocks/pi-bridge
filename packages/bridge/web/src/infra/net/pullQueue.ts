@@ -11,7 +11,7 @@
 // `sessionApp.ts` is the application's supported surface.
 // ============================================================================
 
-import type { PullRequestItem } from "../../../../src/core/index.ts";
+import type { PullRequestItem } from "../../../../src/model/index.ts";
 import { sessionDemandPulls } from "./sessionApp.ts";
 
 /** Declare lazy content a rendered view needs. Idempotent: the component

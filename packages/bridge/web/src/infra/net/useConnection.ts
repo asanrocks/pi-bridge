@@ -14,7 +14,7 @@
 // ============================================================================
 
 import { useCallback, useEffect, useRef } from "react";
-import { BridgeClient } from "../../../../src/core/index.ts";
+import { BridgeClient } from "../../../../src/model/index.ts";
 import { claimBootReload, clearReloadClaim, reloadFromDaemon } from "../lib/appUpgrade.ts";
 import { APP_BUILD } from "../lib/buildStamp.ts";
 import { parseRoute } from "../lib/routes.ts";

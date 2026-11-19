@@ -9,7 +9,7 @@
 // ============================================================================
 
 import { useCallback, useMemo } from "react";
-import { findNextModel } from "../../../../src/viewmodel/index.ts";
+import { findNextModel } from "../../../../src/model/index.ts";
 import { useStore } from "../../infra/state/react.ts";
 import { useNextSelection } from "./useNextSelection.ts";
 

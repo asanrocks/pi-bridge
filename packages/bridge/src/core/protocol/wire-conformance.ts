@@ -44,6 +44,8 @@ import type {
 	UnknownEntry,
 	Usage,
 } from "../document/contract.ts";
+import type { CacheEntry, CacheEntryRecord } from "../replication/contract.ts";
+import type { CacheEntryRecordSchema, CacheEntrySchema } from "./cache-record.ts";
 import type {
 	AsrCredential,
 	DaemonInfo,
@@ -197,6 +199,16 @@ type _InternalEntry = Assert<Exact<Static<typeof InternalEntrySchema>, InternalE
 
 type _Entry = Assert<Exact<Static<typeof EntrySchema>, Entry>>;
 type _Document = Assert<Exact<Static<typeof DocumentSchema>, Document>>;
+
+// The cache record's schema is a *narrowing* of the entry declaration, not an
+// equal: it selects the persisted arm (the sealed literal, the required `ord`)
+// and the stripped lazy forms. `Narrow` states that direction, so a widened
+// cache schema (one that admits a live or pulled entry) fails here.
+type _CacheEntry = Assert<Narrow<Static<typeof CacheEntrySchema>, CacheEntry>>;
+type _CacheEntryRecord = Assert<Narrow<Static<typeof CacheEntryRecordSchema>, CacheEntryRecord>>;
+/** Every entry kind the cache projection covers is in the schema: a kind added
+ * to the model fails here until its cache projection is composed too. */
+type _CacheEntryKinds = Assert<Exact<Static<typeof CacheEntrySchema>["kind"], CacheEntry["kind"]>>;
 
 // ============================================================================
 // Requests, by verb

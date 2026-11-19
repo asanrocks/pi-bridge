@@ -25,8 +25,8 @@ import type {
 	PinnedModelInfo,
 	PinnedModelSelection,
 	VerbReply,
-} from "../../../../src/core/index.ts";
-import { findNextModel } from "../../../../src/viewmodel/index.ts";
+} from "../../../../src/model/index.ts";
+import { findNextModel } from "../../../../src/model/index.ts";
 import { getStore, lastBrowsedFile } from "../../infra/state/index.ts";
 import { useStore } from "../../infra/state/react.ts";
 import { ComposeCard } from "./ComposeCard.tsx";

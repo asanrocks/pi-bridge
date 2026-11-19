@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { TurnVM } from "../../../../src/viewmodel/index.ts";
+import type { TurnVM } from "../../../../src/model/index.ts";
 import { collectDiffStates, isPinnedCommit } from "./diffStates.ts";
 
 const A = "a".repeat(40);

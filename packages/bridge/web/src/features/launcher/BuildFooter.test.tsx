@@ -3,7 +3,7 @@
 // exercised here — the decision a reader acts on is the text.
 
 import { describe, expect, it } from "vitest";
-import type { BuildStamp } from "../../../../src/core/index.ts";
+import type { BuildStamp } from "../../../../src/model/index.ts";
 import { buildFooterText } from "./BuildFooter.tsx";
 
 const app: BuildStamp = { version: "1.5.0", commit: "69a37925f", date: "2026-11-11" };

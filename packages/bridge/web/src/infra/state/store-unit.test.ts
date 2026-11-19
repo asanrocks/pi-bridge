@@ -5,7 +5,7 @@
 // address with no Project.
 
 import { describe, expect, it } from "vitest";
-import type { DaemonInfo, Entry, ProjectInfo, SessionInfo } from "../../../../src/core/index.ts";
+import type { DaemonInfo, Entry, ProjectInfo, SessionInfo } from "../../../../src/model/index.ts";
 import { addressKeyOf } from "./protocol.ts";
 import { createClientStore } from "./store.ts";
 import { type BrowserTarget, lastBrowsedFile, resolveRenderLeafTarget } from "./ui.ts";

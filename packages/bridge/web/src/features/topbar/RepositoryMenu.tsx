@@ -12,7 +12,7 @@
 // files; the count carries the git fact.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { GitDiffFileStat } from "../../../../src/core/index.ts";
+import type { GitDiffFileStat } from "../../../../src/model/index.ts";
 import { formatWhenFull } from "../../infra/lib/time.ts";
 import { gitDiffRpc } from "../../infra/net/index.ts";
 import { lastBrowsedFile } from "../../infra/state/index.ts";

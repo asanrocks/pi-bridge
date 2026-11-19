@@ -5,7 +5,7 @@
 // ============================================================================
 
 import { describe, expect, it } from "vitest";
-import type { Document, Entry, MessageEntry, ModelInfo } from "../../../../src/core/index.ts";
+import type { Document, Entry, MessageEntry, ModelInfo } from "../../../../src/model/index.ts";
 import type { ComposerDraft, SelectionPick } from "../../infra/state/index.ts";
 import { nextSelectionOf } from "./nextSelection.ts";
 

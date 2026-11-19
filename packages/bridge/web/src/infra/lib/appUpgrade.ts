@@ -19,7 +19,7 @@
 // claim too: a visible state the reader can act on beats a reload loop.
 // ============================================================================
 
-import type { BuildStamp } from "../../../../src/core/index.ts";
+import type { BuildStamp } from "../../../../src/model/index.ts";
 
 let reloadInFlight = false;
 

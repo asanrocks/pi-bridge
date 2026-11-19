@@ -8,7 +8,7 @@
 // ============================================================================
 
 import { useMemo } from "react";
-import { sessionAccounting } from "../../../../src/viewmodel/index.ts";
+import { sessionAccounting } from "../../../../src/model/index.ts";
 import { useStore } from "../../infra/state/react.ts";
 import { displayModelLabel } from "../../render/modelNames.ts";
 import { Popover } from "../../render/Popover.tsx";

@@ -6,7 +6,7 @@
 // under SSR tests without a store.
 
 import { memo, useCallback, useRef, useState } from "react";
-import type { ToolActionVM } from "../../../../../src/viewmodel/index.ts";
+import type { ToolActionVM } from "../../../../../src/model/index.ts";
 import { COPIED_FEEDBACK_MS, copyToClipboard } from "../../../infra/lib/clipboard.ts";
 import { formatDuration } from "../../../infra/lib/time.ts";
 import {

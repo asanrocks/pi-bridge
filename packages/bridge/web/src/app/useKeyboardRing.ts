@@ -12,14 +12,14 @@
 // ============================================================================
 
 import { useCallback } from "react";
-import type { TurnVM, ViewModel } from "../../../src/viewmodel/index.ts";
+import type { TurnVM, ViewModel } from "../../../src/model/index.ts";
 import {
 	latestReplyTurnKey,
 	newestLeafInSubtree,
 	nextFocusedTurnKey,
 	segmentBlocks,
 	turnKeyOf,
-} from "../../../src/viewmodel/index.ts";
+} from "../../../src/model/index.ts";
 import { copyToClipboard } from "../infra/lib/clipboard.ts";
 import { getStore } from "../infra/state/index.ts";
 import type { AppKeyHandlers } from "./keybindings.ts";

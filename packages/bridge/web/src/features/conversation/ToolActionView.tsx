@@ -18,7 +18,7 @@ import {
 	makeActionSummary,
 	type ShellCommandSegment,
 	type ToolActionVM,
-} from "../../../../src/viewmodel/index.ts";
+} from "../../../../src/model/index.ts";
 import { enqueuePulls } from "../../infra/net/index.ts";
 import { useStore } from "../../infra/state/react.ts";
 import { CaretIcon } from "../../render/icons.tsx";

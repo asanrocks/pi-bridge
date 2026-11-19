@@ -743,7 +743,18 @@ export function checkBoundaries({
 				// subdirectories are components with doors of their own, and its
 				// `index.ts` is the aggregate. Everything else at that root is private,
 				// so a new module cannot become public by existing.
-				if (target === join(reached.directory, "index.ts")) continue;
+				if (target === join(reached.directory, "index.ts")) {
+					// A layer that declares an aggregate names it: the browser's
+					// aggregate is the shared model (ADR 26), so reaching
+					// `core/index.ts` or `viewmodel/index.ts` directly would bypass
+					// the one door the model exists to be.
+					if (layer.aggregate !== undefined && reached.name !== layer.aggregate) {
+						failures.push(
+							`${relative(packageRoot, file)} imports "${specifier}" — the ${layer.name} layer aggregates at the ${layer.aggregate} layer, not ${reached.name}'s barrel`,
+						);
+					}
+					continue;
+				}
 				if (components.some((component) => isWithin(target, component.directory))) continue;
 				const layerModule = basename(target).replace(/\.(ts|tsx)$/, "");
 				if (reached.publicModules?.has(layerModule) === true) continue;

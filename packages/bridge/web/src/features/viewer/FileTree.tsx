@@ -11,7 +11,7 @@
 // ============================================================================
 
 import { memo } from "react";
-import type { GitDiffFileStatus } from "../../../../src/core/index.ts";
+import type { GitDiffFileStatus } from "../../../../src/model/index.ts";
 import { baseName } from "../../infra/lib/paths.ts";
 import { CaretIcon, FolderIcon, WarningIcon } from "../../render/icons.tsx";
 import styles from "./FileBrowser.module.css";

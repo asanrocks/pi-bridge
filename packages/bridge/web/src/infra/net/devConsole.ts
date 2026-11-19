@@ -9,7 +9,7 @@
 // close or teardown restores the original methods.
 // ============================================================================
 
-import type { BridgeClient, JsonValue } from "../../../../src/core/index.ts";
+import type { BridgeClient, JsonValue } from "../../../../src/model/index.ts";
 
 const LEVELS = ["log", "warn", "error"] as const;
 type Level = (typeof LEVELS)[number];

@@ -6,7 +6,7 @@
 import type { ReactNode } from "react";
 import { memo } from "react";
 import type { JsonValue } from "../../../../../src/core/document/contract.ts";
-import type { AgentReplyVM } from "../../../../../src/viewmodel/index.ts";
+import type { AgentReplyVM } from "../../../../../src/model/index.ts";
 import { Markdown } from "../../../render/markdown.tsx";
 import { AgentMessageCard } from "../AgentMessageCard.tsx";
 import actionStyles from "../actions.module.css";

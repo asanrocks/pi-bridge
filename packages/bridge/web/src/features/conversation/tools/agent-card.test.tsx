@@ -10,7 +10,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test, vi } from "vitest";
-import type { AgentReplyVM, ToolActionVM } from "../../../../../src/viewmodel/index.ts";
+import type { AgentReplyVM, ToolActionVM } from "../../../../../src/model/index.ts";
 import type { ActionDetailsProps, AgentSpawnView } from "./args.ts";
 
 vi.mock("../../../render/markdown.tsx", () => ({

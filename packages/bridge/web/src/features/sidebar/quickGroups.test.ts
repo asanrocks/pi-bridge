@@ -4,7 +4,7 @@
 // ============================================================================
 
 import { describe, expect, it } from "vitest";
-import type { SessionInfo, SessionLocation } from "../../../../src/core/index.ts";
+import type { SessionInfo, SessionLocation } from "../../../../src/model/index.ts";
 import { quickSwitcherGroups } from "./quickGroups.ts";
 
 function row(projectId: string, stem: string, location: SessionLocation): SessionInfo {

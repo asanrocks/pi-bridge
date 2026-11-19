@@ -6,7 +6,7 @@
 
 import { memo, useMemo } from "react";
 import type { JsonValue } from "../../../../../src/core/document/contract.ts";
-import type { ToolActionVM } from "../../../../../src/viewmodel/index.ts";
+import type { ToolActionVM } from "../../../../../src/model/index.ts";
 import type { ClientStore } from "../../../infra/state/index.ts";
 import { useStore } from "../../../infra/state/react.ts";
 import styles from "../actions.module.css";

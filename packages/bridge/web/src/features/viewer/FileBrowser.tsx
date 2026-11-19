@@ -23,7 +23,7 @@
 // ============================================================================
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { DirectoryEntry, GitDiffFileStat, GitDiffFileStatus, SnapshotFile } from "../../../../src/core/index.ts";
+import type { DirectoryEntry, GitDiffFileStat, GitDiffFileStatus, SnapshotFile } from "../../../../src/model/index.ts";
 import { baseName, isUnder, parentDirectory } from "../../infra/lib/paths.ts";
 import { formatWhen } from "../../infra/lib/time.ts";
 import { useMediaQuery } from "../../infra/lib/useMediaQuery.ts";

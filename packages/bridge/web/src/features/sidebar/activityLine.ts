@@ -11,7 +11,7 @@
 // useNow.ts).
 // ============================================================================
 
-import type { SessionInfo } from "../../../../src/core/index.ts";
+import type { SessionInfo } from "../../../../src/model/index.ts";
 import { formatSpan } from "../../infra/lib/time.ts";
 
 /** The executing tool and its phase clock. `elapsed` is absent when the start

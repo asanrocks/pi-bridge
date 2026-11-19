@@ -8,7 +8,7 @@
 // Pure and store-free (unit-tested): the caller passes `vm.turns`.
 // ============================================================================
 
-import type { TurnVM } from "../../../../src/viewmodel/index.ts";
+import type { TurnVM } from "../../../../src/model/index.ts";
 
 /** One selectable endpoint of a review diff. */
 export interface DiffStateOption {

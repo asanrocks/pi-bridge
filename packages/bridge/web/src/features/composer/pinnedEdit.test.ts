@@ -5,7 +5,7 @@
 // ============================================================================
 
 import { describe, expect, it } from "vitest";
-import type { PinnedModelInfo, PinnedModelSelection } from "../../../../src/core/index.ts";
+import type { PinnedModelInfo, PinnedModelSelection } from "../../../../src/model/index.ts";
 import { movePinnedEntry, pinnedSelectionOf, pinnedSelectionsOf, withPinned } from "./pinnedEdit.ts";
 
 const A: PinnedModelSelection = { provider: "faux", id: "a" };

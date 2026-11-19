@@ -13,7 +13,7 @@
 // worth parsing, and the caller replaces the connection.
 // ============================================================================
 
-import type { ServerPushMessage } from "../../../../src/core/index.ts";
+import type { ServerPushMessage } from "../../../../src/model/index.ts";
 
 /** How many frames may be held. The window is one RPC round trip; a backlog
  * this deep means the Daemon is not answering at all. */

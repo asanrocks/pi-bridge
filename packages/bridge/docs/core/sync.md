@@ -125,12 +125,21 @@ environments without browser storage.
   Thinking, tool-call arguments, tool-result content, and tool-result details
   are always `null`; pull responses are never persisted.
 - `decodeCacheRecord`/`decodeCacheRecords` validate stored records at the
-  IndexedDB boundary (session key, integer ord, entry id/ord agreement, known
-  kind, persisted lifecycle, and every required or optional field the cache
-  representation carries — optional metadata is checked only when present). A
-  stored record is never cast into the typed representation: a record that
-  fails validation is dropped, which at worst costs a cursor and yields a full
-  replacement.
+  IndexedDB boundary: the record's schema (session key shape, integer `ord`,
+  entry id/ord agreement) and the entry's, then the key relations no shape can
+  state (`entry.id` equals `entryId`, `entry.ord` equals `ord`, the row belongs
+  to the session that was asked for). A stored record is never cast into the
+  typed representation: a record that fails validation is dropped, which at
+  worst costs a cursor and yields a full replacement.
+
+  The entry check is the *entry schema narrowed*, not a second field-by-field
+  copy of it: `protocol/cache-record.ts` intersects each persisted wire form
+  with the seal, the position, and the stripped lazy fields, and
+  `wire-conformance.ts` asserts that the result stays a subset of `CacheEntry`.
+  Decoding therefore lives beside the schemas it is built from, while this
+  component owns the policy that produces the records (`ADR 26`: a projection
+  is not a second model). A row carrying a key the projection does not declare
+  — an older cache format — is dropped rather than half-trusted.
 - `planCacheWrites(sessionId, before, after)` selects changed or new sealed
   entries with an `ord`, excludes every unsealed entry, strips lazy fields,
   and returns records ordered by `ord`. It uses structural sharing to skip

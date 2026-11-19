@@ -14,7 +14,7 @@
 // something a half-reconciled copy should paper over.
 // ============================================================================
 
-import type { PinnedModelSelection } from "../../../../src/core/index.ts";
+import type { PinnedModelSelection } from "../../../../src/model/index.ts";
 
 /** The shape a picker row contributes: the pinned entries carry a level, the
  * catalogue rows do not, and a reorder must not need to know which it holds. */

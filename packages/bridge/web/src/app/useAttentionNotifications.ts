@@ -27,7 +27,7 @@
 // ============================================================================
 
 import { useEffect } from "react";
-import type { SessionInfo } from "../../../src/core/index.ts";
+import type { SessionInfo } from "../../../src/model/index.ts";
 import { notifyTurnCompletion } from "../infra/lib/userNotification.ts";
 import { getStore, type SettlementNotice } from "../infra/state/index.ts";
 

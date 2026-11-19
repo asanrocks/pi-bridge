@@ -13,10 +13,7 @@
 export {
 	cacheRecordsOfDocument,
 	computeCursor,
-	decodeCacheRecord,
-	decodeCacheRecords,
 	entryForCache,
-	isCacheEntry,
 	planCacheWrites,
 	seedDocument,
 	statusHintOfDocument,

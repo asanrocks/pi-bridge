@@ -667,6 +667,9 @@ test("accepts the host layer and the browser client reaching the pure layers", a
 		// ViewModel component also names, so the case pins the layer rule alone.
 		"src/core/git-stamp.ts": "export const stamp = 1;\n",
 		"src/viewmodel/index.ts": 'export { stamp as projection } from "../core/git-stamp.ts";\n',
+		// The browser's aggregate is the model door, so the same projection is
+		// named through it rather than through the viewmodel's own barrel.
+		"src/model/index.ts": 'export * from "../viewmodel/index.ts";\n',
 		"src/host/worker.ts": [
 			'import { stamp } from "../core/git-stamp.ts";',
 			'import { projection } from "../viewmodel/index.ts";',
@@ -674,7 +677,7 @@ test("accepts the host layer and the browser client reaching the pure layers", a
 		].join("\n"),
 		"web/src/features/Consumer.tsx": [
 			'import { stamp } from "../../../src/core/git-stamp.ts";',
-			'import { projection } from "../../../src/viewmodel/index.ts";',
+			'import { projection } from "../../../src/model/index.ts";',
 			"export const Consumer = () => stamp + projection;",
 		].join("\n"),
 	});
@@ -953,6 +956,31 @@ test("rejects a layer importing its own aggregate barrel", async (t) => {
 	const found = violations(root).filter((failure) => /aggregate barrel/.test(failure));
 	assert.equal(found.length, 1);
 	assert.match(found[0], /the core layer may not import its own aggregate barrel/);
+});
+
+test("rejects a placement reaching a pure layer's aggregate instead of its own", async (t) => {
+	// The browser aggregates at the shared model door (ADR 26). Resolving through
+	// `core/index.ts` would reach the same names while bypassing the one door the
+	// model exists to be, so the layer table names the aggregate it allows.
+	const root = await fixture(t, {
+		"src/core/index.ts": 'export * from "./protocol/index.ts";\n',
+		"src/core/protocol/index.ts": "export const BridgeClient = 1;\n",
+		"src/model/index.ts": 'export * from "../core/index.ts";\n',
+		"web/src/features/Aggregate.tsx": 'import { BridgeClient } from "../../../src/core/index.ts";\nexport const x = BridgeClient;\n',
+	});
+	const found = violations(root).filter((failure) => /aggregates at the model layer/.test(failure));
+	assert.equal(found.length, 1);
+	assert.match(found[0], /not core's barrel/);
+});
+
+test("accepts a placement reaching its declared aggregate", async (t) => {
+	const root = await fixture(t, {
+		"src/core/index.ts": 'export * from "./protocol/index.ts";\n',
+		"src/core/protocol/index.ts": "export const BridgeClient = 1;\n",
+		"src/model/index.ts": 'export * from "../core/index.ts";\n',
+		"web/src/features/Aggregate.tsx": 'import { BridgeClient } from "../../../src/model/index.ts";\nexport const x = BridgeClient;\n',
+	});
+	assert.deepEqual(violations(root), []);
 });
 
 test("the CLI reports the fixture failures and exits non-zero", async (t) => {

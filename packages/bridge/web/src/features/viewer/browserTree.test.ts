@@ -2,7 +2,7 @@
 // functions, hand-built inputs.
 
 import { describe, expect, it } from "vitest";
-import type { DirectoryEntry, GitDiffFileStat } from "../../../../src/core/index.ts";
+import type { DirectoryEntry, GitDiffFileStat } from "../../../../src/model/index.ts";
 import { buildChangedTree, buildDirectoryTree } from "./browserTree.ts";
 
 function file(path: string, status: GitDiffFileStat["status"] = "modified"): GitDiffFileStat {

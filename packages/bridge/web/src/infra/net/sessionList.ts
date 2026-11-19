@@ -7,7 +7,12 @@
 // `(projectId, stem)`).
 // ============================================================================
 
-import type { ListSessionsReply, RpcFailureReply, SessionInfo, SessionListCursor } from "../../../../src/core/index.ts";
+import type {
+	ListSessionsReply,
+	RpcFailureReply,
+	SessionInfo,
+	SessionListCursor,
+} from "../../../../src/model/index.ts";
 import { rememberAddress } from "../persist/index.ts";
 
 /** First page size for a Project's history. */

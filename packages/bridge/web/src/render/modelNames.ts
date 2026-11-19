@@ -5,7 +5,7 @@
 // and the cost popover breakdown.
 // ============================================================================
 
-import type { ModelInfo } from "../../../src/core/index.ts";
+import type { ModelInfo } from "../../../src/model/index.ts";
 
 /** Display name for the model, from the daemon's curated list; fallback
  * heuristic ("deepseek-v4-flash" → "DeepSeek V4 Flash") for ids not listed. */

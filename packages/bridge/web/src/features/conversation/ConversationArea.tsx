@@ -8,7 +8,7 @@
 // ============================================================================
 
 import { memo, useEffect, useRef } from "react";
-import type { ViewModel } from "../../../../src/viewmodel/index.ts";
+import type { ViewModel } from "../../../../src/model/index.ts";
 import { useElementWidth } from "../../infra/lib/useElementWidth.ts";
 import { getStore, selectRenderDiverged } from "../../infra/state/index.ts";
 import { useStore } from "../../infra/state/react.ts";

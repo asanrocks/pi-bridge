@@ -4,7 +4,7 @@
 // ============================================================================
 
 import { describe, expect, it } from "vitest";
-import type { SessionInfo, SessionLocation } from "../../../../src/core/index.ts";
+import type { SessionInfo, SessionLocation } from "../../../../src/model/index.ts";
 import { addressKeyOf } from "../../infra/state/index.ts";
 import { waitingBadgeCount, waitingNewCount } from "./waitingBadge.ts";
 

@@ -19,8 +19,8 @@
 // ============================================================================
 
 import { useCallback } from "react";
-import type { SessionAddress } from "../../../src/core/index.ts";
-import { liveActivityPhase } from "../../../src/viewmodel/index.ts";
+import type { SessionAddress } from "../../../src/model/index.ts";
+import { liveActivityPhase } from "../../../src/model/index.ts";
 import { ComposeDock } from "../features/composer/ComposeDock.tsx";
 import { useComposerCommit } from "../features/composer/useComposerCommit.ts";
 import { useModelCycling } from "../features/composer/useModelCycling.ts";

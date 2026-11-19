@@ -6,7 +6,7 @@
 // filtered by queue membership so a queued session never renders twice.
 // ============================================================================
 
-import type { SessionInfo } from "../../../../src/core/index.ts";
+import type { SessionInfo } from "../../../../src/model/index.ts";
 
 export interface ProjectRows {
 	/** The attention list: what the folder's `inbox` fold step shows. */

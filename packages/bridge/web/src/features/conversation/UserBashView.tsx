@@ -7,7 +7,7 @@
 // muted.
 
 import { memo, useCallback, useMemo } from "react";
-import type { UserBashTurn } from "../../../../src/viewmodel/index.ts";
+import type { UserBashTurn } from "../../../../src/model/index.ts";
 import { useStore } from "../../infra/state/react.ts";
 import styles from "./actions.module.css";
 import { CardControls, CardStatusLine, TruncationNotice } from "./tools/CardSkeleton.tsx";

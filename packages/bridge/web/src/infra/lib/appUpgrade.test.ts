@@ -4,7 +4,7 @@
 // refuses the claim instead of looping.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BuildStamp } from "../../../../src/core/index.ts";
+import type { BuildStamp } from "../../../../src/model/index.ts";
 import { claimBootReload, clearReloadClaim } from "./appUpgrade.ts";
 
 const daemon: BuildStamp = { version: "1.5.0", commit: "b7697c1b8", date: "2026-11-11" };

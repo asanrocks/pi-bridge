@@ -14,7 +14,7 @@
 // subscribes to the fast clock while `activity` is present (useNow.ts).
 // ============================================================================
 
-import type { SessionInfo } from "../../../../src/core/index.ts";
+import type { SessionInfo } from "../../../../src/model/index.ts";
 import { formatSpan, formatWhen } from "../../infra/lib/time.ts";
 
 /** The slot's text and the instant it is measured from — the `<time>`

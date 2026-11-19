@@ -11,7 +11,7 @@
 // Browser-safe: no node:* imports.
 // ============================================================================
 
-import type { DirectoryEntry, GitDiffFileStat, GitDiffFileStatus } from "../../../../src/core/index.ts";
+import type { DirectoryEntry, GitDiffFileStat, GitDiffFileStatus } from "../../../../src/model/index.ts";
 import type { TreeNode } from "./FileTree.tsx";
 
 /** Join an absolute directory with git's `/`-separated relative path. */

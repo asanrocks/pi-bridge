@@ -8,7 +8,7 @@
 // on-demand `git show --stat` content region.
 
 import { memo } from "react";
-import type { GitIdentity, GitStampAnchor } from "../../../../src/core/index.ts";
+import type { GitIdentity, GitStampAnchor } from "../../../../src/model/index.ts";
 import { formatWhenFull } from "../../infra/lib/time.ts";
 import { gitBaseRpc } from "../../infra/net/index.ts";
 import { projectCwdOf } from "../../infra/state/index.ts";

@@ -10,7 +10,7 @@
 // ============================================================================
 
 import { memo } from "react";
-import type { SessionInfo } from "../../../../src/core/index.ts";
+import type { SessionInfo } from "../../../../src/model/index.ts";
 import { formatWhenFull } from "../../infra/lib/time.ts";
 import { useLabelClock } from "../../infra/lib/useNow.ts";
 import { useRpc } from "../../infra/net/index.ts";
