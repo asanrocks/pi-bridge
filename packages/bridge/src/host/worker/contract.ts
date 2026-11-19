@@ -49,6 +49,7 @@ import type {
 	SessionOutcome,
 	SessionRef,
 	SnapshotFile,
+	TargetedSessionCommands,
 } from "../../core/index.ts";
 
 // ---------------------------------------------------------------------------
@@ -314,34 +315,11 @@ export interface WorkerObservations {
 
 /** The target-addressed commands. Every call names the Activation it was
  * composed for, so a command whose identity ended is refused rather than
- * retargeted at its successor. */
-export interface WorkerSessionCommands {
-	/** A turn: immediate admitted work, so a Stop never queues behind it, and
-	 * admission-style — it resolves at preflight admission, not at turn settle
-	 * (ADR 12 Reply semantics). Carries the send's model selection (the
-	 * stateless client API). */
-	prompt(
-		target: SessionTarget,
-		text: string,
-		images?: ImageContent[],
-		model?: ModelRef,
-		thinkingLevel?: string,
-	): Promise<void>;
-	abort(target: SessionTarget): Promise<void>;
-	discardSteer(target: SessionTarget): Promise<void>;
-	/** Compact the context now (a serialized mutation); reports pi's token
-	 * estimates. Refuses while a turn is in flight or compaction is running. */
-	compact(
-		target: SessionTarget,
-		customInstructions?: string,
-	): Promise<{ tokensBefore: number; estimatedTokensAfter?: number }>;
-	/** Serialized mutations: one at a time, in admission order. */
-	renameSession(target: SessionTarget, name: string): Promise<void>;
-	setLabel(target: SessionTarget, entryId: string, label: string): Promise<void>;
-	navigate(target: SessionTarget, entryId: string | null): Promise<void>;
-	/** Recover the broken tail turn (ADR 16); reports which repair ran. */
-	recoverTurn(target: SessionTarget): Promise<"retry" | "continue">;
-}
+ * retargeted at its successor.
+ *
+ * The verb set, argument order, and result type are the shared command
+ * specification's (ADR 26); a placement decides only that a target comes first. */
+export interface WorkerSessionCommands extends TargetedSessionCommands<SessionTarget> {}
 
 /** Materialized reads and the placement a Session's row states. */
 export interface WorkerQueries {

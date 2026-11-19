@@ -33,6 +33,9 @@ import {
 	type PrefixCursor,
 	type RecoverableTurnKind,
 	type ReplaceOp,
+	type SessionCommandArgs,
+	type SessionCommandName,
+	type SessionCommandResult,
 	type SessionOutcome,
 	type SessionRef,
 	statusOp,
@@ -129,6 +132,15 @@ export interface CreateManagerOptions {
  */
 export type ConnectionHandle = SessionObserver;
 
+/** The shared Session commands under this surface's timing policy: a promise
+ * resolves when the work *finished* (the turn settled, the append landed),
+ * where a `RuntimeCommands` promise resolves at admission. The eight verbs
+ * declare themselves individually so their docs stay beside them; this alias is
+ * the shape they must add up to, pinned in `test/suite/command-spec.test.ts`. */
+export type CompletionTimedCommands = {
+	[K in SessionCommandName]: (...args: SessionCommandArgs<K>) => Promise<SessionCommandResult<K>>;
+};
+
 /** The message a `turn_end` carries. */
 type TurnMessage = Extract<AgentSessionEvent, { type: "turn_end" }>["message"];
 
@@ -204,18 +216,27 @@ export interface Manager {
 	inputSequence(): number;
 
 	// ── Session verbs ─────────────────────────────────────────────────────
+	//
+	// These are the shared Session commands (ADR 26) with this surface's timing
+	// policy: a promise here means the work *finished* — a turn settled, an
+	// append landed — where `RuntimeCommands` means it was admitted. The
+	// argument tuples are derived from the specification so the two surfaces
+	// cannot drift apart; only the promise's meaning differs, and it is stated
+	// once here rather than per method.
 
 	/** Send a user message and await the whole turn. The optional carries are
 	 * the stateless client API's selection: applied to pi's session before the
 	 * turn (see the implementation) and recorded on the path, so the next
-	 * send's inheritance and a cold resume agree with what ran. */
-	prompt(text: string, images?: ImageContent[], model?: ModelRef, thinkingLevel?: string): Promise<void>;
+	 * send's inheritance and a cold resume agree with what ran. Completion, not
+	 * admission — the wire path uses `promptAdmitted`. */
+	prompt(...args: SessionCommandArgs<"prompt">): Promise<void>;
 	/** Admit a prompt without awaiting the turn: resolves once pi's preflight
 	 * accepts it (model/auth validated, message enqueued — the turn runs on in
 	 * the background), rejects if admission fails. A rejection *after*
 	 * admission never surfaces here; it becomes document state. This is the
 	 * wire `prompt` verb's path (ADR 12 Reply semantics) and the first prompt of
-	 * the text-bearing `newSession` (ADR 12 slice). */
+	 * the text-bearing `newSession` (ADR 12 slice). Not a specification verb:
+	 * admission timing is this surface's own. */
 	promptAdmitted(text: string, images?: ImageContent[], model?: ModelRef, thinkingLevel?: string): Promise<void>;
 	/** Run a user `!` command in the instance cwd. Recorded as a
 	 * `bashExecution` entry — also an host/git-stamps.md user_bash_end observation
@@ -240,7 +261,7 @@ export interface Manager {
 	 * the client has a Stop for. Runs on the serialized mutation line, so a
 	 * second compaction and a navigate/label cannot interleave with it. Returns
 	 * pi's token estimates for the settled-state line. */
-	compact(customInstructions?: string): Promise<{ tokensBefore: number; estimatedTokensAfter?: number }>;
+	compact(...args: SessionCommandArgs<"compact">): Promise<{ tokensBefore: number; estimatedTokensAfter?: number }>;
 	/** Apply a model selection to pi's session (recorded as a `model_change`,
 	 * level re-derived by pi for the switch). Not a wire verb: the prompt
 	 * carries and `newSession`'s pre-session choices are the callers. */
@@ -248,13 +269,13 @@ export interface Manager {
 	/** Apply a thinking level (clamped by pi; recorded only on change). Not a
 	 * wire verb: the prompt carries and `newSession` are the callers. */
 	setThinkingLevel(level: string): Promise<void>;
-	renameSession(name: string): Promise<void>;
+	renameSession(...args: SessionCommandArgs<"renameSession">): Promise<void>;
 	/** Set or clear a user-defined label on one entry (pi `LabelEntry`, a
 	 * metadata-only append that never enters LLM context). An empty string
 	 * clears. Rejected while a turn is in flight (the append lands at the
 	 * session leaf). */
-	setLabel(entryId: string, label: string): Promise<void>;
-	navigate(entryId: string | null): Promise<void>;
+	setLabel(...args: SessionCommandArgs<"setLabel">): Promise<void>;
+	navigate(...args: SessionCommandArgs<"navigate">): Promise<void>;
 	/** Recover the broken tail turn (ADR 16). Two actions (ADR 16
 	 * terminology): "retry" — silently re-request from a clean boundary
 	 * (`failedTurn`: branch past the dead assistant; `unfinishedTurn`: bare

@@ -14,6 +14,17 @@ export {
 export type { BuildMismatch, BuildStamp } from "./build-identity.ts";
 export { buildLabel, DEV_BUILD, isReleaseBuild, parseBuildStamp, sameBuild } from "./build-identity.ts";
 export type {
+	CompactOutcome,
+	NoResult,
+	RecoverAction,
+	SessionCommandArgs,
+	SessionCommandName,
+	SessionCommandResult,
+	SessionCommandSpec,
+	SessionCommandSurface,
+	TargetedSessionCommands,
+} from "./command-spec.ts";
+export type {
 	AddOp,
 	AppendOp,
 	BranchSummaryEntry,

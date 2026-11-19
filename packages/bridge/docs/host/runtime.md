@@ -584,7 +584,17 @@ The component exposes:
 - `RuntimeCommands` is the command surface every caller gets: turns and aborts
   run immediately and are tracked, mutations serialize, and every command is
   refused once `close` began. It has no generic "run this against the runtime"
-  callback.
+  callback. Its verb set, argument order, and result types are the shared
+  specification's (`core/command-spec.ts`, ADR 26), so a verb added there fails
+  to compile here until it is implemented.
+- The pi-facing surface inside the component (`Manager`, and the
+  `CompletionTimedCommands` shape it must satisfy) declares the same eight verbs
+  with **completion** timing: its `prompt` promise resolves when the turn
+  settles, where `RuntimeCommands.prompt` resolves at preflight admission and a
+  rejection after admission becomes document state. Only that promise's meaning
+  differs — the tuples are derived from the specification, so the two cannot
+  drift, and `test/suite/command-spec.test.ts` pins both shapes. `promptAdmitted`
+  is the admission path, which is what the wire verb and `newSession` use.
 - `RuntimeCapability` adds client liveness and independently releasable
   observations (`observe`, `pull`, `release`). The pi runtime and the
   canonical Document never cross the boundary.

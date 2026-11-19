@@ -59,9 +59,7 @@ import type {
 	Content,
 	Document,
 	FieldValue,
-	ImageContent,
 	JsonValue,
-	ModelRef,
 	PrefixCursor,
 	PullRequestItem,
 	SessionActivityInfo,
@@ -72,7 +70,7 @@ import { createLifecycleScope } from "../lifecycle-scope.ts";
 import { clampPreview } from "../preview.ts";
 import type {
 	ActivationAuthorization,
-	ContextMail,
+	RuntimeCommands,
 	SessionActivity,
 	SessionLifecyclePhase,
 	SessionMetadata,
@@ -132,35 +130,12 @@ export type PulledValue = FieldValue;
  * began, but it is not a client: it neither counts as an attached client nor
  * owns an observation. The Worker holds one per registration and admits
  * target-addressed commands through it. */
-export interface SessionAdmission {
+export interface SessionAdmission extends RuntimeCommands {
 	readonly ref: SessionRef;
 	readonly authorization: ActivationAuthorization;
 	/** The Session's working directory — identity data for attachment-bound
 	 * reads (gitShow's query base), not a runtime handle. */
 	readonly cwd: string;
-	// ── Typed session verbs (admitted by the actor) ─────────────────────
-	/** A turn. Immediate admitted work — a Stop must not queue behind it.
-	 * Carries the send's model selection (the stateless client API). */
-	prompt(text: string, images?: ImageContent[], model?: ModelRef, thinkingLevel?: string): Promise<void>;
-	abort(): Promise<void>;
-	discardSteer(): Promise<void>;
-	/** A serialized mutation: one at a time, in admission order. Refuses while
-	 * a turn is in flight (pi's manual compaction aborts the run first). */
-	compact(customInstructions?: string): Promise<{ tokensBefore: number; estimatedTokensAfter?: number }>;
-	/** A serialized mutation: one at a time, in admission order. */
-	renameSession(name: string): Promise<void>;
-	setLabel(entryId: string, label: string): Promise<void>;
-	navigate(entryId: string | null): Promise<void>;
-	/** Recover the broken tail turn (ADR 16); the action reports the repair. */
-	recoverTurn(): Promise<"retry" | "continue">;
-	/** Apply a model selection to pi's session (a serialized mutation). */
-	setModel(provider: string, modelId: string): Promise<void>;
-	/** Apply a thinking level (a serialized mutation). */
-	setThinkingLevel(level: string): Promise<void>;
-	/** Queue a context fragment without starting a turn (immediate, tracked). */
-	sendContextMessage(customType: string, content: string, mail?: ContextMail): Promise<void>;
-	/** Start a turn with the fragment, or steer the running one. */
-	startWithContextMessage(customType: string, content: string, mail?: ContextMail): Promise<void>;
 	/** Read lazy values at field paths (the pull verb). */
 	pull(requests: readonly PullRequestItem[]): Promise<PulledValue[]>;
 	// ── Admission for everything else (reads, tests) ─────────────────

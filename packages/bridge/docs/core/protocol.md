@@ -237,6 +237,19 @@ the Document, when applicable, arrive as pushes before or independently of
 the reply. A reply is therefore acknowledgement or query data, not a second
 state channel.
 
+The eight attachment-bound verbs (`prompt`, `abort`, `discardSteer`, `compact`,
+`renameSession`, `setLabel`, `navigate`, `recoverTurn`) are declared once for
+every placement in `core/command-spec.ts` (ADR 26): each verb's argument tuple
+and awaited result, with the argument *types* indexed from the request payloads
+described below, so a payload field change propagates instead of being restated
+in four places. The placement surfaces derive from it rather than transcribing
+it — the runtime's commands, the Worker's target-addressed contract, and the
+browser's attachment-bound commands, whose result is the wire reply outcome
+because that side learns of failure from the reply rather than from a rejected
+promise. The wire client's methods take the same argument tuples. Adding a verb
+to the specification is therefore a compile error at every surface that owes an
+implementation, while `RpcVerbDrift` still decides the wire half.
+
 Every attached-session verb captures the Session target it addresses at
 handler entry, before any await: a transition that completes while the
 command runs cannot retarget it, so the command executes against — and its

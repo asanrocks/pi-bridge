@@ -8,6 +8,7 @@
 // Does NOT include: WebSocket transport, rendering.
 // ============================================================================
 
+import type { SessionCommandArgs } from "../command-spec.ts";
 import type { ImageContent, JsonValue, ModelRef } from "../document/contract.ts";
 import { DocumentMirror } from "../replication/index.ts";
 import { CompactCodec } from "./compact-codec.ts";
@@ -140,10 +141,7 @@ export class BridgeClient {
 	// ── Verb methods ─────────────────────────────────────────────────────
 
 	prompt(
-		text: string,
-		images?: ImageContent[],
-		model?: ModelRef,
-		thinkingLevel?: string,
+		...[text, images, model, thinkingLevel]: SessionCommandArgs<"prompt">
 	): Promise<RpcReplyOutcomeFor<"prompt">> {
 		// Carries ride only when present: an omitted model/level leaves pi's
 		// session selection (the last applied one) in force.
@@ -163,7 +161,7 @@ export class BridgeClient {
 	 * `tokensBefore` / `estimatedTokensAfter`; failures are `ok: false` with pi's
 	 * reason ("Nothing to compact", "Already compacted", "Compaction
 	 * cancelled"). `customInstructions` focuses the summary. */
-	compact(customInstructions?: string): Promise<RpcReplyOutcomeFor<"compact">> {
+	compact(...[customInstructions]: SessionCommandArgs<"compact">): Promise<RpcReplyOutcomeFor<"compact">> {
 		return this.call(
 			customInstructions !== undefined && customInstructions !== ""
 				? { verb: "compact", customInstructions }
@@ -182,15 +180,15 @@ export class BridgeClient {
 		return this.call({ verb: "setPinnedModels", models }).then(decodeAckReply);
 	}
 
-	renameSession(name: string): Promise<RpcReplyOutcomeFor<"renameSession">> {
+	renameSession(...[name]: SessionCommandArgs<"renameSession">): Promise<RpcReplyOutcomeFor<"renameSession">> {
 		return this.call({ verb: "renameSession", name }).then(decodeAckReply);
 	}
 
-	setLabel(entryId: string, label: string): Promise<RpcReplyOutcomeFor<"setLabel">> {
+	setLabel(...[entryId, label]: SessionCommandArgs<"setLabel">): Promise<RpcReplyOutcomeFor<"setLabel">> {
 		return this.call({ verb: "setLabel", entryId, label }).then(decodeAckReply);
 	}
 
-	navigate(entryId: string | null): Promise<RpcReplyOutcomeFor<"navigate">> {
+	navigate(...[entryId]: SessionCommandArgs<"navigate">): Promise<RpcReplyOutcomeFor<"navigate">> {
 		return this.call({ verb: "navigate", entryId }).then(decodeAckReply);
 	}
 

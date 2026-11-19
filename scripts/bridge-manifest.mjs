@@ -84,10 +84,12 @@ export function createComponents(packageRoot) {
 			// The wire contract: request, reply, and push envelopes, the reply
 			// decoders, transport compaction, and the browser's typed RPC client. It
 			// composes the Document model and the Replication component its client
-			// carries, plus the build stamp identity the daemon aggregate reports; it
+			// carries, plus the build stamp identity the daemon aggregate reports and
+			// the shared Session command vocabulary (ADR 26) its client implements; it
 			// names no socket implementation, store, host, or UI module.
 			allowedDependencies: [
 				"../build-identity.ts",
+				"../command-spec.ts",
 				"../document/contract.ts",
 				"../replication/index.ts",
 				"typebox",
@@ -400,6 +402,7 @@ export function createComponents(packageRoot) {
 			// wire enters as the narrow injected `SessionWire` value — and no
 			// store, socket, cache adapter, or feature module may enter either.
 			allowedDependencies: [
+				"../../../../src/core/command-spec.ts",
 				"../../../../src/core/document/contract.ts",
 				"../../../../src/core/document/index.ts",
 				"../../../../src/core/protocol/contract.ts",
@@ -530,7 +533,7 @@ export function createLayers(packageRoot) {
 			directory: join(sourceRoot, "core"),
 			mayImport: [],
 			allowNodeBuiltins: false,
-			publicModules: new Set(["agent-contract", "build-identity", "git-stamp", "reactor", "recovery"]),
+			publicModules: new Set(["agent-contract", "build-identity", "command-spec", "git-stamp", "reactor", "recovery"]),
 		},
 		{
 			name: "viewmodel",

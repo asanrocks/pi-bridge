@@ -18,13 +18,13 @@
 
 import type {
 	FieldValue,
-	ImageContent,
 	InitialSyncFrame,
 	ModelRef,
 	Patch,
 	PrefixCursor,
 	PullRequestItem,
 	SessionActivityInfo,
+	SessionCommandSurface,
 	SessionOutcome,
 	SessionRef,
 } from "../../core/index.ts";
@@ -117,18 +117,10 @@ export interface SessionMetadata {
  * `recoverTurn`), abort, reads, and context delivery run immediately and are
  * tracked, while `compact`, `renameSession`, `setLabel`, `navigate`,
  * `setModel`, and `setThinkingLevel` serialize as mutations. A command is
- * refused once `close` began. */
-export interface RuntimeCommands {
-	/** Send a user message and resolve at admission (pi's preflight), not at the
-	 * end of the turn. The prompt carries the send's model selection. */
-	prompt(text: string, images?: ImageContent[], model?: ModelRef, thinkingLevel?: string): Promise<void>;
-	abort(): Promise<void>;
-	discardSteer(): Promise<void>;
-	compact(customInstructions?: string): Promise<{ tokensBefore: number; estimatedTokensAfter?: number }>;
-	renameSession(name: string): Promise<void>;
-	setLabel(entryId: string, label: string): Promise<void>;
-	navigate(entryId: string | null): Promise<void>;
-	recoverTurn(): Promise<"retry" | "continue">;
+ * refused once `close` began. The wire verbs' arguments and results are the
+ * shared command specification's (ADR 26); the members below it are the
+ * runtime-only commands, which no Connection sends. */
+export interface RuntimeCommands extends SessionCommandSurface {
 	/** Apply a model selection to pi's session (a serialized mutation). Not a
 	 * wire verb: the prompt carries selections and creation applies them. */
 	setModel(provider: string, modelId: string): Promise<void>;

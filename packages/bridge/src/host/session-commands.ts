@@ -14,25 +14,21 @@
 // belongs here too because it is an attachment-bound read of the same stream.
 // ============================================================================
 
-import type { ImageContent, ModelRef, PullRequestItem } from "../core/index.ts";
-import type { SessionTarget, WorkerObservation, WorkerPulledValue, WorkerSessionCommands } from "./worker/contract.ts";
+import type {
+	SessionCommandSurface as CommandSurface,
+	PullRequestItem,
+	TargetedSessionCommands,
+} from "../core/index.ts";
+import type { SessionTarget, WorkerObservation, WorkerPulledValue } from "./worker/contract.ts";
 
 /** The typed commands of one Session, unbound: what any owner of a runtime can
  * offer. A Worker implements it per target; an actor admission implements it
- * for the registration it belongs to. The prompt carries the send's model
- * selection (the stateless client API) — there is no separate model verb. */
-export interface SessionCommandSurface {
-	prompt(text: string, images?: ImageContent[], model?: ModelRef, thinkingLevel?: string): Promise<void>;
-	abort(): Promise<void>;
-	discardSteer(): Promise<void>;
-	/** Compact the context now; returns pi's token estimates. A serialized
-	 * mutation, not a turn: it refuses while a turn is in flight (pi's manual
-	 * compaction aborts first) and reports pi's reasons on failure. */
-	compact(customInstructions?: string): Promise<{ tokensBefore: number; estimatedTokensAfter?: number }>;
-	renameSession(name: string): Promise<void>;
-	setLabel(entryId: string, label: string): Promise<void>;
-	navigate(entryId: string | null): Promise<void>;
-	recoverTurn(): Promise<"retry" | "continue">;
+ * for the registration it belongs to.
+ *
+ * The verb set, argument order, and result type come from the shared command
+ * specification (ADR 26); this interface adds only the reads that are scoped to
+ * an observation rather than to a runtime. */
+export interface SessionCommandSurface extends CommandSurface {
 	/** Read lazy values through this Session's observation. */
 	pull(requests: readonly PullRequestItem[]): Promise<WorkerPulledValue[]>;
 }
@@ -66,7 +62,7 @@ export function bindSessionCommands(target: SessionTarget, surface: SessionComma
  * names the command capability, not the whole service: an adapter cannot reach
  * an observation, a query, or the Worker's lifetime from here. */
 export function bindWorkerCommands(
-	worker: WorkerSessionCommands,
+	worker: TargetedSessionCommands<SessionTarget>,
 	target: SessionTarget,
 	observation: WorkerObservation,
 ): SessionCommands {

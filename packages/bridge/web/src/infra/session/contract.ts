@@ -41,6 +41,7 @@
 // it owns. A failed or late write changes performance, never correctness.
 // ============================================================================
 
+import type { SessionCommandArgs, SessionCommandName } from "../../../../src/core/command-spec.ts";
 import type { Document, ImageContent, ModelRef, PatchOp } from "../../../../src/core/document/contract.ts";
 import type {
 	NewSessionReply,
@@ -354,22 +355,15 @@ export interface SessionReplica {
  * while the displayed Session is the one the connection is attached to; a
  * provisional cache paint, a transition in flight, or a disconnected socket
  * has no target to address, so `SessionController.sessionCommands` returns
- * null instead of sending into whatever the socket still holds. */
-export interface SessionCommands {
-	prompt(
-		text: string,
-		images?: ImageContent[],
-		model?: ModelRef,
-		thinkingLevel?: string,
-	): Promise<RpcReplyOutcomeFor<"prompt">>;
-	abort(): Promise<RpcReplyOutcomeFor<"abort">>;
-	discardSteer(): Promise<RpcReplyOutcomeFor<"discardSteer">>;
-	compact(customInstructions?: string): Promise<RpcReplyOutcomeFor<"compact">>;
-	renameSession(name: string): Promise<RpcReplyOutcomeFor<"renameSession">>;
-	setLabel(entryId: string, label: string): Promise<RpcReplyOutcomeFor<"setLabel">>;
-	navigate(entryId: string | null): Promise<RpcReplyOutcomeFor<"navigate">>;
-	recoverTurn(): Promise<RpcReplyOutcomeFor<"recoverTurn">>;
-}
+ * null instead of sending into whatever the socket still holds.
+ *
+ * The verb set and argument order are the shared command specification's
+ * (ADR 26); the result is the placement's own — a wire reply outcome, because
+ * this side learns of failure from the host's answer rather than from a
+ * rejected promise. */
+export type SessionCommands = {
+	[K in SessionCommandName]: (...args: SessionCommandArgs<K>) => Promise<RpcReplyOutcomeFor<K>>;
+};
 
 /** The connected wire this component may use: the socket's replica, the three
  * attachment transitions it owns, one lazy read, and the verbs of the committed
