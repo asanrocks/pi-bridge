@@ -475,9 +475,11 @@ mint a SAMI token, register a device, or speak the polish protocol, and neither
 service reads Project content. They are daemon-global credential services, not
 Worker execution.
 
-The canonical Session content is a `Document` owned by its Manager. The
-Document and its patch protocol are defined in [the core data model](../core/data-model.md).
-The host's initial-sync and lazy-field behavior uses the wire contract in
+The canonical Session content is a `Document` owned by the Session runtime:
+`session-runtime/publication.ts` holds it, and the Manager drives the pi reads
+that refresh it. The Document and its patch protocol are defined in [the core
+data model](../core/data-model.md). The host's initial-sync and lazy-field
+behavior uses the wire contract in
 [core protocol](../core/protocol.md); this document covers the host ownership
 and routing around that contract.
 
@@ -786,16 +788,17 @@ Git-stamp writing is enabled by default and can be disabled with
 ## Runtime admission and lifetime
 
 Inside the component, `actor.ts` is the one owner of one Session's runtime
-lifetime: the Manager and its canonical Document, command admission,
-observation registration, and terminal teardown, behind one phase state
-machine (`creating → live → closing → closed`). Callers see that machinery
-only through the contract: a `RuntimeCapability` is the client liveness pin
-with independently releasable observations, and `RuntimeCommands` is the
-registration-scoped surface. The Manager stays private: listing reads go
-through `metadata()` (the typed facts derived from the canonical Document),
-and the pre-registration window belongs to `create.ts` — the runtime has no
-owner to admit work through until `bind` exists. The actor is created around
-a built runtime, so its phase begins `live`; `creating` names that window.
+lifetime: the Manager and the publication owner that keeps its canonical
+Document, command admission, observation registration, and terminal teardown,
+behind one phase state machine (`creating → live → closing → closed`). Callers
+see that machinery only through the contract: a `RuntimeCapability` is the
+client liveness pin with independently releasable observations, and
+`RuntimeCommands` is the registration-scoped surface. The Manager stays private:
+listing reads go through `metadata()` (the typed facts derived from the
+canonical Document), and the pre-registration window belongs to `create.ts` —
+the runtime has no owner to admit work through until `bind` exists. The actor is
+created around a built runtime, so its phase begins `live`; `creating` names
+that window.
 
 Work arrives in two admission classes, and the classes exist because the
 bridge must not add a competing turn lifecycle (architecture invariant 5:

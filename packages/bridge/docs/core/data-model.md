@@ -265,9 +265,9 @@ projection was lazy.
 ## Bootstrap and reconnect
 
 `initFromEntries` projects the complete durable `SessionEntry[]` into a full
-fidelity document and assigns `ord` in file order. Manager bootstrap then
-overlays live model, thinking-level, context-usage, and scoped-model values.
-No client event replay is required.
+fidelity document and assigns `ord` in file order. The Session runtime's
+bootstrap then overlays live model, thinking-level, context-usage, and
+scoped-model values. No client event replay is required.
 
 When a Connection attaches, the host emits exactly one initial-sync frame
 before later live patches. It is a full `replace` or a cursor-aware `patch`,

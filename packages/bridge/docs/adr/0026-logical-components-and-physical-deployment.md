@@ -1,11 +1,13 @@
 # ADR 26: Logical Components and Physical Deployment
 
-**Status:** Proposed, partly implemented in two separate changes. The shared
-model door (architecture.md §3 describes it) and the environment-entry
-enforcement below are current behavior. Workspace package/export isolation and
-the browser-to-host resolution error are not: they are the later package-split
-commit, so read "the model package" below as the target shape. The obstacles
-that commit has to clear are recorded under "What remains gate-enforced".
+**Status:** Accepted. Stages 1 and 2 are landed and verified: the shared model
+door and the environment-entry enforcement are current behavior, and
+`architecture.md §3` describes both as such. Stage 3, the package split, is
+open — workspace package/export isolation and the browser-to-host resolution
+error are not current behavior, so read "the model package" below as the target
+shape. The record becomes Implemented only when stage 3 is accepted; the
+obstacles that change has to clear are recorded under "What remains
+gate-enforced".
 
 ## Context
 
@@ -72,7 +74,7 @@ the enforcement mechanism that can actually express it.
 ### One package per environment, not per component
 
 The repository already distinguishes exactly three environments, in the
-compiler options of its four layer projects:
+compiler options of its five layer projects:
 
 - **pure** — `lib: ["ES2024"], types: []` (`tsconfig.core.json`,
   `tsconfig.viewmodel.json`). No `node:`, no DOM.
@@ -284,36 +286,21 @@ browser-safe `.` entry compiles in the pure project, so a DOM reference or a
 Node global in the published browser surface fails `tsc`, and a package entry
 listed by the wrong environment's project fails the layer check.
 
-### Duplication removed, and duplication retained
+### Duplication retained, and why
 
-The declarations that restated a decided value have been deleted rather than
-kept beside their source:
-
-- the Worker's frame schema declared `session_settled`'s outcome a second time;
-  it now reads `SessionOutcomeSchema` from the protocol's schema namespace,
-  which already carried it;
-- the Worker contract declared its own `projectId`/`stem` address; it takes
-  `SessionAddress` from core and re-exports it, so the Worker door still answers
-  for the type it hands out;
-- the actor aliased `FieldValue` as `PulledValue`, a name the protocol already
-  spends on a different shape (the browser reply, which carries no `live` flag);
-  the runtime names `FieldValue` directly;
-- an unnamed alias (`TargetCommandService`) and nine `Declared*` frame aliases
-  existed only to be listed — the conformance file names the protocol's types
-  directly — and are gone;
-- binding a surface to its target is a spread, not nine forwarders, because the
-  verb set is the specification's. The one binder that must re-supply the target
-  keeps its explicit members: a runtime name table cannot be derived from a
-  type, so it is the only place a missing verb can still be caught, and it is.
-
-Retained on purpose, with the reason each is not the same value:
+Applying the derivation rule deleted the declarations that only restated a
+decided value: the Worker's second `session_settled` outcome, its private
+`projectId`/`stem` address, an actor alias that shadowed a protocol name, an
+unnamed service alias, nine `Declared*` frame aliases no reader named, and nine
+command forwarders whose verb set is the specification's. What survives is what
+a second expression cannot reach:
 
 - **`SessionTarget` has three meanings** — the browser's open request target
   (`sessionId` optional), a Worker's admission target (`cwd`, registration,
   activation), and the browser Session component's displayed address (which is
   `SessionAddress` under a name that predates the split). Renaming them is an API
   change across three placements, not the removal of a duplicate, so it is
-  carried rather than folded into this change.
+  carried rather than renamed here.
 - **`PulledValue` and `FieldValue`** are separate wire shapes: the browser's pull
   reply carries the value alone, while a Worker observation also reports whether
   the entry is still live. `WorkerPulledValue` stays as the Worker contract's
@@ -321,7 +308,9 @@ Retained on purpose, with the reason each is not the same value:
   shape.
 - **The worker's positional client and dispatch arms** name fields because a flat
   socket payload cannot be derived from a type at runtime; the frame union and
-  the schema conformance check catch a drift.
+  the schema conformance check catch a drift. The binder that re-supplies a
+  target into the command surface is the same case for the same reason, so its
+  members are named once and checked against the specification.
 - **`workerResultSchemas`** stays a runtime table: it validates values arriving
   from a socket, which a type cannot do.
 
@@ -358,10 +347,10 @@ in `tsconfig.model.json` with `lib` without `dom` and `types: []`, and is the
 aggregate the browser names, so a web file reaching `core/index.ts` or
 `viewmodel/index.ts` is refused.
 
-### Stage 2 — environment-entry enforcement (this change)
+### Stage 2 — environment-entry enforcement (landed)
 
 Scoped to which environment compiles the package's published surfaces, and to
-the two tables that describe that graph. Accepted when all of the following
+the two tables that describe that graph. Accepted because all of the following
 hold:
 
 - **Model/shell entry ownership.** The browser-safe `.` entry (`src/index.ts`)
@@ -374,17 +363,20 @@ hold:
 - **Compiler references and manifest agreement.** A layer's `mayImport` in the
   manifest equals the reference set its project declares, so the layer rule the
   boundary scan applies and the graph the compiler enforces are one set of
-  edges. Widening either side alone fails the layer check.
+  edges. Widening either side alone fails the layer check. The two statements
+  stay separate on purpose: comparing a single table with itself would be
+  vacuous, and the equality check is what notices a scan widened beyond what the
+  compiler grants.
 - **Browser-safe public entry check.** The manifest-declared browser-safe
   entries are held to no `node:` import, which is the half of that entry's
   purity neither the compiler nor the layer scan can reach.
 - Verified by the layer and boundary fixture suites, and by a `tsc --noEmit`
   for the model, shell, host, and web projects plus the build solution.
 
-### Stage 3 — package split (later)
+### Stage 3 — package split (open)
 
-Not part of this change, and the acceptance above must not be read as covering
-it. Still open:
+Not part of the landed stages, and the acceptance above must not be read as
+covering it. Still open:
 
 - **Workspace package/export isolation.** One package per environment
   (`pi-bridge-model` pure, `pi-bridge` Node, `pi-bridge-web` browser) with
@@ -402,3 +394,11 @@ The record is Implemented when stage 3 is accepted, and only then. The cache
 decoder derivation and the single command declaration this record also calls
 for are already current behavior, landed in earlier slices, and are not
 restated here as open work.
+
+**No gate is retired by stages 1 and 2.** Every check that exists today still
+holds a rule nothing else can express: the component doors, the public entries
+and their re-exports, the styling and icon contracts, and the runtime decoders
+for the four ingresses. The one rule stage 3 does retire is the layer scan's
+cross-environment rows — "the browser may not name the host" — because a package
+boundary is a resolution error; until that package exists, the scan is the only
+enforcement, and deleting it early would leave the rule stated in prose alone.

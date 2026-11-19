@@ -38,13 +38,14 @@ The durable `sessionId` from the pi header is the cache identity, not the URL
 address.
 
 An **Activation** is the daemon-internal live runtime for exactly one Session.
-It contains one Manager and one canonical Document. An Activation is never
-rebound to another Session and is never sent over the wire. Several
-Connections may attach to the same Activation; each Connection has at most one
-attached Session. A dormant Session is represented by its file and is opened
-into an Activation on demand. An idle Activation is collected when it has no
-Connections and is not streaming or compacting, subject to the host's idle
-collection policy.
+It holds one Session runtime: the Manager that executes the Session and the
+publication owner (`session-runtime/publication.ts`) that keeps its canonical
+Document. An Activation is never rebound to another Session and is never sent
+over the wire. Several Connections may attach to the same Activation; each
+Connection has at most one attached Session. A dormant Session is represented
+by its file and is opened into an Activation on demand. An idle Activation is
+collected when it has no Connections and is not streaming or compacting,
+subject to the host's idle collection policy.
 
 Separately from runtime retention, every Session carries a durable,
 user-visible **location**: Inbox (the attention list), Later (parked by
@@ -94,7 +95,7 @@ Session created only to hold a draft.
 pi runtime
   | ordered events and durable entries
   v
-Manager: canonical Document for one Session
+Session runtime: one Session's canonical Document and its execution
   | unfiltered patches and initial-sync frame
   v
 Connection: one WebSocket, attachment, RPC demux
@@ -118,9 +119,9 @@ its exhaustive outside world — the exact files it may reach, not the
 directories they live in. A layer rule orders `core` → `viewmodel` → `model` →
 `host` and the web client, confines `node:*` to the host, and treats a layer's
 root modules as surface only where that layer declares them (`core` declares
-`agent-contract`,
-`build-identity`, `git-stamp`, `reactor`, and `recovery`; its components are
-reached through their doors and its remaining root files stay private).
+`agent-contract`, `build-identity`, `command-spec`, `git-stamp`, `reactor`, and
+`recovery`; its components are reached through their doors and its remaining
+root files stay private).
 
 The `model` layer (`src/model/index.ts`) is the shared kernel both placements
 must agree on ([ADR 26](adr/0026-logical-components-and-physical-deployment.md)).
@@ -138,12 +139,11 @@ browser's aggregate, so a web file that reaches `core/index.ts` or
 names around the door. Component internals that compose the model keep naming
 the narrower door they need (the browser Session component names the Document
 and Replication entries and the Protocol contract), which is the manifest's
-ordinary rule. What ADR 26 has landed so far is the model door and the
-environment-entry enforcement described below; workspace package isolation —
-`exports` maps and a browser build that cannot resolve the Node package — is a
-later package-split commit, and the host still names the pure layers until that
-lands. The staged acceptance is in
-[ADR 26](adr/0026-logical-components-and-physical-deployment.md).
+ordinary rule. The model door and the environment-entry enforcement below are
+current behavior; workspace package isolation — `exports` maps and a browser
+build that cannot resolve the Node package — is the open stage of
+[ADR 26](adr/0026-logical-components-and-physical-deployment.md), and the host
+still names the pure layers until that lands.
 
 A package entry belongs to the project of the environment it is published for,
 and that listing is the enforcement: a project states one `lib` and one `types`,
@@ -209,7 +209,9 @@ implementation behind it. A component with no contract exposes its types from
 the runtime entry. The last column is the outside world the component may name:
 another component's door, a package-local shared leaf, or an `@earendil-works`
 package. `core` there means the layer's aggregate entry (`core/index.ts`), the
-one module a layer publishes for its neighbours as a whole.
+one module a layer publishes for its neighbours as a whole; a browser
+component instead names the model door (`src/model/index.ts`), which the layer
+table declares as the web layer's aggregate.
 
 | Component | Layer | Runtime entry | Type-only contract | May depend on |
 | --- | --- | --- | --- | --- |
@@ -229,10 +231,10 @@ one module a layer publishes for its neighbours as a whole.
 | Queue publication (`host/queue-publication/`) | host | `index.ts` | `contract.ts` | core |
 | Daemon info (`host/daemon-info/`) | host | `index.ts` | `contract.ts` | core |
 | Worker routing (`host/worker-routing/`) | host | `index.ts` | `contract.ts` | core; Worker |
-| Browser Session (`web/src/infra/session/`) | web | `index.ts` | `contract.ts` | Document; Replication; Protocol (`contract.ts`); `reactor.ts` |
-| Browser state (`web/src/infra/state/`) | web | `index.ts`, `react.ts` | — | core; ViewModel; `infra/lib/`; `react`, `zustand` |
-| Browser transport (`web/src/infra/net/`) | web | `index.ts` | — | core; `infra/lib/`, `infra/persist/`, `infra/session/`, `infra/state/`; `react` |
-| Browser persistence (`web/src/infra/persist/`) | web | `index.ts` | — | core; `infra/lib/` |
+| Browser Session (`web/src/infra/session/`) | web | `index.ts` | `contract.ts` | Document; Replication; Protocol (`contract.ts`); `core/command-spec.ts`, `reactor.ts` |
+| Browser state (`web/src/infra/state/`) | web | `index.ts`, `react.ts` | — | Model door; `core/build-identity.ts`, Document and Protocol contracts, Protocol entry; `infra/lib/`; `react`, `zustand` |
+| Browser transport (`web/src/infra/net/`) | web | `index.ts` | — | Model door; `infra/lib/`, `infra/persist/`, `infra/session/`, `infra/state/`; `react` |
+| Browser persistence (`web/src/infra/persist/`) | web | `index.ts` | — | Model door; `infra/lib/` |
 
 `scripts/bridge-manifest.mjs` holds the exhaustive form of this table: the exact
 file allowances rather than the component names above, the sanctioned test
@@ -265,9 +267,12 @@ or the filesystem.
 
 **Host.** One Session runtime component
 (`src/host/session-runtime/`) owns everything that executes for a Session: the
-pi runtime, the Manager's canonical Document, command admission, observations,
-lifecycle notifications, and disposal. Its public entry exposes a builder and
-a runtime handle; the Manager itself is private. The Manager subscribes to pi,
+pi runtime, the canonical Document, command admission, observations, lifecycle
+notifications, and disposal. Its public entry exposes a builder and
+a runtime handle; the Manager itself is private. Inside the component the
+canonical Document, the projection boundary, and the observer fan-out belong to
+`publication.ts`, while the Manager keeps execution: pi construction, the verbs,
+recovery, git-stamp triggering, and disposal. The Manager subscribes to pi,
 applies live events, and installs persisted entries from pi's entry list
 through one refresh boundary; it sends patches to its listeners. A second
 component, the listings (`src/host/listings/`), owns what a Session is in a
@@ -703,7 +708,7 @@ Tests preserve the same boundaries used in production.
   isolated reducers cannot.
 - Web store, route, candidate-mirror, pull, and cache tests remain
   browser-independent where possible. The web TypeScript gate and the curated
-  browser-smoke bundle protect the core/ViewModel boundary.
+  browser-smoke bundle protect the model door and the browser's use of it.
 - The cross-layer lifecycle trace (`test/suite/lifecycle-trace.test.ts`)
   drives the whole stack at once: the real Daemon over faux-provider
   Managers, a real `BridgeClient` on a real WebSocket, the real connection
