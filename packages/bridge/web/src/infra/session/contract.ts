@@ -44,6 +44,7 @@
 import type { SessionCommandArgs, SessionCommandName } from "../../../../src/core/command-spec.ts";
 import type { Document, ImageContent, ModelRef, PatchOp } from "../../../../src/core/document/contract.ts";
 import type {
+	Failure,
 	NewSessionReply,
 	OpenSessionReply,
 	PrefixCursor,
@@ -103,17 +104,21 @@ export interface SessionTarget {
 }
 
 /** The result a caller awaits: the request's outcome, not the commit
- * decision. The tags are exclusive so a caller cannot read an error from a
- * success or a supersession as a failure.
+ * decision. The tags are exclusive so a caller cannot read a failure from a
+ * success or a supersession.
  *
  * - `settled` — the request completed; the view decision is the component's
  *   and may still be provisional. It does not mean the attachment committed.
- * - `failed` — the request was admitted and failed; `error` is displayable.
+ * - `failed` — the request was admitted and failed. `failure` is the value the
+ *   crossing carried (or the component's own decision about a local fact), not
+ *   a rewrite of it: a host's refusal keeps its kind, and `message` is the
+ *   displayable half. A caller that needs to branch reads the kind; nothing
+ *   here re-words it (core/protocol.md §Refusals).
  * - `superseded` — a newer intent owned the view before this request sent
  *   anything: nothing ran and nothing failed. */
 export type SessionResult =
 	| { readonly kind: "settled" }
-	| { readonly kind: "failed"; readonly error: string }
+	| { readonly kind: "failed"; readonly failure: Failure }
 	| { readonly kind: "superseded" };
 
 // ---------------------------------------------------------------------------

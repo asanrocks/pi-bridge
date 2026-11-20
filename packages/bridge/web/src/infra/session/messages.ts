@@ -42,11 +42,17 @@ export function once(reply: Reply): Reply {
 }
 
 /** No client is attached: the request never reached the wire. */
-export const NOT_CONNECTED: SessionResult = { kind: "failed", error: "not connected" };
+export const NOT_CONNECTED: SessionResult = {
+	kind: "failed",
+	failure: { kind: "unavailable", message: "not connected" },
+};
 
 /** The instance closed before it could decide: admitted work drains, but a
  * request that had not started settles here rather than running. */
-export const CLOSED: SessionResult = { kind: "failed", error: "navigation closed" };
+export const CLOSED: SessionResult = {
+	kind: "failed",
+	failure: { kind: "unavailable", message: "navigation closed" },
+};
 
 export type ControllerMessage =
 	// User navigation: sidebar, history, alias button. `mode` distinguishes

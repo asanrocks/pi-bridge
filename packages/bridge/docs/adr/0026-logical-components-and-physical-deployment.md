@@ -2,12 +2,13 @@
 
 **Status:** Accepted. Stages 1 and 2 are landed and verified: the shared model
 door and the environment-entry enforcement are current behavior, and
-`architecture.md §3` describes both as such. Stage 3, the package split, is
-open — workspace package/export isolation and the browser-to-host resolution
-error are not current behavior, so read "the model package" below as the target
-shape. The record becomes Implemented only when stage 3 is accepted; the
-obstacles that change has to clear are recorded under "What remains
-gate-enforced".
+`architecture.md §3` describes both as such. The browser-to-host resolution
+error is current behavior too — `web/tsconfig.json` references the model alone,
+so a browser file that names the host is `TS6307` — which leaves the package
+split as the only open part of stage 3: workspace package/export isolation is
+not current behavior, so read "the model package" below as the target shape.
+The record becomes Implemented when that split lands; what the gates still hold
+until then is recorded under "What remains gate-enforced".
 
 ## Context
 

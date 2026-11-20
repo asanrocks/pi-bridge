@@ -401,7 +401,7 @@ describe("session controller: lifetime", () => {
 		expect(controller.phase).toBe("closed");
 		await expect(controller.open({ projectId: "proj", stem: "a" })).resolves.toEqual({
 			kind: "failed",
-			error: "navigation closed",
+			failure: { kind: "unavailable", message: "navigation closed" },
 		});
 	});
 
@@ -457,7 +457,10 @@ describe("session controller: lifetime", () => {
 
 		// The caller still settles, the drain proves the lifetime ended, and
 		// nothing the drain decided reached the outside world.
-		await expect(opened).resolves.toEqual({ kind: "failed", error: "navigation closed" });
+		await expect(opened).resolves.toEqual({
+			kind: "failed",
+			failure: { kind: "unavailable", message: "navigation closed" },
+		});
 		expect(controller.phase).toBe("closed");
 		expect(port.writes.length).toBe(publishedBeforeClose);
 		expect(client.openCalls).toEqual([]);
@@ -1430,7 +1433,10 @@ describe("session controller: one intent owns the view", () => {
 		// The runtime ends for the target while its cache read is still in flight:
 		// the intent is cancelled and its caller settles at cancel time.
 		controller.observe({ kind: "session_closed", projectId: REF.projectId, stem: REF.stem, generation: 1 });
-		expect(await opened).toEqual({ kind: "failed", error: "session closed" });
+		expect(await opened).toEqual({
+			kind: "failed",
+			failure: { kind: "unknown_session", message: "session closed" },
+		});
 
 		// The prepare lands afterwards. It admits nothing (no RPC, no publish) and
 		// its own settlement is the no-op a second resolve would be: the caller

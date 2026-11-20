@@ -2,9 +2,11 @@
 // Browser Session contract — the shapes callers compile against.
 //
 // The runtime half is trivial; the assertions are the API check. A result has
-// exactly one outcome, and a committed attachment pairs its reference with its
-// generation, so the old "ok plus optional error/superseded" and the split
-// id/generation snapshot cannot be expressed again.
+// exactly one outcome, a failure carries the crossing's own `{ kind, message }`
+// value rather than a rewrite of it, and a committed attachment pairs its
+// reference with its generation — so the old "ok plus optional error", the
+// re-worded refusal, and the split id/generation snapshot cannot be expressed
+// again.
 // ============================================================================
 
 import { describe, expect, it } from "vitest";
@@ -25,27 +27,44 @@ const REF: SessionRef = { projectId: "proj", stem: "a", sessionId: "id-a" };
 describe("SessionResult", () => {
 	it("makes success, failure, and supersession exclusive", () => {
 		const settled: SessionResult = { kind: "settled" };
-		const failed: SessionResult = { kind: "failed", error: "refused" };
+		const failed: SessionResult = {
+			kind: "failed",
+			failure: { kind: "unknown_session", message: "refused" },
+		};
 		const superseded: SessionResult = { kind: "superseded" };
 
-		// @ts-expect-error a settled request carries no error
-		const settledWithError: SessionResult = { kind: "settled", error: "refused" };
-		// @ts-expect-error a failure must carry its displayable reason
-		const failureWithoutError: SessionResult = { kind: "failed" };
-		// @ts-expect-error a supersession is not a failure and carries no error
-		const supersededWithError: SessionResult = { kind: "superseded", error: "refused" };
+		// @ts-expect-error a settled request carries no failure
+		const settledWithFailure: SessionResult = { kind: "settled", failure: { kind: "internal", message: "x" } };
+		// @ts-expect-error a failure must carry the crossing's value
+		const failureWithoutFailure: SessionResult = { kind: "failed" };
+		// @ts-expect-error a failure's reason is a value, not bare words
+		const failureWithWords: SessionResult = { kind: "failed", failure: { message: "refused" } };
+		// @ts-expect-error a supersession is not a failure and carries no failure
+		const supersededWithFailure: SessionResult = { kind: "superseded", failure: { kind: "internal", message: "x" } };
 		// @ts-expect-error the old boolean/optional shape is gone
 		const legacy: SessionResult = { ok: true };
 
 		expect([
 			settled.kind,
-			failed.error,
+			failed.failure.message,
+			failed.failure.kind,
 			superseded.kind,
-			settledWithError.kind,
-			failureWithoutError.kind,
-			supersededWithError.kind,
+			settledWithFailure.kind,
+			failureWithoutFailure.kind,
+			failureWithWords.kind,
+			supersededWithFailure.kind,
 			"ok" in legacy,
-		]).toEqual(["settled", "refused", "superseded", "settled", "failed", "superseded", true]);
+		]).toEqual([
+			"settled",
+			"refused",
+			"unknown_session",
+			"superseded",
+			"settled",
+			"failed",
+			"failed",
+			"superseded",
+			true,
+		]);
 	});
 });
 

@@ -945,7 +945,10 @@ describe("Navigation", () => {
 
 		sessionObserve({ kind: "session_closed", projectId: "proj", stem: "a", generation: 1 });
 		const result = await opened;
-		expect(result).toEqual({ kind: "failed", error: "session closed" });
+		expect(result).toEqual({
+			kind: "failed",
+			failure: { kind: "unknown_session", message: "session closed" },
+		});
 		// The staged address went with the landing: the rendered Session's
 		// runtime ended, so the client shows the Project home.
 		const s = getStore().getState();

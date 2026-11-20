@@ -12,20 +12,16 @@
 // refusal produces.
 // ============================================================================
 
-import type { PrefixCursor } from "../../../../src/core/protocol/contract.ts";
+import type { Failure, PrefixCursor } from "../../../../src/core/protocol/contract.ts";
 import type { ReactorEffect } from "../../../../src/core/reactor.ts";
 import type { CachedPrefix, SessionDeps, SessionResult, SessionView, SessionWire } from "./contract.ts";
 import type { ControllerMessage, Reply } from "./messages.ts";
 import { NOT_CONNECTED } from "./messages.ts";
 
-/** An RPC reply's error field is JsonValue on the wire; keep a result's error
- * a string so callers can toast it directly. */
-function errorMessage(value: unknown, fallback: string): string {
-	return typeof value === "string" && value !== "" ? value : fallback;
-}
-
-function errorText(error: unknown, fallback: string): string {
-	return error instanceof Error && error.message !== "" ? error.message : fallback;
+/** An effect that threw: the request failed on this half, not at the host, so
+ * the kind says `internal` and the words are whatever the throw carried. */
+function internalFailure(error: unknown, fallback: string): Failure {
+	return { kind: "internal", message: error instanceof Error && error.message !== "" ? error.message : fallback };
 }
 
 /**
@@ -60,7 +56,7 @@ export function prepareEffect(
 				return {
 					kind: "openSettled",
 					intent,
-					result: { kind: "failed", error: errorText(error, "navigation failed") },
+					result: { kind: "failed", failure: internalFailure(error, "navigation failed") },
 				};
 			}
 		},
@@ -96,14 +92,17 @@ export function openRpcEffect(
 				return {
 					kind: "openSettled",
 					intent,
-					result: { kind: "failed", error: errorMessage(rpc?.failure?.message, "open session failed") },
+					result: {
+						kind: "failed",
+						failure: rpc?.failure ?? { kind: "unavailable", message: "open session failed" },
+					},
 					reply,
 				};
 			} catch (error) {
 				return {
 					kind: "openSettled",
 					intent,
-					result: { kind: "failed", error: errorText(error, "open session failed") },
+					result: { kind: "failed", failure: internalFailure(error, "open session failed") },
 					reply,
 				};
 			}
@@ -130,14 +129,17 @@ export function createRpcEffect(
 				return {
 					kind: "createSettled",
 					operationId,
-					result: { kind: "failed", error: errorMessage(rpc?.failure?.message, "new session failed") },
+					result: {
+						kind: "failed",
+						failure: rpc?.failure ?? { kind: "unavailable", message: "new session failed" },
+					},
 					reply,
 				};
 			} catch (error) {
 				return {
 					kind: "createSettled",
 					operationId,
-					result: { kind: "failed", error: errorText(error, "new session failed") },
+					result: { kind: "failed", failure: internalFailure(error, "new session failed") },
 					reply,
 				};
 			}
@@ -188,13 +190,16 @@ export function detachEffect(
 				const rpc = await wire.detach();
 				const result: SessionResult = rpc?.ok
 					? { kind: "settled" }
-					: { kind: "failed", error: errorMessage(rpc?.failure?.message, "detach failed") };
+					: {
+							kind: "failed",
+							failure: rpc?.failure ?? { kind: "unavailable", message: "detach failed" },
+						};
 				return { kind: "launcherSettled", intent, result, reply };
 			} catch (error) {
 				return {
 					kind: "launcherSettled",
 					intent,
-					result: { kind: "failed", error: errorText(error, "detach failed") },
+					result: { kind: "failed", failure: internalFailure(error, "detach failed") },
 					reply,
 				};
 			}
@@ -234,7 +239,10 @@ export function projectDetachEffect(
 				const rpc = await wire.detach();
 				const result: SessionResult = rpc?.ok
 					? { kind: "settled" }
-					: { kind: "failed", error: errorMessage(rpc?.failure?.message, "detach failed") };
+					: {
+							kind: "failed",
+							failure: rpc?.failure ?? { kind: "unavailable", message: "detach failed" },
+						};
 				return { kind: "projectSettled", intent, projectId, result, reply };
 			} catch (error) {
 				// A failed detach reports to the caller, but the Project home
@@ -244,7 +252,7 @@ export function projectDetachEffect(
 					kind: "projectSettled",
 					intent,
 					projectId,
-					result: { kind: "failed", error: errorText(error, "detach failed") },
+					result: { kind: "failed", failure: internalFailure(error, "detach failed") },
 					reply,
 				};
 			}

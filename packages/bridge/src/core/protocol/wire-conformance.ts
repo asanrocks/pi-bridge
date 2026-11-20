@@ -114,6 +114,7 @@ import type {
 	PinnedModelSelectionSchema,
 	PrefixCursorSchema,
 	ProjectInfoSchema,
+	PulledValueSchema,
 	PullRequestItemSchema,
 	SessionActivityInfoSchema,
 	SessionAddressSchema,
@@ -153,7 +154,7 @@ type _SessionTarget = Assert<Exact<Static<typeof SessionTargetSchema>, SessionTa
 type _PrefixCursor = Assert<Exact<Static<typeof PrefixCursorSchema>, PrefixCursor>>;
 type _SessionListCursor = Assert<Exact<Static<typeof SessionListCursorSchema>, SessionListCursor>>;
 type _PullRequestItem = Assert<Exact<Static<typeof PullRequestItemSchema>, PullRequestItem>>;
-type _PulledValue = Assert<Exact<Static<typeof import("./wire-values.ts").PulledValueSchema>, PulledValue>>;
+type _PulledValue = Assert<Exact<Static<typeof PulledValueSchema>, PulledValue>>;
 type _FieldValue = Assert<Exact<Static<typeof FieldValueSchema>, FieldValue>>;
 type _SessionLocation = Assert<Exact<Static<typeof SessionLocationSchema>, SessionLocation>>;
 type _SessionActivity = Assert<Exact<Static<typeof SessionActivityInfoSchema>, SessionActivityInfo>>;

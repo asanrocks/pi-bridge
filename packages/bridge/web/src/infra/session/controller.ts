@@ -229,7 +229,7 @@ export function createSessionController(deps: SessionDeps): SessionController {
 				// Commits synchronously in the step; the send resolves once applied.
 				return reactor.send({ kind: "project", projectId, mode }).then(
 					() => ({ kind: "settled" as const }),
-					() => ({ kind: "failed" as const, error: "navigation closed" }),
+					() => CLOSED,
 				);
 			}
 			return request((reply) => ({ kind: "project", projectId, mode, reply }));
@@ -240,7 +240,7 @@ export function createSessionController(deps: SessionDeps): SessionController {
 				// Commits synchronously in the step; the send resolves once applied.
 				return reactor.send({ kind: "launcher", mode }).then(
 					() => ({ kind: "settled" as const }),
-					() => ({ kind: "failed" as const, error: "navigation closed" }),
+					() => CLOSED,
 				);
 			}
 			return request((reply) => ({ kind: "launcher", mode, reply }));

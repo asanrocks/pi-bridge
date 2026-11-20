@@ -554,9 +554,10 @@ and only once an address-bearing initial sync landed, so an open's
 content is provisional until then. A command's promise settles from the step
 that owns the decision (confirm, rollback, fallback, supersession), so an
 await never resumes before the view it awaited has been published. The result
-is a tagged union — `settled`, `failed` with its reason, or `superseded` —
-so a caller cannot read an error from a success or treat a supersession as a
-failure.
+is a tagged union — `settled`, `failed` carrying the crossing's own
+`{ kind, message }` failure, or `superseded` — so a caller cannot read a failure
+from a success, treat a supersession as a failure, or receive a re-worded
+version of what the host refused.
 
 Observation delivery is typed — the pipeline hands over
 `SessionObservation` values (initial sync, live patch, terminal close,

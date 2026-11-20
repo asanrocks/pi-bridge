@@ -139,7 +139,10 @@ export function onClosed(
 	// and its late sync and reply commit nothing.
 	let cancelledTarget = false;
 	if (intent !== null && intent.kind === "session" && sessionKey(intent.view) === key) {
-		intent.reply?.({ kind: "failed", error: "session closed" });
+		intent.reply?.({
+			kind: "failed",
+			failure: { kind: "unknown_session", message: "session closed" },
+		});
 		intent = null;
 		cancelledTarget = true;
 	}
@@ -193,7 +196,10 @@ export function onProjectsRemoved(
 	let intent = state.intent;
 	let cancelledTarget = false;
 	if (intent !== null && intent.kind === "session" && gone.has(intent.view.projectId)) {
-		intent.reply?.({ kind: "failed", error: "project removed" });
+		intent.reply?.({
+			kind: "failed",
+			failure: { kind: "unknown_project", message: "project removed" },
+		});
 		intent = null;
 		cancelledTarget = true;
 	}

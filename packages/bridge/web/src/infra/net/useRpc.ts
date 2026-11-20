@@ -179,7 +179,7 @@ export function useRpc() {
 	const openSession = useCallback(async (projectId: string, stem: string, sessionId?: string) => {
 		const result = await sessionOpen({ projectId, stem }, { sessionId });
 		if (result.kind === "failed") {
-			rpcErrorToast(new Error(result.error), "open session failed");
+			rpcErrorToast(new Error(result.failure.message), "open session failed");
 		}
 	}, []);
 
@@ -187,7 +187,7 @@ export function useRpc() {
 	 * detach-then-commit transition is the Session component's. */
 	const openProject = useCallback(async (projectId: string) => {
 		const result = await sessionShowProject(projectId);
-		if (result.kind === "failed") rpcErrorToast(new Error(result.error), "detach failed");
+		if (result.kind === "failed") rpcErrorToast(new Error(result.failure.message), "detach failed");
 	}, []);
 
 	/** Create a session in a Project by sending its first prompt. The prompt
@@ -205,7 +205,7 @@ export function useRpc() {
 		) => {
 			const result = await sessionCreate(projectId, text, options);
 			if (result.kind === "failed") {
-				rpcErrorToast(new Error(result.error), "new session failed");
+				rpcErrorToast(new Error(result.failure.message), "new session failed");
 			}
 			return result.kind === "settled";
 		},
@@ -219,14 +219,14 @@ export function useRpc() {
 	 * the alias, possibly onto a newer session. */
 	const openLatest = useCallback(async () => {
 		const result = await sessionLatest();
-		if (result.kind === "failed") rpcErrorToast(new Error(result.error), "open latest failed");
+		if (result.kind === "failed") rpcErrorToast(new Error(result.failure.message), "open latest failed");
 	}, []);
 
 	/** Back to the Launcher: unbind server-side (the commit is the Session
 	 * component's, on a successful detach), then clear local state. */
 	const detach = useCallback(async () => {
 		const result = await sessionShowLauncher();
-		if (result.kind === "failed") rpcErrorToast(new Error(result.error), "detach failed");
+		if (result.kind === "failed") rpcErrorToast(new Error(result.failure.message), "detach failed");
 	}, []);
 
 	/** End a session's runtime, then move its file under the trash prefix
