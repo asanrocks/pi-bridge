@@ -501,12 +501,14 @@ export class Daemon {
 	/** Attach `conn` to one Worker observation: the Connection mints the
 	 * attachment generation and supplies the frame sink before the observation
 	 * exists, so the initial sync it emits during acquisition already belongs to
-	 * the new attachment. The returned target is what its session verbs address. */
+	 * the new attachment. The returned generation and target are what the
+	 * transition's reply names. */
 	private async attach(
 		host: WorkerHost,
 		conn: Connection,
 		open: (sink: WorkerObservationSink) => Promise<ObservedSession>,
-	): Promise<SessionTarget> {
+		operationId?: string,
+	): Promise<{ target: SessionTarget; generation: number }> {
 		return conn.attach(async (sink) => {
 			const observed = await open(sink);
 			// The commands name the target this observation serves: a later
@@ -520,7 +522,7 @@ export class Daemon {
 				observation: observed.observation,
 				commands: bindWorkerCommands(host.service, observed.target, observed.observation),
 			};
-		});
+		}, operationId);
 	}
 
 	private daemonVerbs: DaemonVerbs = {
@@ -544,23 +546,26 @@ export class Daemon {
 			try {
 				const host = this.routing.route(projectId);
 				if (host === undefined) return { ok: false, error: `Unknown project: ${projectId}` };
-				const target = await this.attach(host, conn, (sink) =>
+				const attached = await this.attach(host, conn, (sink) =>
 					host.service.observeSession({ projectId, stem }, { cursor: cursor ?? null, sink }),
 				);
-				return { ok: true, session: sessionRefOf(target) };
+				return { ok: true, session: sessionRefOf(attached.target), generation: attached.generation };
 			} catch (err) {
 				return { ok: false, error: (err as Error).message };
 			}
 		},
 
-		newSession: async (projectId, conn, text, options) => {
+		newSession: async (projectId, conn, text, options, attribution) => {
 			try {
 				const host = this.routing.route(projectId);
 				if (host === undefined) return { ok: false, error: `Unknown project: ${projectId}` };
-				const target = await this.attach(host, conn, (sink) =>
-					host.service.createSession(projectId, { text, ...options, sink }),
+				const attached = await this.attach(
+					host,
+					conn,
+					(sink) => host.service.createSession(projectId, { text, ...options, sink }),
+					attribution.operationId,
 				);
-				return { ok: true, session: sessionRefOf(target) };
+				return { ok: true, session: sessionRefOf(attached.target), generation: attached.generation };
 			} catch (err) {
 				return { ok: false, error: (err as Error).message };
 			}

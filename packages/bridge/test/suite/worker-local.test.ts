@@ -228,7 +228,7 @@ async function connectTo(
 		conn,
 		clientWs,
 		frames,
-		ref: { projectId: target.projectId, stem: target.stem, sessionId: target.sessionId },
+		ref: { projectId: target.target.projectId, stem: target.target.stem, sessionId: target.target.sessionId },
 	};
 }
 

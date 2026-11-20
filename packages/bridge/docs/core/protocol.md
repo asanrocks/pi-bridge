@@ -103,13 +103,15 @@ is attached to the already selected session and has no address. The initial
 sync is emitted before later live patches on that Connection.
 
 A creation's initial sync carries the `newSession` request's `operationId`:
-the Connection stamps it onto the frame it emits inside the transition (the
-attach is synchronous within it), and onto the reply. The id names the
-*operation*, not the resulting Session — the address does not exist until the
-server allocates the file — so a client's selection owner can admit the frame
-only while the intent that sent the request still owns the view. Frames
-without an `operationId` (opens, re-attaches, reconnects) select nothing on
-their own: the client admits them only as re-assertions of the rendered
+the Connection passes the id to the attach, and the frame sink that attach
+created stamps the one address-bearing frame it emits with it — the attribution
+belongs to that acquisition, not to the Connection, so no later transition's
+frames can be attributed to a creation. The id also appears in the reply. It
+names the *operation*, not the resulting Session — the address does not exist
+until the server allocates the file — so a client's selection owner can admit
+the frame only while the intent that sent the request still owns the view.
+Frames without an `operationId` (opens, re-attaches, reconnects) select nothing
+on their own: the client admits them only as re-assertions of the rendered
 address or through an in-flight transition it owns.
 
 `SessionRef` is `{ projectId, sessionId, stem }`. `projectId` and `stem` are
@@ -118,10 +120,10 @@ the client address; `sessionId` is the durable cache and activation key. A
 separate total-order cursor for Project history pagination and is not a
 Document prefix cursor.
 
-**Attachment generations (architecture.md §7).** Every observation frame — a
-replace, a
-patch (live or initial sync), a `session_closed`, and a `pull` reply —
-carries a required `generation`: the attachment that produced it, one mint
+### Attachment generations
+
+Every observation frame — a replace, a patch (live or initial sync), a
+`session_closed`, and a `pull` reply — carries a required `generation`: the attachment that produced it, one mint
 per attach on its Connection. Ownership on the wire is not optional: a
 frame without a generation is a protocol violation and is dropped. An
 address-bearing frame (a replace, a cursor-aware initial-sync patch)
@@ -135,6 +137,18 @@ instead of filling the successor with the old observation's values. The
 mirror takes this decision once (`Mirror.applyFrame`, and `admitsGeneration`
 for a pull reply), so the transport that received a frame holds no admission
 rule of its own (`core/sync.md §The Mirror`).
+
+The two attachment replies — `openSession` and `newSession` — name the same
+attachment: each carries the `generation` the attach minted, which is the value
+every frame of that attach carries. One attachment, one identity: the reply and
+the frame are not two events whose order a client infers, and the initial-sync
+frame is emitted before the reply that reports it. A client therefore confirms a
+commit by comparing the reply's generation with the one its frame installed
+(`web/architecture.md §Session selection`); a reply naming a generation it never
+installed is a violation, and it claims no attachment. The other direction
+needs no assumption either: a frame that arrives after the reply it belongs to
+installs the attachment of the address on screen, because no other attachment
+is held for it.
 
 A push is unsolicited. `queue_changed`, `session_settled`,
 `daemon_info_changed`, `worker_unavailable`, and `session_closed` do not alter
@@ -301,8 +315,8 @@ cannot read.
 | `renameSession` | Attached Session | `{ ok: true }`; the name change arrives as a queue row update, and the Project's cached history is invalidated. |
 | `navigate` | Attached Session | `{ ok: true }`; changes `status.leafId` and rebuilds the agent branch context. |
 | `pull` | Attached Session and its observation's demand | `{ ok: true, values: { entryId, fieldPath, value }[], generation }`. Provisional paths become the observation's live demand; committed paths are one-shot. `generation` is the attachment generation current when the request was admitted (see *Attachment generations*), so a reply that lands after a reattach is dropped. |
-| `openSession` | Project plus `stem`; reattaches this Connection | `OpenSessionReply`: `{ ok: true, session: SessionRef }`, the address the Connection attached to; an open creates nothing, so it carries no operation id. The initial `replace` or cursor patch is pushed before the reply. An optional `PrefixCursor` selects the delta path. |
-| `newSession` | Project; first prompt text and an `operationId` are required | `NewSessionReply`: `{ ok: true, session: SessionRef, operationId }` — the id is required, because the client's selection owner matches the creation's initial sync on it. Model/thinking choices are applied and the first prompt is admitted before attach (a `model` pick without a level resolves one as a fresh session on that model — see `ProjectInfo.defaultThinkingLevel`); initial sync carries the in-flight turn and the operation id. Refused admission leaves no empty live Session. A missing `operationId` is refused — an unattributed creation cannot be admitted by a selection owner. |
+| `openSession` | Project plus `stem`; reattaches this Connection | `OpenSessionReply`: `{ ok: true, session: SessionRef, generation }`, the address the Connection attached to and the generation of that attachment; an open creates nothing, so it carries no operation id. The initial `replace` or cursor patch is pushed before the reply, and carries the same `generation`. An optional `PrefixCursor` selects the delta path. |
+| `newSession` | Project; first prompt text and an `operationId` are required | `NewSessionReply`: `{ ok: true, session: SessionRef, generation, operationId }` — the id is required, because the client's selection owner matches the creation's initial sync on it, and `generation` names the attachment both the reply and that frame belong to. Model/thinking choices are applied and the first prompt is admitted before attach (a `model` pick without a level resolves one as a fresh session on that model — see `ProjectInfo.defaultThinkingLevel`); initial sync carries the in-flight turn and the operation id. Refused admission leaves no empty live Session. A missing `operationId` is refused — an unattributed creation cannot be admitted by a selection owner. |
 | `detach` | This Connection | `{ ok: true }`; releases the attachment and returns the client to Project-level navigation. |
 | `trashSession` | Project plus `stem` | `{ ok: true }` after the live Activation (if any) is disposed and the session file is moved under the reserved trash prefix; the session's location record is dropped. The file survives but is no longer discovered, and its stem is no longer addressable; the queue delta and the Project's history invalidation reach observers. Attached Connections are detached and receive a `session_closed` push. Fails when no durable file exists to move. |
 | `listSessions` | Project plus optional `SessionListCursor` | `{ ok: true, sessions, hasMore, nextCursor? }`; a paginated history query, no Document push. |

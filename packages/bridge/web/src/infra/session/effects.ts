@@ -70,7 +70,9 @@ export function prepareEffect(
 /** The open RPC effect. Value-only: sends the RPC and returns its outcome.
  * The commit, the rollback, the fallback, and the caller's settlement are all
  * the step's — a caller therefore never reads published state before the
- * decision it awaited has been applied. */
+ * decision it awaited has been applied. The reply's attachment generation
+ * travels with the outcome, so the step confirms the commit the frame made
+ * instead of assuming the frame arrived. */
 export function openRpcEffect(
 	wire: SessionWire,
 	view: SessionView & { kind: "session" },
@@ -83,7 +85,13 @@ export function openRpcEffect(
 			try {
 				const rpc = await wire.openSession(view.projectId, view.stem, cursor);
 				if (rpc?.ok) {
-					return { kind: "openSettled", intent, result: { kind: "settled" }, ref: rpc.session, reply };
+					return {
+						kind: "openSettled",
+						intent,
+						result: { kind: "settled" },
+						generation: rpc.generation,
+						reply,
+					};
 				}
 				return {
 					kind: "openSettled",
@@ -105,8 +113,10 @@ export function openRpcEffect(
 
 /** The creation RPC effect (the newSession verb). Value-only: sends the
  * RPC carrying the creation's operation id and returns its outcome — the
- * server stamps the same id onto the transition's initial-sync frame, so
- * the commit decision in the step can attribute both. */
+ * server stamps the same id onto the transition's initial-sync frame, so a
+ * selection owner can attribute the frame that installs the address. The
+ * reply's own attachment generation is not carried: a creation selects no
+ * view, so the step has nothing to confirm it against. */
 export function createRpcEffect(
 	wire: SessionWire,
 	message: ControllerMessage & { kind: "create" },
@@ -116,9 +126,7 @@ export function createRpcEffect(
 		run: async () => {
 			try {
 				const rpc = await wire.newSession(projectId, text, { operationId, images, model, thinkingLevel });
-				if (rpc?.ok) {
-					return { kind: "createSettled", operationId, result: { kind: "settled" }, ref: rpc.session, reply };
-				}
+				if (rpc?.ok) return { kind: "createSettled", operationId, result: { kind: "settled" }, reply };
 				return {
 					kind: "createSettled",
 					operationId,

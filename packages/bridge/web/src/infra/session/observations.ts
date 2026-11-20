@@ -17,16 +17,16 @@
 import { promoteCandidate } from "./candidate.ts";
 import type { ControllerMessage } from "./messages.ts";
 import { commitObservation, landLauncher, restoreView } from "./selection.ts";
-import type { ControllerState } from "./state.ts";
-import { sessionKey } from "./state.ts";
+import { type ControllerState, holdsAttachment, sessionKey } from "./state.ts";
 import type { StepOutcome, StepRuntime } from "./step.ts";
 
 /** An address-bearing initial sync. With an opening intent it commits only for
  * that intent's own address — the slot always holds the newest intent, so a
  * match is the whole admission test — and the candidate is promoted for a delta
- * frame. Without one, only a creation's attributed frame or a re-assert of the
- * committed attachment may commit. The consequence (cache write or repair) runs
- * here, inside the step, so an ignored frame can neither publish nor persist. */
+ * frame. Without one, only a creation's attributed frame or the frame that
+ * installs the displayed address may commit. The consequence (cache write or
+ * repair) runs here, inside the step, so an ignored frame can neither publish
+ * nor persist. */
 export function onSync(
 	state: ControllerState,
 	message: Extract<ControllerMessage, { kind: "sync" }>,
@@ -63,7 +63,7 @@ export function onSync(
 					view: intent.view,
 					attachment: { ref, generation: message.generation },
 				},
-				intent: { ...intent, synced: true, candidate: null },
+				intent: { ...intent, candidate: null },
 			},
 		};
 	}
@@ -77,7 +77,6 @@ export function onSync(
 					view: { kind: "session", projectId: ref.projectId, stem: ref.stem },
 					attachment: { ref, generation: message.generation },
 				},
-				superseded: state.superseded === key ? null : state.superseded,
 			},
 		};
 	}
@@ -86,17 +85,15 @@ export function onSync(
 		// creation's sync selects nothing.
 		return { state };
 	}
-	// No opening or creation intent: a re-assert of the already-rendered address
-	// is the only frame left that may commit. It is idempotent by definition and
-	// never a takeover, because it must come from the committed attachment.
-	if (state.current.view.kind !== "session" || sessionKey(state.current.view) !== key) {
-		// It names a view nothing admitted.
-		return { state };
-	}
-	// The generation names the attachment the frame belongs to, so a mismatch —
-	// or a null committed generation, meaning no observation is committed — is a
-	// frame the view does not hold (architecture.md §7).
-	if (state.current.attachment?.generation !== message.generation) {
+	// No opening or creation intent: only the displayed address can be installed,
+	// and only by the generation this instance holds or by the one that arrives
+	// for an address it holds none of. The two orderings therefore converge: a
+	// frame that precedes the reply installs the attachment the reply then
+	// confirms, and a frame that follows a reply the reply could not confirm
+	// installs the attachment it names.
+	if (!reassertsDisplayedAttachment(state, key, message.generation)) {
+		// It names a view nothing admitted, or an attachment this instance holds
+		// and is not the frame's.
 		return { state };
 	}
 	commitObservation(ref, deps);
@@ -108,9 +105,18 @@ export function onSync(
 				view: { kind: "session", projectId: ref.projectId, stem: ref.stem },
 				attachment: { ref, generation: message.generation },
 			},
-			superseded: state.superseded === key ? null : state.superseded,
 		},
 	};
+}
+
+/** The one rule for a frame no intent owns: it may install the attachment of
+ * the displayed address, and nothing else. A committed generation is re-asserted
+ * only by itself (a frame from a replaced attachment cannot touch the successor);
+ * an address displayed without one — a settled reply whose frame had not arrived
+ * yet — takes the frame that installs it, because nothing else can. */
+function reassertsDisplayedAttachment(state: ControllerState, key: string, generation: number): boolean {
+	if (state.current.view.kind !== "session" || sessionKey(state.current.view) !== key) return false;
+	return state.current.attachment === null || holdsAttachment(state, generation);
 }
 
 /** The host's terminal ownership push for an address. Two paths process it, and
@@ -138,9 +144,7 @@ export function onClosed(
 		cancelledTarget = true;
 	}
 	const endsCommitted =
-		current.attachment?.generation === message.generation &&
-		current.view.kind === "session" &&
-		sessionKey(current.view) === key;
+		current.view.kind === "session" && sessionKey(current.view) === key && holdsAttachment(state, message.generation);
 	if (!cancelledTarget && !endsCommitted) {
 		// A stale close (or one for an address nothing here holds): it
 		// describes an observation the view does not hold.
@@ -172,7 +176,7 @@ export function onClosed(
 			current = { view: { kind: "project", projectId: message.projectId }, attachment: null };
 		}
 	}
-	return { state: { ...state, intent, current, superseded: key } };
+	return { state: { ...state, intent, current } };
 }
 
 /** A Worker withdrew, so the Daemon routes none of its Projects: their homes and

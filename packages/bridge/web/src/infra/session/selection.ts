@@ -39,7 +39,7 @@ import {
 import type { ControllerMessage, Reply } from "./messages.ts";
 import { CLOSED, NOT_CONNECTED } from "./messages.ts";
 import type { ControllerState, CreationIntent, SessionOpening } from "./state.ts";
-import { addressOf, creationOf, openingOf, sessionKey } from "./state.ts";
+import { addressOf, creationOf, holdsAttachment, openingOf, sessionKey } from "./state.ts";
 import type { StepContext, StepOutcome, StepRuntime } from "./step.ts";
 
 // ---------------------------------------------------------------------------
@@ -141,10 +141,6 @@ export function stageOpen(
 	// must not forget which Session is committed); any other stage has none yet.
 	const sessionId =
 		published.projectId === address.projectId && published.stem === address.stem ? published.sessionId : null;
-	// A replaced Session intent never committed; remember its target so its late
-	// initial sync cannot commit over the successor.
-	const replaced = state.intent?.kind === "session" ? state.intent : null;
-	const superseded = replaced !== null ? sessionKey(replaced.view) : state.superseded;
 	const opening: SessionOpening = {
 		kind: "session",
 		id,
@@ -152,7 +148,6 @@ export function stageOpen(
 		mode: options.mode,
 		previous: state.current,
 		reply: options.reply,
-		synced: false,
 		candidate: null,
 	};
 	const aliasRoute =
@@ -177,39 +172,41 @@ export function stageOpen(
 		});
 	}
 	return {
-		state: { ...state, intent: opening, superseded },
+		state: { ...state, intent: opening },
 		effects: [prepareEffect(view, options.sessionIdHint, id, options.reply, runtime.deps)],
 	};
 }
 
-/** Settle an opening transition: confirm (defensively committing the ref the
- * server already pushed), roll back to the previous view, or land on the
- * Project home. The caller settles first, then the slot frees — the transition
- * is over either way, and its candidate goes with it. */
+/** Settle an opening transition: confirm, roll back to the previous view, or land
+ * on the Project home. The caller settles first, then the slot frees — the
+ * transition is over either way, and its candidate goes with it.
+ *
+ * A settle does not commit. The initial-sync frame is the only thing that
+ * installs an attachment, and the reply names the generation that frame carries
+ * (`core/protocol.md §Attachment generations`), so the confirmation is one
+ * identity test against what the frame already installed. A settled reply whose
+ * attachment this instance does not hold — the frame named another generation,
+ * or none arrived — is a protocol violation: the view stays a provisional
+ * address with no attachment and nothing is published, because the mirror's
+ * document still belongs to another attachment. */
 export function settleOpen(
 	state: ControllerState,
 	opening: SessionOpening,
 	result: SessionResult,
-	ref: SessionRef | undefined,
+	confirmedGeneration: number | null,
 	deps: SessionDeps,
 ): ControllerState {
 	// Every settlement path (confirm, rollback, Project-home fallback, a
 	// cancelled straggler) settles the caller exactly once, here.
 	opening.reply?.(result);
 	let current = state.current;
-	let superseded = state.superseded;
 	if (result.kind === "settled") {
-		// The push precedes the reply, so the sync already committed and
-		// installed the attachment. A defensive commit has no generation to
-		// pair with the ref, so it publishes content without claiming an
-		// attachment (commands stay closed until a real frame commits).
-		if (!opening.synced) {
-			if (ref) commitObservation(ref, deps);
+		// The frame installed this attachment and the reply named it, or the view
+		// is showing an address no observation committed (a protocol violation
+		// leaves a provisional paint, never a command target).
+		if (confirmedGeneration === null || !holdsAttachment(state, confirmedGeneration)) {
 			current = { view: opening.view, attachment: null };
 		}
-		// This address is live again: a stale superseded marker for it must not
-		// swallow a later legitimate sync.
-		superseded = superseded === sessionKey(opening.view) ? null : superseded;
 	} else if (opening.mode === "boot") {
 		current = landProjectHome(opening.view.projectId, deps.port);
 	} else {
@@ -222,7 +219,7 @@ export function settleOpen(
 		restoreView(opening.previous, deps.port, deps.wire()?.mirror.document);
 		current = opening.previous;
 	}
-	return { ...state, current, intent: null, superseded };
+	return { ...state, current, intent: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -273,7 +270,7 @@ export function onPrepared(
 		// The owner closed while its cache read was in flight: a closed
 		// instance starts no new work, so this completion sends no RPC
 		// and publishes nothing. It still settles its caller.
-		if (opening !== null) return { state: settleOpen(state, opening, CLOSED, undefined, deps) };
+		if (opening !== null) return { state: settleOpen(state, opening, CLOSED, null, deps) };
 		message.reply?.(CLOSED);
 		return { state };
 	}
@@ -331,7 +328,7 @@ export function onPrepared(
 	if (!wire) {
 		// The connection vanished mid-preparation: settle like a
 		// failed RPC (the caller learns the transition never ran).
-		return { state: settleOpen(state, intent, NOT_CONNECTED, undefined, deps) };
+		return { state: settleOpen(state, intent, NOT_CONNECTED, null, deps) };
 	}
 	return {
 		state: { ...state, intent },
@@ -494,7 +491,7 @@ export function onOpenSettled(
 		message.reply?.(message.result);
 		return { state };
 	}
-	return { state: settleOpen(state, opening, message.result, message.ref, runtime.deps) };
+	return { state: settleOpen(state, opening, message.result, message.generation ?? null, runtime.deps) };
 }
 
 /** The Project-home completion: the caller settles from the step, so its await
@@ -567,15 +564,15 @@ export function onCreate(
 	return { state: { ...state, intent: creation }, effects: [createRpcEffect(wire, message)] };
 }
 
-/** The creation RPC's completion. The push precedes the reply, so the
- * attributed sync has already committed; commit defensively only if it somehow
- * did not, and never over an address that was closed meanwhile. */
+/** The creation RPC's completion. A creation stages no view and restores none,
+ * so this settlement selects nothing: the initial-sync frame installed the
+ * address if it committed, and the step's whole job is to settle the caller and
+ * free the slot. Nothing here can hand a view to a newer intent's successor —
+ * the reply is not a publication. */
 export function onCreateSettled(
 	state: ControllerState,
 	message: Extract<ControllerMessage, { kind: "createSettled" }>,
-	runtime: StepRuntime,
 ): StepOutcome {
-	const { deps } = runtime;
 	const creation = creationOf(state, message.operationId);
 	// A stray completion (a stale or unknown operation): the slot a newer intent
 	// took is not this one's to clear.
@@ -583,34 +580,6 @@ export function onCreateSettled(
 		message.reply?.(message.result);
 		return { state };
 	}
-	// The caller settles after the commit decision below, so its await
-	// never resumes before the view it awaited is published.
 	creation.reply?.(message.result);
-	let current = state.current;
-	if (message.result.kind === "settled" && message.ref) {
-		// The push precedes the reply, so the attributed sync already
-		// committed; commit defensively only if it somehow did not —
-		// and never over an address that was closed meanwhile (the
-		// superseded marker records it).
-		const key = `${message.ref.projectId}/${message.ref.stem}`;
-		const shown = runtime.publishedSelection();
-		const rendered = shown.projectId === message.ref.projectId && shown.stem === message.ref.stem;
-		if (state.superseded !== key && !rendered) commitObservation(message.ref, deps);
-		// A committed sync already installed the attachment; otherwise
-		// the defensive commit publishes content without one.
-		const attached = state.current.attachment;
-		const sameAttachment =
-			attached !== null &&
-			attached.ref.projectId === message.ref.projectId &&
-			attached.ref.stem === message.ref.stem &&
-			attached.ref.sessionId === message.ref.sessionId;
-		if (!sameAttachment) {
-			current = {
-				view: { kind: "session", projectId: message.ref.projectId, stem: message.ref.stem },
-				attachment: null,
-			};
-		}
-	}
-	// The creation is over either way: the slot frees for the next intent.
-	return { state: { ...state, current, intent: null } };
+	return { state: { ...state, intent: null } };
 }

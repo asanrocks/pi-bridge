@@ -102,7 +102,7 @@ export function applyMessage(
 		case "create":
 			return onCreate(state, message, context, runtime);
 		case "createSettled":
-			return onCreateSettled(state, message, runtime);
+			return onCreateSettled(state, message);
 		case "sync":
 			return onSync(state, message, runtime);
 		case "closed":

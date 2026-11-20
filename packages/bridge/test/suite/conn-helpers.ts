@@ -88,7 +88,8 @@ export async function attachTestManager(
 	manager: Manager,
 	ref: SessionRef,
 	cursor: PrefixCursor | null = null,
-): Promise<{ close: () => void }> {
+	operationId?: string,
+): Promise<{ close: () => void; generation: number }> {
 	const runtime = runtimeBuilderFromManager(manager).bind(ref, {
 		incarnation: "test",
 		generation: 1,
@@ -107,7 +108,7 @@ export async function attachTestManager(
 	// One observation's lazy demand, filtered here exactly as the Worker does
 	// it: the Connection holds no subscription set of its own.
 	const demand = new Set<string>();
-	await conn.attach(async (sink) => {
+	const attached = await conn.attach(async (sink) => {
 		endStream = () => sink({ kind: "closed", address: { projectId: ref.projectId, stem: ref.stem } });
 		const observation = capability.observe(
 			{
@@ -154,8 +155,8 @@ export async function attachTestManager(
 				pull: (requests) => stream.pull(requests),
 			}),
 		};
-	});
-	return { close: () => endStream?.() };
+	}, operationId);
+	return { close: () => endStream?.(), generation: attached.generation };
 }
 
 export const mockSessionRef: SessionRef = { projectId: "proj", sessionId: "s1", stem: "2024-01-01_s1" };
@@ -187,8 +188,8 @@ export const mockDaemonVerbs: DaemonVerbs = {
 	setPinnedModels: async () => {},
 	asrCredentials: async () => ({ kind: "device", deviceId: "mock-device" }),
 	textPolish: async (text: string) => `polished: ${text}`,
-	openSession: async () => ({ ok: true, session: mockSessionRef }),
-	newSession: async () => ({ ok: true, session: mockSessionRef }),
+	openSession: async () => ({ ok: true, session: mockSessionRef, generation: 1 }),
+	newSession: async () => ({ ok: true, session: mockSessionRef, generation: 1 }),
 	detach: () => {},
 	trashSession: async () => ({ ok: true }),
 	sessionsChanged: () => {},

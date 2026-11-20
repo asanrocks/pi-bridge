@@ -44,6 +44,13 @@ import {
 // ---------------------------------------------------------------------------
 
 const REF_A: SessionRef = { projectId: "proj", sessionId: "id-a", stem: "a" };
+
+/** A reply as the daemon sends one: the attachment it established, named by the
+ * same generation the initial-sync frame of that attach carries. */
+function attachReply(ref: SessionRef, generation: number): RpcReply {
+	return { id: "x", ok: true, session: ref, generation } as unknown as RpcReply;
+}
+
 const REF_B: SessionRef = { projectId: "proj", sessionId: "id-b", stem: "b" };
 const REF_C: SessionRef = { projectId: "proj", sessionId: "id-c", stem: "c" };
 
@@ -137,7 +144,8 @@ function fakeClient(): FakeClient {
 			openCalls.push({ projectId, stem, cursor });
 			const held = fake.openReplies.shift();
 			return decodeOpenSessionReply(
-				(await held) ?? ({ id: "", ok: true, session: { projectId, sessionId: `id-${stem}`, stem } } as RpcReply),
+				(await held) ??
+					({ id: "", ok: true, session: { projectId, sessionId: `id-${stem}`, stem }, generation: 1 } as RpcReply),
 			);
 		},
 		newSession: async (projectId: string, text: string, options: { operationId: string }) => {
@@ -149,6 +157,7 @@ function fakeClient(): FakeClient {
 						id: "",
 						ok: true,
 						session: { projectId, sessionId: `id-new-${createCalls.length}`, stem: `new-${createCalls.length}` },
+						generation: 1,
 						operationId: options.operationId,
 					} as RpcReply),
 			);
@@ -233,7 +242,7 @@ describe("Navigation", () => {
 		const okA = gate<RpcReply>();
 		fake.openReplies.push(okA.promise);
 		const first = sessionOpen({ projectId: "proj", stem: "a" });
-		okA.open({ id: "x", ok: true, session: REF_A } as unknown as RpcReply);
+		okA.open({ id: "x", ok: true, session: REF_A, generation: 1 } as unknown as RpcReply);
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		await first;
 
@@ -300,7 +309,7 @@ describe("Navigation", () => {
 		// while B was still in flight.
 		openA.open({ id: "x", ok: false, error: "gone" } as unknown as RpcReply);
 		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: null, generation: 1 });
-		openB.open({ id: "x", ok: true, session: REF_B } as unknown as RpcReply);
+		openB.open({ id: "x", ok: true, session: REF_B, generation: 1 } as unknown as RpcReply);
 
 		const result = await openedB;
 		expect(result.kind).toBe("settled");
@@ -367,7 +376,7 @@ describe("Navigation", () => {
 		await vi.waitFor(() => expect(fake.openCalls.length).toBe(1));
 		expect(fake.openCalls[0]!.cursor).toEqual(cursor);
 		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: [DELTA_OP], generation: 1 });
-		replyGate.open({ id: "x", ok: true, session: REF_B } as unknown as RpcReply);
+		replyGate.open({ id: "x", ok: true, session: REF_B, generation: 1 } as unknown as RpcReply);
 		expect((await opened).kind).toBe("settled");
 		// The promoted candidate document replaced the mirror, and the cache
 		// base is the pre-promotion seed.
@@ -403,7 +412,7 @@ describe("Navigation", () => {
 		expect(mid.docAuthority).toBe("seeded");
 
 		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: [DELTA_OP], generation: 1 });
-		replyGate.open({ id: "x", ok: true, session: REF_B } as unknown as RpcReply);
+		replyGate.open({ id: "x", ok: true, session: REF_B, generation: 1 } as unknown as RpcReply);
 		expect((await openedB).kind).toBe("settled");
 		const s = getStore().getState();
 		expect(Object.keys(s.document.entries)).toEqual(["e0"]);
@@ -480,7 +489,7 @@ describe("Navigation", () => {
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, operationId: op, generation: 1 });
 		// A creation's reply always carries its operation id: the decoder
 		// refuses one that does not.
-		reply.open({ id: "x", ok: true, session: REF_A, operationId: op } as unknown as RpcReply);
+		reply.open({ id: "x", ok: true, session: REF_A, generation: 1, operationId: op } as unknown as RpcReply);
 		expect((await created).kind).toBe("settled");
 		const s = getStore().getState();
 		expect(s.currentStem).toBe("a");
@@ -505,7 +514,7 @@ describe("Navigation", () => {
 		expect(s.activeSessionId).toBeNull();
 	});
 
-	it("a creation reply commits defensively only while it owns the view", async () => {
+	it("a creation's reply cannot claim the view a newer intent owns", async () => {
 		const fake = fakeClient();
 		const reply = gate<RpcReply>();
 		fake.createReplies.push(reply.promise);
@@ -521,6 +530,7 @@ describe("Navigation", () => {
 			id: "x",
 			ok: true,
 			session: REF_A,
+			generation: 2,
 			operationId: fake.createCalls[0]!.operationId,
 		} as unknown as RpcReply);
 		expect((await created).kind).toBe("settled"); // the RPC itself succeeded
@@ -558,10 +568,11 @@ describe("Navigation", () => {
 		// A's RPC is admitted before B supersedes it.
 		await vi.waitFor(() => expect(fake.openCalls.length).toBe(1));
 		const openedB = sessionOpen({ projectId: "proj", stem: "b" });
-		openA.open({ id: "x", ok: true, session: REF_A } as unknown as RpcReply);
-		openB.open({ id: "x", ok: true, session: REF_B } as unknown as RpcReply);
-		// Let both settlements apply: B committed (defensively, from its
-		// reply's ref — no sync arrived yet), A was superseded.
+		openA.open(attachReply(REF_A, 1));
+		openB.open(attachReply(REF_B, 1));
+		// B's initial sync installs its attachment (the frame is the only
+		// installer; a reply never commits one), and A was superseded.
+		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: null, generation: 1 });
 		await openedA;
 		await openedB;
 		expect(getStore().getState().currentStem).toBe("b");
@@ -711,7 +722,7 @@ describe("Navigation", () => {
 		// B's delta initial sync still promotes its own candidate; its reply
 		// settles afterwards (the server pushes the sync first).
 		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: [DELTA_OP], generation: 1 });
-		replyB.open({ id: "x", ok: true, session: REF_B } as unknown as RpcReply);
+		replyB.open({ id: "x", ok: true, session: REF_B, generation: 1 } as unknown as RpcReply);
 		await openedB;
 		expect(sessionCacheBase()?.sessionId).toBe("id-b");
 		expect(fake.applyReplaces.length).toBe(1);
@@ -874,6 +885,7 @@ describe("Navigation", () => {
 		resetSessionAppForTests({ wire: () => fake.client });
 		// Commit a view through a generation-2 sync (a reattach on this socket).
 		const opened = sessionOpen({ projectId: "proj", stem: "a" });
+		fake.openReplies.push(Promise.resolve(attachReply(REF_A, 2)));
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 2 });
 		await opened;
 		expect(getStore().getState().currentStem).toBe("a");
@@ -897,6 +909,7 @@ describe("Navigation", () => {
 		const fake = fakeClient();
 		resetSessionAppForTests({ wire: () => fake.client });
 		const opened = sessionOpen({ projectId: "proj", stem: "a" });
+		fake.openReplies.push(Promise.resolve(attachReply(REF_A, 2)));
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 2 });
 		await opened;
 		expect(getStore().getState().currentStem).toBe("a");
@@ -958,7 +971,7 @@ describe("Navigation", () => {
 		const okB = gate<RpcReply>();
 		fake.openReplies.push(okB.promise);
 		const first = sessionOpen({ projectId: "proj", stem: "b" });
-		okB.open({ id: "x", ok: true, session: REF_B } as unknown as RpcReply);
+		okB.open({ id: "x", ok: true, session: REF_B, generation: 1 } as unknown as RpcReply);
 		sessionObserve({ kind: "initial_sync", ref: REF_B, ops: null, generation: 1 });
 		await first;
 
@@ -987,7 +1000,7 @@ describe("Navigation", () => {
 		const okA = gate<RpcReply>();
 		fake.openReplies.push(okA.promise);
 		const first = sessionOpen({ projectId: "proj", stem: "a" });
-		okA.open({ id: "x", ok: true, session: REF_A } as unknown as RpcReply);
+		okA.open({ id: "x", ok: true, session: REF_A, generation: 1 } as unknown as RpcReply);
 		sessionObserve({ kind: "initial_sync", ref: REF_A, ops: null, generation: 1 });
 		await first;
 

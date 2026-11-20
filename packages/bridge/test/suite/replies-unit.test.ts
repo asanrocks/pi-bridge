@@ -78,7 +78,12 @@ describe("decodeOpenSessionReply", () => {
 	const ref = { projectId: "proj", sessionId: "s1", stem: "a" };
 
 	it("reads the address an open attached to", () => {
-		expect(decodeOpenSessionReply(reply({ session: ref }))).toEqual({ id: "r1", ok: true, session: ref });
+		expect(decodeOpenSessionReply(reply({ session: ref, generation: 3 }))).toEqual({
+			id: "r1",
+			ok: true,
+			session: ref,
+			generation: 3,
+		});
 	});
 
 	it("reads a refusal as the host stated it", () => {
@@ -90,11 +95,11 @@ describe("decodeOpenSessionReply", () => {
 	});
 
 	it("fails a success with no address", () => {
-		expect(() => decodeOpenSessionReply(reply({ session: null }))).toThrow(/malformed session/);
+		expect(() => decodeOpenSessionReply(reply({ session: null, generation: 3 }))).toThrow(/malformed session/);
 	});
 
 	it("fails a success with an incomplete address", () => {
-		expect(() => decodeOpenSessionReply(reply({ session: { projectId: "proj", stem: "a" } }))).toThrow(
+		expect(() => decodeOpenSessionReply(reply({ session: { projectId: "proj", stem: "a" }, generation: 3 }))).toThrow(
 			/session\.sessionId/,
 		);
 	});
@@ -104,18 +109,23 @@ describe("decodeNewSessionReply", () => {
 	const ref = { projectId: "proj", sessionId: "s1", stem: "a" };
 
 	it("reads the address and the operation id it attributed", () => {
-		expect(decodeNewSessionReply(reply({ session: ref, operationId: "op-1" }))).toEqual({
+		expect(decodeNewSessionReply(reply({ session: ref, generation: 2, operationId: "op-1" }))).toEqual({
 			id: "r1",
 			ok: true,
 			session: ref,
+			generation: 2,
 			operationId: "op-1",
 		});
 	});
 
 	it("requires an operation id: the selection owner matches on it", () => {
-		expect(() => decodeNewSessionReply(reply({ session: ref }))).toThrow(/operation id/);
-		expect(() => decodeNewSessionReply(reply({ session: ref, operationId: "" }))).toThrow(/operation id/);
-		expect(() => decodeNewSessionReply(reply({ session: ref, operationId: 7 }))).toThrow(/operation id/);
+		expect(() => decodeNewSessionReply(reply({ session: ref, generation: 2 }))).toThrow(/operation id/);
+		expect(() => decodeNewSessionReply(reply({ session: ref, generation: 2, operationId: "" }))).toThrow(
+			/operation id/,
+		);
+		expect(() => decodeNewSessionReply(reply({ session: ref, generation: 2, operationId: 7 }))).toThrow(
+			/operation id/,
+		);
 	});
 
 	it("reads a refusal without demanding the operation id", () => {

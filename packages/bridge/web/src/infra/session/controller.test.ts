@@ -59,6 +59,20 @@ function cacheStoreFor(
 
 const REF: SessionRef = { projectId: "proj", sessionId: "id-a", stem: "a" };
 
+/** The attachment a reply establishes: the ref and the generation the
+ * initial-sync frame of the same attach carries
+ * (`core/protocol.md §Attachment generations`). A fake wire answers with one so
+ * a test exercises the same confirmation the server's reply performs. */
+function attachedReply(ref: SessionRef = REF, generation = 1, operationId?: string): RpcReply {
+	return {
+		id: "",
+		ok: true,
+		session: ref,
+		generation,
+		...(operationId ? { operationId } : {}),
+	} as unknown as RpcReply;
+}
+
 /** A recording implementation of the publication port: the controller's whole
  * outside world, so a test sees every decision without the store. */
 interface RecordingPort extends SessionViewPort {
@@ -192,10 +206,7 @@ function fakeWire(): {
 	failPull(error?: string): void;
 } {
 	const mirror = fakeReplica();
-	let nextOpen: RpcReply | Promise<RpcReply> = {
-		ok: true,
-		session: REF,
-	} as unknown as RpcReply;
+	let nextOpen: RpcReply | Promise<RpcReply> = attachedReply();
 	let nextCreate: RpcReply | Promise<RpcReply> = { ok: false, error: "unused" } as unknown as RpcReply;
 	const openCalls: string[] = [];
 	const held: Array<{
@@ -496,7 +507,7 @@ describe("session controller: requested, displayed, committed", () => {
 		await tick();
 		controller.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 7 });
 		await tick();
-		held.resolve({ ok: true, session: REF } as unknown as RpcReply);
+		held.resolve(attachedReply(REF, 7));
 		await opened;
 		await settle(controller);
 
@@ -717,7 +728,7 @@ describe("session controller: local seed", () => {
 		await tick();
 		fake.mirror.applyReplace(emptyDocument());
 		controller.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 2 });
-		held.resolve({ ok: true, session: REF } as unknown as RpcReply);
+		held.resolve(attachedReply(REF, 2));
 		await opening;
 		const writesBefore = port.writes.length;
 
@@ -1448,7 +1459,7 @@ describe("session controller: one intent owns the view", () => {
 		await tick();
 		fake.mirror.applyReplace(emptyDocument());
 		controller.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 4 });
-		held.resolve({ ok: true, session: REF } as unknown as RpcReply);
+		held.resolve(attachedReply(REF, 4));
 		await opening;
 		expect(controller.sessionCommands()).not.toBeNull();
 
@@ -1549,7 +1560,7 @@ describe("session controller: commands of the committed attachment", () => {
 
 		fake.mirror.applyReplace(emptyDocument());
 		controller.observe({ kind: "initial_sync", ref: REF, ops: null, generation: 3 });
-		held.resolve({ ok: true, session: REF } as unknown as RpcReply);
+		held.resolve(attachedReply(REF, 3));
 		await opening;
 		expect(controller.snapshot().attachment).toEqual({ ref: REF, generation: 3 });
 		expect(controller.sessionCommands()).not.toBeNull();
@@ -1606,5 +1617,125 @@ describe("session controller: commands of the committed attachment", () => {
 		await controller.close();
 		// Closed: the terminal state admits nothing.
 		expect(controller.sessionCommands()).toBeNull();
+	});
+});
+
+describe("session controller: attachment identity", () => {
+	/** The frame the daemon emits for one attach: address-bearing, naming the
+	 * generation that attach minted. */
+	const sync = (generation: number) => ({ kind: "initial_sync", ref: REF, ops: null, generation }) as const;
+
+	it("commits the same attachment whichever of the frame and its reply lands first", async () => {
+		// The frame is the only installer and the reply confirms by generation, so
+		// the two orderings the mailbox can see converge on one attachment.
+		const orders = ["frame-first", "reply-first"] as const;
+		const committed = new Map<string, { ref: SessionRef; generation: number } | null>();
+		const commits = new Map<string, string[]>();
+
+		for (const order of orders) {
+			const port = recordingPort();
+			const client = fakeWire();
+			const held = deferred<RpcReply>();
+			client.replyOpen(held.promise);
+			const controller = createSessionController(deps(port, client.wire));
+
+			const opened = controller.open({ projectId: REF.projectId, stem: REF.stem });
+			await tick();
+			if (order === "frame-first") {
+				controller.observe(sync(5));
+				await tick();
+				held.resolve(attachedReply(REF, 5));
+			} else {
+				held.resolve(attachedReply(REF, 5));
+				await tick();
+				controller.observe(sync(5));
+			}
+			await opened;
+			await settle(controller);
+
+			committed.set(order, controller.snapshot().attachment);
+			commits.set(
+				order,
+				port.writes.filter((write) => write.startsWith("commit:")),
+			);
+			await controller.close();
+		}
+
+		expect(committed.get("frame-first")).toEqual({ ref: REF, generation: 5 });
+		expect(committed.get("reply-first")).toEqual({ ref: REF, generation: 5 });
+		// Both orderings publish the commit once, and it is the frame's write:
+		// the reply never publishes content.
+		expect(commits.get("frame-first")).toHaveLength(1);
+		expect(commits.get("reply-first")).toHaveLength(1);
+	});
+
+	it("a reply naming an attachment no frame installed claims nothing", async () => {
+		// A settled reply whose generation the client never received is a protocol
+		// violation: the mirror still holds another attachment's document, so the
+		// view is a provisional address and publishes no commit.
+		const port = recordingPort();
+		const client = fakeWire();
+		const held = deferred<RpcReply>();
+		client.replyOpen(held.promise);
+		const controller = createSessionController(deps(port, client.wire));
+
+		const opened = controller.open({ projectId: REF.projectId, stem: REF.stem });
+		await tick();
+		held.resolve(attachedReply(REF, 5));
+		await opened;
+		await settle(controller);
+
+		expect(controller.snapshot()).toMatchObject({
+			view: { kind: "session", projectId: REF.projectId, stem: REF.stem },
+			attachment: null,
+			pending: null,
+		});
+		expect(port.writes.some((write) => write.startsWith("commit:"))).toBe(false);
+		expect(controller.sessionCommands()).toBeNull();
+	});
+
+	it("a frame from a replaced attachment never installs over the committed one", async () => {
+		const port = recordingPort();
+		const client = fakeWire();
+		const controller = createSessionController(deps(port, client.wire));
+		const opened = controller.open({ projectId: REF.projectId, stem: REF.stem });
+		await tick();
+		controller.observe(sync(6));
+		await tick();
+		client.replyOpen(attachedReply(REF, 6));
+		await opened;
+		await settle(controller);
+
+		// Same address, older attachment: the generation decides, not the address.
+		controller.observe(sync(5));
+		await tick();
+		expect(controller.snapshot().attachment).toEqual({ ref: REF, generation: 6 });
+
+		// The committed generation still re-asserts.
+		controller.observe(sync(6));
+		await tick();
+		expect(controller.snapshot().attachment).toEqual({ ref: REF, generation: 6 });
+	});
+
+	it("a close of a replaced attachment does not end the committed view", async () => {
+		const port = recordingPort();
+		const client = fakeWire();
+		const controller = createSessionController(deps(port, client.wire));
+		const opened = controller.open({ projectId: REF.projectId, stem: REF.stem });
+		await tick();
+		controller.observe(sync(2));
+		await tick();
+		client.replyOpen(attachedReply(REF, 2));
+		await opened;
+		await settle(controller);
+
+		controller.observe({ kind: "session_closed", projectId: REF.projectId, stem: REF.stem, generation: 1 });
+		await tick();
+		expect(controller.snapshot().attachment).toEqual({ ref: REF, generation: 2 });
+
+		controller.observe({ kind: "session_closed", projectId: REF.projectId, stem: REF.stem, generation: 2 });
+		await tick();
+		expect(controller.snapshot().attachment).toBeNull();
+		expect(controller.snapshot().view).toEqual({ kind: "project", projectId: REF.projectId });
 	});
 });

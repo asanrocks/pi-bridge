@@ -350,8 +350,16 @@ export const RpcFailureReplySchema = closedObject({
 	error: Type.Optional(Type.String()),
 });
 
+/** An attachment reply names the attachment it established, by the same
+ * `generation` every observation frame of that attach carries: the reply and the
+ * frame describe one attachment, not two events whose order the client infers. */
 export const OpenSessionReplySchema = Type.Union([
-	closedObject({ id: Type.String(), ok: Type.Literal(true), session: SessionRefSchema }),
+	closedObject({
+		id: Type.String(),
+		ok: Type.Literal(true),
+		session: SessionRefSchema,
+		generation: Type.Number(),
+	}),
 	closedObject({ id: Type.String(), ok: Type.Literal(false), error: Type.Optional(Type.String()) }),
 ]);
 
@@ -360,6 +368,7 @@ export const NewSessionReplySchema = Type.Union([
 		id: Type.String(),
 		ok: Type.Literal(true),
 		session: SessionRefSchema,
+		generation: Type.Number(),
 		operationId: Type.String(),
 	}),
 	closedObject({ id: Type.String(), ok: Type.Literal(false), error: Type.Optional(Type.String()) }),

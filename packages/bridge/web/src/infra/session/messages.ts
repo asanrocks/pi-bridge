@@ -13,6 +13,10 @@
 //
 // An intent's identity is the reactor epoch of the message that admitted it and
 // nothing else: no counter beside it, and no second epoch to compare against.
+// The attachment an intent acquires is identified by the generation the host
+// mints for it (`core/protocol.md §Attachment generations`): the frames and the
+// reply of one attach carry it, so "is this the attachment I hold" is one
+// comparison against a value the host decided.
 // ============================================================================
 
 import type { ImageContent, ModelRef, PatchOp } from "../../../../src/core/document/contract.ts";
@@ -91,7 +95,11 @@ export type ControllerMessage =
 			kind: "openSettled";
 			intent: number;
 			result: SessionResult;
-			ref?: SessionRef;
+			/** The attachment generation the reply names: the same value the frames
+			 * this transition caused carry, so the step confirms a commit by one
+			 * comparison instead of keeping a flag for it. Absent on a refusal,
+			 * which names no attachment. */
+			generation?: number;
 			/** Settles a superseded straggler's caller (its pending slot is gone). */
 			reply?: Reply;
 	  }
@@ -113,12 +121,13 @@ export type ControllerMessage =
 			thinkingLevel?: string;
 			reply?: Reply;
 	  }
-	// The creation RPC's completion.
+	// The creation RPC's completion. A creation selects no view: the initial-sync
+	// frame installed the address when it committed, and this settlement only
+	// frees the slot.
 	| {
 			kind: "createSettled";
 			operationId: string;
 			result: SessionResult;
-			ref?: SessionRef;
 			reply?: Reply;
 	  }
 	// The host's terminal ownership push for an address, carrying the

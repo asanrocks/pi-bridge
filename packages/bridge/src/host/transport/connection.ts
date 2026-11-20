@@ -62,12 +62,6 @@ export class Connection {
 	 * a run of live patches that differs only in the appended string sends
 	 * that string alone on this socket. */
 	private codec = new CompactCodec();
-	/** The operation id of the newSession transition currently in flight, if
-	 * any: the transition's attach happens synchronously inside the verb
-	 * (transitions serialize on this Connection), so the initial-sync frame
-	 * the handle emits in that window is exactly that creation's — and gets
-	 * its operation id stamped here, where the wire envelope is built. */
-	private syncAttribution: string | null = null;
 	private _disposed = false;
 	/** Serialized attachment-changing transitions (see runTransition),
 	 * drained at disposal so a transition still in flight when the socket
@@ -129,18 +123,25 @@ export class Connection {
 		return this._disposed;
 	}
 
-	/** Establish this Connection's attachment. The generation is minted before
-	 * the opening transition runs, so the initial-sync frame it emits during
-	 * acquisition already names the new attachment (architecture.md §7); a socket that
-	 * closed while the transition was in flight releases the observation it
-	 * produced instead of pinning a runtime nothing would ever release. */
-	async attach(open: SessionOpener): Promise<SessionTarget> {
+	/** Establish this Connection's attachment and report the generation minted
+	 * for it — the reply names that same generation. The generation is minted
+	 * before the opening transition runs, so the initial-sync frame it emits
+	 * during acquisition already names the new attachment (architecture.md §7);
+	 * a socket that closed while the transition was in flight releases the
+	 * observation it produced instead of pinning a runtime nothing would ever
+	 * release.
+	 *
+	 * `attribution` is a creation's operation id. This call's frame sink captures
+	 * it, so the frames it stamps are exactly the address-bearing frames this
+	 * acquisition emitted: the window belongs to the attach, not to whichever
+	 * transition happens to be running. */
+	async attach(open: SessionOpener, attribution?: string): Promise<{ target: SessionTarget; generation: number }> {
 		// The generation is minted before the transition runs, so the frames the
 		// new observation emits during acquisition already belong to it. The
 		// previous attachment stays installed until the new one exists: a failed
 		// open must leave the Connection on the Session it still holds.
 		const generation = this.attachmentGeneration + 1;
-		const attached = await open((frame) => this.deliverObservation(frame, generation));
+		const attached = await open((frame) => this.deliverObservation(frame, generation, attribution));
 		if (this._disposed) {
 			await attached.observation.release();
 			throw new Error("connection closed");
@@ -157,22 +158,19 @@ export class Connection {
 		} catch {
 			// An already-released observation (a terminal close) is not an error.
 		}
-		return attached.target;
+		return { target: attached.target, generation };
 	}
 
 	/** Deliver one Worker frame, stamped with the attachment generation that
-	 * produced it. A terminal frame always crosses the wire — the client's
-	 * generation rule drops a stale one — but only the current attachment's
-	 * terminal frame may end the attachment: a close of the observation a
-	 * switch just left (its release can race a concurrent archive move) must
-	 * not detach the successor server-side. */
-	private deliverObservation(frame: WorkerObservationFrame, generation: number): void {
+	 * produced it and — for the address-bearing frame of a creation — the
+	 * operation id that admitted the creation. A terminal frame always crosses
+	 * the wire — the client's generation rule drops a stale one — but only the
+	 * current attachment's terminal frame may end the attachment: a close of the
+	 * observation a switch just left (its release can race a concurrent archive
+	 * move) must not detach the successor server-side. */
+	private deliverObservation(frame: WorkerObservationFrame, generation: number, operationId?: string): void {
 		if (frame.kind === "replace") {
-			this.send({
-				...frame,
-				generation,
-				...(this.syncAttribution !== null ? { operationId: this.syncAttribution } : {}),
-			});
+			this.send({ ...frame, generation, ...(operationId !== undefined ? { operationId } : {}) });
 			return;
 		}
 		if (frame.kind === "patch") {
@@ -182,9 +180,7 @@ export class Connection {
 			const attributed = {
 				...frame,
 				generation,
-				...(frame.session !== undefined && this.syncAttribution !== null
-					? { operationId: this.syncAttribution }
-					: {}),
+				...(frame.session !== undefined && operationId !== undefined ? { operationId } : {}),
 			};
 			this.send(attributed);
 			return;
@@ -320,7 +316,12 @@ export class Connection {
 					this.runTransition(m.id, async () => {
 						const result = await this.daemonVerbs.openSession(m.projectId, m.stem, this, m.cursor ?? null);
 						if (result.ok) {
-							this.send({ id: m.id, ok: true, session: result.session } satisfies OpenSessionReply);
+							this.send({
+								id: m.id,
+								ok: true,
+								session: result.session,
+								generation: result.generation,
+							} satisfies OpenSessionReply);
 						} else this.sendReply(m.id, false, result.error);
 					});
 					break;
@@ -328,30 +329,26 @@ export class Connection {
 				case "newSession": {
 					const m = msg;
 					this.runTransition(m.id, async () => {
-						// Attribute this transition's initial sync: the attach happens
-						// synchronously inside the verb (this Connection's transitions
-						// serialize), so the frame the handle emits in this window is
-						// exactly this creation's. The finally clears the window before
-						// any later transition runs.
-						this.syncAttribution = m.operationId;
-						try {
-							const result = await this.daemonVerbs.newSession(m.projectId, this, m.text, {
-								images: m.images,
-								model: m.model,
-								thinkingLevel: m.thinkingLevel,
-							});
-							if (result.ok) {
-								this.send({
-									id: m.id,
-									ok: true,
-									session: result.session,
-									operationId: m.operationId,
-								} satisfies NewSessionReply);
-							} else {
-								this.sendReply(m.id, false, result.error);
-							}
-						} finally {
-							this.syncAttribution = null;
+						// The creation's operation id reaches the attach, which stamps it on
+						// the address-bearing frame that attach emits. It is not held on the
+						// Connection, so no other transition's frames can be attributed to it.
+						const result = await this.daemonVerbs.newSession(
+							m.projectId,
+							this,
+							m.text,
+							{ images: m.images, model: m.model, thinkingLevel: m.thinkingLevel },
+							{ operationId: m.operationId },
+						);
+						if (result.ok) {
+							this.send({
+								id: m.id,
+								ok: true,
+								session: result.session,
+								generation: result.generation,
+								operationId: m.operationId,
+							} satisfies NewSessionReply);
+						} else {
+							this.sendReply(m.id, false, result.error);
 						}
 					});
 					break;

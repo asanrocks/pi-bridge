@@ -431,6 +431,11 @@ replies. Frames without an `id` are server pushes. RPC replies carry
 acknowledgement, query data, or an error; Document state arrives only through
 pushes.
 
+An attachment transition crosses both channels with one identity: the reply
+names the `generation` its initial-sync frame carries, and the frame is emitted
+before the reply (`core/protocol.md §Attachment generations`). A client never
+infers from arrival order which attachment it holds — it compares generations.
+
 The push contract is:
 
 - `replace` carries a `SessionRef`, a complete wire-projected Document, and

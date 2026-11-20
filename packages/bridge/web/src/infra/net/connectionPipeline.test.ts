@@ -62,6 +62,7 @@ function fakeClient(): {
 		openSession: async (projectId: string, stem: string) => ({
 			ok: true,
 			session: { projectId, sessionId: `id-${stem}`, stem },
+			generation: 1,
 		}),
 	} as unknown as BridgeClient;
 	return { client, mirror };

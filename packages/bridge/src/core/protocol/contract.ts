@@ -749,18 +749,22 @@ export type CompactReply = RpcReplyFor<"compact">;
 export type RecoverTurnReply = RpcReplyFor<"recoverTurn">;
 
 /** How an attachment transition ended, as the Daemon reports it to the
- * Connection: the address it attached to, or its refusal. A refusal leaves the
- * Connection on the attachment it already held. */
-export type AttachOutcome = { ok: true; session: SessionRef } | { ok: false; error?: string };
+ * Connection: the address it attached to and the generation minted for it, or
+ * its refusal. The generation is the one the Connection stamped on the frames
+ * the attach emitted, so the reply and those frames name one attachment. A
+ * refusal leaves the Connection on the attachment it already held. */
+export type AttachOutcome = { ok: true; session: SessionRef; generation: number } | { ok: false; error?: string };
 
-/** The reply of `openSession`: the address this Connection attached to. An
- * open creates nothing, so it carries no operation id. */
+/** The reply of `openSession`: the address this Connection attached to and the
+ * generation of that attachment. An open creates nothing, so it carries no
+ * operation id. */
 export type OpenSessionReply = RpcReplyFor<"openSession">;
 
-/** The reply of `newSession`: the address, plus the operation id the host
- * attributed the creation's initial-sync frame and this reply with. Required
- * — the client's selection owner admits that frame only while the intent that
- * sent the request still owns the view, and the id is what it matches on. */
+/** The reply of `newSession`: the address, the attachment generation, and the
+ * operation id the host attributed the creation's initial-sync frame and this
+ * reply with. The id is required — the client's selection owner admits that
+ * frame only while the intent that sent the request still owns the view, and
+ * the id is what it matches on before any generation exists to compare. */
 export type NewSessionReply = RpcReplyFor<"newSession">;
 
 /** Every verb's successful reply, by verb. The map is the reply schemas: a

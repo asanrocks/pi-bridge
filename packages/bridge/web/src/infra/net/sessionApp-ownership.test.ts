@@ -90,7 +90,11 @@ function recordingClient(): RecordingClient {
 		mirror: { document: emptyDocument(), revision: 0, applyReplace: () => {} },
 		openSession: async (projectId: string, stem: string) => {
 			calls.push(`open:${stem}`);
-			return { ok: true, session: { projectId, stem, sessionId: `id-${stem}` } } as unknown as RpcReply;
+			return {
+				ok: true,
+				session: { projectId, stem, sessionId: `id-${stem}` },
+				generation: 1,
+			} as unknown as RpcReply;
 		},
 		detach: async () => {
 			calls.push("detach");

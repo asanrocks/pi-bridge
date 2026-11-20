@@ -559,11 +559,24 @@ Observation delivery is typed — the pipeline hands over
 `SessionObservation` values (initial sync, live patch, terminal close,
 routing removal) through one seam (`navigationObservation`), deciding nothing
 itself — and every observation frame carries the attachment generation that
-produced it (architecture.md §7): the controller records the generation of the
-frame that
-committed the view, a re-assert or `session_closed` from any other generation
-never commits or ends the view (same address or not; a null committed
-generation means no observation is committed, so nothing re-asserts).
+produced it (architecture.md §7). The frame is the only installer of an
+attachment, and its generation is the only identity the controller compares
+(`holdsAttachment`): a re-assert or `session_closed` naming another generation
+never commits or ends the view, same address or not.
+
+The replies name that same attachment
+(`core/protocol.md §Attachment generations`), and confirming a commit is one
+comparison against it: the
+controller keeps no "did my frame arrive" flag. The two orderings therefore
+converge. A frame that lands first installs the attachment and the reply then
+matches it; a frame that lands after a reply the reply could not confirm
+installs the attachment of the address on screen, because the instance holds
+none for it and no other frame may. A settled reply naming a generation the
+instance never installed is a protocol violation: the view stays a provisional
+address with no attachment and no commit is published, because the mirror's
+document still belongs to another attachment. A creation's reply selects
+nothing at all — a creation stages no view and restores none, so its settlement
+only frees the intent slot.
 
 The controller also owns the replica and its publication. The transport has
 already applied a frame to `DocumentMirror`; a live patch is buffered (never

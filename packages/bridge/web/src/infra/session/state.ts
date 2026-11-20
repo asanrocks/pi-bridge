@@ -10,9 +10,17 @@
 //
 // The intent's `id` is the reactor epoch of the message that admitted it: the
 // reactor never reuses one, so it needs no counter beside it. A replaced intent
-// is not remembered; the one thing that outlives it is the target whose late
-// frame must not commit (`superseded`), because server ordering means only the
-// latest lost target can still deliver.
+// is not remembered and needs no marker: a completion carries the identity of
+// the intent that admitted it, and an observation frame is admitted by the
+// address and attachment generation it names.
+//
+// The commitment is one value, `attachment`, and one comparison,
+// `holdsAttachment`. The host mints an attachment generation per attach and
+// names it on every frame and on the transition's reply
+// (`core/protocol.md §Attachment generations`), so "is this the attachment this
+// instance holds" is a numeric identity test. No second marker records a
+// generation the instance gave up on: a frame the view does not hold fails the
+// same comparison.
 //
 // Not state: the cached prefix a prepare read (message-carried, so an effect
 // cannot write the view) and the reply callbacks (they settle a caller, not the
@@ -38,8 +46,9 @@ import type {
 import type { Reply } from "./messages.ts";
 
 /** A Session being opened. Two phases: staged (the prepare effect is reading the
- * cache), then admitted (the open RPC is on the wire, `synced` still false), then
- * committed (an address-bearing initial sync installed the attachment). */
+ * cache), then admitted (the open RPC is on the wire, no address-bearing frame
+ * yet), then committed (an address-bearing initial sync installed the
+ * attachment). */
 export interface SessionOpening {
 	readonly kind: "session";
 	/** Identity: the epoch of the message that admitted this intent. A
@@ -53,8 +62,6 @@ export interface SessionOpening {
 	readonly previous: { readonly view: SessionView; readonly attachment: CommittedAttachment | null };
 	/** Settles the caller from the step that decides this intent's outcome. */
 	readonly reply: Reply | undefined;
-	/** True once an address-bearing initial sync committed this intent's target. */
-	readonly synced: boolean;
 	/** The document the prepare seeded (`core/sync.md`), promoted by the delta
 	 * commit that follows and discarded with the intent. */
 	readonly candidate: SessionCandidate | null;
@@ -95,10 +102,6 @@ export interface ControllerState {
 	readonly current: { readonly view: SessionView; readonly attachment: CommittedAttachment | null };
 	/** The one intent that may still decide the view. */
 	readonly intent: Intent | null;
-	/** The address whose late observation must not commit: the target the last
-	 * Session intent lost before committing, or the address a terminal close
-	 * ended. Committing the address again clears it. */
-	readonly superseded: string | null;
 }
 
 /** A fresh state per instance: nothing here is shared between two controllers. */
@@ -106,8 +109,15 @@ export function initialState(): ControllerState {
 	return {
 		current: { view: { kind: "launcher" }, attachment: null },
 		intent: null,
-		superseded: null,
 	};
+}
+
+/** The one attachment-identity test: the generation this instance holds, and no
+ * other, is the one a frame may re-assert or a terminal close may end. A null
+ * attachment holds no generation, so a frame the view never installed fails
+ * here — as does a frame from an attachment this instance already replaced. */
+export function holdsAttachment(state: ControllerState, generation: number): boolean {
+	return state.current.attachment !== null && state.current.attachment.generation === generation;
 }
 
 /** The address a view names. The store adapter uses the same projection, so a
@@ -147,7 +157,9 @@ function pendingOf(state: ControllerState): SessionSnapshot["pending"] {
 			kind: "open",
 			target: { projectId: intent.view.projectId, stem: intent.view.stem },
 			mode: intent.mode,
-			committed: intent.synced,
+			// The commit names the intent's own view, so an attachment held on the
+			// intent's address is this intent's commit.
+			committed: state.current.attachment !== null && sessionKey(state.current.view) === sessionKey(intent.view),
 		};
 	}
 	if (intent.kind === "creation") {

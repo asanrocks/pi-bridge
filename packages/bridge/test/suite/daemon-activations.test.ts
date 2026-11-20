@@ -873,11 +873,20 @@ describe("daemon: session activation", () => {
 		const projectId = basename(a).toLowerCase();
 
 		const id = send(ws, { verb: "newSession", projectId, text: "hello", operationId: "op-1" });
-		const reply = (await waitForReply(frames, id)) as unknown as { ok: boolean; session: SessionRef };
+		const reply = (await waitForReply(frames, id)) as unknown as {
+			ok: boolean;
+			session: SessionRef;
+			generation: number;
+		};
 		expect(reply.ok).toBe(true);
 		expect(reply.session.projectId).toBe(projectId);
 		expect(reply.session.stem).toContain(reply.session.sessionId);
-		await waitForPush(frames, "replace");
+		const sync = (await waitForPush(frames, "replace")) as Record<string, unknown>;
+		// One attachment: the reply names the generation the initial-sync frame
+		// carries, and the frame carries the creation's operation id — the
+		// attribution the Daemon hands to the attach, not a Connection field.
+		expect(reply.generation).toBe(sync.generation);
+		expect(sync.operationId).toBe("op-1");
 
 		const listId = send(ws, { verb: "listQueue" });
 		const list = (await waitForReply(frames, listId)) as unknown as {

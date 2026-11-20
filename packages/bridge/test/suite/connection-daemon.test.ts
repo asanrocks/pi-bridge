@@ -640,7 +640,7 @@ describe("Connection + Daemon", () => {
 			openSession: async (_projectId, _stem, conn) => {
 				await openGate;
 				await attachTestManager(conn, managerB, refB, null);
-				return { ok: true, session: refB };
+				return { ok: true, session: refB, generation: 1 };
 			},
 			sessionsChanged: (projectId) => sessionsChanged.push(projectId),
 		};
@@ -690,7 +690,7 @@ describe("Connection + Daemon", () => {
 			openSession: async (_projectId, stem) => {
 				opened.push(stem);
 				if (opened.length === 1) await firstGate;
-				return { ok: true, session: { ...mockSessionRef, stem } };
+				return { ok: true, session: { ...mockSessionRef, stem }, generation: 1 };
 			},
 		};
 		new Connection(serverWs, verbs, null, false);
@@ -734,7 +734,7 @@ describe("Connection + Daemon", () => {
 			openSession: async (_projectId, stem) => {
 				opened.push(stem);
 				if (opened.length === 1) await firstGate;
-				return { ok: true, session: { ...mockSessionRef, stem } };
+				return { ok: true, session: { ...mockSessionRef, stem }, generation: 1 };
 			},
 		};
 		const conn = new Connection(serverWs, verbs, null, false);

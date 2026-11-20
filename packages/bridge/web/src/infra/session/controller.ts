@@ -108,10 +108,9 @@ function observationMessage(event: SessionObservation): ControllerMessage | null
 	return { kind: "projectsRemoved", projectIds: [...event.projectIds] };
 }
 
-/** Build one controller. All state — the reactor, the intent slot, the
- * superseded target, the cache base, the buffered live operations, the pending
- * demand, and their schedules — belongs to this instance and is discarded by
- * `close`. */
+/** Build one controller. All state — the reactor, the intent slot, the committed
+ * attachment, the cache base, the buffered live operations, the pending demand,
+ * and their schedules — belongs to this instance and is discarded by `close`. */
 export function createSessionController(deps: SessionDeps): SessionController {
 	let closed = false;
 	const isClosed = (): boolean => closed;

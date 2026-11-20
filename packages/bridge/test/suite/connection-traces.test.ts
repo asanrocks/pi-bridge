@@ -207,11 +207,16 @@ function makeBundle(): Bundle {
 			const ref = await attachObserved(conn, worker, (sink) =>
 				worker.observeSession({ projectId: "proj", stem }, { cursor: cursor ?? null, sink }),
 			);
-			return { ok: true, session: ref };
+			return { ok: true, session: ref, generation: 1 };
 		},
-		newSession: async (_projectId, conn, text) => {
-			const ref = await attachObserved(conn, worker, (sink) => worker.createSession("proj", { text, sink }));
-			return { ok: true, session: ref };
+		newSession: async (_projectId, conn, text, _options, attribution) => {
+			const ref = await attachObserved(
+				conn,
+				worker,
+				(sink) => worker.createSession("proj", { text, sink }),
+				attribution.operationId,
+			);
+			return { ok: true, session: ref, generation: 1 };
 		},
 		detach: (conn) => conn.detach(),
 		trashSession: async () => ({ ok: false, error: "unused" }),
@@ -243,15 +248,16 @@ async function attachObserved(
 	conn: Connection,
 	worker: LocalWorker,
 	open: (sink: WorkerObservationSink) => Promise<ObservedSession>,
+	operationId?: string,
 ): Promise<SessionRef> {
-	const target = await conn.attach(async (sink) => {
+	const { target } = await conn.attach(async (sink) => {
 		const observed = await open(sink);
 		return {
 			target: observed.target,
 			observation: observed.observation,
 			commands: bindWorkerCommands(worker, observed.target, observed.observation),
 		};
-	});
+	}, operationId);
 	return { projectId: target.projectId, stem: target.stem, sessionId: target.sessionId };
 }
 

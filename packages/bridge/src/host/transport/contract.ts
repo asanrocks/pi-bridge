@@ -64,12 +64,17 @@ export interface DaemonAttachmentVerbs {
 	 * the attach (ADR 12 slice); a refused admission disposes the fresh
 	 * activation, so no empty session is ever created. Optional `images`
 	 * attach to the first prompt; optional `model` is applied before
-	 * admission (the Project home's pre-session model choice). */
+	 * admission (the Project home's pre-session model choice).
+	 *
+	 * `attribution` is the creation's operation id, handed to the attach so the
+	 * address-bearing frame it emits names the creation. It travels here, not on
+	 * the Connection, because it belongs to one acquisition. */
 	newSession: (
 		projectId: string,
 		conn: Connection,
 		text: string,
-		options?: { images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string },
+		options: { images?: ImageContent[]; model?: ModelRef; thinkingLevel?: string } | undefined,
+		attribution: { readonly operationId: string },
 	) => Promise<AttachOutcome>;
 	/** Release this Connection's attachment (activation stays alive for GC). */
 	detach: (conn: Connection) => void;
