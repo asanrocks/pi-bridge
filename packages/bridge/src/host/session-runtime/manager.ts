@@ -1,84 +1,46 @@
-import { join } from "node:path";
+// ============================================================================
+// Manager — the pi-facing execution surface of one Session runtime.
+//
+// This is the composition root of the component and nothing more: the pi runtime
+// is built by `runtime-bootstrap.ts`, the canonical Document and its publication
+// boundary are owned by `publication.ts`, the reading of pi's event stream by
+// `activity.ts`, the one run pi does not report by `recovery-run.ts`, and the
+// context readout by `context-usage.ts`. What is left — and what belongs here —
+// is the verbs with their timing policy, the event fold that decides which owner
+// sees an event, and the joinable teardown.
+//
+// The Manager is internal to the component: the Worker holds the runtime handle
+// `create.ts` wraps around it, never this surface (host/runtime.md §Session runtime).
+// ============================================================================
+
 import type { Model, ThinkingLevel } from "@earendil-works/pi-ai/compat";
-import type { AgentSession, AgentSessionEvent, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import {
-	type AgentSessionServices,
-	type CreateAgentSessionRuntimeFactory,
-	createAgentSessionFromServices,
-	createAgentSessionRuntime,
-	createAgentSessionServices,
-	estimateProjectedContextTokens,
-	getAgentDir,
-	getDefaultSessionDir,
+import type {
+	AgentSessionEvent,
 	ModelRuntime,
-	type ContextUsage as PiContextUsage,
 	SessionManager,
 	SettingsManager,
+	ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import {
-	type ContextUsage,
-	computeRecoverableTurn,
-	type Document,
-	GIT_STAMP_CUSTOM_TYPE,
-	type ImageContent,
-	type ModelRef,
-	type Patch,
-	type PrefixCursor,
-	type RecoverableTurnKind,
-	type SessionCommandArgs,
-	type SessionCommandName,
-	type SessionCommandResult,
-	type SessionOutcome,
-	type SessionRef,
-	statusOp,
+import type {
+	Document,
+	ImageContent,
+	ModelRef,
+	Patch,
+	PrefixCursor,
+	SessionCommandArgs,
+	SessionCommandName,
+	SessionCommandResult,
+	SessionRef,
 } from "../../core/index.ts";
-import { buildInterruptedToolsRelay } from "../../core/recovery.ts";
 import type { AgentToolProvider } from "../agent-control/contract.ts";
 import type { GitStampDeps } from "../git-stamps/contract.ts";
 import { createGitStampExtensionWithTrigger } from "../git-stamps/index.ts";
 import { createRuntimeActivity } from "./activity.ts";
+import { contextUsageOf } from "./context-usage.ts";
 import type { ContextMail, SessionActivity, SessionObserver, Settlement } from "./contract.ts";
 import { createSessionPublication } from "./publication.ts";
-
-// ============================================================================
-// Helpers
-// ============================================================================
-
-/** Convert pi's ContextUsage to the bridge's ContextUsage type.
- *
- * pi reports `tokens: null` after a compaction: the last trusted assistant
- * usage predates the boundary, and pi will not present a pre-boundary
- * measurement as the current context. The projection still has a size, and it
- * is exactly what the summary produced (pi's own `estimatedTokensAfter` for
- * the run), so the readout shows that projection estimate — the same estimate
- * pi computes for the percent in every other case — marked `estimated` rather
- * than a question mark until the next response. The next settled assistant
- * replaces it with measured usage and clears the marker. */
-function toBridgeContextUsage(pi: PiContextUsage | undefined, session: AgentSession): ContextUsage | null {
-	if (!pi) return null;
-	if (pi.tokens !== null) {
-		return { tokens: pi.tokens, contextWindow: pi.contextWindow, percent: pi.percent, estimated: false };
-	}
-	const tokens = estimateProjectedContextTokens(
-		session.sessionManager.buildSessionProjection(),
-		session.sessionManager.getBranch(),
-	).tokens;
-	return { tokens, contextWindow: pi.contextWindow, percent: (tokens / pi.contextWindow) * 100, estimated: true };
-}
-
-/** The session's context usage, or null when there is no model window to measure against. */
-function getContextUsageOption(session: AgentSession): ContextUsage | null {
-	return toBridgeContextUsage(session.getContextUsage(), session);
-}
-
-/** The repair per recovery kind (ADR 16): whether recovery branches past
- * the dead entry (the navigate machinery), and how the run restarts —
- * silently (no transcript addition) or with a visible relay prompt. */
-const RECOVERY_REPAIRS: Record<RecoverableTurnKind, { branch: boolean; restart: "continue" | "prompt" }> = {
-	failedTurn: { branch: true, restart: "continue" },
-	unfinishedTurn: { branch: false, restart: "continue" },
-	interruptedTools: { branch: true, restart: "prompt" },
-};
+import { createTurnRecovery } from "./recovery-run.ts";
+import { createPiRuntime } from "./runtime-bootstrap.ts";
 
 // ============================================================================
 // Types
@@ -133,17 +95,6 @@ export type ConnectionHandle = SessionObserver;
 export type CompletionTimedCommands = {
 	[K in SessionCommandName]: (...args: SessionCommandArgs<K>) => Promise<SessionCommandResult<K>>;
 };
-
-/** The message a `turn_end` carries. */
-type TurnMessage = Extract<AgentSessionEvent, { type: "turn_end" }>["message"];
-
-/** pi's stop reason as the outcome vocabulary: an aborted or failed assistant
- * message ends the run that way; anything else finished it. */
-function outcomeOf(message: TurnMessage): SessionOutcome {
-	if (message.role !== "assistant") return "completed";
-	if (message.stopReason === "aborted") return "aborted";
-	return message.stopReason === "error" ? "error" : "completed";
-}
 
 export interface Manager {
 	/** The canonical Document — mutated by the Manager, read by Connections. */
@@ -311,31 +262,32 @@ function contextMessage(
 
 export async function createManager(options: CreateManagerOptions = {}): Promise<Manager> {
 	const cwd = options.cwd ?? process.cwd();
-	const agentDir = options.agentDir ?? getAgentDir();
-	const settingsManager = options.settingsManager ?? SettingsManager.create(cwd, agentDir);
-	const modelRuntime = options.modelRuntime ?? (await ModelRuntime.create({ authPath: join(agentDir, "auth.json") }));
-	// Pin the session directory to this Manager's agentDir. SessionManager.create
-	// would otherwise derive it from the process-global agent dir, so a daemon
-	// started with a custom agentDir (tests, embeddings) would allocate new
-	// sessions outside its Project's session storage (architecture.md §2).
-	const sessionDir = getDefaultSessionDir(cwd, agentDir);
-	const sessionManager = options.sessionManager ?? SessionManager.create(cwd, sessionDir);
-
-	if (options.sessionPath) {
-		sessionManager.setSessionFile(options.sessionPath);
-	}
-
-	const activityListeners = new Set<() => void>();
-	/** Text admitted into this Session, for a blocked agent wait to yield on. */
-	const inputListeners = new Set<() => void>();
-	/** Ends of a compaction, for a context fragment that must survive it. */
-	const compactedListeners = new Set<() => void>();
 	// host/git-stamps.md: one bundle per Manager that enables stamps. An activation
 	// serves exactly one session for its lifetime (architecture.md §2), so the host
 	// trigger never rebinds. The bundle is the whole runtime seam: factory, host
 	// trigger, terminal lifetime. Null when disabled: the factory is never
 	// bundled and the host user-bash trigger is never fired.
 	const gitStamps = options.gitStamps === false ? null : createGitStampExtensionWithTrigger(options.gitStampDeps);
+
+	const pi = await createPiRuntime({
+		cwd,
+		...(options.agentDir === undefined ? {} : { agentDir: options.agentDir }),
+		...(options.sessionPath === undefined ? {} : { sessionPath: options.sessionPath }),
+		...(options.modelRuntime === undefined ? {} : { modelRuntime: options.modelRuntime }),
+		...(options.settingsManager === undefined ? {} : { settingsManager: options.settingsManager }),
+		...(options.sessionManager === undefined ? {} : { sessionManager: options.sessionManager }),
+		...(options.model === undefined ? {} : { model: options.model }),
+		...(options.customTools === undefined ? {} : { customTools: options.customTools }),
+		...(options.agentTools === undefined ? {} : { agentTools: options.agentTools }),
+		gitStamps,
+	});
+	const { session, sessionManager, runtime } = pi;
+
+	const activityListeners = new Set<() => void>();
+	/** Text admitted into this Session, for a blocked agent wait to yield on. */
+	const inputListeners = new Set<() => void>();
+	/** Ends of a compaction, for a context fragment that must survive it. */
+	const compactedListeners = new Set<() => void>();
 
 	// In-flight tool anchors and the live phase word belong to the runtime
 	// activity owner: they are this session's interpretation of pi's event
@@ -347,10 +299,6 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		},
 	});
 
-	// ── Event processing (captured in closure) ──
-
-	let unsubscribe: (() => void) | null = null;
-
 	/** Admission is the signal: a refused prompt never woke an agent wait, and the
 	 * count is what a blocked wait compares against its own snapshot. */
 	let inputSequence = 0;
@@ -358,6 +306,49 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		inputSequence += 1;
 		for (const l of inputListeners) l();
 	};
+
+	/** The canonical Document and its publication boundary. pi enters only
+	 * through this source: the authoritative entry read and the status sample.
+	 * The Manager keeps execution — the verbs, recovery, disposal — and asks
+	 * this owner for every Document write and publication decision. */
+	const publication = createSessionPublication({
+		source: {
+			readEntries: (from) => sessionManager.readEntries(from),
+			status: (usage) => ({
+				model: session.model ? { provider: session.model.provider, modelId: session.model.id } : undefined,
+				thinkingLevel: session.thinkingLevel,
+				contextUsage: usage ? contextUsageOf(session) : undefined,
+			}),
+		},
+	});
+
+	/**
+	 * Bring the Document up to date with pi's entry list and live status.
+	 *
+	 * The single publication boundary (`publication.refresh`) does the work; this
+	 * wrapper is the Manager's own caller of it, adding the recovery gate: a
+	 * recovery continuation (ADR 16) runs outside pi's settle events while the
+	 * Document reports idle, so its live forms survive until the continuation's
+	 * own compensated end asks for a settle boundary. The owner is created below;
+	 * the reference is read at call time and never during construction.
+	 */
+	const refresh = (options: { settle?: boolean; emit?: boolean; usage?: boolean } = {}): Patch | null =>
+		publication.refresh({
+			settle: options.settle === true && !recovery.isRunning(),
+			...(options.emit === undefined ? {} : { emit: options.emit }),
+			// A settle request samples usage even when the recovery gate suppresses the
+			// settle itself: the readout moved, and only the live forms must survive.
+			...(options.usage === true || options.settle === true ? { usage: true } : {}),
+		});
+
+	const recovery = createTurnRecovery({
+		session,
+		sessionManager,
+		document: () => publication.document,
+		refresh: (settleOptions) => refresh(settleOptions),
+		publish: (ops) => publication.publish(ops),
+		notifySettled: (settlement) => publication.notifySettled(settlement),
+	});
 
 	const processEvent = (event: AgentSessionEvent) => {
 		// The projection owns both halves: the live form of the item in flight and
@@ -387,18 +378,16 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			const execution = event.type === "agent_settled";
 			// Settle boundary: drop live forms that will never persist and re-derive
 			// the recovery kind, except while a recovery continuation still runs.
-			publication.refresh({ settle: execution && recoveryRun === null });
+			publication.refresh({ settle: execution && !recovery.isRunning() });
 			// Notify connections that the session has settled — the first turn
 			// after newSession writes the session file, and listeners can rescan
 			// to pick up the now-on-disk metadata (name, message count, etc.).
 			// The execution also reports how the run ended: the abort flag from
 			// this event, else the last turn's stop reason.
-			if (event.type === "turn_end") runOutcome = outcomeOf(event.message);
-			const settlement: Settlement = execution
-				? { boundary: "execution", outcome: event.aborted ? "aborted" : runOutcome }
-				: { boundary: "turn" };
-			if (execution) runOutcome = "completed";
-			publication.notifySettled(settlement);
+			if (event.type === "turn_end") recovery.noteTurnOutcome(event.message);
+			publication.notifySettled(
+				execution ? { boundary: "execution", outcome: recovery.takeOutcome(event.aborted) } : { boundary: "turn" },
+			);
 		}
 
 		// host/git-stamps.md: a persisted user bash entry (a `!`/`!!` command) is a Git
@@ -416,111 +405,36 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		}
 	};
 
-	const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd: runtimeCwd, sessionManager: sm }) => {
-		const agentTools = options.agentTools?.provider.toolsFor(options.agentTools.parent) ?? [];
-		const services: AgentSessionServices = await createAgentSessionServices({
-			cwd: runtimeCwd,
-			agentDir,
-			settingsManager,
-			modelRuntime,
-			// host/git-stamps.md: the bridge bundles the git-stamp writer into the
-			// runtime's extension set.
-			resourceLoaderOptions:
-				gitStamps === null
-					? undefined
-					: {
-							extensionFactories: [
-								{
-									name: GIT_STAMP_CUSTOM_TYPE,
-									factory: gitStamps.factory,
-									hidden: true,
-								},
-							],
-						},
-		});
-		const result = await createAgentSessionFromServices({
-			services,
-			sessionManager: sm,
-			model: options.model,
-			customTools: [...(options.customTools ?? []), ...agentTools],
-		});
-		return {
-			...result,
-			services,
-			diagnostics: services.diagnostics,
-		};
-	};
-
-	const runtime = await createAgentSessionRuntime(createRuntime, {
-		cwd,
-		agentDir,
-		sessionManager,
-	});
-
-	const session = runtime.session;
-	await session.bindExtensions({});
-
-	// ADR 16: an in-flight recovery continuation (agent.continue(), which runs
-	// outside pi's _runAgentPrompt wrapper). AgentSession.isStreaming stays
-	// false while it runs, so session.abort()'s idle-wait does not cover it —
-	// the Manager tracks the run itself, and abort/dispose await it before
-	// treating the session as settled.
-	let recoveryRun: Promise<void> | null = null;
-	/** The outcome of the run in progress, from the last turn's stop reason:
-	 * `agent_settled` repeats only the abort flag, not how the run ended. */
-	let runOutcome: SessionOutcome = "completed";
-	/** True while this Manager owns the stop (a Stop verb or a disposal): the
-	 * recovery continuation's end is reported here rather than by pi, so it has
-	 * to know a stop caused it. */
-	let stopping = false;
-
-	/** The canonical Document and its publication boundary. pi enters only
-	 * through this source: the authoritative entry read and the status sample.
-	 * The Manager keeps execution — the runtime, the verbs, recovery, disposal —
-	 * and asks this owner for every Document write and publication decision. */
-	const publication = createSessionPublication({
-		source: {
-			readEntries: (from) => sessionManager.readEntries(from),
-			status: (usage) => ({
-				model: session.model ? { provider: session.model.provider, modelId: session.model.id } : undefined,
-				thinkingLevel: session.thinkingLevel,
-				contextUsage: usage ? getContextUsageOption(session) : undefined,
-			}),
-		},
-	});
-
 	// Subscribe to pi events
-	unsubscribe = session.subscribe(processEvent);
-
-	/**
-	 * Bring the Document up to date with pi's entry list and live status.
-	 *
-	 * The single publication boundary (`publication.refresh`) does the work; this
-	 * wrapper is the Manager's own caller of it, adding the recovery gate: a
-	 * recovery continuation (ADR 16) runs outside pi's settle events while the
-	 * Document reports idle, so its live forms survive until the continuation's
-	 * own compensated end asks for a settle boundary.
-	 */
-	const refresh = (options: { settle?: boolean; emit?: boolean; usage?: boolean } = {}): Patch | null =>
-		publication.refresh({
-			settle: options.settle === true && recoveryRun === null,
-			...(options.emit === undefined ? {} : { emit: options.emit }),
-			// A settle request samples usage even when the recovery gate suppresses the
-			// settle itself: the readout moved, and only the live forms must survive.
-			...(options.usage === true || options.settle === true ? { usage: true } : {}),
-		});
-
-	// The memoized teardown (see dispose): null until the first call.
-	let disposed: Promise<void> | null = null;
-	const settleRecoveryRun = async (): Promise<void> => {
-		if (recoveryRun) await recoveryRun.catch(() => {});
-	};
+	const unsubscribe = session.subscribe(processEvent);
 
 	/** Idle boundary: install silent entries (labels, extension entries) and
 	 * refresh status. Refused mid-run, where the event path owns publication. */
 	function tryReconcile(): void {
 		if (publication.document.status.isStreaming || publication.document.status.isCompacting) return;
 		refresh({ settle: true });
+	}
+
+	async function setSessionModel(provider: string, modelId: string): Promise<void> {
+		const model = pi.modelRuntime.getModel(provider, modelId);
+		if (!model) throw new Error(`Model not found: ${provider}/${modelId}`);
+		await session.setModel(model);
+		tryReconcile();
+	}
+
+	function setSessionThinkingLevel(level: string): void {
+		session.setThinkingLevel(level as ThinkingLevel);
+		tryReconcile();
+	}
+
+	/** The refusals of the mutation line. The client gates on the same state, but
+	 * the daemon is the enforcement point for second tabs and raw RPC: a branch
+	 * or an append that lands mid-run would swap the LLM context under it. */
+	function refuseWhileInFlight(action: string): void {
+		const status = publication.document.status;
+		if (status.isStreaming || status.isCompacting) {
+			throw new Error(action);
+		}
 	}
 
 	/** The stateless client API's worker-side adapter: a send carries its
@@ -542,9 +456,12 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			session.model !== undefined &&
 			session.model.provider === model.provider &&
 			session.model.id === model.modelId;
-		if (model !== undefined && !same) await mgr.setModel(model.provider, model.modelId);
-		if (thinkingLevel !== undefined) await mgr.setThinkingLevel(thinkingLevel);
+		if (model !== undefined && !same) await setSessionModel(model.provider, model.modelId);
+		if (thinkingLevel !== undefined) setSessionThinkingLevel(thinkingLevel);
 	}
+
+	// The memoized teardown (see dispose): null until the first call.
+	let disposed: Promise<void> | null = null;
 
 	// ── Manager object ────────────────────────────────────────────────────
 
@@ -698,15 +615,15 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			session.clearQueue();
 			// The recovery continuation's end is reported by this Manager, not by
 			// pi (ADR 16), so a stop has to be visible while it settles.
-			stopping = true;
+			recovery.beginStop();
 			try {
 				await session.abort();
 				// A recovery continuation is invisible to session.abort()'s idle-wait
 				// (ADR 16); await it so Stop's flush semantics hold — the aborted
 				// tail is persisted and derived before the reply.
-				await settleRecoveryRun();
+				await recovery.settle();
 			} finally {
-				stopping = false;
+				recovery.endStop();
 			}
 		},
 
@@ -720,11 +637,9 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		async compact(customInstructions?: string) {
 			// pi's compact() begins with `await this.abort()`: admitting one during
 			// a turn would kill the run under the client's back, bypassing Stop's
-			// steer salvage. The client gates on the same state; the daemon is the
-			// enforcement point for second tabs and raw RPC. A recovery
-			// continuation (ADR 16) runs outside pi's streaming flag, so it is
-			// checked separately.
-			if (publication.document.status.isStreaming || recoveryRun !== null) {
+			// steer salvage. A recovery continuation (ADR 16) runs outside pi's
+			// streaming flag, so it is checked separately.
+			if (publication.document.status.isStreaming || recovery.isRunning()) {
 				throw new Error("Cannot compact while a turn is running");
 			}
 			if (publication.document.status.isCompacting) {
@@ -740,15 +655,11 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		},
 
 		async setModel(provider: string, modelId: string) {
-			const model = modelRuntime.getModel(provider, modelId);
-			if (!model) throw new Error(`Model not found: ${provider}/${modelId}`);
-			await session.setModel(model);
-			tryReconcile();
+			await setSessionModel(provider, modelId);
 		},
 
 		async setThinkingLevel(level: string) {
-			session.setThinkingLevel(level as ThinkingLevel);
-			tryReconcile();
+			setSessionThinkingLevel(level);
 		},
 
 		async renameSession(name: string) {
@@ -758,11 +669,8 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		async setLabel(entryId: string, label: string) {
 			// Mutation lock, same rationale as navigate: the append lands at the
 			// session leaf, and interleaving a metadata entry with a pending turn
-			// buys nothing — labels are never urgent. The client guards too, but
-			// the daemon is the enforcement point for second tabs and raw RPC.
-			if (publication.document.status.isStreaming || publication.document.status.isCompacting) {
-				throw new Error("Cannot set a label while a turn is in flight");
-			}
+			// buys nothing — labels are never urgent.
+			refuseWhileInFlight("Cannot set a label while a turn is in flight");
 			sessionManager.appendLabelChange(entryId, label === "" ? undefined : label);
 			// appendLabelChange appends without an AgentSessionEvent. The refresh
 			// reads it from the entry list, which is why a silent append needs no
@@ -773,12 +681,8 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		async navigate(entryId: string | null) {
 			// Server-side mutation lock: branching swaps the LLM context under the
 			// running turn (agent.state.messages is rebuilt below), so a navigate
-			// during an in-flight turn or compaction would corrupt the run. The
-			// client disables this path, but the daemon is the enforcement point —
-			// a second tab or raw RPC must not fork mid-turn either.
-			if (publication.document.status.isStreaming || publication.document.status.isCompacting) {
-				throw new Error("Cannot navigate while a turn is in flight");
-			}
+			// during an in-flight turn or compaction would corrupt the run.
+			refuseWhileInFlight("Cannot navigate while a turn is in flight");
 			if (entryId === null) {
 				sessionManager.resetLeaf();
 			} else {
@@ -796,89 +700,8 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 			tryReconcile();
 		},
 
-		async recoverTurn(): Promise<"retry" | "continue"> {
-			// Same mutation lock as navigate: recovery branches (swapping the LLM
-			// context) and then starts a run.
-			if (publication.document.status.isStreaming || publication.document.status.isCompacting) {
-				throw new Error("Cannot recover while a turn is in flight");
-			}
-			const info = computeRecoverableTurn(publication.document);
-			if (!info) {
-				throw new Error("No failed or interrupted turn to recover");
-			}
-			const repair = RECOVERY_REPAIRS[info.kind];
-			// The relay must be built from the pre-branch leaf path: the dangling
-			// assistant and its completed results leave the path when recovery
-			// branches past them, and the relay carries bounded copies of exactly
-			// those. ("Continue." is the interruptedTools fallback for the
-			// killed-mid-run shape, whose results stay on the path.)
-			const relay =
-				repair.restart === "prompt" ? buildInterruptedToolsRelay(publication.document, info) : "Continue.";
-
-			// Branch past the dead entry — the navigate verb's exact machinery —
-			// except unfinishedTurn, whose tail is already a valid continuation
-			// boundary (fully-answered tool results, no final assistant), so the
-			// run is simply continued from where it stopped.
-			if (repair.branch) {
-				const target = publication.document.entries[info.entryId];
-				if (!target || target.parentId === null) {
-					throw new Error("Recovery target has no parent to branch to");
-				}
-				sessionManager.branch(target.parentId);
-				// Intentional coupling to pi internals (same as navigate): the
-				// abandoned tail must leave agent.state.messages before the
-				// continued run sends its context to the LLM.
-				session.agent.state.messages = sessionManager.buildSessionContext().messages;
-				// Same boundary as navigate: the projection re-reads pi's leaf and
-				// re-derives what the new selection describes.
-				tryReconcile();
-			}
-			// interruptedTools: a visible relay through AgentSession's normal
-			// machinery (retry, overflow recovery, steering, settle events). It
-			// preserves completed results and marks calls with unknown outcomes;
-			// records are bounded and treated as untrusted data.
-			if (repair.restart === "prompt") {
-				await session.prompt(relay, {
-					source: "rpc",
-					streamingBehavior: "steer",
-					preflightResult: () => {},
-				});
-				return "continue";
-			}
-
-			// failedTurn/unfinishedTurn: the silent re-request. agent.continue()
-			// runs outside pi's _runAgentPrompt wrapper (its only public
-			// continuation entry), so this run gets no auto-retry/overflow
-			// handling and fires no agent_settled — the event the Document's
-			// isStreaming reset and the settle refresh key on. The run is
-			// tracked (abort/dispose await it via the Manager), and the finally
-			// compensates on every exit path (success, error, abort); the
-			// missing retry loop is an accepted limitation (ADR 16).
-			const run = session.agent.continue();
-			recoveryRun = run;
-			let failed = false;
-			try {
-				await run;
-			} catch (err) {
-				failed = true;
-				throw err;
-			} finally {
-				recoveryRun = null;
-				if (publication.document.status.isStreaming) {
-					publication.publish([statusOp("isStreaming", false)]);
-				}
-				// The continuation's own compensated end drops the live forms pi never
-				// settled, now that the recovery gate no longer holds them.
-				refresh({ settle: true });
-				// The recovery run's own end is the execution boundary: its
-				// continuation runs outside pi's turn loop (ADR 16), which is also
-				// why its outcome comes from this scope rather than a stop reason.
-				publication.notifySettled({
-					boundary: "execution",
-					outcome: stopping ? "aborted" : failed ? "error" : "completed",
-				});
-			}
-			return "retry";
+		recoverTurn() {
+			return recovery.recover();
 		},
 
 		dispose(): Promise<void> {
@@ -895,12 +718,12 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 				//    the scope closes and drained below.
 				// A disposal is a stop: the execution it finalizes did not finish, and
 				// the outcome says so rather than being withheld (host/runtime.md §Queue publication).
-				stopping = true;
+				recovery.beginStop();
 				try {
 					await session.abort();
-					await settleRecoveryRun();
+					await recovery.settle();
 				} finally {
-					stopping = false;
+					recovery.endStop();
 				}
 				// 2. Stop event-driven observations, then drain the observation
 				//    scope BEFORE the runtime goes: every observation the
@@ -910,10 +733,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 				//    starts once teardown proceeds past this point, and no append
 				//    reaches a runtime being torn down. A no-op when stamps were
 				//    never bound.
-				if (unsubscribe) {
-					unsubscribe();
-					unsubscribe = null;
-				}
+				unsubscribe();
 				await gitStamps?.end();
 				// 3. Tear down the pi runtime.
 				await runtime.dispose();

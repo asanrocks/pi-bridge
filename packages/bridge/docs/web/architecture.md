@@ -227,8 +227,11 @@ connection and event paths.
 `src/viewmodel/` is the pure projection boundary from a Document to renderable
 data, and it is one component: `index.ts` is the only public entry (thin value
 re-exports), `contract.ts` is its type-only contract, and the implementation
-modules (`projection`, `viewModelProjection`, `identity`, `navigation`,
-`summary`, `pulls`, `models`, and the sibling parsers) are private. The entry
+modules are private: `projection` (the fold over the leaf path), `turns`
+(structure pass and turn identity), `blocks` (flatten pass and block identity),
+`timing` (turn-span and deliberation estimates), `usage` (context accounting),
+`git-changes`, `agent-mail`, `viewModelProjection`, `identity`, `navigation`,
+`summary`, `pulls`, `models`, and the sibling parsers. The entry
 declares the modules it may re-export, so a new helper beside them stays private
 until it is added to that list. `scripts/check-bridge-boundaries.mjs`
 enforces both directions — an outside import may reach only the entry or the

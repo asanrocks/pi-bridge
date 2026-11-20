@@ -571,10 +571,17 @@ header supplies the durable cache identity.
 for one Session. Its public surface is `session-runtime/index.ts` (the runtime
 handle and factory) and `session-runtime/contract.ts` (the types). The entry
 wraps the constants in `actor.ts` and the factory in `create.ts`. Inside, the
-component splits on what is pi and what is not: `manager.ts` is the private
-execution core (the runtime, its verbs, recovery, disposal), and
-`publication.ts` owns the canonical Document, the refresh boundary, and the
-fan-out; `activity.ts` owns the interpretation of pi's event stream. A
+component splits by ownership. `manager.ts` is the composition root: the verbs
+with this surface's completion timing, the event fold that decides which owner
+sees an event, and the joinable teardown. `runtime-bootstrap.ts` builds the pi
+runtime from options — settings, model runtime, session manager, the session
+directory pinned to the runtime's `agentDir`, and the git-stamp writer in the
+extension set. `publication.ts` owns the canonical Document, the refresh
+boundary, and the fan-out; `activity.ts` owns the interpretation of pi's event
+stream; `recovery-run.ts` owns the ADR 16 continuation pi reports no settle
+event for, together with how a reported run ended; `context-usage.ts` turns
+pi's reading into the Document's readout, including the post-compaction
+estimate. A
 source-level check
 (`scripts/check-bridge-boundaries.mjs`, part of the root `npm run check`)
 rejects an import of an internal file from outside the component, and the
