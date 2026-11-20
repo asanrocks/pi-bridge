@@ -22,7 +22,7 @@
 // observation, so a Connection never holds a subscription set of its own.
 // ============================================================================
 
-import type { GetDaemonInfoReply, ListSessionsReply, RpcHandlerVerb, RpcVerbDrift } from "../../core/index.ts";
+import type { GetDaemonInfoReply, RpcHandlerVerb, RpcVerbDrift } from "../../core/index.ts";
 
 import type { HandlerMessage, VerbContext, VerbHandlerFor } from "./contract.ts";
 
@@ -121,14 +121,13 @@ const daemonVerbs = {
 	},
 	listSessions: async (ctx, msg) => {
 		const result = await ctx.queries.listSessions(msg.projectId, msg.max ?? undefined, msg.cursor ?? null);
-		const reply: ListSessionsReply = {
+		ctx.send({
 			id: msg.id,
 			ok: true,
 			sessions: result.sessions,
 			hasMore: result.hasMore,
-		};
-		if (result.nextCursor) reply.nextCursor = result.nextCursor;
-		ctx.send(reply);
+			...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),
+		});
 	},
 	listQueue: async (ctx, msg) => {
 		ctx.send({ id: msg.id, ok: true, sessions: await ctx.queries.listQueue() });

@@ -1,11 +1,14 @@
 // ============================================================================
 // Wire value schemas — the shapes both halves of the protocol agree on.
 //
-// Every value that crosses the socket is declared twice today: once as a
-// TypeScript interface in `contract.ts` (or in the Document contract) and once
-// as hand-written field checks at whichever boundary reads it. This module is
-// the single declaration runtime validation compiles from; the interfaces stay
-// the vocabulary, and `conformance.ts` proves the two agree at compile time.
+// A value that crosses the socket — the Document, an entry, a listing row, a
+// credential — is declared as a TypeScript interface where its owner lives (the
+// Document contract, `contract.ts`) and as a schema here, and
+// `wire-conformance.ts` proves the two agree at compile time. The interface stays
+// the vocabulary, because an in-process producer names it; this module is where
+// the runtime check is written. Envelopes are the other case: a verb's payload
+// and reply are `Static` of their schema (`wire-verbs.ts`), so they are not
+// restated here or in the contract.
 //
 // Three decisions shape what follows.
 //
@@ -19,11 +22,12 @@
 //     the protocol declares" a checked statement instead of a habit.
 //   - A runtime restriction the TypeScript type does not carry (a thinking
 //     level drawn from a fixed set, a cap on a list) is stated here, because
-//     this is where the wire is actually narrowed. `conformance.ts` records
-//     such a field as deliberately narrower rather than as drift.
+//     this is where the wire is actually narrowed. Such a field is deliberately
+//     narrower at run time than in its declaration, and `thinkingLevel` in
+//     `wire-verbs.ts` is the one place that divergence is spelled out.
 // ============================================================================
 
-import { type Static, type TObject, type TObjectOptions, type TProperties, type TSchema, Type } from "typebox";
+import { type TObject, type TObjectOptions, type TProperties, type TSchema, Type } from "typebox";
 
 /** A closed object: the properties it names, and no others. TypeBox's
  * `Type.Object` does not forbid additional properties unless asked, and the wire
@@ -583,29 +587,6 @@ export const AsrCredentialSchema = Type.Union([
 	closedObject({ kind: Type.Literal("device"), deviceId: Type.String() }),
 	closedObject({ kind: Type.Literal("token"), token: Type.String(), expiresAt: Type.Number() }),
 ]);
-
-// ============================================================================
-// Schema-derived types
-//
-// Consumers that want the schema's view (a decoder building a value it just
-// checked) read these instead of restating the shape. The contract interfaces
-// stay the vocabulary; `conformance.ts` holds the two together.
-// ============================================================================
-
-export type WireJson = Static<typeof JsonSchema>;
-export type WireContent = Static<typeof ContentSchema>;
-export type WireEntry = Static<typeof EntrySchema>;
-export type WireDocument = Static<typeof DocumentSchema>;
-export type WireStatus = Static<typeof StatusSchema>;
-export type WirePatchOp = Static<typeof PatchOpSchema>;
-export type WireSessionInfo = Static<typeof SessionInfoSchema>;
-export type WireSessionRef = Static<typeof SessionRefSchema>;
-export type WireDaemonInfo = Static<typeof DaemonInfoSchema>;
-export type WireFieldValue = Static<typeof FieldValueSchema>;
-export type WireSnapshotFile = Static<typeof SnapshotFileSchema>;
-export type WireDirectoryListing = Static<typeof DirectoryListingSchema>;
-export type WireGitDiffFileStat = Static<typeof GitDiffFileStatSchema>;
-export type WireAsrCredential = Static<typeof AsrCredentialSchema>;
 
 /** Every value schema, by the name the wire uses. Exported as a table so a
  * boundary can name the values it checks without importing each schema. */

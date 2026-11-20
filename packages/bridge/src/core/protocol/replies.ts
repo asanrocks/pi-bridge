@@ -60,8 +60,8 @@ function refusalOf(reply: RpcReply): RpcFailureReply | null {
 function checked<T>(schema: TSchema, value: unknown, label: string): T {
 	const failure = firstFailure(schema, value);
 	if (failure !== null) throw new Error(diagnostic(label, failure));
-	// The schema and the declared type are the same shape: `wire-conformance.ts`
-	// proves it at compile time, and `firstFailure` just proved the value is the
+	// The schema and the declared type are the same shape: a verb's reply type is
+	// `Static` of this schema, so the only work left is proving the value is the
 	// schema's. Rebuilding a page of rows to satisfy the checker would be a copy
 	// this boundary does not need.
 	return value as T;

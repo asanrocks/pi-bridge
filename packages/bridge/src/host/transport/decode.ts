@@ -92,9 +92,9 @@ function decodeRequest(frame: Record<string, unknown>): { msg: ClientMessage } |
 	const failure = wireSchema.requestFailure(verb, withoutId(payload));
 	if (failure !== null) return { error: refusalWords(verb, failure) };
 
-	// The schemas and the declared request types are proven equal in
-	// `wire-conformance.ts`; `requestFailure` just proved the frame is the
-	// schema's shape, so this is the one assertion in the decoder.
+	// The schema and the declared request type are one declaration (`contract.ts`
+	// derives `RpcRequestBody` from this table); `requestFailure` just proved the
+	// frame is the schema's shape, so this is the one assertion in the decoder.
 	return { msg: { ...withoutId(payload), id: frame.id } as ClientMessage };
 }
 

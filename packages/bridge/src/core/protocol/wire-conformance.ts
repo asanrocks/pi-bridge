@@ -13,8 +13,7 @@
 //   - `Exact` — the schema accepts precisely the declared type.
 //   - `Narrow` — the schema accepts a subset the protocol deliberately narrows,
 //     which the TypeScript type cannot express. Each use names the restriction:
-//     a thinking level drawn from the fixed set, an acknowledgement whose `ok`
-//     is the literal `true` where the declared type says `boolean`.
+//     a cache projection or one member of a declared union.
 //
 // Nothing here runs; the file exists to be checked.
 // ============================================================================
@@ -63,10 +62,6 @@ import type {
 	PullRequestItem,
 	QueueChangedMessage,
 	ReplaceMessage,
-	RpcFailureReply,
-	RpcPayloadFor,
-	RpcReplyFor,
-	RpcVerb,
 	ServerPushMessage,
 	SessionActivityInfo,
 	SessionAddress,
@@ -134,13 +129,11 @@ import type {
 	UnknownEntrySchema,
 	UsageSchema,
 } from "./wire-values.ts";
-import type { RpcFailureReplySchema, RpcVerbName, replySchemas, requestSchemas } from "./wire-verbs.ts";
+import type { replySchemas, requestSchemas } from "./wire-verbs.ts";
 
 type Exact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 type Narrow<A, B> = [A] extends [B] ? true : false;
 type Assert<T extends true> = T;
-/** Every entry of a table must be `true`; the failing key is named in the error. */
-type AllTrue<T extends Record<string, true>> = T;
 
 // ============================================================================
 // Values
@@ -211,55 +204,25 @@ type _CacheEntryRecord = Assert<Narrow<Static<typeof CacheEntryRecordSchema>, Ca
 type _CacheEntryKinds = Assert<Exact<Static<typeof CacheEntrySchema>["kind"], CacheEntry["kind"]>>;
 
 // ============================================================================
-// Requests, by verb
+// Verbs
 // ============================================================================
 
-/** Requests whose schema deliberately narrows the declared type. A thinking
- * level is drawn from the protocol's fixed set (`THINKING_LEVEL_NAMES`), which
- * the interface types as `string`: pi would cast an unknown name straight into
- * its own state, so the wire refuses it instead. */
-type RestrictedRequestVerb = "newSession" | "prompt" | "setPinnedModels";
+/** The request table and the reply table name each other: a verb with a request
+ * and no reply has no handler table to appear in. The payload and reply types
+ * themselves are `Static` of these two tables, so there is nothing else to
+ * compare — that is what makes "the schema is the envelope" a fact rather than
+ * an assertion. */
+type _VerbSets = Assert<Exact<keyof typeof requestSchemas, keyof typeof replySchemas>>;
 
-type RequestConformance = {
-	[V in RpcVerbName]: V extends RestrictedRequestVerb
-		? Narrow<Static<(typeof requestSchemas)[V]>, RpcPayloadFor<V>>
-		: Exact<Static<(typeof requestSchemas)[V]>, RpcPayloadFor<V>>;
-};
-
-type _Requests = AllTrue<RequestConformance>;
-
-/** The request table and the declared verbs name each other: a verb with a
- * request and no reply (or the reverse) has no handler table to appear in. */
-type _VerbSets = Assert<Exact<keyof typeof requestSchemas, RpcVerb>>;
-
-// ============================================================================
-// Replies, by verb
-// ============================================================================
-
-/** Verbs whose declared reply is the shared acknowledgement (`ok: boolean`).
- * Their schema states the literal a success frame carries. */
-type AcknowledgementVerb =
-	| "abort"
-	| "console"
-	| "detach"
-	| "discardSteer"
-	| "navigate"
-	| "prompt"
-	| "renameSession"
-	| "setLabel"
-	| "setPinnedModels"
-	| "setSessionLocation"
-	| "trashSession";
-
-type ReplyConformance = {
-	[V in RpcVerbName]: V extends AcknowledgementVerb
-		? Narrow<Static<(typeof replySchemas)[V]>, RpcReplyFor<V>>
-		: Exact<Static<(typeof replySchemas)[V]>, RpcReplyFor<V>>;
-};
-
-type _Replies = AllTrue<ReplyConformance>;
-
-type _Failure = Assert<Exact<Static<typeof RpcFailureReplySchema>, RpcFailureReply>>;
+/** Each entry's own tag is the key it sits under, so a frame is admitted as the
+ * verb whose handler will run. A mis-keyed schema would otherwise make that
+ * verb's payload type `never` — an error only wherever the verb is used. */
+type _VerbTags = Assert<
+	Exact<
+		{ [K in keyof typeof requestSchemas]: Static<(typeof requestSchemas)[K]>["verb"] },
+		{ [K in keyof typeof requestSchemas]: K }
+	>
+>;
 
 // ============================================================================
 // Pushes

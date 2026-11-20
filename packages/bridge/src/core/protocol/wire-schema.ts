@@ -4,9 +4,9 @@
 // `wire-values.ts` declares what crosses the socket (the Document, its entries,
 // the listings, the credentials), `wire-verbs.ts` declares the request and reply
 // of each RPC verb, and `wire-pushes.ts` declares the frames with no request
-// behind them. `wire-conformance.ts` proves at compile time that each schema
-// still describes the interface `contract.ts` publishes, so the two cannot drift
-// silently.
+// behind them. Verb payload and reply types are `Static` of those schemas; the
+// value and push schemas are held to the interfaces `contract.ts` publishes by
+// `wire-conformance.ts`, so the two cannot drift silently.
 //
 // The module is browser-safe (no Node, no DOM) and free of policy. Refusing a
 // frame and phrasing the refusal stay with the boundary that admits it — the
@@ -31,7 +31,6 @@ export { Check as checkSchema } from "typebox/value";
 export { firstFailure, type SchemaFailure, type SchemaFailureKind } from "./wire-failure.ts";
 export * from "./wire-pushes.ts";
 export * from "./wire-values.ts";
-export type { WireReply, WireRequest } from "./wire-verbs.ts";
 export * from "./wire-verbs.ts";
 
 /** True for a verb the protocol declares a request for. */

@@ -8,10 +8,17 @@
 // envelope without naming the client that composes it. The Document model
 // itself lives in the Document component (`../document/contract.ts`); the
 // dependency points from here to that component, never back.
+//
+// The verb envelopes are `Static` of `wire-verbs.ts`'s schemas, so a payload or
+// reply has one declaration. The pushes and the values they carry are declared
+// here, because an in-process producer writes them and the schema re-encodes
+// them; `wire-conformance.ts` keeps that pair equal.
 // ============================================================================
 
+import type { Static } from "typebox";
 import type { BuildStamp } from "../build-identity.ts";
-import type { Document, ImageContent, JsonValue, ModelRef, PatchOp } from "../document/contract.ts";
+import type { Document, JsonValue, ModelRef, PatchOp } from "../document/contract.ts";
+import type { RpcFailureReplySchema, RpcRequestBodySchema, replySchemas, VerbReplySchema } from "./wire-verbs.ts";
 
 /** The pre-wire initial-sync frame the Manager emits at attach (core/sync.md and architecture.md §2):
  * a replace snapshot or a cursor-aware delta, both carrying the session
@@ -207,41 +214,19 @@ export type ClientMessage = RpcRequestBody & { id: string };
 // Verb-specific RPC payload shapes (typed, for BridgeClient)
 // ---------------------------------------------------------------------------
 
-export interface PromptRequest {
-	verb: "prompt";
-	text: string;
-	/** Optional image attachments (base64 + mimeType), sent as part of the user message. */
-	images?: ImageContent[];
-	/** Optional model selection carried with the send (the stateless client
-	 * API): the worker applies it to pi's session before the turn — recorded
-	 * as a `model_change` on the path — and pi re-derives the thinking level
-	 * for the switch unless `thinkingLevel` is also carried. Applied only
-	 * while the session is idle; a queued steer keeps the running model. */
-	model?: ModelRef;
-	/** Optional thinking level carried with the send. Applied after the
-	 * model (pi clamps it to the model's supported levels); appended to the
-	 * path only when it changes the effective level. */
-	thinkingLevel?: string;
-}
+export type PromptRequest = RpcPayloadFor<"prompt">;
 
-export interface AbortRequest {
-	verb: "abort";
-}
+export type AbortRequest = RpcPayloadFor<"abort">;
 
 /** Compact the attached Session's context now (pi's manual `compact()`), the
  * `/compact [instructions]` equivalent. Completion-style: the reply arrives
  * after the summary was appended (or the attempt failed), and `isCompacting`
  * patches describe the run in the meantime. `customInstructions` focuses the
  * summary; the host trims it and treats an empty string as absent. */
-export interface CompactRequest {
-	verb: "compact";
-	customInstructions?: string;
-}
+export type CompactRequest = RpcPayloadFor<"compact">;
 
 /** Clear all pending steer/follow-up messages from the session queue. */
-export interface DiscardSteerRequest {
-	verb: "discardSteer";
-}
+export type DiscardSteerRequest = RpcPayloadFor<"discardSteer">;
 
 /** One entry of a pinned-model replacement: the model's identity plus the
  * thinking level its scope entry carries. The client round-trips what the
@@ -258,87 +243,40 @@ export interface PinnedModelSelection {
  * and answers with the resulting list inside a `daemon_info_changed` push — a
  * replace is a proposal, the frame is the verdict — so the reply is
  * acknowledgement only. */
-export interface SetPinnedModelsRequest {
-	verb: "setPinnedModels";
-	models: PinnedModelSelection[];
-}
+export type SetPinnedModelsRequest = RpcPayloadFor<"setPinnedModels">;
 
-export interface RenameSessionRequest {
-	verb: "renameSession";
-	name: string;
-}
+export type RenameSessionRequest = RpcPayloadFor<"renameSession">;
 
 /** Set or clear a user-defined label on one entry (pi `LabelEntry`). An empty
  * string clears. The append is metadata-only — it never enters LLM context —
  * and reaches every attached connection through the refresh patch. */
-export interface SetLabelRequest {
-	verb: "setLabel";
-	entryId: string;
-	label: string;
-}
+export type SetLabelRequest = RpcPayloadFor<"setLabel">;
 
-export interface NavigateRequest {
-	verb: "navigate";
-	entryId: string | null;
-}
+export type NavigateRequest = RpcPayloadFor<"navigate">;
 
 /** Recover the broken tail turn (ADR 16). `failedTurn` branches past the
  * terminal error and continues the run from the pre-error boundary;
  * `interruptedTools` branches past the dangling tool-call turn and re-prompts
  * with a relay of what completed. No payload: the host re-derives the
  * boundary and refuses when the tail is not recoverable. */
-export interface RecoverTurnRequest {
-	verb: "recoverTurn";
-}
+export type RecoverTurnRequest = RpcPayloadFor<"recoverTurn">;
 
 /** Resolve-or-activate a session by its address (architecture.md §2). If a live activation
  * for the session exists the Connection reattaches to it; otherwise one is
  * created from the session file. */
-export interface OpenSessionRequest {
-	verb: "openSession";
-	projectId: string;
-	stem: string;
-	/** Optional client cache prefix cursor (core/sync.md). */
-	cursor?: PrefixCursor;
-}
+export type OpenSessionRequest = RpcPayloadFor<"openSession">;
 
 /** Create a new (initially unflushed) session in a Project (architecture.md §2). The
  * first prompt's `text` is required: it is admitted server-side before the
  * Connection attaches (an ADR 12 slice), so the initial sync the client
  * navigates into already carries the in-flight turn, and a refused prompt
  * disposes the fresh activation — no empty session is ever created. */
-export interface NewSessionRequest {
-	verb: "newSession";
-	projectId: string;
-	/** The creation's operation id, minted by the client's selection owner.
-	 * It names the *operation*, not the resulting Session (whose address is
-	 * unknown until the reply): the initial-sync frame and the reply carry
-	 * it back, so the client can admit the frame only while that intent
-	 * still owns the view. Required — an unattributed creation is refused. */
-	operationId: string;
-	/** First prompt text. Required, non-empty. */
-	text: string;
-	/** Optional image attachments for the first prompt. */
-	images?: ImageContent[];
-	/** Optional model for the new session, applied before the prompt is
-	 * admitted — the Project home's pre-session model choice. */
-	model?: ModelRef;
-	/** Optional thinking level, applied after the model (pi clamps to the
-	 * model's supported levels). */
-	thinkingLevel?: string;
-}
+export type NewSessionRequest = RpcPayloadFor<"newSession">;
 
 /** Paginated history query for one Project (architecture.md §2). */
-export interface ListSessionsRequest {
-	verb: "listSessions";
-	projectId: string;
-	max?: number | null;
-	cursor?: SessionListCursor | null;
-}
+export type ListSessionsRequest = RpcPayloadFor<"listSessions">;
 
-export interface GetDaemonInfoRequest {
-	verb: "getDaemonInfo";
-}
+export type GetDaemonInfoRequest = RpcPayloadFor<"getDaemonInfo">;
 
 /** How the browser authenticates its ASR (dictation) session. The daemon owns
  * any secret involved — a page can neither mint a SAMI token nor register a
@@ -360,24 +298,15 @@ export type AsrCredential =
 /** Ask the daemon for dictation credentials. Daemon-global and attachment-free:
  * the ASR session itself runs from the browser straight to the endpoint, so
  * nothing about a Session is involved. */
-export interface AsrCredentialsRequest {
-	verb: "asrCredentials";
-}
+export type AsrCredentialsRequest = RpcPayloadFor<"asrCredentials">;
 
 /** Rewrite one composer draft. Daemon-global and attachment-free: the daemon
  * speaks the upstream polish protocol because a page cannot, so the draft is the
  * only thing that crosses this socket. Draft text does leave the machine here,
  * which is why the composer only asks from a press that says so. */
-export interface TextPolishRequest {
-	verb: "textPolish";
-	/** The whole draft, as the field shows it. */
-	text: string;
-}
+export type TextPolishRequest = RpcPayloadFor<"textPolish">;
 
-export interface PullRequest {
-	verb: "pull";
-	requests: PullRequestItem[];
-}
+export type PullRequest = RpcPayloadFor<"pull">;
 
 /** One lazy field a client asks for: the entry it belongs to and the document
  * path of the field. */
@@ -400,13 +329,7 @@ export interface FieldValue extends PullRequestItem {
 	live: boolean;
 }
 
-export interface ListFilesRequest {
-	verb: "listFiles";
-	prefix: string;
-	/** ADR 12: relative paths resolve against this Project's cwd, so path
-	 * completion works before a session is attached (the Project home). */
-	projectId: string;
-}
+export type ListFilesRequest = RpcPayloadFor<"listFiles">;
 
 /** Content-addressing for one repository snapshot: a pinned 40/64-hex object
  * id, "head" (resolved at query time), "index" (the staged tree), or
@@ -419,48 +342,26 @@ export type SnapshotState = string;
  * the path is absolute — or `~`-rooted, which the host expands — so nothing
  * about a Session is needed to resolve it. An omitted state reads the live
  * filesystem; see SnapshotState for the other values. */
-export interface ReadFileRequest {
-	verb: "readFile";
-	path: string;
-	state?: SnapshotState;
-}
+export type ReadFileRequest = RpcPayloadFor<"readFile">;
 
 /** List one directory's immediate children at one repository state.
  * Attachment-free and absolutely addressed, like readFile. Listing is lazy:
  * one directory per expansion, never a recursive scan. */
-export interface ListDirectoryRequest {
-	verb: "listDirectory";
-	path: string;
-	state?: SnapshotState;
-}
+export type ListDirectoryRequest = RpcPayloadFor<"listDirectory">;
 
-export interface ConsoleRequest {
-	verb: "console";
-	level: "log" | "warn" | "error";
-	args: JsonValue[];
-}
+export type ConsoleRequest = RpcPayloadFor<"console">;
 
 /** host/git-stamps.md: show a recorded commit's details (`git show --stat`) in the
  * attached session's working directory. Like readFile, this consults the
  * live repository on explicit user demand — the stored stamp labels stay
  * the authoritative display source. */
-export interface GitShowRequest {
-	verb: "gitShow";
-	/** Full object id of the recorded commit (validated before spawn). */
-	commit: string;
-}
+export type GitShowRequest = RpcPayloadFor<"gitShow">;
 
 /** Resolve the comparison base for reviewing one commit (ADR 14): the first
  * parent's object id, or the repository's empty-tree oid when the commit is a
  * root commit. Attachment-free, like the browser's read queries; the result
  * is a diff state the client can pass back, never a picker value. */
-export interface GitBaseRequest {
-	verb: "gitBase";
-	/** Absolute directory whose repository owns the commit. */
-	directory: string;
-	/** Full object id of the commit to review (validated before spawn). */
-	commit: string;
-}
+export type GitBaseRequest = RpcPayloadFor<"gitBase">;
 
 // ── Review surface: repository diff queries over the stamp timeline ─────
 
@@ -529,24 +430,9 @@ export interface DirectoryListing {
  * never patch text. Content comes from `readFile` per file, so the renderer
  * diffs whole snapshots rather than parsing git's patch format. Paths are
  * relative to `directory`, which also scopes the result to that subtree. */
-export interface GitDiffRequest {
-	verb: "gitDiff";
-	directory: string;
-	old: GitDiffState;
-	new: GitDiffState;
-}
+export type GitDiffRequest = RpcPayloadFor<"gitDiff">;
 
-export interface GitDiffReply {
-	id: string;
-	ok: true;
-	files: GitDiffFileStat[];
-	/** Changed files left out by the host's list cap. Present only when some
-	 * were left out, so the review can report a partial list honestly. */
-	filesOmitted?: number;
-	/** Untracked files discovered beyond the host's inclusion cap. Present
-	 * only when some were left out, so the summary can stay honest. */
-	untrackedOmitted?: number;
-}
+export type GitDiffReply = RpcReplyFor<"gitDiff">;
 
 // ── Project / session address shapes (architecture.md §2) ────────────────────────
 
@@ -622,27 +508,18 @@ export type SessionLocation = "inbox" | "later" | "archive";
 /** The queue query: the global snapshot of Inbox and Later Sessions, ordered
  * Inbox → Later, each group by placement stamp descending. Not project-scoped,
  * not paginated. */
-export interface ListQueueRequest {
-	verb: "listQueue";
-}
+export type ListQueueRequest = RpcPayloadFor<"listQueue">;
 
 /** Place a Session: moves it between Inbox, Later, and Archive. Legal on a
  * dormant Session (a storage write needs no runtime), and it never changes
  * whether the Session is running — except that moving to Archive also ends
  * the runtime, because archived history is not being worked on. The queue
  * change arrives as a `queue_changed` push. */
-export interface SetSessionLocationRequest {
-	verb: "setSessionLocation";
-	projectId: string;
-	stem: string;
-	location: SessionLocation;
-}
+export type SetSessionLocationRequest = RpcPayloadFor<"setSessionLocation">;
 
 /** Detach the Connection from its activation (architecture.md §2). Connection-local:
  * unbinds without touching the activation registry. */
-export interface DetachRequest {
-	verb: "detach";
-}
+export type DetachRequest = RpcPayloadFor<"detach">;
 
 /** Terminate the live instance for a session address, then move its file under
  * the reserved trash prefix of the Project's session directory. The stop is
@@ -653,41 +530,12 @@ export interface DetachRequest {
  * client surface entirely; `ok: false` when there is no durable file to move
  * (a fresh session whose first turn never flushed). Unconfirmed by design: the
  * client sends it only on explicit user action. */
-export interface TrashSessionRequest {
-	verb: "trashSession";
-	projectId: string;
-	stem: string;
-}
+export type TrashSessionRequest = RpcPayloadFor<"trashSession">;
 
-/** Union of all RPC request shapes (for type-safe verb methods). */
-export type RpcRequestBody =
-	| PromptRequest
-	| AbortRequest
-	| CompactRequest
-	| DiscardSteerRequest
-	| SetPinnedModelsRequest
-	| RenameSessionRequest
-	| SetLabelRequest
-	| NavigateRequest
-	| RecoverTurnRequest
-	| OpenSessionRequest
-	| NewSessionRequest
-	| ListSessionsRequest
-	| ListQueueRequest
-	| SetSessionLocationRequest
-	| GetDaemonInfoRequest
-	| AsrCredentialsRequest
-	| TextPolishRequest
-	| PullRequest
-	| ListFilesRequest
-	| ReadFileRequest
-	| ListDirectoryRequest
-	| GitShowRequest
-	| GitBaseRequest
-	| GitDiffRequest
-	| ConsoleRequest
-	| DetachRequest
-	| TrashSessionRequest;
+/** Union of all RPC request shapes (for type-safe verb methods).
+ * Declared by the request schemas: a frame reaches a handler as the
+ * type the socket admitted, because both are read from one table. */
+export type RpcRequestBody = Static<typeof RpcRequestBodySchema>;
 
 /** The payload a verb declares: a verb names its request shape exactly once. */
 export type RpcPayloadFor<V extends RpcVerb> = Extract<RpcRequestBody, { verb: V }>;
@@ -782,21 +630,11 @@ export interface SessionInfo {
 	activity?: SessionActivityInfo;
 }
 
-export interface ListSessionsReply {
-	id: string;
-	ok: true;
-	sessions: SessionInfo[];
-	hasMore?: boolean;
-	nextCursor?: SessionListCursor;
-}
+export type ListSessionsReply = RpcReplyFor<"listSessions">;
 
 /** The work-queue query's reply: the same row shape as the active
  * list. */
-export interface ListQueueReply {
-	id: string;
-	ok: true;
-	sessions: SessionInfo[];
-}
+export type ListQueueReply = RpcReplyFor<"listQueue">;
 
 export interface PinnedModelInfo {
 	provider: string;
@@ -855,43 +693,18 @@ export interface DaemonInfo {
 	thinkingLevels: string[];
 }
 
-export interface GetDaemonInfoReply extends DaemonInfo {
-	id: string;
-	ok: true;
-	devMode: boolean;
-}
+export type GetDaemonInfoReply = RpcReplyFor<"getDaemonInfo">;
 
-export interface AsrCredentialsReply {
-	id: string;
-	ok: true;
-	auth: AsrCredential;
-}
+export type AsrCredentialsReply = RpcReplyFor<"asrCredentials">;
 
 /** The rewritten draft. `text` is what the field should show instead; when the
  * service had nothing to arrange it equals the request's text, and the client
  * records no undo entry for that. */
-export interface TextPolishReply {
-	id: string;
-	ok: true;
-	text: string;
-}
+export type TextPolishReply = RpcReplyFor<"textPolish">;
 
-export interface PullReply {
-	id: string;
-	ok: true;
-	values: PulledValue[];
-	/** The attachment generation current when the request was admitted
-	 * (architecture.md §7), required: the values describe that attachment's document, so
-	 * a client whose mirror has since advanced (a reattach on this socket)
-	 * drops them. */
-	generation: number;
-}
+export type PullReply = RpcReplyFor<"pull">;
 
-export interface ListFilesReply {
-	id: string;
-	ok: true;
-	entries: Array<{ path: string; isDirectory: boolean }>;
-}
+export type ListFilesReply = RpcReplyFor<"listFiles">;
 
 /** One path's content at a snapshot. `absent` is a value, not an error: a
  * deleted file, a path that is not in a commit's tree, or an unmerged index
@@ -915,51 +728,25 @@ export type SnapshotFile =
 
 /** The RPC reply is the payload plus the envelope. The host-side DaemonVerbs
  * seam returns the bare `SnapshotFile`. */
-export type ReadFileReply = { id: string; ok: true } & SnapshotFile;
+export type ReadFileReply = RpcReplyFor<"readFile">;
 
 /** The index listing reply: the envelope plus the listing. */
-export type ListDirectoryReply = { id: string; ok: true } & DirectoryListing;
+export type ListDirectoryReply = RpcReplyFor<"listDirectory">;
 
-export interface GitShowReply {
-	id: string;
-	ok: true;
-	/** `git show --stat --no-color <commit>` stdout. */
-	output: string;
-	/** True when the output exceeded the byte cap and is a prefix. */
-	truncated: boolean;
-}
+export type GitShowReply = RpcReplyFor<"gitShow">;
 
-export interface GitBaseReply {
-	id: string;
-	ok: true;
-	/** The commit to diff against: the commit's first parent, or the
-	 * repository's empty-tree oid for a root commit. */
-	baseline: string;
-}
+export type GitBaseReply = RpcReplyFor<"gitBase">;
 
-export interface VerbReply {
-	id: string;
-	ok: boolean;
-	error?: string;
-}
+export type VerbReply = Static<typeof VerbReplySchema>;
 
 /** The `compact` reply: completion-style, unlike a turn, so it names what the
  * summary replaced. The measured usage arrives with the next settled response;
  * `estimatedTokensAfter` is the projection estimate in the meantime. */
-export interface CompactReply {
-	id: string;
-	ok: true;
-	tokensBefore: number;
-	estimatedTokensAfter?: number;
-}
+export type CompactReply = RpcReplyFor<"compact">;
 
 /** The `recoverTurn` reply: which repair the runtime ran after re-deriving the
  * boundary. */
-export interface RecoverTurnReply {
-	id: string;
-	ok: true;
-	action: "retry" | "continue";
-}
+export type RecoverTurnReply = RpcReplyFor<"recoverTurn">;
 
 /** How an attachment transition ended, as the Daemon reports it to the
  * Connection: the address it attached to, or its refusal. A refusal leaves the
@@ -968,51 +755,21 @@ export type AttachOutcome = { ok: true; session: SessionRef } | { ok: false; err
 
 /** The reply of `openSession`: the address this Connection attached to. An
  * open creates nothing, so it carries no operation id. */
-export type OpenSessionReply = { id: string } & AttachOutcome;
+export type OpenSessionReply = RpcReplyFor<"openSession">;
 
 /** The reply of `newSession`: the address, plus the operation id the host
  * attributed the creation's initial-sync frame and this reply with. Required
  * — the client's selection owner admits that frame only while the intent that
  * sent the request still owns the view, and the id is what it matches on. */
-export type NewSessionReply = { id: string } & (
-	| { ok: true; session: SessionRef; operationId: string }
-	| { ok: false; error?: string }
-);
+export type NewSessionReply = RpcReplyFor<"newSession">;
 
-/** Every verb's successful reply, by verb. This map is the protocol's verb
- * list: `RpcVerb` is its key set, so the handler table (`RpcHandlerVerb`) and
- * the decoder both enumerate the same verbs the requests declare. A reply
- * shape that exists for no verb is not a wire frame, and a verb with no entry
- * here has no handler table to appear in. */
-export interface RpcReplyMap {
-	abort: VerbReply;
-	asrCredentials: AsrCredentialsReply;
-	compact: CompactReply;
-	console: VerbReply;
-	detach: VerbReply;
-	discardSteer: VerbReply;
-	getDaemonInfo: GetDaemonInfoReply;
-	gitBase: GitBaseReply;
-	gitDiff: GitDiffReply;
-	gitShow: GitShowReply;
-	listDirectory: ListDirectoryReply;
-	listFiles: ListFilesReply;
-	listQueue: ListQueueReply;
-	listSessions: ListSessionsReply;
-	navigate: VerbReply;
-	newSession: NewSessionReply;
-	openSession: OpenSessionReply;
-	prompt: VerbReply;
-	pull: PullReply;
-	readFile: ReadFileReply;
-	recoverTurn: RecoverTurnReply;
-	renameSession: VerbReply;
-	setLabel: VerbReply;
-	setPinnedModels: VerbReply;
-	setSessionLocation: VerbReply;
-	textPolish: TextPolishReply;
-	trashSession: VerbReply;
-}
+/** Every verb's successful reply, by verb. The map is the reply schemas: a
+ * reply shape and the check that admits it are one declaration, and `RpcVerb`
+ * is its key set, so the handler table (`RpcHandlerVerb`) and the decoders
+ * enumerate the verbs the schemas declare. */
+export type RpcReplyMap = {
+	readonly [K in keyof typeof replySchemas]: Static<(typeof replySchemas)[K]>;
+};
 
 /** The protocol's verbs, named once by the reply map. */
 export type RpcVerb = keyof RpcReplyMap;
@@ -1025,11 +782,7 @@ export type RpcSuccessReply = RpcReplyMap[RpcVerb];
 
 /** A refusal: the id it answers, `ok: false`, and the reason when there is
  * one. Every verb can fail, so this is not in the reply map. */
-export interface RpcFailureReply {
-	id: string;
-	ok: false;
-	error?: string;
-}
+export type RpcFailureReply = Static<typeof RpcFailureReplySchema>;
 
 /** Any reply frame: a verb's success shape or a refusal. */
 export type ServerReply = RpcSuccessReply | RpcFailureReply;

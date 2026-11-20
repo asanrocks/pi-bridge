@@ -14,12 +14,10 @@ import { DocumentMirror } from "../replication/index.ts";
 import { CompactCodec } from "./compact-codec.ts";
 import type {
 	GitDiffState,
-	ListSessionsRequest,
 	NewSessionReply,
 	OpenSessionReply,
 	PinnedModelSelection,
 	PrefixCursor,
-	PromptRequest,
 	PullReply,
 	PullRequestItem,
 	RpcReply,
@@ -145,11 +143,13 @@ export class BridgeClient {
 	): Promise<RpcReplyOutcomeFor<"prompt">> {
 		// Carries ride only when present: an omitted model/level leaves pi's
 		// session selection (the last applied one) in force.
-		const body: PromptRequest = { verb: "prompt", text };
-		if (images && images.length > 0) body.images = images;
-		if (model) body.model = model;
-		if (thinkingLevel !== undefined) body.thinkingLevel = thinkingLevel;
-		return this.call(body).then(decodeAckReply);
+		return this.call({
+			verb: "prompt",
+			text,
+			...(images && images.length > 0 ? { images } : {}),
+			...(model ? { model } : {}),
+			...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+		}).then(decodeAckReply);
 	}
 
 	abort(): Promise<RpcReplyOutcomeFor<"abort">> {
@@ -236,10 +236,12 @@ export class BridgeClient {
 		max?: number,
 		cursor?: SessionListCursor | null,
 	): Promise<RpcReplyOutcomeFor<"listSessions">> {
-		const body: ListSessionsRequest = { verb: "listSessions", projectId };
-		if (max !== undefined) body.max = max;
-		if (cursor !== undefined && cursor !== null) body.cursor = cursor;
-		return this.call(body).then(decodeListSessionsReply);
+		return this.call({
+			verb: "listSessions",
+			projectId,
+			...(max !== undefined ? { max } : {}),
+			...(cursor !== undefined && cursor !== null ? { cursor } : {}),
+		}).then(decodeListSessionsReply);
 	}
 
 	/** The queue: the global Inbox-and-Later listing, ordered Inbox → Later,

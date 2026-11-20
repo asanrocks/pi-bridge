@@ -227,13 +227,14 @@ never advances the queue revision.
 The following are the complete `RpcRequestBody` verbs. All successful replies
 have `ok: true`; failures have `ok: false` and an `error` string.
 
-The verb list is stated once, in the types: `RpcReplyMap` maps every verb to its
-successful reply, `RpcVerb` is that map's key set, and `RpcRequestBody` declares
-the matching payloads. The two sets are held equal mechanically through
-`RpcVerbDrift`, which the transport's handler table intersects with
-`Record<RpcVerbDrift, never>`: a request without a reply entry or a reply entry
-without a request demands a property of type `never`, so it fails to compile
-instead of drifting. The table is typed by `RpcHandlerVerb` (the verbs minus the
+The verb list is stated once, as data: `requestSchemas` and `replySchemas` in
+`wire-verbs.ts` are the payload and reply schema of every verb, each keyed by the
+verb, and the request union, the reply map, and every verb's payload and reply
+type are `Static` of them. `RpcVerbDrift` is the residue: the transport's handler
+table intersects it with `Record<RpcVerbDrift, never>`, so a request without a
+reply entry or a reply entry without a request demands a property of type
+`never` and fails to compile instead of drifting. The table is typed by
+`RpcHandlerVerb` (the verbs minus the
 three attachment transitions), so a verb with no handler does not compile and a
 handler for a verb outside the protocol is an excess property. A handler reads
 `RpcRequestFor<"itsVerb">` — the payload this section describes, not a generic
@@ -328,11 +329,18 @@ namespace. `getDaemonInfo`, `listQueue`, `listFiles`, `asrCredentials`,
 
 ## Runtime schemas
 
-The vocabulary in this document is declared twice, deliberately and for
-different jobs. `contract.ts` states the *types* every caller reads, and
-`core/protocol/wire-schema.ts` states the same shapes as schemas the boundaries
-check values against. The schemas are the only place a runtime check is written;
-a decoder looks its verb's schema up instead of re-stating the field list.
+The vocabulary in this document is declared in two places, split by what each
+can state truthfully. The *envelopes* — each verb's payload and reply, the
+refusal, the request union, and the reply map — are `Static` of the schemas in
+`core/protocol/wire-verbs.ts`: the type a handler reads and the check that
+admitted the frame are one declaration, so there is nothing to keep in step.
+The *values* a frame carries — the Document, its entries and their two lifecycle
+forms, patches, addresses, cursors, listings, repository snapshots, the daemon
+aggregate — are the model's, because an in-process producer names them; their
+schemas re-encode them for the socket, and `wire-conformance.ts` holds the two
+spellings equal at compile time. The schemas are the only place a runtime check
+is written; a decoder looks its verb's schema up instead of re-stating the field
+list.
 
 - `wire-values.ts` holds what crosses the socket: the Document, its entries and
   their two lifecycle forms, patches, addresses, cursors, listings, repository
@@ -342,13 +350,20 @@ a decoder looks its verb's schema up instead of re-stating the field list.
   and the reply table has the same key set — a verb with a request and no reply
   does not compile. Payloads exclude the correlation `id`: a frame with no
   usable id is discarded rather than refused, so the socket owns it.
-- `wire-pushes.ts` holds the frames with no request behind them.
-- `wire-conformance.ts` is the proof: type-level assertions that each schema
-  accepts exactly the interface the contract publishes. It runs nothing; it
-  fails to compile when either side moves. Two restrictions are deliberately
-  narrower than their declared type and are named there: a `thinkingLevel` is
-  drawn from the protocol's fixed set, and a successful acknowledgement carries
-  the literal `ok: true` where the acknowledgment type says `boolean`.
+- `wire-pushes.ts` holds the frames with no request behind them. These stay
+declared in `contract.ts` rather than derived: a push carries a Document, a
+patch list, or a listing row — the model values above — and the host builds one
+incrementally, so the declaration is the shape its producer writes.
+- `wire-conformance.ts` is the proof for the values: type-level assertions that
+each value schema accepts exactly the interface the contract publishes. It runs
+nothing; it fails to compile when either side moves.
+
+One restriction is deliberately narrower than the type it is checked with: a
+`thinkingLevel` is drawn from the protocol's fixed set at run time, while the
+declared field stays `string`, because the value arrives from pi's own
+vocabulary and a wire type that re-spelled it would push a cast into every
+caller that already holds a name. The schema states the set; the field states
+what a caller may hold.
 
 Three rules follow from the schemas being the runtime truth:
 

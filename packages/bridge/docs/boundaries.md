@@ -148,7 +148,10 @@ later.
 A declaration that adds no policy is derived from the one that does. The command
 set is declared once, and a placement's method type, handler table, and reply
 type are mapped over it, so a command with no implementation is a compile error
-at the boundary that owes it.
+at the boundary that owes it. The browser wire follows the same rule: each verb's
+payload and reply are `Static` of the schema that admits them
+(`core/protocol/wire-verbs.ts`), so the type a handler reads and the check that
+admitted the frame are one declaration.
 
 The corollary diagnoses the most common boundary mistake: **a door that forces a
 second expression of a value is a misplaced door.** When a consumer must restate

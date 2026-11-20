@@ -147,6 +147,7 @@ export {
 } from "./replies.ts";
 // The wire's runtime schemas travel as one namespace: the module is a large,
 // flat declaration set, and naming it once keeps this door (and the layer and
-// package entries above it) from restating sixty names. `WireRequest`/`WireReply`
-// pair a verb's schema with the type it produces.
+// package entries above it) from restating sixty names. The types those schemas
+// produce are read from `contract.ts` (`RpcPayloadFor`/`RpcReplyFor`), so there
+// is no second pair to name here.
 export * as wireSchema from "./wire-schema.ts";

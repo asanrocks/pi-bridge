@@ -1,12 +1,12 @@
 // ============================================================================
-// Verb schemas — one declaration per RPC verb: its payload and its reply.
+// Verb schemas — the declaration per RPC verb: its payload and its reply.
 //
-// The verb list is `RpcReplyMap` in `contract.ts`; this module states the same
-// verbs as data, and `conformance.ts` fails to compile when the two disagree.
-// That is what lets a boundary decode a frame without a hand-written arm per
-// verb: the schemas are checked once, outside the request path, and a verb that
-// exists in one place and not the other is a type error rather than a runtime
-// surprise.
+// This module is where the verb list lives. `contract.ts` derives every payload
+// and reply type from these tables (`RpcPayloadFor`, `RpcReplyMap`), so a
+// boundary decodes a frame without a hand-written arm per verb and a handler
+// reads the type of the frame it was handed. A verb that exists in one table and
+// not the other is a type error rather than a runtime surprise (`_VerbSets` in
+// `wire-conformance.ts`).
 //
 // Payload schemas exclude the correlation `id`. It is not part of any verb's
 // payload — a frame with no usable id is discarded because nothing could be
@@ -17,7 +17,7 @@
 // A refusal is not in the map: every verb can fail, so one schema states it.
 // ============================================================================
 
-import { type Static, type TSchema, Type } from "typebox";
+import { type TSchema, Type } from "typebox";
 import {
 	MAX_COMPACT_INSTRUCTIONS,
 	MAX_IMAGE_BASE64_LENGTH,
@@ -56,7 +56,16 @@ const addressPart = () => Type.String({ minLength: 1 });
 /** Prose: content is required, whitespace alone is not text. */
 const prose = () => Type.String({ pattern: "\\S" });
 
-const thinkingLevel = () => Type.Union(THINKING_LEVEL_NAMES.map((name) => Type.Literal(name)));
+/** A thinking level the host accepts, drawn from the fixed set pi knows. The
+ * schema is the runtime refusal; the declared type stays `string`, because the
+ * value reaches the socket from pi's own vocabulary and a wire type that
+ * re-spelled it would push a cast into every caller that already holds a name.
+ * Stated as the schema JSON rather than `Type.Union`, whose `Static` collapses
+ * to `never` for a set built from a `string[]` table. */
+const thinkingLevel = () =>
+	Type.Unsafe<string>({
+		anyOf: THINKING_LEVEL_NAMES.map((name) => ({ const: name, type: "string" })),
+	});
 
 /** Optional image attachments: the wire's `ImageContent`, bounded by the caps.
  * `type` is required here because the protocol declares it required; the socket
@@ -74,7 +83,14 @@ const images = () =>
 /** The optional carries a prompt and a creation share: images, a model, and a
  * thinking level. A factory, so both verbs — and the Worker's second socket,
  * which relays the same payload — admit exactly these three with the same caps
- * instead of restating them. */
+ * instead of restating them.
+ *
+ * A carried model is applied to pi's session before the turn — recorded as a
+ * `model_change` on the path — and pi re-derives the thinking level for the
+ * switch unless one is carried too. Both apply only while the session is idle;
+ * a queued steer keeps the running model. The level is applied after the model,
+ * which clamps it to the levels it supports, and is appended to the path only
+ * when it changes the effective level. */
 export const messageCarries = () => ({
 	images: Type.Optional(images()),
 	model: Type.Optional(
@@ -126,12 +142,24 @@ export const OpenSessionRequestSchema = closedObject({
 	verb: Type.Literal("openSession"),
 	projectId: addressPart(),
 	stem: addressPart(),
+	/** Optional client cache prefix cursor (core/sync.md). */
 	cursor: Type.Optional(PrefixCursorSchema),
 });
 
 /** The creation's payload. The property order is the order a refusal reports a
  * missing field in (`text` identifies the creation before `operationId` names
- * it), because the socket boundary reports the schema's first failure. */
+ * it), because the socket boundary reports the schema's first failure.
+ *
+ * `text` is required and non-empty: it is admitted server-side before the
+ * Connection attaches, so the initial sync the client navigates into already
+ * carries the in-flight turn, and a refused prompt disposes the fresh
+ * activation — no empty session is ever created.
+ *
+ * `operationId` is minted by the client's selection owner and names the
+ * *operation*, not the resulting Session (whose address is unknown until the
+ * reply): the initial-sync frame and the reply carry it back, so the client can
+ * admit the frame only while that intent still owns the view. An unattributed
+ * creation is refused. */
 export const NewSessionRequestSchema = closedObject({
 	verb: Type.Literal("newSession"),
 	projectId: addressPart(),
@@ -151,7 +179,9 @@ export const TrashSessionRequestSchema = closedObject({
 export const ListSessionsRequestSchema = closedObject({
 	verb: Type.Literal("listSessions"),
 	projectId: addressPart(),
+	/** A page bound; absent or null asks for the host's default. */
 	max: Type.Optional(Type.Union([Type.Number(), Type.Null()])),
+	/** The continuation a previous page returned; absent or null starts over. */
 	cursor: Type.Optional(Type.Union([SessionListCursorSchema, Type.Null()])),
 });
 
@@ -192,19 +222,24 @@ export const PullRequestSchema = closedObject({
 
 export const ListFilesRequestSchema = closedObject({
 	verb: Type.Literal("listFiles"),
+	/** The whole draft, as the field shows it: the host completes the last path. */
 	prefix: Type.String(),
+	/** Relative paths resolve against this Project's cwd, so path completion
+	 * works before a session is attached (the Project home, ADR 12). */
 	projectId: addressPart(),
 });
 
 export const ReadFileRequestSchema = closedObject({
 	verb: Type.Literal("readFile"),
 	path: addressPart(),
+	/** A repository state to read at; absent reads the working tree. */
 	state: Type.Optional(Type.String({ minLength: 1 })),
 });
 
 export const ListDirectoryRequestSchema = closedObject({
 	verb: Type.Literal("listDirectory"),
 	path: addressPart(),
+	/** A repository state to list at; absent lists the working tree. */
 	state: Type.Optional(Type.String({ minLength: 1 })),
 });
 
@@ -221,8 +256,11 @@ export const GitBaseRequestSchema = closedObject({
 
 export const GitDiffRequestSchema = closedObject({
 	verb: Type.Literal("gitDiff"),
+	/** Absolute directory whose repository owns the states. */
 	directory: addressPart(),
+	/** The review base: a state written by `gitBase`. */
 	old: Type.String(),
+	/** The reviewed state. */
 	new: Type.String(),
 });
 
@@ -349,7 +387,9 @@ export const PullReplySchema = closedObject({
 export const ListSessionsReplySchema = closedObject({
 	...okEnvelope,
 	sessions: Type.Array(SessionInfoSchema),
+	/** Present and true when the page stops before the last row. */
 	hasMore: Type.Optional(Type.Boolean()),
+	/** The continuation to send back as the next request's `cursor`. */
 	nextCursor: Type.Optional(SessionListCursorSchema),
 });
 
@@ -382,7 +422,11 @@ export const GitBaseReplySchema = closedObject({ ...okEnvelope, baseline: Type.S
 export const GitDiffReplySchema = closedObject({
 	...okEnvelope,
 	files: Type.Array(GitDiffFileStatSchema),
+	/** Changed files left out by the host's list cap. Present only when some
+	 * were left out, so the review can report a partial list honestly. */
 	filesOmitted: Type.Optional(Type.Number()),
+	/** Untracked files discovered beyond the inclusion cap. Present only when
+	 * some were left out, so the summary can stay honest. */
 	untrackedOmitted: Type.Optional(Type.Number()),
 });
 
@@ -438,18 +482,3 @@ export const ServerReplySchema = Type.Union([RpcFailureReplySchema, ...Object.va
 export const transitionVerbNames = ["openSession", "newSession", "detach"] as const;
 
 export type TransitionVerbName = (typeof transitionVerbNames)[number];
-
-// ============================================================================
-// Schema-derived types
-// ============================================================================
-
-export type WireRequestBody = Static<typeof RpcRequestBodySchema>;
-/** The request payload one verb declares. */
-export type WireRequest<V extends RpcVerbName> = Static<(typeof requestSchemas)[V]>;
-/** The success reply one verb declares. */
-export type WireReply<V extends RpcVerbName> = Static<(typeof replySchemas)[V]>;
-export type WireRequestFor<V extends RpcVerbName> = Static<(typeof requestSchemas)[V]>;
-export type WireReplyFor<V extends RpcVerbName> = Static<(typeof replySchemas)[V]>;
-export type WireFailureReply = Static<typeof RpcFailureReplySchema>;
-export type WireServerReply = Static<typeof ServerReplySchema>;
-export type WireVerbReply = Static<typeof VerbReplySchema>;
