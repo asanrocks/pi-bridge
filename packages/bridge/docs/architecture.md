@@ -108,10 +108,13 @@ React web client: Session reading, steering, and rendering
 ```
 
 The layers are logically separate even though the daemon runs them in one
-Node process. Two mechanisms keep them apart. Five composite TypeScript
-projects (`tsconfig.<layer>.json`, one per layer) split `src/` into disjoint
-file lists with references only to lower layers, so `tsc -b` and the editor
-report an import across layers as a resolution error. A component manifest in
+Node process. [Component boundaries](boundaries.md) states what each area is —
+a component, a placement, or a crossing — and what may pass between them; this
+section states the layer graph and what each component owns. Two mechanisms
+keep them apart. Five composite TypeScript projects (`tsconfig.<layer>.json`,
+one per layer) split `src/` into disjoint file lists with references only to
+lower layers, so `tsc -b` and the editor report an import across layers as a
+resolution error. A component manifest in
 `scripts/bridge-manifest.mjs` states what the projects cannot: every component
 directory, its public entries (`index.ts` and a type-only `contract.ts` where
 one exists), the modules those entries may wrap, its sanctioned test doors, and
@@ -760,10 +763,10 @@ The transcript supports variant paging on user messages only.
 ## 10. Documentation map
 
 Read the documentation in this order: [glossary](glossary.md), this overview,
-[core data model](core/data-model.md), [host runtime](host/runtime.md), and
-[web architecture](web/architecture.md), with [core protocol](core/protocol.md),
-[incremental sync](core/sync.md), [web design](web/design.md), and the
-feature docs they link.
+[component boundaries](boundaries.md), [core data model](core/data-model.md),
+[host runtime](host/runtime.md), and [web architecture](web/architecture.md),
+with [core protocol](core/protocol.md), [incremental sync](core/sync.md),
+[web design](web/design.md), and the feature docs they link.
 
 The tree has two tiers. Permanent docs outside `docs/adr/` state current
 mechanisms and invariants and are refreshed in place. ADRs in `docs/adr/` are

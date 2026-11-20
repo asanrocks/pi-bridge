@@ -10,10 +10,11 @@
 // Three rules:
 //
 //   - A document reference is a path relative to `docs/` (`core/sync.md`,
-//     `host/git-stamps.md`, `web/design.md`, `architecture.md`, `glossary.md`)
-//     or another package's doc (`packages/asr/docs/protocol.md`). It must
-//     exist. A file name in prose (`design.md`, `README.md`) is not a
-//     reference: the convention is the docs-relative path.
+//     `host/git-stamps.md`, `web/design.md`, `architecture.md`, `glossary.md`,
+//     `boundaries.md`) or another package's doc
+//     (`packages/asr/docs/protocol.md`). It must exist. A file name in prose
+//     (`design.md`, `README.md`) is not a reference: the convention is the
+//     docs-relative path.
 //   - A path is checked whole. A reference that repeats a docs root
 //     (`docs/web/web/design.md`, `web/web/design.md`) is malformed, not a
 //     citation of whichever inner substring happens to exist.
@@ -63,11 +64,19 @@ function releasedChangelogLines(text) {
 	return released;
 }
 
-/** `core/sync.md`, `web/design.md`, `architecture.md`, `glossary.md`, and
- * `packages/asr/docs/protocol.md` are references. A leading `./` or `../`
- * belongs to a markdown link and is not part of the reference. */
-const docReference =
-	/(?<![\w./-])(?:\.{1,2}\/)*(?:packages\/[a-z0-9-]+\/docs\/[a-z0-9-]+\.md|(?:core|host|web)\/[a-z0-9-]+\.md|architecture\.md|glossary\.md)/g;
+/** The names of the permanent docs at the top of `docs/`, which a citation may
+ * use bare because their home needs no subdirectory. A new one is added here,
+ * or its citations are unchecked. */
+const rootDocs = ["architecture", "boundaries", "glossary"];
+
+/** `core/sync.md`, `web/design.md`, `architecture.md`, `glossary.md`,
+ * `boundaries.md`, and `packages/asr/docs/protocol.md` are references. A
+ * leading `./` or `../` belongs to a markdown link and is not part of the
+ * reference. */
+const docReference = new RegExp(
+	`(?<![\\w./-])(?:\\.{1,2}/)*(?:packages/[a-z0-9-]+/docs/[a-z0-9-]+\\.md|(?:core|host|web)/[a-z0-9-]+\\.md|(?:${rootDocs.join("|")})\\.md)`,
+	"g",
+);
 
 /** A maximal path ending in `.md` that starts at a docs root. `docReference`
  * above deliberately cannot match inside a longer path, so this is what sees a

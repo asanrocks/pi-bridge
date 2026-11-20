@@ -23,6 +23,8 @@ const script = fileURLToPath(new URL("./check-bridge-doc-refs.mjs", import.meta.
  * one live change record. A case that is about a missing target omits it. */
 const fixtureDocs = {
 	"docs/architecture.md": "# Architecture\n\n## 2. Domain model\n\n## 7. Invariants\n\nThe owner rules.\n",
+	"docs/boundaries.md":
+		"# Component Boundaries\n\n## 3. Placements: where an instance runs\n\n## 8. Adding an area\n\nBody.\n",
 	"docs/core/sync.md": "# Incremental Sync\n\n## PrefixCursor\n\n## Cache projection policy\n\nBody.\n",
 	"docs/web/design.md": "# Web UI Design\n\n## Styling Invariants\n\n## Interaction\n",
 	"docs/adr/0012-activation-lifetime.md": "# ADR 0012: Activation lifetime\n\nAmends ADR 0011.\n",
@@ -58,6 +60,23 @@ test("accepts a numbered section, with or without following prose", async (t) =>
 		"src/host/a.ts": "// See architecture.md §7 and architecture.md §2 for the model.\nexport const a = 1;\n",
 	});
 	assert.deepEqual(checkDocRefs({ packageRoot: root }), []);
+});
+
+test("accepts a citation of a permanent doc at the docs root", async (t) => {
+	const root = await fixture(t, {
+		"src/host/a.ts": "// Where it runs is boundaries.md §3.\nexport const a = 1;\n",
+		"docs/architecture.md": "# Architecture\n\nSee boundaries.md §8 for the checklist.\n",
+	});
+	assert.deepEqual(checkDocRefs({ packageRoot: root }), []);
+});
+
+test("rejects a root-doc section that names no heading", async (t) => {
+	const root = await fixture(t, {
+		"src/host/a.ts": "// See boundaries.md §9.\nexport const a = 1;\n",
+	});
+	const [failure, ...rest] = checkDocRefs({ packageRoot: root });
+	assert.equal(rest.length, 0);
+	assert.match(failure, /src\/host\/a\.ts:1: cites "boundaries\.md §9", which names no heading/);
 });
 
 test("accepts a markdown link and a sibling package doc", async (t) => {

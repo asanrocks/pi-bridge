@@ -17,6 +17,7 @@ Then read the docs for the area being changed:
 | `src/viewmodel/` | [Web architecture](docs/web/architecture.md); [sync](docs/core/sync.md) for pull/cache changes |
 | `src/host/` | [Runtime](docs/host/runtime.md); [git stamps](docs/host/git-stamps.md) for stamp changes; [architecture](docs/architecture.md) §2 for Projects and Session addresses |
 | `web/src/` | [Web architecture](docs/web/architecture.md) and [design](docs/web/design.md) |
+| A boundary or placement change | [Component boundaries](docs/boundaries.md): what is a component, a placement, or a crossing |
 | A proposed change | Relevant records in `docs/adr/`; proposals do not define current behavior |
 
 ## Package constraints
@@ -129,6 +130,7 @@ Update owning docs in the same change:
 | `web/src/{infra,app,render}/**` | `docs/web/architecture.md` |
 | `web/src/infra/session/**` | [Web architecture](docs/web/architecture.md) (the browser Session component) |
 | `web/src/features/**` | `docs/web/design.md` |
+| `scripts/bridge-manifest.mjs` | [Component boundaries](docs/boundaries.md) (the classification of every area it lists) |
 
 Permanent docs state current mechanisms and invariants; refresh them in place.
 Keep file inventories in code headers, and status or planned work in ADRs or
