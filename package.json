@@ -23,7 +23,7 @@
 		"check:bridge-doors": "node --test scripts/check-bridge-doors.test.mjs && node scripts/check-bridge-doors.mjs",
 		"check:bridge-layers": "node --test scripts/check-bridge-layers.test.mjs && node scripts/check-bridge-layers.mjs",
 		"check:bridge-doc-refs": "node --test scripts/check-bridge-doc-refs.test.mjs && node scripts/check-bridge-doc-refs.mjs",
-		"check:bridge-web": "tsc --noEmit -p packages/bridge/web/tsconfig.json",
+		"check:bridge-web": "tsc -b packages/bridge/tsconfig.model.json && tsc --noEmit -p packages/bridge/web/tsconfig.json",
 		"check:bridge-styling": "node scripts/check-bridge-styling-tokens.mjs",
 		"check:bridge-icons": "node scripts/check-bridge-icon-contract.mjs",
 		"check:asr-assets": "node scripts/check-asr-assets.mjs",

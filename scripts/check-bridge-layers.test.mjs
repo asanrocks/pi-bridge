@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
-import { TSC_PATH, checkLayerBindings, checkLayerGraph } from "./check-bridge-layers.mjs";
+import { TSC_PATH, checkBrowserProject, checkLayerBindings, checkLayerGraph } from "./check-bridge-layers.mjs";
 
 const FIXTURES = mkdtempSync(join(tmpdir(), "pi-bridge-layers-test-"));
 after(() => rmSync(FIXTURES, { recursive: true, force: true }));
@@ -95,6 +95,10 @@ const repositoryLayers = () => [
 describe("the repository's layer partition", () => {
 	test("is disjoint, ordered, and composite", () => {
 		assert.deepEqual(checkLayerGraph(join(import.meta.dirname, "..", "packages", "bridge")), []);
+	});
+
+	test("browser project references the shared model and lists web/src", () => {
+		assert.deepEqual(checkBrowserProject(join(import.meta.dirname, "..", "packages", "bridge")), []);
 	});
 });
 
@@ -238,5 +242,132 @@ describe("the resolution error the partition relies on", () => {
 			encoding: "utf8",
 		});
 		assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+	});
+});
+
+/** A package root shaped like `packages/bridge` around its browser project: the
+ * composite model project the browser references, and the host project it must
+ * not reach. `browser` overrides the project's own options, so a test can state
+ * the shape it is rejecting. */
+function environmentFixture(name, browser = {}) {
+	const root = join(FIXTURES, name);
+	writeJson(root, "package.json", { type: "module" });
+	const shared = {
+		target: "ES2024",
+		module: "Node16",
+		moduleResolution: "Node16",
+		strict: true,
+		composite: true,
+		declaration: true,
+		allowImportingTsExtensions: true,
+		rewriteRelativeImportExtensions: true,
+	};
+	writeJson(root, "tsconfig.model.json", {
+		compilerOptions: { ...shared, tsBuildInfoFile: "./dist/model.tsbuildinfo" },
+		include: ["src/model/**/*.ts"],
+	});
+	writeJson(root, "web/tsconfig.json", {
+		compilerOptions: { ...shared, noEmit: true, rewriteRelativeImportExtensions: false, ...browser.compilerOptions },
+		include: browser.include ?? ["src/**/*.ts"],
+		files: browser.files ?? [],
+		references: browser.references ?? [{ path: "../tsconfig.model.json" }],
+	});
+	write(root, "src/model/index.ts", "export const model = 1;\n");
+	write(root, "src/host/index.ts", "export const host = 1;\n");
+	write(root, "web/src/app.ts", "export const app = 1;\n");
+	return root;
+}
+
+/** The browser project's compile, after the referenced project is built: a
+ * reference is consumed through declarations, which is why the real check
+ * builds the shared model before checking the browser. */
+function tscBrowser(root) {
+	const build = spawnSync(process.execPath, [TSC_PATH, "-b", join(root, "tsconfig.model.json")], {
+		encoding: "utf8",
+	});
+	assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
+	return spawnSync(
+		process.execPath,
+		[
+			TSC_PATH,
+			"-p",
+			join(root, "web", "tsconfig.json"),
+			"--noEmit",
+			"--pretty",
+			"false",
+			"--tsBuildInfoFile",
+			join(root, "web", ".tsbuildinfo"),
+		],
+		{ encoding: "utf8" },
+	);
+}
+
+describe("the environment boundary the browser project holds", () => {
+	test("rejects a browser import of the host", () => {
+		const root = environmentFixture("environment-host");
+		write(root, "web/src/app.ts", 'import { host } from "../../src/host/index.ts";\nexport const app = host;\n');
+		const result = tscBrowser(root);
+		const output = `${result.stdout}${result.stderr}`;
+		assert.notEqual(result.status, 0);
+		assert.match(output, /not listed within the file list of project/);
+		assert.match(output, /host\/index\.ts/);
+	});
+
+	test("accepts a browser import of the shared model", () => {
+		// The control for the test above: the same fixture, the same compile, the
+		// legal direction, so a failure cannot be the fixture refusing everything.
+		const root = environmentFixture("environment-model");
+		write(root, "web/src/app.ts", 'import { model } from "../../src/model/index.ts";\nexport const app = model;\n');
+		const result = tscBrowser(root);
+		assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+	});
+
+	test("rejects a browser project that references another placement", () => {
+		const root = environmentFixture("environment-reference", {
+			references: [{ path: "../tsconfig.model.json" }, { path: "../tsconfig.host.json" }],
+		});
+		writeJson(root, "tsconfig.host.json", {
+			compilerOptions: { composite: true, tsBuildInfoFile: "./dist/host.tsbuildinfo" },
+			include: ["src/host/**/*.ts"],
+		});
+		const failures = checkBrowserProject(root);
+		assert.equal(failures.length, 1);
+		assert.match(failures[0], /must reference tsconfig.model.json alone/);
+		assert.match(failures[0], /tsconfig\.host\.json/);
+	});
+
+	test("rejects a browser project that is not composite", () => {
+		const root = environmentFixture("environment-not-composite", { compilerOptions: { composite: false } });
+		const failures = checkBrowserProject(root);
+		assert.equal(failures.length, 1);
+		assert.match(failures[0], /must set "composite": true/);
+	});
+
+	test("rejects a browser file the project does not list", () => {
+		// The `store.ts`/`store.tsx` pair in the real tree: `include` keeps one
+		// file per extensionless name, so the second is in the program only because
+		// an import pulled it in — which is the file a composite project refuses.
+		const root = environmentFixture("environment-pair", { include: ["src/**/*.ts", "src/**/*.tsx"] });
+		write(root, "web/src/pair.ts", "export const pair = 1;\n");
+		write(root, "web/src/pair.tsx", "export const pairTsx = 1;\n");
+		const failures = checkBrowserProject(root);
+		assert.equal(failures.length, 1);
+		assert.match(failures[0], /web\/src\/pair.tsx: is not listed by the browser project/);
+	});
+
+	test("rejects a browser project that claims a file outside web/src", () => {
+		const root = environmentFixture("environment-claims", { files: ["../src/host/index.ts"] });
+		const failures = checkBrowserProject(root);
+		assert.equal(failures.length, 1);
+		assert.match(failures[0], /is outside web\/src/);
+	});
+
+	test("rejects a browser project whose paths resolve another package's sources", () => {
+		const root = environmentFixture("environment-paths", {
+			compilerOptions: { paths: { "@earendil-works/pi-asr/dom": ["../../asr/src/dom/index.ts"] } },
+		});
+		const failures = checkBrowserProject(root);
+		assert.equal(failures.length, 1);
+		assert.match(failures[0], /pi-asr\/dom resolves to \.\.\/\.\.\/asr\/src\/dom\/index\.ts, which is not a declaration/);
 	});
 });

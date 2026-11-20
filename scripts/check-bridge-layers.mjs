@@ -9,11 +9,18 @@
 // references a higher layer lets it compile, and a non-composite project has no
 // project-reference redirect to fail on.
 //
-// The shape is read with `tsc --showConfig`, so this check needs neither a
+// The browser project (`packages/bridge/web/tsconfig.json`) is the same
+// mechanism across the environment boundary: composite, with the shared model
+// as its only reference, so a browser file that names the host is `TS6307`.
+// Its shape is held here for the same reason — the enforcement lives in the
+// project, and a project that stops being composite stops failing.
+//
+// The shapes are read with `tsc --showConfig`, so this check needs neither a
 // build nor the built `pi-*` declarations that `npm run check` must not
-// require. `tsc -b .../tsconfig.build.json` still enforces the resolution error
-// for the real tree, and `check-bridge-layers.test.mjs` proves the mechanism on
-// a fixture pair.
+// require. Compiling the projects is another command's job: `tsc -b
+// .../tsconfig.build.json` for the layers, and `check:bridge-web`, which builds
+// the shared model because a reference is consumed through declarations.
+// `check-bridge-layers.test.mjs` proves both mechanisms on fixture pairs.
 import { existsSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -64,18 +71,18 @@ function readProject(configPath) {
 	};
 }
 
-/** Every TypeScript file under `src/`, which the projects must cover exactly
- * once between them. */
-function sourceFiles(packageRoot) {
+/** Every TypeScript file under `directory`, which the projects covering it must
+ * list exactly once between them. */
+function sourceFiles(directory) {
 	const out = [];
-	const walk = (directory) => {
-		for (const entry of readdirSync(directory, { withFileTypes: true })) {
-			const child = join(directory, entry.name);
+	const walk = (current) => {
+		for (const entry of readdirSync(current, { withFileTypes: true })) {
+			const child = join(current, entry.name);
 			if (entry.isDirectory()) walk(child);
 			else if (/\.tsx?$/.test(entry.name)) out.push(resolve(child));
 		}
 	};
-	walk(join(packageRoot, "src"));
+	walk(directory);
 	return out;
 }
 
@@ -90,8 +97,10 @@ export function checkLayerBindings(layers) {
 	const expected = new Map(LAYERS.map(({ layer, references }) => [layer, new Set(references)]));
 	for (const layer of layers) {
 		const references = expected.get(layer.name);
-		// `web` has no project of its own: its aggregate rule is the gate's, not
-		// the compiler's, so there is no reference set to hold it to.
+		// `web` is not in this equality for the reason its row exists: the manifest
+		// states which doors the browser may name (`core` contracts through the
+		// model aggregate), while its project states which placement it may reach
+		// (`model` alone, transitively). `checkBrowserProject` holds that half.
 		if (references === undefined) continue;
 		const declared = new Set(layer.mayImport);
 		for (const name of declared) {
@@ -163,7 +172,7 @@ export function checkLayerGraph(packageRoot) {
 			failures.push(`${relative(ROOT, file)}: listed by ${owners.join(" and ")}, so a cross-layer import is legal again`);
 		}
 	}
-	for (const file of sourceFiles(packageRoot)) {
+	for (const file of sourceFiles(join(packageRoot, "src"))) {
 		if (!claims.has(file)) failures.push(`${relative(ROOT, file)}: listed by no layer project`);
 	}
 
@@ -202,16 +211,67 @@ export function checkLayerGraph(packageRoot) {
 	// is caught as well as the shared config.
 	const sourceTargets = new Set();
 	for (const project of projects) {
-		for (const [specifier, targets] of Object.entries(project.options.paths ?? {})) {
-			for (const target of targets) {
-				if (!target.endsWith(".d.ts")) {
-					sourceTargets.add(`${specifier} resolves to ${target}, which is not a declaration`);
-				}
-			}
-		}
+		for (const failure of pathFailures(project)) sourceTargets.add(failure);
 	}
 	for (const failure of sourceTargets) failures.push(failure);
 
+	return failures;
+}
+
+/** A `paths` target that reaches another package's sources puts them in the
+ * program; a declaration keeps them declarations. The message is unprefixed so
+ * the layer projects, which share one set of paths, report one failure. */
+function pathFailures(project) {
+	const failures = [];
+	for (const [specifier, targets] of Object.entries(project.options.paths ?? {})) {
+		for (const target of targets) {
+			if (!target.endsWith(".d.ts")) {
+				failures.push(`${specifier} resolves to ${target}, which is not a declaration`);
+			}
+		}
+	}
+	return failures;
+}
+
+/** The browser project must stay the boundary it exists to be. A project that is
+ * not composite has no file list to be outside of, a second reference opens a
+ * placement the browser may not name, and a file the project does not list is a
+ * file TypeScript already pulled in — the shape that let `store.tsx` sit outside
+ * its own project and a host import stay legal. */
+export function checkBrowserProject(packageRoot) {
+	const project = readProject(join(packageRoot, "web", "tsconfig.json"));
+	if (project.error !== undefined) return [project.error];
+	const where = relative(ROOT, project.configPath);
+	const failures = [];
+
+	if (project.options.composite !== true) {
+		failures.push(`${where}: must set "composite": true, or a browser file that names the host compiles clean`);
+	}
+
+	const model = resolve(join(packageRoot, "tsconfig.model.json"));
+	if (project.references.length !== 1 || project.references[0] !== model) {
+		const found = project.references.map((reference) => relative(ROOT, reference)).join(", ");
+		failures.push(`${where}: must reference tsconfig.model.json alone; found ${found || "no project"}`);
+	}
+
+	// Every browser file, and nothing else, so the composite file list is the
+	// project's own sources: an unlisted file would be "outside the project list"
+	// for its own importers, and a listed host file would put the host in the
+	// browser program by the other route.
+	const browserRoot = join(packageRoot, "web", "src");
+	const listed = new Set(project.files);
+	for (const file of sourceFiles(browserRoot)) {
+		if (!listed.has(file)) {
+			failures.push(`${relative(ROOT, file)}: is not listed by the browser project, so its own importers see it as out of project`);
+		}
+	}
+	for (const file of project.files) {
+		if (relative(browserRoot, file).startsWith("..")) {
+			failures.push(`${relative(ROOT, file)}: is outside web/src, which the browser project must not claim`);
+		}
+	}
+
+	for (const failure of pathFailures(project)) failures.push(`${where}: ${failure}`);
 	return failures;
 }
 
@@ -219,11 +279,12 @@ const isMain = process.argv[1] !== undefined && resolve(process.argv[1]) === res
 
 if (isMain) {
 	const packageRoot = join(ROOT, "packages", "bridge");
-	const failures = checkLayerGraph(packageRoot);
+	const failures = [...checkLayerGraph(packageRoot), ...checkBrowserProject(packageRoot)];
 	if (failures.length > 0) {
 		for (const failure of failures) console.error(failure);
 		console.error(`\n${failures.length} layer partition violation(s).`);
 		process.exit(1);
 	}
 	console.log(`packages/bridge: ${LAYERS.length} layer projects are disjoint, ordered, and composite.`);
+	console.log("packages/bridge: the browser project references the shared model and lists all of web/src.");
 }

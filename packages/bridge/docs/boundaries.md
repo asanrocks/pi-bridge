@@ -18,7 +18,7 @@ do not cover.
 | Question | Decides | Criterion | Enforced by |
 | --- | --- | --- | --- |
 | Who owns this invariant? | The values, the pure transitions, the effect seams it requires, its public entry | One body of code may write it; every other reader takes a value or a read-only observation | the component's `index.ts` and `contract.ts`, and `scripts/check-bridge-doors.mjs` over the manifest |
-| Where does an instance run? | Its adapter, its lifetime, the effects it may perform | The environment must be able to honour every import the module makes | the environment's TypeScript project (`tsconfig.{core,viewmodel,model,host,shell}.json`, `web/tsconfig.json`), and — while the package split is open — `scripts/check-bridge-boundaries.mjs` and `scripts/check-bridge-layers.mjs` |
+| Where does an instance run? | Its adapter, its lifetime, the effects it may perform | The environment must be able to honour every import the module makes | the environment's TypeScript project (`tsconfig.{core,viewmodel,model,host,shell}.json`, `web/tsconfig.json`): a placement is a project reference, so an import it may not honour is `TS6307`. `scripts/check-bridge-layers.mjs` holds the projects' shape, and `scripts/check-bridge-boundaries.mjs` the aggregate rule and the door table |
 | What crosses between placements? | One contract, one encoding, one decoder | A placement hands over bytes and receives bytes; it never holds the other's object | the ingress decoder named in §4; nothing re-checks past it |
 
 The two failures this prevents are reciprocal. A duplicated declaration appears
@@ -166,20 +166,30 @@ field.
 
 ## 7. What the compiler holds, and what a gate holds
 
-The environment boundary is the one rule the compiler cannot fully hold today.
-Three measured obstacles — a `.tsx` file its project cannot list, `paths` that
-resolve another package's sources, and `rewriteRelativeImportExtensions` on
-parent-relative imports into a referenced project — keep `web/tsconfig.json`
-from being composite, so a browser file that names a host module compiles clean;
-[ADR 26](adr/0026-logical-components-and-physical-deployment.md) records them
-and the package split that retires the rule.
+Every placement is a TypeScript project, and a placement reaches another only
+by project reference: `tsconfig.host.json` references `core` and `viewmodel`,
+`tsconfig.shell.json` adds `model` and `host`, and `web/tsconfig.json`
+references `model` alone. A file outside those references is not "unlisted", it
+is out of reach (`TS6307`), which is what makes the environment boundary a
+property of the code rather than of a scan.
 
-Until then each gate holds one rule and no gate holds two:
+The browser project needed three things cleared before it could be composite,
+and each is now a stated decision in [ADR 26](adr/0026-logical-components-and-physical-deployment.md)
+under "What remains gate-enforced": a `.ts`/`.tsx` pair that `include` collapses
+to one file (`store.ts` and `store.tsx`, named by `files`), `paths` that
+resolved another package's sources, and the inherited
+`rewriteRelativeImportExtensions` on imports into a referenced project. The cost
+is that a reference is consumed through declarations, so `check:bridge-web`
+builds the shared model (`tsc -b tsconfig.model.json`) before it type-checks the
+browser; the package split in stage 3 turns that build into an ordinary package
+dependency.
+
+Each gate holds one rule, and no gate holds two:
 
 | Gate | The rule only it holds |
 | --- | --- |
-| `scripts/check-bridge-layers.mjs` | the projects partition every source file exactly once, reference only lower layers, list each package entry under its own environment, and their `mayImport` equals those references |
-| `scripts/check-bridge-boundaries.mjs` | the layer direction over files no component owns, the manifest's structure, the sanctioned test doors, and each declared re-export |
+| `scripts/check-bridge-layers.mjs` | the projects partition every source file exactly once, reference only lower layers, list each package entry under its own environment, and their `mayImport` equals those references; the browser project is composite, references the model alone, and lists all of `web/src` |
+| `scripts/check-bridge-boundaries.mjs` | the aggregate rule over the browser's imports (it may name the model door, not `core/index.ts`), the layer direction over files no component owns, the manifest's structure, the sanctioned test doors, and each declared re-export |
 | `scripts/check-bridge-doors.mjs` | no production import of a private component file, in every specifier form |
 | `scripts/check-bridge-doc-refs.mjs` | every document citation and section qualifier resolves |
 

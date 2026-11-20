@@ -98,7 +98,12 @@ Then read the docs for the area being changed:
   door its manifest row allows. Symbols the web consumes must also be public
   package exports. `./node` and `./cli` remain Node-only.
 - Keep browser code under `web/src/`. Root TypeScript checking excludes `web/`;
-  `check:bridge-web`, included in root `npm run check`, checks it separately.
+  `check:bridge-web`, included in root `npm run check`, checks it separately. That
+  project is composite and references the shared model alone, so a browser file
+  that names the host, the daemon, or the CLI shell fails `TS6307`. Because a
+  reference is consumed through declarations, run
+  `tsc -b tsconfig.model.json` first — `check:bridge-web` does, and a bare
+  `tsc -p web/tsconfig.json` on an unbuilt tree reports `TS6305`.
 - Always pass `streamingBehavior: "steer"` to `AgentSession.prompt()` so a
   prompt can be admitted while a turn is in flight.
 - Store selectors return a primitive or an object the store already holds. Never
@@ -164,7 +169,7 @@ From `packages/bridge/`:
 | Focused test | `node ../../node_modules/vitest/dist/cli.js --run test/suite/<name>.test.ts` |
 | Shared-module-graph order canary | `npm run test:shuffle` |
 | Faster local reruns (disk transform cache, `node_modules/.experimental-vitest-cache`) | add `--experimental.fsModuleCache` to the focused-test command |
-| Web types only | `node ../../node_modules/.bin/tsc --noEmit -p web/tsconfig.json` |
+| Web types only | `node ../../node_modules/.bin/tsc -b tsconfig.model.json && node ../../node_modules/.bin/tsc --noEmit -p web/tsconfig.json` |
 | Bridge suite, including web tests (when authorized) | `npm test` |
 | Core/host/CLI build (when authorized) | `npm run build` |
 | Web build (when authorized) | `npm run build:web` |

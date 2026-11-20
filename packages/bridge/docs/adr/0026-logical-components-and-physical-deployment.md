@@ -263,28 +263,37 @@ current behavior.
 
 ### What remains gate-enforced
 
-The browser still resolves bridge sources as out-of-project files, so "the
-browser may not name the host" is the layer scan, not a resolution error. Three
-measured obstacles block the obvious fix — making `web/tsconfig.json` composite
-so an unlisted source is `TS6307`:
+`web/tsconfig.json` is now composite and references `tsconfig.model.json`
+alone, so "the browser may not name the host" is `TS6307` — a resolution error,
+not only the manifest row that still states it. The three obstacles this record
+listed are cleared, each by a decision rather than a workaround:
 
-- `web/src/infra/state/store.tsx` is not in the project's file list today:
-  `include` de-duplicates by extensionless module name, so `store.ts` wins and
-  the `.tsx` is only in the program because an import pulls it in. A composite
-  project rejects exactly that.
-- The `paths` entries for `@earendil-works/pi-asr/dictation` and `.../dom`
-  resolve another package's sources, which a composite project refuses
-  (`TS6307`), and the transitive imports from there are its whole tree.
-- `rewriteRelativeImportExtensions: true` (inherited from `tsconfig.base.json`)
-  reports `TS2878` on every source-relative import into a referenced project,
-  because the browser project does not emit and the model project does.
+- `web/src/infra/state/store.tsx` and `store.ts` are one module name with two
+extensions, and `include` keeps one file per extensionless name, so the React
+half was in the program only because an import pulled it in. The pair is named
+in the project's `files`, which is what a composite project requires and what
+keeps the DOM-free half (imported by the suite under Node) and the JSX half in
+one concept.
+- The `paths` entries for `@earendil-works/pi-asr/dictation` and `.../dom` read
+that package's sources, which a composite project refuses (`TS6307`). They are
+gone: the browser program resolves it through its `exports` to
+`packages/asr/dist/*.d.ts`, exactly as the layer projects resolve the other
+`pi-*` packages, and the web build keeps its own vite alias to the sources so
+HMR on ASR still works.
+- `rewriteRelativeImportExtensions` is switched off in the browser project. It
+never emits, so a rewritten `.ts` specifier has no output to point at and
+reported `TS2878` on every import of the shared model.
 
-Until those three are resolved together the rule stays in
-`check-bridge-boundaries.mjs`, which is why this record's acceptance is not met.
-What the compiler does now enforce is the part that needed no move: the
-browser-safe `.` entry compiles in the pure project, so a DOM reference or a
-Node global in the published browser surface fails `tsc`, and a package entry
-listed by the wrong environment's project fails the layer check.
+The one consequence to name: a reference is consumed through declarations, so
+`check:bridge-web` builds the shared model (`tsc -b tsconfig.model.json`) before
+it type-checks the browser. The package split replaces that build with an
+ordinary package dependency, which is why it stays stage 3.
+
+What the gates still hold is what the compiler cannot: the aggregate rule (the
+browser may name `core` contracts and the root modules it declares, but not
+`core/index.ts` or `viewmodel/index.ts`, which the model door replaces), the
+component doors, the manifest's tables, and the entries' `node:` rule. Each of
+those is a statement about *which door*, not about *which environment*.
 
 ### Duplication retained, and why
 
@@ -383,9 +392,11 @@ covering it. Still open:
   `exports` maps, so a placement's surface is a resolution surface rather than a
   project include.
 - **Browser-to-host resolution error.** The browser build resolving nothing
-  from the Node package (`TS2307`/`TS6307`), which retires the layer scan's
-  cross-environment rows. Blocked today by the three measured obstacles listed
-  under "What remains gate-enforced".
+  from the Node package (`TS2307`). Its substance is current behavior: the
+  browser project references the shared model alone, so naming the host is
+  `TS6307` (see "What remains gate-enforced"). What stays open is the package
+  surface — a resolution error that comes from a package the browser does not
+  depend on, not from a project it does not reference.
 - **The host naming the model door.** The host still reaches the pure layers
   directly; stage 3 is where that becomes the model door, and where the
   host→viewmodel reference edge (context cost 3) disappears.
@@ -395,10 +406,9 @@ decoder derivation and the single command declaration this record also calls
 for are already current behavior, landed in earlier slices, and are not
 restated here as open work.
 
-**No gate is retired by stages 1 and 2.** Every check that exists today still
-holds a rule nothing else can express: the component doors, the public entries
-and their re-exports, the styling and icon contracts, and the runtime decoders
-for the four ingresses. The one rule stage 3 does retire is the layer scan's
-cross-environment rows — "the browser may not name the host" — because a package
-boundary is a resolution error; until that package exists, the scan is the only
-enforcement, and deleting it early would leave the rule stated in prose alone.
+**No gate is retired yet.** Every check that exists today still holds a rule
+nothing else can express: the component doors, the aggregate rule, the public
+entries and their re-exports, the styling and icon contracts, and the runtime
+decoders for the four ingresses. The cross-environment row of the layer scan is
+now backed by the compiler (`TS6307`), so what a later change deletes is the
+scan's copy of a rule the project already fails on — not the rule itself.
