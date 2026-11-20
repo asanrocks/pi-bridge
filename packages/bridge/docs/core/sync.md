@@ -111,6 +111,32 @@ from cache; the candidate is promoted only when the target initial-sync frame
 names the target `SessionRef`. Old-session state remains active until that
 promotion, and a failed open discards the candidate.
 
+## The Mirror
+
+A Mirror is the synchronized client-side replica of one Document, the
+[glossary](../glossary.md)'s bound word for it. The Replication component's
+`Mirror` port (`src/core/replication/contract.ts`) declares all of it once: the
+state (the Document, the `revision` a consumer gates re-projection on, and the
+attachment `generation` its frames belong to), the frame admission, the pull
+reply's admission check, the demand read, and the pull merge. `DocumentMirror`
+implements that port; nothing else declares the surface.
+
+The port publishes nothing and schedules nothing. Its one decision is
+`applyFrame`, and it returns the outcome (`applied` or `dropped`), so the
+transport that received a frame holds no admission rule of its own: a `replace`
+and a cursor-aware `patch` establish the generation, a live `patch` applies
+only while it matches, and a Mirror with none established (a cache seed)
+admits no live frame. `admitsGeneration` is that same comparison for a `pull`
+reply, which names the generation current when its request was admitted.
+`applyReplace` installs a document the transport did not deliver — a promoted
+candidate, a boot seed — and leaves the generation untouched, because such a
+document replicates the stream the Mirror already holds.
+
+Publication belongs to the placement: a browser flush reads the state and
+writes `PublishedMirror` — the document and revision — as one publication. A
+publication never claims an observation, which is why the attachment generation
+is not part of it.
+
 ## Cache projection policy
 
 The pure policy is the Replication component (`src/core/replication/`), the

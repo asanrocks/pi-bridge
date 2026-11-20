@@ -40,7 +40,7 @@ first.
 | --- | --- | --- | --- | --- |
 | Document | core | the canonical Document, the Entry and Patch model, the path grammar, and every pure transformation over them | `index.ts`, `contract.ts` | nothing |
 | Entry projection | core | pi's entry list and live events as the Document's two inputs; `ord`, sealing, and the persisted-entry boundary | `index.ts`, `contract.ts` | Document; `pi-coding-agent` |
-| Replication | core | the client replica, initial-sync planning and cursor validation, lazy demand, cache projection policy with its injected store seam | `index.ts`, `contract.ts` | Document; Entry projection; Protocol (`contract.ts` only) |
+| Replication | core | the client replica (its state, the one frame admission a transport asks for, and the pull reply's admission), initial-sync planning and cursor validation, lazy demand, cache projection policy with its injected store seam | `index.ts`, `contract.ts` | Document; Entry projection; Protocol (`contract.ts` only) |
 | Protocol | core | the request, reply, and push envelopes, their wire values and schemas, the reply decoders, transport compaction, and the browser's typed RPC client | `index.ts`, `contract.ts` | Document (`contract.ts`); Replication; `build-identity.ts`; `typebox` |
 | ViewModel | viewmodel | the Document's projection into turns, actions, git observations, sibling navigation, and pull requests | `index.ts`, `contract.ts` | Document; `agent-contract.ts`, `git-stamp.ts`, `recovery.ts`; Protocol (`contract.ts`) |
 | Session runtime | host | one Activation: the pi runtime, the canonical Document's publication, command admission, observations, and disposal | `index.ts`, `contract.ts` | core; Agent control (`contract.ts`); Git stamps; pi packages |

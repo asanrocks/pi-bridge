@@ -116,8 +116,9 @@ export function createPullDemand(options: PullDemandOptions): PullDemand {
 			const mirror = wire.mirror;
 			// Stale-attachment guard (architecture.md §7): a reattach advanced the mirror's
 			// generation, so the values describe an observation the view no
-			// longer holds.
-			if (mirror.generation === null || reply.generation !== mirror.generation) return;
+			// longer holds. The mirror owns the comparison; this call site owns
+			// only the decision to stop.
+			if (!mirror.admitsGeneration(reply.generation)) return;
 
 			const byPath = new Map(reply.values.map((value) => [value.fieldPath, value]));
 			const filled: typeof reply.values = [];

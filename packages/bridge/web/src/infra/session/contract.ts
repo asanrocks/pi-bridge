@@ -47,7 +47,6 @@ import type {
 	NewSessionReply,
 	OpenSessionReply,
 	PrefixCursor,
-	PulledValue,
 	PullReply,
 	PullRequestItem,
 	RpcReplyOutcomeFor,
@@ -57,6 +56,8 @@ import type {
 import type {
 	CacheEntryRecord,
 	EntryCacheStore,
+	Mirror,
+	PublishedMirror,
 	SessionStatusHint,
 } from "../../../../src/core/replication/contract.ts";
 
@@ -268,12 +269,7 @@ export type SessionPublication =
 	  }
 	/** Install an address-bearing initial sync. The ref, document, and revision
 	 * are required together, so a commit cannot publish half an observation. */
-	| {
-			readonly kind: "commit";
-			readonly ref: SessionRef;
-			readonly document: Document;
-			readonly revision: number;
-	  }
+	| ({ readonly kind: "commit"; readonly ref: SessionRef } & PublishedMirror)
 	/** Restore a committed view after a failed navigate, with the document it
 	 * republishes (the rollback's repaint). */
 	| {
@@ -288,13 +284,9 @@ export type SessionPublication =
 			readonly kind: "clear";
 			readonly destination: { readonly kind: "project"; readonly projectId: string } | { readonly kind: "launcher" };
 	  }
-	/** Publish the replica's current document and revision (a live flush). The
-	 * address and authority are unchanged. */
-	| {
-			readonly kind: "replica";
-			readonly document: Document;
-			readonly revision: number;
-	  };
+	/** Publish the Mirror's current state (a live flush). The address and
+	 * authority are unchanged. */
+	| ({ readonly kind: "replica" } & PublishedMirror);
 
 /** The component's complete write surface for published state, plus the reads it
  * cannot author. The app implements it over the store, the route, and the
@@ -328,28 +320,21 @@ export interface SessionViewPort {
 // Dependencies and the controller
 // ---------------------------------------------------------------------------
 
-/** The connected socket's replica of the attached Document: the document and
- * revision a publication carries, the attachment generation a pull reply must
- * still match, and the two applications this component performs for its own
- * decisions (installing a promoted candidate or a boot seed, and merging
- * pulled values) plus the demand check that keeps a filled field from being
- * requested again. Narrower than Replication's mirror on purpose: applying
- * transport frames and minting the attachment generation stay with their
- * owner, and the component's only demand read is `needsPull`. */
-export interface SessionReplica {
-	readonly document: Document;
-	readonly revision: number;
-	/** The attachment generation of the last address-bearing frame, or null
-	 * before one (a seeded cache replica replicates no observation yet). */
-	readonly generation: number | null;
-	/** Install a whole document (a promoted candidate, a boot seed). */
-	applyReplace(document: Document): void;
-	/** The declared demand whose fields this replica still lacks (already
-	 * filled paths are dropped here, not re-requested). */
-	needsPull(items: PullRequestItem[]): PullRequestItem[];
-	/** Merge the values one pull reply filled. */
-	ingestPullResponse(values: readonly PulledValue[]): void;
-}
+/** The connected socket's Mirror (Replication's port), narrowed to what this
+ * component may do with it: the state a publication carries, the attachment
+ * generation a pull reply must still match, the two applications this
+ * component performs for its own decisions (installing a promoted candidate or
+ * a boot seed, and merging pulled values), and the demand check that keeps a
+ * filled field from being requested again.
+ *
+ * A derivation, not a restatement: a member added to the Mirror port is visible
+ * here only when this list names it, and a method the type system must withhold
+ * — applying transport frames — is withheld by omission rather than by a
+ * second declaration of the whole surface. */
+export type SessionMirror = Pick<
+	Mirror,
+	"document" | "revision" | "generation" | "applyReplace" | "admitsGeneration" | "needsPull" | "ingestPullResponse"
+>;
 
 /** The verbs bound to the committed attachment. A command is issued only
  * while the displayed Session is the one the connection is attached to; a
@@ -365,7 +350,7 @@ export type SessionCommands = {
 	[K in SessionCommandName]: (...args: SessionCommandArgs<K>) => Promise<RpcReplyOutcomeFor<K>>;
 };
 
-/** The connected wire this component may use: the socket's replica, the three
+/** The connected wire this component may use: the socket's Mirror, the three
  * attachment transitions it owns, one lazy read, and the verbs of the committed
  * attachment. The protocol client satisfies it structurally and is the
  * production value, while the component names only this surface — a listing, a
@@ -376,8 +361,8 @@ export type SessionCommands = {
  * reconnect replaces it, which is how a buffered publication or an in-flight
  * pull is recognised as belonging to the socket that ended. */
 export interface SessionWire extends SessionCommands {
-	/** The replica this socket's frames were applied to. */
-	readonly mirror: SessionReplica;
+	/** The Mirror this socket's frames were applied to. */
+	readonly mirror: SessionMirror;
 	/** Attach to an address, optionally resuming from a cache cursor. */
 	openSession(projectId: string, stem: string, cursor?: PrefixCursor): Promise<OpenSessionReply>;
 	/** Create a Session by admitting its first prompt. `operationId` is the

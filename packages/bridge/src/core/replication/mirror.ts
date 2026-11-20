@@ -2,19 +2,21 @@
 // DocumentMirror — the client's replica of one Document.
 //
 // The mirror applies an authoritative initial sync (replace or cursor delta)
-// and the live patches of the attachment that sync established. It records
-// that attachment's generation so a frame from another attachment is dropped
-// before it can alter the replica; a cache seed leaves the generation unset,
-// so no live frame applies until an initial sync arrives. Lazy demand is
-// declared here (`needsPull`) and filled through the same immutable path
-// update as any patch.
+// and the live patches of the attachment that sync established. The two
+// admissions — a frame, and a pull reply — are decided here rather than by the
+// transport that received them: the mirror records the attachment's generation
+// so a frame from another attachment is dropped before it can alter the
+// replica, and a cache seed leaves the generation unset, so no live frame
+// applies until an initial sync arrives. Lazy demand is declared here
+// (`needsPull`) and filled through the same immutable path update as any patch.
 // ============================================================================
 
 import type { Document, PatchOp } from "../document/contract.ts";
 import { applyPatch, entryIdOf, getAtPath, setAtPath } from "../document/index.ts";
 import type { PulledValue, PullRequestItem } from "../protocol/contract.ts";
+import type { FrameOutcome, Mirror, MirrorFrame } from "./contract.ts";
 
-export class DocumentMirror {
+export class DocumentMirror implements Mirror {
 	/** The local mirror. Never authoritative — replaced on reconnect. */
 	document: Document;
 
@@ -34,23 +36,45 @@ export class DocumentMirror {
 
 	/** The attachment generation of the last address-bearing frame applied
 	 * (architecture.md §7): the observation stream this mirror currently replicates.
-	 * Null before one arrives (a seeded cache mirror). Live frames are
-	 * admitted only while they match it — see BridgeClient's ingestion rule. */
+	 * Null before one arrives (a seeded cache mirror). */
 	get generation(): number | null {
 		return this._generation;
 	}
 
-	/** Record the attachment generation an address-bearing frame (an initial
-	 * sync) carries. Direct document applications (candidate promotion, cache
-	 * seeding) leave it unchanged: they replicate the same stream. */
-	setGeneration(generation: number): void {
-		this._generation = generation;
+	/** True when `generation` is the attachment this mirror replicates (see
+	 * architecture.md §7). A seeded mirror holds no observation, so it admits
+	 * none. */
+	admitsGeneration(generation: number): boolean {
+		return this._generation !== null && generation === this._generation;
 	}
 
 	/**
-	 * Replace the entire document with a server snapshot (Replace push).
-	 * Called on connect, reconnect, and session switch.
-	 * Reassigns the root — consumers holding the old reference see it stale.
+	 * Offer one observation frame (core/protocol.md §Push frames). An
+	 * address-bearing frame — a replace, or a patch carrying `session` —
+	 * establishes this mirror's generation; a live frame of another attachment,
+	 * and any live frame while no attachment is established, changes nothing.
+	 */
+	applyFrame(frame: MirrorFrame): FrameOutcome {
+		if (frame.kind === "replace") {
+			this._generation = frame.generation;
+			this.applyReplace(frame.document);
+			return "applied";
+		}
+		if (frame.session !== undefined) {
+			this._generation = frame.generation;
+			this.applyPatch(frame.ops);
+			return "applied";
+		}
+		if (!this.admitsGeneration(frame.generation)) return "dropped";
+		this.applyPatch(frame.ops);
+		return "applied";
+	}
+
+	/**
+	 * Replace the entire document with a server snapshot the transport did not
+	 * deliver (a promoted candidate, a cache seed), or with the one a `replace`
+	 * frame carried (through `applyFrame`). Reassigns the root — consumers
+	 * holding the old reference see it stale.
 	 */
 	applyReplace(snapshot: Document): void {
 		this.document = snapshot;
@@ -58,8 +82,9 @@ export class DocumentMirror {
 	}
 
 	/**
-	 * Apply an incremental patch batch from the server.
-	 * Produces a new Document root; replaces the mirror reference.
+	 * Apply an incremental patch batch. Admission is the caller's: `applyFrame`
+	 * decides it for a wire frame, and a stream no attachment owns arrives here
+	 * directly. Produces a new Document root; replaces the mirror reference.
 	 * Each Patch is an atomic transaction.
 	 */
 	applyPatch(ops: PatchOp[]): void {

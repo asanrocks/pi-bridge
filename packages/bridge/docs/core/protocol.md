@@ -131,7 +131,10 @@ not, a frame from an older attachment cannot touch the successor's state,
 and a mirror with no established generation holds no observation and admits
 no live frame. A `pull` reply carries the generation current when its
 request was admitted, so a reply that lands after a reattach is dropped
-instead of filling the successor with the old observation's values.
+instead of filling the successor with the old observation's values. The
+mirror takes this decision once (`Mirror.applyFrame`, and `admitsGeneration`
+for a pull reply), so the transport that received a frame holds no admission
+rule of its own (`core/sync.md §The Mirror`).
 
 A push is unsolicited. `queue_changed`, `session_settled`,
 `daemon_info_changed`, `worker_unavailable`, and `session_closed` do not alter

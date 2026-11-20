@@ -121,7 +121,7 @@ function recordingPort(): RecordingPort {
 }
 
 /** The replica a transport would apply frames to: the component's whole read
- * and write surface over it, which `SessionReplica` narrows in the contract. */
+ * and write surface over it, which `SessionMirror` narrows in the contract. */
 interface FakeReplica {
 	document: Document;
 	revision: number;
@@ -129,6 +129,7 @@ interface FakeReplica {
 	setGeneration(generation: number | null): void;
 	applyReplace(document: Document): void;
 	applyPatch(ops: PatchOp[]): void;
+	admitsGeneration(generation: number): boolean;
 	needsPull(items: PullRequestItem[]): PullRequestItem[];
 	ingestPullResponse(values: readonly PulledValue[]): void;
 }
@@ -154,6 +155,9 @@ function fakeReplica(): FakeReplica {
 				if (entryId !== null && replica.document.entries[entryId] !== undefined) replica.revision++;
 			}
 			replica.document = applyPatch(replica.document, ops);
+		},
+		admitsGeneration(generation) {
+			return replica.generation !== null && generation === replica.generation;
 		},
 		needsPull(items) {
 			return items.filter((item) => {

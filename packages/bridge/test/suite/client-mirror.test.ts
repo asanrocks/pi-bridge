@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
 	type Document,
 	DocumentMirror,
+	type MirrorFrame,
 	type PatchOp,
 	type PulledValue,
 	type PullRequestItem,
+	type SessionRef,
 } from "../../src/core/index.ts";
 
 function emptyDoc(): Document {
@@ -356,6 +358,98 @@ describe("DocumentMirror", () => {
 			expect((mirror.document.entries["msg-2"] as { stopReason?: string | null }).stopReason).toBe("stop");
 			expect(mirror.document.status.leafId).toBe("msg-2");
 			expect(mirror.document.status.isStreaming).toBe(false);
+		});
+	});
+
+	// architecture.md §7: an observation frame names the attachment whose stream
+	// it belongs to, and the mirror is the one decision that admits it — a frame
+	// of another attachment is dropped before it can alter the replica.
+	describe("applyFrame", () => {
+		const ref: SessionRef = { projectId: "proj", stem: "s", sessionId: "id-s" };
+		const replace = (generation: number, leafId: string | null): MirrorFrame => ({
+			kind: "replace",
+			session: ref,
+			generation,
+			document: docWithStatus({ leafId }),
+		});
+		const livePatch = (generation: number, leafId: string): MirrorFrame => ({
+			kind: "patch",
+			generation,
+			ops: [{ op: "replace", path: "/status/leafId", value: leafId }],
+		});
+		const syncPatch = (generation: number, leafId: string): MirrorFrame => ({
+			kind: "patch",
+			session: ref,
+			generation,
+			ops: [{ op: "replace", path: "/status/leafId", value: leafId }],
+		});
+
+		it("establishes the attachment on a replace and admits its live patches", () => {
+			const mirror = new DocumentMirror();
+			expect(mirror.admitsGeneration(1)).toBe(false);
+
+			expect(mirror.applyFrame(replace(1, "a1"))).toBe("applied");
+			expect(mirror.generation).toBe(1);
+			expect(mirror.document.status.leafId).toBe("a1");
+			expect(mirror.admitsGeneration(1)).toBe(true);
+
+			expect(mirror.applyFrame(livePatch(1, "a2"))).toBe("applied");
+			expect(mirror.document.status.leafId).toBe("a2");
+		});
+
+		it("drops a live patch of another attachment, leaving document and revision alone", () => {
+			const mirror = new DocumentMirror();
+			mirror.applyFrame(replace(1, "a1"));
+			const before = mirror.document;
+			const revision = mirror.revision;
+
+			expect(mirror.applyFrame(livePatch(2, "other"))).toBe("dropped");
+
+			expect(mirror.document).toBe(before);
+			expect(mirror.revision).toBe(revision);
+			expect(mirror.generation).toBe(1);
+		});
+
+		it("drops a live patch while no attachment is established (a cache seed)", () => {
+			const mirror = new DocumentMirror(docWithStatus({ leafId: "seeded" }));
+			const before = mirror.document;
+
+			expect(mirror.applyFrame(livePatch(1, "a1"))).toBe("dropped");
+
+			expect(mirror.document).toBe(before);
+			expect(mirror.generation).toBeNull();
+		});
+
+		it("treats an address-bearing patch as an initial sync", () => {
+			const mirror = new DocumentMirror();
+
+			expect(mirror.applyFrame(syncPatch(4, "a1"))).toBe("applied");
+
+			expect(mirror.generation).toBe(4);
+			expect(mirror.document.status.leafId).toBe("a1");
+			expect(mirror.applyFrame(livePatch(4, "a2"))).toBe("applied");
+		});
+
+		it("moves to the newer attachment on a reattach", () => {
+			const mirror = new DocumentMirror();
+			mirror.applyFrame(replace(1, "a1"));
+
+			expect(mirror.applyFrame(replace(2, "b1"))).toBe("applied");
+
+			expect(mirror.generation).toBe(2);
+			expect(mirror.applyFrame(livePatch(1, "late"))).toBe("dropped");
+			expect(mirror.document.status.leafId).toBe("b1");
+		});
+
+		it("keeps the attachment when a whole document is installed outside the transport", () => {
+			const mirror = new DocumentMirror();
+			mirror.applyFrame(replace(1, "a1"));
+
+			// A promoted candidate or a cache seed replicates the same stream.
+			mirror.applyReplace(docWithStatus({ leafId: "promoted" }));
+
+			expect(mirror.generation).toBe(1);
+			expect(mirror.applyFrame(livePatch(1, "a2"))).toBe("applied");
 		});
 	});
 });

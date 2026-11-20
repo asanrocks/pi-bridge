@@ -638,11 +638,13 @@ satisfies the interface structurally and is one value per socket: a buffered
 publication and an in-flight pull are told apart from a successor by that
 identity, and a reply may land only while its own socket is still the wire.
 
-The replica surface is equally narrow: the document and revision a publication
-carries, the attachment generation a pull reply must match, the demand check
-that keeps a filled field from being requested again, and the two applications
-the component performs for its own decisions — installing a promoted candidate
-or a boot seed, and merging pulled values. Applying transport frames stays the
+The replica surface is derived, not restated: `SessionMirror` is a `Pick` of the
+Replication component's `Mirror` port, so its members are the port's filtered to
+this component's authority — the document and revision a publication carries,
+the attachment generation a pull reply must match, the demand check that keeps
+a filled field from being requested again, and the two applications the
+component performs for its own decisions (installing a promoted candidate or a
+boot seed, and merging pulled values). Applying transport frames stays the
 mirror's, so no caller can turn a frame into a publication behind the
 component's back.
 

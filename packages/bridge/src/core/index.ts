@@ -258,6 +258,11 @@ export type {
 	CacheEntry,
 	CacheEntryRecord,
 	EntryCacheStore,
+	FrameOutcome,
+	Mirror,
+	MirrorFrame,
+	MirrorState,
+	PublishedMirror,
 	PullDemand,
 	SessionStatusHint,
 } from "./replication/index.ts";

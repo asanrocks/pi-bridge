@@ -13,8 +13,8 @@ import { seedDocument } from "../../../../src/core/replication/index.ts";
 import type {
 	CommittedAttachment,
 	SessionDeps,
+	SessionMirror,
 	SessionPublication,
-	SessionReplica,
 	SessionResult,
 	SessionSnapshot,
 	SessionWire,
@@ -176,11 +176,11 @@ describe("the injected wire seam", () => {
 		// @ts-expect-error nor the transport behind the client
 		void wire.transport;
 
-		const replica = {} as SessionReplica;
+		const replica = {} as SessionMirror;
 		// @ts-expect-error the transport applies frames; the component cannot
+		void replica.applyFrame;
+		// @ts-expect-error nor does it apply raw operations behind the mirror's back
 		void replica.applyPatch;
-		// @ts-expect-error the attachment generation is read, never minted here
-		void replica.setGeneration;
 
 		const deps = {} as SessionDeps;
 		// @ts-expect-error the dependency is the narrow wire, never the client

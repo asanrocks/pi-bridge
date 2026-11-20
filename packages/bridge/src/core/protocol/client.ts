@@ -402,28 +402,13 @@ export class BridgeClient {
 				return;
 			}
 			const push = msg;
-			if (push.kind === "replace") {
-				// A replace is an address-bearing initial sync: it establishes the
-				// attachment generation this mirror replicates (architecture.md §7). The
-				// generation is required on every observation frame.
-				this.mirror.setGeneration(push.generation);
-				this.mirror.applyReplace(push.document);
-			} else if (push.kind === "patch") {
-				if (push.session !== undefined) {
-					// Address-bearing: a cursor-aware initial sync — it establishes
-					// the generation like a replace.
-					this.mirror.setGeneration(push.generation);
-				} else {
-					// A live patch belongs to the attachment the mirror replicates
-					// (architecture.md §7): one from any other attachment — same address or
-					// not — must not touch the mirror. A mirror with no
-					// established generation holds no observation, so it admits
-					// nothing either.
-					if (this.mirror.generation === null || push.generation !== this.mirror.generation) {
-						return;
-					}
-				}
-				this.mirror.applyPatch(push.ops);
+			// The Mirror decides admission (Replication's `applyFrame`; the rule is in
+			// core/protocol.md §Push frames): a live patch of another attachment — or
+			// any live frame before an initial sync established one — changes nothing
+			// and is not forwarded either, so no listener can publish a document the
+			// mirror dropped.
+			if ((push.kind === "replace" || push.kind === "patch") && this.mirror.applyFrame(push) === "dropped") {
+				return;
 			}
 			if (this._onPush) this._onPush(push);
 			return;
