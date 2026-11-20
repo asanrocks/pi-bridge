@@ -25,6 +25,7 @@ import type {
 	ClientMessage,
 	DaemonInfo,
 	DirectoryListing,
+	Failure,
 	GitDiffFileStat,
 	ImageContent,
 	ModelRef,
@@ -85,16 +86,13 @@ export interface DaemonAttachmentVerbs {
 export interface DaemonSessionVerbs {
 	/** End the session's runtime, then move its file into the reserved trash
 	 * prefix. The stop is unconditional (ignoring idle policy, streaming state,
-	 * and attached Connections); the move requires a durable file. */
-	trashSession: (projectId: string, stem: string) => Promise<{ ok: boolean; error?: string }>;
+	 * and attached Connections); the move requires a durable file. A refusal
+	 * throws a `FailureError` whose kind a caller can act on. */
+	trashSession: (projectId: string, stem: string) => Promise<void>;
 	/** Place a session: Inbox, Later, or Archive. Legal on a dormant session;
 	 * Archive also ends the runtime. The queue change arrives as a
-	 * `queue_changed` push. */
-	setSessionLocation: (
-		projectId: string,
-		stem: string,
-		location: SessionLocation,
-	) => Promise<{ ok: boolean; error?: string }>;
+	 * `queue_changed` push. Refuses like `trashSession`. */
+	setSessionLocation: (projectId: string, stem: string, location: SessionLocation) => Promise<void>;
 	/** Broadcast a Project's refreshed first page (rename, settle). */
 	sessionsChanged: (projectId: string) => void;
 }
@@ -213,8 +211,10 @@ export interface VerbContext<V extends RpcVerb = RpcVerb> {
 	 * the attachment that was current at admission; a reattach supersedes
 	 * it, so the client drops the reply). */
 	readonly attachmentGeneration: number;
-	/** The acknowledgement or error reply. */
-	reply(id: string, ok: boolean, error?: string): void;
+	/** The acknowledgement or refusal of a verb that answers with no value. A
+	 * refusal carries the failure the decision site raised; `failureOf` states
+	 * it for a throw that named no kind. */
+	reply(id: string, ok: boolean, failure?: Failure): void;
 	/** A typed reply frame (query data, command results): this verb's own
 	 * success shape, so the frame a handler builds is exactly the contract its
 	 * client decodes and another verb's reply is a type error. */

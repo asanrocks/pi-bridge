@@ -126,4 +126,47 @@ describe("browser verbs through a real daemon", () => {
 		const bad = await call("b2", { verb: "gitBase", directory: dir, commit: "0".repeat(40) });
 		expect(bad.ok).toBe(false);
 	});
+
+	it("states a refusal's kind, not only its words", async () => {
+		const { dir } = await seedRepo();
+		const daemon = new Daemon();
+		cleanups.push(() => void daemon.dispose());
+		await daemon.start({ agentDir: makeTempDir("agent"), allow: [dir] });
+		const addr = daemon.address;
+		if (!addr) throw new Error("daemon not listening");
+
+		const ws = new WebSocket(`ws://127.0.0.1:${addr.port}`);
+		await new Promise<void>((resolve, reject) => {
+			ws.on("open", () => resolve());
+			ws.on("error", reject);
+		});
+		cleanups.push(() => ws.close());
+		const frames = collectFrames(ws);
+		const call = async (id: string, body: Record<string, unknown>): Promise<Record<string, unknown>> => {
+			ws.send(JSON.stringify({ id, ...body }));
+			return (await waitForFrame(frames, (f) => (f as Record<string, unknown>).id === id)) as Record<
+				string,
+				unknown
+			>;
+		};
+		const kindOf = (reply: Record<string, unknown>): unknown =>
+			(reply.failure as { kind?: unknown } | undefined)?.kind;
+
+		// A Project no registration serves: the reply half of the
+		// `worker_unavailable` push, so the client can land on the launcher
+		// instead of a home that cannot exist. Both an attachment transition and
+		// an address-addressed verb say the same thing, because both route through
+		// the one table.
+		expect(kindOf(await call("o1", { verb: "openSession", projectId: "absent", stem: "s" }))).toBe("unknown_project");
+		expect(kindOf(await call("t1", { verb: "trashSession", projectId: "absent", stem: "s" }))).toBe(
+			"unknown_project",
+		);
+		expect(kindOf(await call("p1", { verb: "listFiles", projectId: "absent", prefix: "" }))).toBe("unknown_project");
+
+		// A value the caller sent that no host could serve: the sender is wrong.
+		expect(kindOf(await call("r1", { verb: "readFile", path: "relative.txt" }))).toBe("invalid");
+		expect(kindOf(await call("d1", { verb: "gitDiff", directory: dir, old: "nope", new: "worktree" }))).toBe(
+			"invalid",
+		);
+	});
 });

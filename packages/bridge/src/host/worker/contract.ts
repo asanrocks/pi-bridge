@@ -32,6 +32,7 @@
 import type {
 	DirectoryListing,
 	Document,
+	Failure,
 	FieldValue,
 	GitDiffFileStat,
 	ImageContent,
@@ -270,8 +271,10 @@ export type WorkerEvent =
 	| { readonly kind: "pinned_models_changed" }
 	/** The Worker can serve nothing more (its execution scope is terminal).
 	 * Emitted once; the Daemon withdraws the registration instead of leaving
-	 * Projects that answer every operation with a refusal. */
-	| { readonly kind: "unavailable"; readonly reason: string };
+	 * Projects that answer every operation with a refusal. The failure is the
+	 * one the Daemon forwards to the browser, so a reader learns why from the
+	 * same vocabulary a refusal uses. */
+	| { readonly kind: "unavailable"; readonly failure: Failure };
 
 // ---------------------------------------------------------------------------
 // The service

@@ -18,7 +18,10 @@
 import type { Static } from "typebox";
 import type { BuildStamp } from "../build-identity.ts";
 import type { Document, JsonValue, ModelRef, PatchOp } from "../document/contract.ts";
-import type { RpcFailureReplySchema, RpcRequestBodySchema, replySchemas, VerbReplySchema } from "./wire-verbs.ts";
+export type { Failure, FailureKind };
+
+import type { Failure, FailureKind } from "./failure.ts";
+import type { RpcRequestBodySchema, replySchemas, VerbReplySchema } from "./wire-verbs.ts";
 
 /** The pre-wire initial-sync frame the Manager emits at attach (core/sync.md and architecture.md §2):
  * a replace snapshot or a cursor-aware delta, both carrying the session
@@ -148,10 +151,11 @@ export interface WorkerUnavailableMessage {
 	/** The Projects that registration owned. Their homes and Sessions have no
 	 * address until a registration claims those ids again. */
 	projectIds: string[];
-	/** Why the link went, in the transport's own words ("worker link closed",
-	 * "worker link lost: heartbeat timeout") or as the Worker reported its own
-	 * withdrawal. Diagnostic text, stated to the reader as-is. */
-	reason: string;
+	/** Why the link went: the transport's own failure ("worker link closed",
+	 * "worker link lost: heartbeat timeout") or the withdrawal the Worker
+	 * reported. Stated to the reader as-is, from the same vocabulary a refusal
+	 * uses. */
+	failure: Failure;
 }
 
 /** The live runtime behind an attached Session ended (the Session was moved
@@ -748,12 +752,16 @@ export type CompactReply = RpcReplyFor<"compact">;
  * boundary. */
 export type RecoverTurnReply = RpcReplyFor<"recoverTurn">;
 
-/** How an attachment transition ended, as the Daemon reports it to the
- * Connection: the address it attached to and the generation minted for it, or
- * its refusal. The generation is the one the Connection stamped on the frames
- * the attach emitted, so the reply and those frames name one attachment. A
- * refusal leaves the Connection on the attachment it already held. */
-export type AttachOutcome = { ok: true; session: SessionRef; generation: number } | { ok: false; error?: string };
+/** What an attachment transition establishes, as the Daemon reports it to the
+ * Connection: the address it attached to and the generation minted for it. The
+ * generation is the one the Connection stamped on the frames the attach
+ * emitted, so the reply and those frames name one attachment. A transition that
+ * cannot attach throws a `FailureError` instead of returning, so a refusal
+ * leaves the Connection on the attachment it already held. */
+export interface AttachOutcome {
+	readonly session: SessionRef;
+	readonly generation: number;
+}
 
 /** The reply of `openSession`: the address this Connection attached to and the
  * generation of that attachment. An open creates nothing, so it carries no
@@ -784,9 +792,15 @@ export type RpcReplyFor<V extends RpcVerb> = RpcReplyMap[V];
 /** Any successful reply: what a handler sends when it answers with a value. */
 export type RpcSuccessReply = RpcReplyMap[RpcVerb];
 
-/** A refusal: the id it answers, `ok: false`, and the reason when there is
- * one. Every verb can fail, so this is not in the reply map. */
-export type RpcFailureReply = Static<typeof RpcFailureReplySchema>;
+/** A refusal: the id it answers, `ok: false`, and the failure it states. Every
+ * verb can fail, so this is not in the reply map. The wire field is optional
+ * (a refusal that states nothing still has to settle its call); every decoder
+ * produces a value that has one, so a caller reads it without a check. */
+export interface RpcFailureReply {
+	readonly id: string;
+	readonly ok: false;
+	readonly failure: Failure;
+}
 
 /** Any reply frame: a verb's success shape or a refusal. */
 export type ServerReply = RpcSuccessReply | RpcFailureReply;

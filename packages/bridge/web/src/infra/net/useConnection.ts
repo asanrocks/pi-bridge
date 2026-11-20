@@ -93,7 +93,7 @@ export function useConnection(): { retry: () => void } {
 				const store = getStore();
 				// A refused aggregate is a failed init: the daemon is up but will not
 				// describe itself, which no later frame repairs.
-				if (!daemonReply.ok) throw new Error(daemonReply.error ?? "the daemon refused its info");
+				if (!daemonReply.ok) throw new Error(daemonReply.failure?.message ?? "the daemon refused its info");
 				const info = daemonReply;
 
 				// Build first: everything below assumes this app's dialect. The daemon

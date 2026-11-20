@@ -39,6 +39,8 @@ import type {
 	TextPolishReply,
 	VerbReply,
 } from "./contract.ts";
+import type { Failure } from "./failure.ts";
+import { FailureError, failureFromWire } from "./failure.ts";
 import { firstFailure, type SchemaFailure } from "./wire-failure.ts";
 import { RpcFailureReplySchema, replySchemas, VerbReplySchema } from "./wire-verbs.ts";
 
@@ -46,14 +48,18 @@ import { RpcFailureReplySchema, replySchemas, VerbReplySchema } from "./wire-ver
 // Envelope
 // ---------------------------------------------------------------------------
 
-/** The refusal a reply states, or null for a success. A refusal is a closed
- * shape like any other: the host's reason is a string or absent, and a frame
- * carrying more than the envelope is a repository bug rather than a refusal to
- * pass on. */
+/** The failure a refusal states, or null for a success. The schema has already
+ * checked its shape, so the cast states the one thing `RpcReply`'s JSON bag
+ * cannot: that `failure` is this envelope's field and not a verb's own. A
+ * refusal that states none is `internal`: the host refused without saying why,
+ * and the caller still gets an answer. */
 function refusalOf(reply: RpcReply): RpcFailureReply | null {
 	if (reply.ok) return null;
 	checked<RpcFailureReply>(RpcFailureReplySchema, reply, "refusal");
-	return { id: reply.id, ok: false, error: typeof reply.error === "string" ? reply.error : undefined };
+	// The schema admitted `failure`; the cast names which envelope field it is,
+	// which `RpcReply`'s JSON bag cannot express.
+	const stated = reply.failure as unknown as Failure | undefined;
+	return { id: reply.id, ok: false, failure: failureFromWire(stated, "the host refused without a reason") };
 }
 
 /** One value checked against one schema, labelled for the diagnostic. */
@@ -107,10 +113,8 @@ export function decodeNewSessionReply(reply: RpcReply): NewSessionReply {
 /** Decode a `pull` reply into its values and the attachment generation they
  * describe. */
 export function decodePullReply(reply: RpcReply): PullReply {
-	if (!reply.ok) {
-		checked<RpcFailureReply>(RpcFailureReplySchema, reply, "refusal");
-		throw new Error(typeof reply.error === "string" ? reply.error : "pull failed");
-	}
+	const refusal = refusalOf(reply);
+	if (refusal !== null) throw new FailureError(refusal.failure);
 	return payload<PullReply>("pull", reply);
 }
 
@@ -118,15 +122,12 @@ export function decodePullReply(reply: RpcReply): PullReply {
 // Acknowledgements and completions
 // ---------------------------------------------------------------------------
 
-/** An acknowledgement: the host's outcome, and its reason when it refused.
+/** An acknowledgement: the completion, or the refusal that stood in its place.
  * Verbs that answer with data have their own decoder below. */
-export function decodeAckReply(reply: RpcReply): VerbReply {
+export function decodeAckReply(reply: RpcReply): VerbReply | RpcFailureReply {
 	const refusal = refusalOf(reply);
 	if (refusal !== null) return refusal;
-	const acknowledged = checked<VerbReply>(VerbReplySchema, reply, "acknowledgement");
-	return acknowledged.error === undefined
-		? { id: acknowledged.id, ok: acknowledged.ok }
-		: { id: acknowledged.id, ok: acknowledged.ok, error: acknowledged.error };
+	return checked<VerbReply>(VerbReplySchema, reply, "acknowledgement");
 }
 
 /** Decode the `compact` completion: what the summary replaced, and the

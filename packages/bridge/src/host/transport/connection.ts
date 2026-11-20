@@ -17,8 +17,8 @@
 // ============================================================================
 
 import type { WebSocket } from "ws";
-import type { ClientMessage, NewSessionReply, OpenSessionReply, SessionRef } from "../../core/index.ts";
-import { CompactCodec } from "../../core/index.ts";
+import type { ClientMessage, Failure, NewSessionReply, OpenSessionReply, SessionRef } from "../../core/index.ts";
+import { CompactCodec, FailureError, failure, failureOf } from "../../core/index.ts";
 import { createLifecycleScope } from "../lifecycle-scope.ts";
 import type { TrafficLogger } from "../logger.ts";
 import type { SessionCommands } from "../session-commands.ts";
@@ -44,6 +44,19 @@ export interface AttachedSession {
 /** What an attachment transition supplies: given the frame sink the Connection
  * will deliver on, establish the observation and report what it attached. */
 export type SessionOpener = (sink: WorkerObservationSink) => Promise<AttachedSession>;
+
+/** The Connection is gone: a transition that reached its turn after disposal is
+ * refused with this, and it is `unavailable` because the same request may
+ * succeed on the reconnecting socket. */
+const connectionClosed = failure("unavailable", "connection closed");
+
+/** A session verb arrived with no attachment: there is no Session to address,
+ * and no later frame of this Connection will hold one, so the target is stale.
+ * Raised per call rather than held as an instance, so each refusal carries the
+ * stack of the handler that produced it. */
+function noAttachment(): FailureError {
+	return new FailureError(failure("unknown_session", "no session attached"));
+}
 
 export class Connection {
 	private ws: WebSocket;
@@ -92,7 +105,7 @@ export class Connection {
 			// A refused frame is answered with the protocol's error words; a
 			// discarded one named no request (no `id`), so it has no answer and
 			// the log line above is its only record.
-			if (decoded.kind === "refused") this.sendReply(decoded.id, false, decoded.error);
+			if (decoded.kind === "refused") this.sendReply(decoded.id, false, decoded.failure);
 		});
 	}
 
@@ -144,7 +157,7 @@ export class Connection {
 		const attached = await open((frame) => this.deliverObservation(frame, generation, attribution));
 		if (this._disposed) {
 			await attached.observation.release();
-			throw new Error("connection closed");
+			throw new FailureError(connectionClosed);
 		}
 		const previous = this.attachment;
 		this.attachmentGeneration = generation;
@@ -240,13 +253,13 @@ export class Connection {
 		void this.transitions
 			.run(async () => {
 				if (this._disposed) {
-					this.sendReply(id, false, "connection closed");
+					this.sendReply(id, false, connectionClosed);
 					return;
 				}
 				try {
 					await op();
 				} catch (err) {
-					this.sendReply(id, false, (err as Error).message);
+					this.sendReply(id, false, failureOf(err));
 				}
 			})
 			.catch(() => {
@@ -254,7 +267,7 @@ export class Connection {
 				// in-flight check above does. The socket is normally gone with
 				// the disposal (send then no-ops), but a transition that queued
 				// behind disposal must not hang its caller without an answer.
-				this.sendReply(id, false, "connection closed");
+				this.sendReply(id, false, connectionClosed);
 			});
 	}
 
@@ -268,14 +281,14 @@ export class Connection {
 	 * handler entry. They name the target they were bound to, so a transition
 	 * that completes while a command runs cannot retarget it. */
 	private requireCommands(): SessionCommands {
-		if (!this.attachment) throw new Error("no session attached");
+		if (!this.attachment) throw noAttachment();
 		return this.attachment.commands;
 	}
 
 	/** The attachment's target: the address, identity, and reported cwd a verb
 	 * needs for attachment-bound reads. */
 	private requireTarget(): SessionTarget {
-		if (!this.attachment) throw new Error("no session attached");
+		if (!this.attachment) throw noAttachment();
 		return this.attachment.target;
 	}
 
@@ -297,7 +310,7 @@ export class Connection {
 			devMode: this.devMode,
 			requireCommands: () => this.requireCommands(),
 			requireTarget: () => this.requireTarget(),
-			reply: (id, ok, error) => this.sendReply(id, ok, error),
+			reply: (id, ok, why) => this.sendReply(id, ok, why),
 			send: (reply) => this.send(reply),
 			attachmentGeneration,
 		};
@@ -315,14 +328,12 @@ export class Connection {
 					const m = msg;
 					this.runTransition(m.id, async () => {
 						const result = await this.daemonVerbs.openSession(m.projectId, m.stem, this, m.cursor ?? null);
-						if (result.ok) {
-							this.send({
-								id: m.id,
-								ok: true,
-								session: result.session,
-								generation: result.generation,
-							} satisfies OpenSessionReply);
-						} else this.sendReply(m.id, false, result.error);
+						this.send({
+							id: m.id,
+							ok: true,
+							session: result.session,
+							generation: result.generation,
+						} satisfies OpenSessionReply);
 					});
 					break;
 				}
@@ -339,17 +350,13 @@ export class Connection {
 							{ images: m.images, model: m.model, thinkingLevel: m.thinkingLevel },
 							{ operationId: m.operationId },
 						);
-						if (result.ok) {
-							this.send({
-								id: m.id,
-								ok: true,
-								session: result.session,
-								generation: result.generation,
-								operationId: m.operationId,
-							} satisfies NewSessionReply);
-						} else {
-							this.sendReply(m.id, false, result.error);
-						}
+						this.send({
+							id: m.id,
+							ok: true,
+							session: result.session,
+							generation: result.generation,
+							operationId: m.operationId,
+						} satisfies NewSessionReply);
 					});
 					break;
 				}
@@ -368,7 +375,7 @@ export class Connection {
 				}
 			}
 		} catch (err) {
-			this.sendReply(msg.id, false, (err as Error).message);
+			this.sendReply(msg.id, false, failureOf(err));
 		}
 	}
 
@@ -392,9 +399,12 @@ export class Connection {
 		}
 	}
 
-	private sendReply(id: string, ok: boolean, error?: string): void {
+	/** One acknowledgement or refusal. A refusal always states a failure: the
+	 * kind the decision site raised, or `internal` for a throw that named none
+	 * (`failureOf`). */
+	private sendReply(id: string, ok: boolean, why?: Failure): void {
 		const reply: Record<string, unknown> = { id, ok };
-		if (error) reply.error = error;
+		if (why !== undefined) reply.failure = why;
 		this.send(reply);
 	}
 }

@@ -453,6 +453,6 @@ describe("textPolish verb", () => {
 		clientWs.send(JSON.stringify({ id: "2", verb: "textPolish", text: "   " }));
 
 		const reply = await waitForFrame(frames, (f) => (f as Record<string, unknown>).id === "2");
-		expect(reply).toEqual({ id: "2", ok: false, error: "Missing `text`" });
+		expect(reply).toEqual({ id: "2", ok: false, failure: { kind: "invalid", message: "Missing `text`" } });
 	});
 });

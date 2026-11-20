@@ -25,7 +25,7 @@ import { unlink } from "node:fs/promises";
 import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { type WebSocket, WebSocketServer } from "ws";
-import type { JsonValue } from "../../core/index.ts";
+import { FailureError, failure, failureOf, type JsonValue } from "../../core/index.ts";
 import { buildStamp } from "../../version.ts";
 import type {
 	ObservedSession,
@@ -99,12 +99,10 @@ export async function serveWorkerConnection(
 	};
 
 	const replyOk = (id: string, result: JsonValue): void => send({ id, ok: true, result } satisfies WorkerReply);
-	const replyError = (id: string, error: unknown): void =>
-		send({
-			id,
-			ok: false,
-			error: error instanceof Error ? error.message : String(error),
-		} satisfies WorkerReply);
+	/** A refused request. The kind is the one the decision site raised; a throw
+	 * that states nothing is `internal` and keeps its message. */
+	const replyFailure = (id: string, error: unknown): void =>
+		send({ id, ok: false, failure: failureOf(error) } satisfies WorkerReply);
 
 	const sinkFor =
 		(observation: string): WorkerObservationSink =>
@@ -209,7 +207,7 @@ export async function serveWorkerConnection(
 				return;
 			case "pull": {
 				const held = state.observations.get(request.observation);
-				if (held === undefined) throw new Error("observation is not active");
+				if (held === undefined) throw new FailureError(failure("unavailable", "observation is not active"));
 				replyOk(request.id, (await held.pull(request.requests)) as unknown as JsonValue);
 				return;
 			}
@@ -337,7 +335,7 @@ export async function serveWorkerConnection(
 		// terminal for this connection too — the registration it describes can
 		// serve nothing more, so the stream and its observations end with it.
 		if (event.kind === "unavailable") {
-			send({ kind: "unavailable", reason: event.reason });
+			send({ kind: "unavailable", failure: event.failure });
 			void endConnection();
 			return;
 		}
@@ -378,9 +376,14 @@ export async function serveWorkerConnection(
 			// it why. An unknown kind is a peer/version mismatch, not a malformed
 			// payload, and keeps its own words.
 			if (frame.id !== null) {
-				replyError(
+				replyFailure(
 					frame.id,
-					frame.unknownKind === null ? frame.error : `unknown worker request: ${frame.unknownKind}`,
+					new FailureError(
+						failure(
+							"invalid",
+							frame.unknownKind === null ? frame.error : `unknown worker request: ${frame.unknownKind}`,
+						),
+					),
 				);
 			}
 			return;
@@ -411,7 +414,7 @@ export async function serveWorkerConnection(
 			return;
 		}
 
-		const work = dispatch(request).catch((error) => replyError(request.id, error));
+		const work = dispatch(request).catch((error) => replyFailure(request.id, error));
 		state.inflight.add(work);
 		void work.then(
 			() => state.inflight.delete(work),

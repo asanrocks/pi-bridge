@@ -7,6 +7,7 @@ import { type WebSocket, WebSocketServer } from "ws";
 import {
 	type BuildMismatch,
 	buildLabel,
+	type Failure,
 	type ServerPushMessage,
 	type SessionInfo,
 	type SessionRef,
@@ -237,8 +238,8 @@ export class Daemon {
 					onEvent: (event) => {
 						if (holder.host !== null) this.onWorkerEvent(holder.host, event);
 					},
-					onUnavailable: (reason) => {
-						if (holder.host !== null) void this.onWorkerUnavailable(holder.host, reason);
+					onUnavailable: (why) => {
+						if (holder.host !== null) void this.onWorkerUnavailable(holder.host, why);
 					},
 					onBuildMismatch: (mismatch) => this.warnBuildMismatch(mismatch),
 				});
@@ -315,8 +316,8 @@ export class Daemon {
 			onEvent: (event) => {
 				if (holder.host !== null) this.onWorkerEvent(holder.host, event);
 			},
-			onUnavailable: (reason) => {
-				if (holder.host !== null) void this.onWorkerUnavailable(holder.host, reason);
+			onUnavailable: (why) => {
+				if (holder.host !== null) void this.onWorkerUnavailable(holder.host, why);
 			},
 			onBuildMismatch: (mismatch) => this.warnBuildMismatch(mismatch),
 		});
@@ -454,7 +455,7 @@ export class Daemon {
 	/** The Worker can serve nothing more: withdraw its routes so no browser sees
 	 * Projects that would answer every operation with a refusal. The Worker
 	 * process keeps its runtimes; a reconnect is a new registration. */
-	private async onWorkerUnavailable(host: WorkerHost, reason: string): Promise<void> {
+	private async onWorkerUnavailable(host: WorkerHost, why: Failure): Promise<void> {
 		// A link that closes because this Daemon is stopping is not a failure.
 		if (this.disposing) return;
 		if (!this.routing.hosts.includes(host)) return;
@@ -472,12 +473,12 @@ export class Daemon {
 		// say why an address vanished and can land on the launcher directly
 		// instead of a Project home that the next frame removes.
 		if (withdrawn.length > 0) {
-			this.pushToAll({ kind: "worker_unavailable", projectIds: withdrawn, reason });
+			this.pushToAll({ kind: "worker_unavailable", projectIds: withdrawn, failure: why });
 		}
 		// Its Projects are no longer routable, so an open tab must not keep
 		// offering them: the aggregate is re-stated without them.
 		this.info.schedule();
-		console.error(`Daemon: worker unavailable, routes withdrawn: ${reason}`);
+		console.error(`Daemon: worker unavailable, routes withdrawn: ${why.message}`);
 		await host.dispose().catch(() => {});
 	}
 
@@ -532,43 +533,26 @@ export class Daemon {
 		listQueue: () => this.routing.listQueue(),
 
 		setSessionLocation: async (projectId, stem, location) => {
-			try {
-				const host = this.routing.route(projectId);
-				if (host === undefined) throw new Error(`Unknown project: ${projectId}`);
-				await host.service.setSessionLocation({ projectId, stem }, location);
-			} catch (err) {
-				return { ok: false, error: (err as Error).message };
-			}
-			return { ok: true };
+			await this.routing.require(projectId).service.setSessionLocation({ projectId, stem }, location);
 		},
 
 		openSession: async (projectId, stem, conn, cursor) => {
-			try {
-				const host = this.routing.route(projectId);
-				if (host === undefined) return { ok: false, error: `Unknown project: ${projectId}` };
-				const attached = await this.attach(host, conn, (sink) =>
-					host.service.observeSession({ projectId, stem }, { cursor: cursor ?? null, sink }),
-				);
-				return { ok: true, session: sessionRefOf(attached.target), generation: attached.generation };
-			} catch (err) {
-				return { ok: false, error: (err as Error).message };
-			}
+			const host = this.routing.require(projectId);
+			const attached = await this.attach(host, conn, (sink) =>
+				host.service.observeSession({ projectId, stem }, { cursor: cursor ?? null, sink }),
+			);
+			return { session: sessionRefOf(attached.target), generation: attached.generation };
 		},
 
 		newSession: async (projectId, conn, text, options, attribution) => {
-			try {
-				const host = this.routing.route(projectId);
-				if (host === undefined) return { ok: false, error: `Unknown project: ${projectId}` };
-				const attached = await this.attach(
-					host,
-					conn,
-					(sink) => host.service.createSession(projectId, { text, ...options, sink }),
-					attribution.operationId,
-				);
-				return { ok: true, session: sessionRefOf(attached.target), generation: attached.generation };
-			} catch (err) {
-				return { ok: false, error: (err as Error).message };
-			}
+			const host = this.routing.require(projectId);
+			const attached = await this.attach(
+				host,
+				conn,
+				(sink) => host.service.createSession(projectId, { text, ...options, sink }),
+				attribution.operationId,
+			);
+			return { session: sessionRefOf(attached.target), generation: attached.generation };
 		},
 
 		detach: (conn) => {
@@ -576,17 +560,10 @@ export class Daemon {
 		},
 
 		trashSession: async (projectId, stem) => {
-			try {
-				const host = this.routing.route(projectId);
-				if (host === undefined) return { ok: false, error: `Unknown project: ${projectId}` };
-				await host.service.trashSession({ projectId, stem });
-				// The row leaves the Project's history too; the queue change came
-				// from the Worker.
-				this.queue.invalidateHistory(projectId);
-				return { ok: true };
-			} catch (err) {
-				return { ok: false, error: (err as Error).message };
-			}
+			await this.routing.require(projectId).service.trashSession({ projectId, stem });
+			// The row leaves the Project's history too; the queue change came
+			// from the Worker.
+			this.queue.invalidateHistory(projectId);
 		},
 
 		sessionsChanged: (projectId) => this.queue.invalidateHistory(projectId),

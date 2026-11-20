@@ -97,7 +97,7 @@ function openClient(port: number): Promise<WebSocket> {
 interface Reply {
 	id?: string;
 	ok?: boolean;
-	error?: string;
+	failure?: { kind: string; message: string };
 	[key: string]: unknown;
 }
 
@@ -381,8 +381,10 @@ describe("dial-in Worker registration", () => {
 		// `lost` entry is the withdrawal (a join announces nothing).
 		expect(lost).toHaveLength(1);
 		expect(lost[0].projectIds).toEqual(["aggregate"]);
-		expect(typeof lost[0].reason).toBe("string");
-		expect((lost[0].reason as string).length).toBeGreaterThan(0);
+		// The failure, not a bare reason: the same value a refusal carries, so a
+		// tab can say why the Project vanished without matching on prose.
+		expect(lost[0].failure).toMatchObject({ kind: "unavailable" });
+		expect((lost[0].failure as { message: string }).message.length).toBeGreaterThan(0);
 		// Arrival order: the loss precedes the aggregate that removes it.
 		expect(pushes.slice(-2).map((frame) => frame.kind)).toEqual(["worker_unavailable", "daemon_info_changed"]);
 		expect(pushes.at(-1)).toBe(aggregates[1]);

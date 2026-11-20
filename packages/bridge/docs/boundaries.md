@@ -103,6 +103,14 @@ re-checks nothing.
 | Daemon ↔ Worker | a Unix socket (`daemon-socket.ts`) or a Windows named pipe, on a Worker the daemon spawned, connected to, or hosts | `host/worker/contract.ts` | `worker-protocol.ts`, with the shapes `worker-schema.ts` declares and `worker-schema-conformance.ts` holds to the contract | `worker-client.ts` on the daemon side, `worker-server.ts` on the Worker side | the registration's incarnation and generation, the Session target, the `observationId` |
 | Worker ↔ git | a spawned child process, bounded by a deadline and a byte cap | `host/repository/git.ts` | the invocation's stdout | the reader that owns the spawn | none: one bounded call, no stream |
 
+A refusal is the one value both process boundaries carry unchanged:
+`{ kind, message }` from `core/protocol/failure.ts`, in
+`RpcFailureReplySchema` and `WorkerReplySchema` alike. One vocabulary means a
+refusal is not restated at each hop between them — the Daemon forwards a
+Worker's kind to the page — and a caller branches on the kind rather than on
+prose ([core protocol](core/protocol.md), "Refusals"). The words stay with the
+site that refused.
+
 Two rules follow from the table and are not restated per row.
 
 - A frame carries values and opaque ids. A runtime, a socket, a Manager, an

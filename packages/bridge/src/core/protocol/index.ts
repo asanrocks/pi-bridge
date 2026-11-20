@@ -35,6 +35,8 @@ export type {
 	DirectoryEntry,
 	DirectoryListing,
 	DiscardSteerRequest,
+	Failure,
+	FailureKind,
 	FieldValue,
 	GetDaemonInfoReply,
 	GetDaemonInfoRequest,
@@ -119,6 +121,9 @@ export type {
 	VerbReply,
 	WorkerUnavailableMessage,
 } from "./contract.ts";
+// The refusal vocabulary: one value both crossings carry, and the one
+// conversion that turns a throw into it (`failure.ts`).
+export { FailureError, failure, failureFromWire, failureOf, unknownProject } from "./failure.ts";
 export {
 	MAX_COMPACT_INSTRUCTIONS,
 	MAX_IMAGE_BASE64_LENGTH,

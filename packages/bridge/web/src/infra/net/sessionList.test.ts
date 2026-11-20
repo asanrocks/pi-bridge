@@ -30,7 +30,7 @@ function pageReply(sessions: SessionInfo[], hasMore = false): ListSessionsReply 
 
 describe("projectPageFromReply", () => {
 	it("returns null for a failed reply", () => {
-		expect(projectPageFromReply({ id: "1", ok: false, error: "nope" })).toBeNull();
+		expect(projectPageFromReply({ id: "1", ok: false, failure: { kind: "internal", message: "nope" } })).toBeNull();
 		expect(projectPageFromReply(undefined)).toBeNull();
 	});
 

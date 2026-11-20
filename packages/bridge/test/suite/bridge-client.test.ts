@@ -510,7 +510,11 @@ describe("BridgeClient", () => {
 			visibleModels: [],
 			thinkingLevels: ["off"],
 		});
-		transport.inject({ kind: "worker_unavailable", projectIds: ["p"], reason: "worker link closed" });
+		transport.inject({
+			kind: "worker_unavailable",
+			projectIds: ["p"],
+			failure: { kind: "unavailable", message: "worker link closed" },
+		});
 		transport.inject({ kind: "session_closed", projectId: "p", stem: "s", generation: 1 });
 		expect(seen).toEqual(["daemon_info_changed", "worker_unavailable", "session_closed"]);
 		expect(errors).toEqual([]);

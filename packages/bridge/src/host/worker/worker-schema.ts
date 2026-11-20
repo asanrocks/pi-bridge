@@ -27,6 +27,7 @@ const {
 	daemonInfoProperties,
 	DirectoryListingSchema,
 	DocumentSchema,
+	FailureSchema,
 	FieldValueSchema,
 	GitDiffFileStatSchema,
 	JsonSchema,
@@ -102,7 +103,7 @@ export const WorkerEventSchema = Type.Union([
 		name: Type.Optional(Type.String()),
 	}),
 	closedObject({ kind: Type.Literal("pinned_models_changed") }),
-	closedObject({ kind: Type.Literal("unavailable"), reason: Type.String() }),
+	closedObject({ kind: Type.Literal("unavailable"), failure: FailureSchema }),
 ]);
 
 /** The aggregate a Daemon serves verbatim: Project configuration, the model
@@ -261,7 +262,7 @@ export const WorkerRequestSchema = Type.Union(Object.values(workerRequestSchemas
 
 export const WorkerReplySchema = Type.Union([
 	closedObject({ ...requestId, ok: Type.Literal(true), result: JsonSchema }),
-	closedObject({ ...requestId, ok: Type.Literal(false), error: Type.String() }),
+	closedObject({ ...requestId, ok: Type.Literal(false), failure: Type.Optional(FailureSchema) }),
 ]);
 
 /** The registration handshake on its own: a Daemon socket peeks its first frame
@@ -282,7 +283,7 @@ export const WorkerPushSchema = Type.Union([
 		frame: WorkerObservationFrameSchema,
 	}),
 	closedObject({ kind: Type.Literal("event"), event: WorkerEventSchema }),
-	closedObject({ kind: Type.Literal("unavailable"), reason: Type.String() }),
+	closedObject({ kind: Type.Literal("unavailable"), failure: FailureSchema }),
 ]);
 
 export const WorkerFrameSchema = Type.Union([WorkerRequestSchema, WorkerReplySchema, WorkerPushSchema]);

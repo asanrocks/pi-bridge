@@ -12,6 +12,7 @@ import {
 	createWsPair,
 	mockDaemonVerbs,
 	mockSessionRef,
+	refusalOf,
 	waitFor,
 	waitForFrame,
 	waitForOpen,
@@ -253,7 +254,7 @@ describe("Connection + Daemon", () => {
 				return r.id === String(id) && r.ok !== undefined;
 			});
 			expect((reply as Record<string, unknown>).ok).toBe(false);
-			expect((reply as Record<string, unknown>).error).toMatch(errorRe);
+			expect(refusalOf(reply as Record<string, unknown>)).toMatch(errorRe);
 		}
 
 		serverWs.close();
@@ -287,7 +288,7 @@ describe("Connection + Daemon", () => {
 				return r.id === String(id) && r.ok !== undefined;
 			});
 			expect((reply as Record<string, unknown>).ok).toBe(false);
-			expect((reply as Record<string, unknown>).error).toMatch(errorRe);
+			expect(refusalOf(reply as Record<string, unknown>)).toMatch(errorRe);
 		}
 
 		serverWs.close();
@@ -367,7 +368,7 @@ describe("Connection + Daemon", () => {
 			unknown
 		>;
 		expect(reply.ok).toBe(false);
-		expect(String(reply.error)).toContain("projectId");
+		expect(String(refusalOf(reply))).toContain("projectId");
 
 		serverWs.close();
 		clientWs.close();
@@ -462,7 +463,7 @@ describe("Connection + Daemon", () => {
 		});
 		const r = reply as Record<string, unknown>;
 		expect(r.ok).toBe(false);
-		expect(r.error).toBeDefined();
+		expect(r.failure).toBeDefined();
 
 		serverWs.close();
 		clientWs.close();

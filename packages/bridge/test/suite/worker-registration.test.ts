@@ -7,6 +7,7 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
+import type { Failure } from "../../src/core/index.ts";
 import type {
 	ObservedSession,
 	SessionAddress,
@@ -203,12 +204,12 @@ describe("worker registration", () => {
 		const remote = await connectWorker({ endpoint });
 		cleanups.push(() => remote.dispose());
 
-		const reasons: string[] = [];
-		remote.onUnavailable((reason) => reasons.push(reason));
-		worker.emit({ kind: "unavailable", reason: "storage lock lost" });
+		const reasons: Failure[] = [];
+		remote.onUnavailable((why) => reasons.push(why));
+		worker.emit({ kind: "unavailable", failure: { kind: "unavailable", message: "storage lock lost" } });
 		await new Promise((resolve) => setTimeout(resolve, 50));
 
-		expect(reasons).toEqual(["storage lock lost"]);
+		expect(reasons).toEqual([{ kind: "unavailable", message: "storage lock lost" }]);
 	});
 
 	it("withdraws on link loss and rejects later work", async () => {
@@ -216,15 +217,17 @@ describe("worker registration", () => {
 		const endpoint = await serve(worker);
 		const remote = await connectWorker({ endpoint });
 
-		const reasons: string[] = [];
-		remote.onUnavailable((reason) => reasons.push(reason));
+		const reasons: Failure[] = [];
+		remote.onUnavailable((why) => reasons.push(why));
 
 		// Drop the link from the client side: the same close path a crash takes.
 		await remote.dispose();
 		await new Promise((resolve) => setTimeout(resolve, 50));
 
 		expect(reasons.length).toBeGreaterThan(0);
-		await expect(remote.listQueue()).rejects.toThrow(/unavailable/);
+		// What a caller branches on, not the words: a lost link can never serve
+		// this request, however the socket happened to go.
+		await expect(remote.listQueue()).rejects.toMatchObject({ kind: "unavailable" });
 	});
 });
 

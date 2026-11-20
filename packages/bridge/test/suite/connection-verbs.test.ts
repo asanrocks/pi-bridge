@@ -42,14 +42,22 @@ describe("connection verb dispatch", () => {
 	it("refuses a verb the protocol does not define", async () => {
 		await withConnection(async (clientWs, frames) => {
 			const reply = await call(clientWs, frames, "u1", { verb: "notAVerb" });
-			expect(reply).toMatchObject({ id: "u1", ok: false, error: "Unknown verb: notAVerb" });
+			expect(reply).toMatchObject({
+				id: "u1",
+				ok: false,
+				failure: { kind: "invalid", message: "Unknown verb: notAVerb" },
+			});
 		});
 	});
 
 	it("refuses a daemon verb without the address it names", async () => {
 		await withConnection(async (clientWs, frames) => {
 			const reply = await call(clientWs, frames, "d1", { verb: "listSessions" });
-			expect(reply).toMatchObject({ id: "d1", ok: false, error: "Missing `projectId`" });
+			expect(reply).toMatchObject({
+				id: "d1",
+				ok: false,
+				failure: { kind: "invalid", message: "Missing `projectId`" },
+			});
 		});
 	});
 
@@ -64,7 +72,11 @@ describe("connection verb dispatch", () => {
 	it("requires an attachment for an attached-session verb", async () => {
 		await withConnection(async (clientWs, frames) => {
 			const reply = await call(clientWs, frames, "a1", { verb: "abort" });
-			expect(reply).toMatchObject({ id: "a1", ok: false, error: "no session attached" });
+			expect(reply).toMatchObject({
+				id: "a1",
+				ok: false,
+				failure: { kind: "unknown_session", message: "no session attached" },
+			});
 		});
 	});
 
@@ -97,14 +109,14 @@ describe("connection verb dispatch", () => {
 		// body checks after `requireCommands`) reported whichever came first.
 		await withConnection(async (clientWs, frames) => {
 			const reply = await call(clientWs, frames, "v1", { verb: "prompt" });
-			expect(reply).toMatchObject({ id: "v1", ok: false, error: "Missing `text`" });
+			expect(reply).toMatchObject({ id: "v1", ok: false, failure: { kind: "invalid", message: "Missing `text`" } });
 		});
 	});
 
 	it("answers a refusal with the id the frame carried", async () => {
 		await withConnection(async (clientWs, frames) => {
 			const reply = await call(clientWs, frames, "x9", { verb: "setPinnedModels", models: "p/m" });
-			expect(reply).toEqual({ id: "x9", ok: false, error: "Invalid `models`" });
+			expect(reply).toEqual({ id: "x9", ok: false, failure: { kind: "invalid", message: "Invalid `models`" } });
 		});
 	});
 
@@ -114,7 +126,11 @@ describe("connection verb dispatch", () => {
 			// on its message, and a client hears about a field this daemon does
 			// not know instead of having it ignored.
 			const reply = await call(clientWs, frames, "f1", { verb: "listQueue", futureField: { a: [1] } });
-			expect(reply).toEqual({ id: "f1", ok: false, error: "Unexpected `futureField`" });
+			expect(reply).toEqual({
+				id: "f1",
+				ok: false,
+				failure: { kind: "invalid", message: "Unexpected `futureField`" },
+			});
 		});
 	});
 });

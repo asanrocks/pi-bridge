@@ -30,6 +30,7 @@ import type {
 import { connectWorker, createWorkerSocketServer, probeDaemonSocket } from "../../src/host/worker/index.ts";
 import { decodeWorkerFrame, parseWorkerProbeReply, WorkerFrameSchema } from "../../src/host/worker/worker-schema.ts";
 import { buildStamp } from "../../src/version.ts";
+import { refusalOf } from "./conn-helpers.ts";
 
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -112,7 +113,7 @@ interface RawClient {
 	frames: Array<Record<string, unknown>>;
 	send(frame: unknown): void;
 	/** Wait for the reply carrying `id`. */
-	reply(id: string): Promise<{ ok?: boolean; error?: string; result?: unknown }>;
+	reply(id: string): Promise<{ ok?: boolean; failure?: { kind: string; message: string }; result?: unknown }>;
 }
 
 async function servedWorker(): Promise<{ endpoint: string; service: ReturnType<typeof stubService> }> {
@@ -162,7 +163,7 @@ describe("worker wire admission: server", () => {
 			label: "x",
 		});
 		expect((await client.reply("bad-1")).ok).toBe(false);
-		expect(String((await client.reply("bad-1")).error)).toMatch(/malformed worker request/);
+		expect(String(refusalOf(await client.reply("bad-1")))).toMatch(/malformed worker request/);
 
 		// The refusal is scoped to the frame: the next request is answered.
 		client.send({ id: "ok-1", kind: "listQueue" });
@@ -178,7 +179,7 @@ describe("worker wire admission: server", () => {
 		client.send({ id: "extra-1", kind: "setLabel", target, entryId: "e", label: "x", futureField: 1 });
 		const reply = await client.reply("extra-1");
 		expect(reply.ok).toBe(false);
-		expect(String(reply.error)).toMatch(/malformed worker request: unexpected `futureField`/);
+		expect(String(refusalOf(reply))).toMatch(/malformed worker request: unexpected `futureField`/);
 		// Nothing reached the service: admission precedes execution.
 		expect(service.labelled).toEqual([]);
 
@@ -209,7 +210,7 @@ describe("worker wire admission: server", () => {
 		client.send({ id: "img-2", kind: "prompt", target, text: "hi", images: [{ data: "AAAA" }] });
 		const refused = await client.reply("img-2");
 		expect(refused.ok).toBe(false);
-		expect(String(refused.error)).toMatch(/malformed worker request/);
+		expect(String(refusalOf(refused))).toMatch(/malformed worker request/);
 		expect(service.images).toHaveLength(1);
 	});
 
@@ -220,7 +221,7 @@ describe("worker wire admission: server", () => {
 		client.send({ id: "unknown-1", kind: "not-a-verb" });
 		const reply = await client.reply("unknown-1");
 		expect(reply.ok).toBe(false);
-		expect(String(reply.error)).toMatch(/unknown worker request: not-a-verb/);
+		expect(String(refusalOf(reply))).toMatch(/unknown worker request: not-a-verb/);
 	});
 
 	it("drops a frame from the wrong direction and keeps serving", async () => {
@@ -229,7 +230,7 @@ describe("worker wire admission: server", () => {
 
 		// A reply is the Daemon's direction. A server has no caller waiting on it,
 		// so there is nothing to answer and nothing to dispatch.
-		client.send({ id: "nope-1", ok: false, error: "not a request" });
+		client.send({ id: "nope-1", ok: false, failure: { kind: "internal", message: "not a request" } });
 		client.send({ id: "after-1", kind: "listQueue" });
 		expect(await client.reply("after-1")).toMatchObject({ ok: true });
 		expect(client.frames.some((frame) => frame.id === "nope-1")).toBe(false);

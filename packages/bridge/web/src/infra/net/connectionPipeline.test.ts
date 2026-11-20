@@ -378,11 +378,17 @@ describe("connectionPipeline daemon_info_changed handling", () => {
 		resetSessionAppForTests({ wire: () => client });
 		pipeline = createConnectionPipeline(client, sessionSink);
 
-		pipeline.onPush({ kind: "worker_unavailable", projectIds: ["proj"], reason: "worker link closed" });
+		pipeline.onPush({
+			kind: "worker_unavailable",
+			projectIds: ["proj"],
+			failure: { kind: "unavailable", message: "worker link closed" },
+		});
 
 		// The Launcher's row and the view actor's skip-hop both read this; the
 		// toast is the ephemeral half of the same news.
-		expect(getStore().getState().unavailableProjects).toEqual([{ projectId: "proj", reason: "worker link closed" }]);
+		expect(getStore().getState().unavailableProjects).toEqual([
+			{ projectId: "proj", failure: { kind: "unavailable", message: "worker link closed" } },
+		]);
 		expect(
 			getStore()
 				.getState()
@@ -394,10 +400,10 @@ describe("connectionPipeline daemon_info_changed handling", () => {
 		pipeline.onPush({
 			kind: "worker_unavailable",
 			projectIds: ["proj"],
-			reason: "worker link lost: heartbeat timeout",
+			failure: { kind: "unavailable", message: "worker link lost: heartbeat timeout" },
 		});
 		expect(getStore().getState().unavailableProjects).toEqual([
-			{ projectId: "proj", reason: "worker link lost: heartbeat timeout" },
+			{ projectId: "proj", failure: { kind: "unavailable", message: "worker link lost: heartbeat timeout" } },
 		]);
 		expect(getStore().getState().notifications).toHaveLength(1);
 
@@ -415,7 +421,7 @@ describe("connectionPipeline daemon_info_changed handling", () => {
 		pipeline.onPush({
 			kind: "worker_unavailable",
 			projectIds: ["proj"],
-			reason: "worker link lost: heartbeat timeout",
+			failure: { kind: "unavailable", message: "worker link lost: heartbeat timeout" },
 		});
 		pipeline.onPush({ kind: "session_closed", projectId: "proj", stem: "stem", generation: 1 });
 

@@ -12,6 +12,7 @@ import type { BuildStamp } from "../../../../src/core/build-identity.ts";
 import type { Document } from "../../../../src/core/document/contract.ts";
 import type {
 	DaemonInfo,
+	Failure,
 	ModelInfo,
 	PinnedModelInfo,
 	ProjectInfo,
@@ -112,12 +113,12 @@ function readUnread(list: string[], address: SessionAddress | null): string[] {
 export type DocAuthority = "authoritative" | "seeded" | "staged";
 
 /** One Project a withdrawn Worker took with it (a `worker_unavailable` push),
- * with the reason the link ended. Not part of the aggregate: the Daemon states
- * a loss once, when it happens, and the aggregate only ever states what is
- * served now. */
+ * with the failure that ended the link. Not part of the aggregate: the Daemon
+ * states a loss once, when it happens, and the aggregate only ever states what
+ * is served now. */
 export interface UnavailableProject {
 	projectId: string;
-	reason: string;
+	failure: Failure;
 }
 
 export interface ProtocolSlice {
@@ -216,9 +217,9 @@ export interface ProtocolSlice {
 	 * neither could be valid — and the caller's navigation obeys separately. */
 	applyDaemonInfo: (info: DaemonInfo) => void;
 	/** Record one withdrawn registration's loss (a `worker_unavailable` push):
-	 * the Projects it served and why the link went. Kept until an aggregate
-	 * shows those ids served again. */
-	noteWorkerUnavailable: (projectIds: string[], reason: string) => void;
+	 * the Projects it served and the failure that took them. Kept until an
+	 * aggregate shows those ids served again. */
+	noteWorkerUnavailable: (projectIds: string[], failure: Failure) => void;
 	/** Start a new daemon-info revision domain: a fresh socket may be talking to
 	 * a restarted Daemon whose counter is lower than the previous one's, and
 	 * its baseline must apply. */
@@ -470,12 +471,12 @@ export const createProtocolSlice: StateCreator<ClientStore, [], [], ProtocolSlic
 		}),
 
 	// Upsert by Project: a registration can withdraw, re-register, and withdraw
-	// again while the page is open, and a later reason is the current one.
-	noteWorkerUnavailable: (projectIds, reason) =>
+	// again while the page is open, and the later failure is the current one.
+	noteWorkerUnavailable: (projectIds, failure) =>
 		set((s) => ({
 			unavailableProjects: [
 				...s.unavailableProjects.filter((entry) => !projectIds.includes(entry.projectId)),
-				...projectIds.map((projectId) => ({ projectId, reason })),
+				...projectIds.map((projectId) => ({ projectId, failure })),
 			],
 		})),
 

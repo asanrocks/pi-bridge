@@ -324,31 +324,50 @@ export const RpcRequestBodySchema = Type.Union(
 
 const okEnvelope = { id: Type.String(), ok: Type.Literal(true) };
 
-/** The acknowledgement most verbs answer with: `error` when the host completed
- * the call but has something to report about it. */
-export const VerbReplySchema = closedObject({
-	id: Type.String(),
-	ok: Type.Boolean(),
-	error: Type.Optional(Type.String()),
+/** One refusal, as a reply carries it: the kind a caller branches on and the
+ * word a human reads (`failure.ts` owns the set and who decides each member).
+ *
+ * Optional on the wire, required in the value a decoder hands back: a refusal
+ * that states nothing is still an answer a pending call must receive, so the
+ * decoders default it to `internal` rather than failing the frame and leaving
+ * the caller to a transport error.
+ */
+export const FailureSchema = closedObject({
+	kind: Type.Union([
+		Type.Literal("unknown_project"),
+		Type.Literal("unknown_session"),
+		Type.Literal("unavailable"),
+		Type.Literal("invalid"),
+		Type.Literal("internal"),
+	]),
+	message: Type.String(),
 });
 
+/** A refusal's envelope: the id it answers, and the failure it states. */
+export const refusalEnvelope = {
+	id: Type.String(),
+	ok: Type.Literal(false),
+	failure: Type.Optional(FailureSchema),
+};
+
+/** The acknowledgement most verbs answer with: the call completed. It carries
+ * no reason and states success, because the host either did the work or refused
+ * it, and a refusal is its own shape below. */
+export const VerbReplySchema = closedObject({ id: Type.String(), ok: Type.Literal(true) });
+
 /** The routing envelope every reply shares: the correlation id, the outcome,
- * and the host's reason when it refused. Deliberately open — the verb's own
- * fields follow it, and the verb's decoder is what validates those. A client
- * resolving a pending call needs only this much to route the reply.
+ * and the failure when it refused. Deliberately open — the verb's own fields
+ * follow it, and the verb's decoder is what validates those. A client resolving
+ * a pending call needs only this much to route the reply.
  */
 export const ReplyEnvelopeSchema = Type.Object({
 	id: Type.String(),
 	ok: Type.Boolean(),
-	error: Type.Optional(Type.String()),
+	failure: Type.Optional(FailureSchema),
 });
 
-/** A refusal: the id it answers, `ok: false`, and the reason when there is one. */
-export const RpcFailureReplySchema = closedObject({
-	id: Type.String(),
-	ok: Type.Literal(false),
-	error: Type.Optional(Type.String()),
-});
+/** A refusal: the id it answers, `ok: false`, and the failure it states. */
+export const RpcFailureReplySchema = closedObject(refusalEnvelope);
 
 /** An attachment reply names the attachment it established, by the same
  * `generation` every observation frame of that attach carries: the reply and the
@@ -360,7 +379,7 @@ export const OpenSessionReplySchema = Type.Union([
 		session: SessionRefSchema,
 		generation: Type.Number(),
 	}),
-	closedObject({ id: Type.String(), ok: Type.Literal(false), error: Type.Optional(Type.String()) }),
+	closedObject(refusalEnvelope),
 ]);
 
 export const NewSessionReplySchema = Type.Union([
@@ -371,7 +390,7 @@ export const NewSessionReplySchema = Type.Union([
 		generation: Type.Number(),
 		operationId: Type.String(),
 	}),
-	closedObject({ id: Type.String(), ok: Type.Literal(false), error: Type.Optional(Type.String()) }),
+	closedObject(refusalEnvelope),
 ]);
 
 export const CompactReplySchema = closedObject({

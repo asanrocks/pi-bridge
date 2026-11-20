@@ -17,7 +17,7 @@ import type {
 	ModelRef,
 	PinnedModelInfo,
 	PinnedModelSelection,
-	VerbReply,
+	RpcReplyOutcomeFor,
 } from "../../../../src/model/index.ts";
 import { isModelSelected } from "../../../../src/model/index.ts";
 import { GripIcon, PinIcon } from "../../render/icons.tsx";
@@ -70,7 +70,7 @@ export function ModelPickerPortal({
 	 * pinning, unpinning, and reordering all send the whole list. Resolves
 	 * with the RPC reply — a refused replacement (`ok: false` or a
 	 * rejection) rolls the portal's copy back. */
-	onSetPinnedModels: (models: PinnedModelSelection[]) => Promise<VerbReply | undefined>;
+	onSetPinnedModels: (models: PinnedModelSelection[]) => Promise<RpcReplyOutcomeFor<"setPinnedModels"> | undefined>;
 	onClose: () => void;
 	anchorRect: DOMRect | null;
 }) {

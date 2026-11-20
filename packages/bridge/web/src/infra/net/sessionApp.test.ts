@@ -809,7 +809,9 @@ describe("Navigation", () => {
 		// The registration went away first (the pipeline records the push), so the
 		// Project home the close would fall back to does not exist: only the
 		// launcher is left, and the aggregate that confirms it is a frame later.
-		getStore().getState().noteWorkerUnavailable(["proj"], "worker link lost: heartbeat timeout");
+		getStore()
+			.getState()
+			.noteWorkerUnavailable(["proj"], { kind: "unavailable", message: "worker link lost: heartbeat timeout" });
 		// The route the browser holds is the session the close ends, so the
 		// launcher write is a real change (not a no-op against `/`).
 		installWindow("/proj/a");

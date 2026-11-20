@@ -8,6 +8,7 @@
 // ============================================================================
 
 import { isAbsolute } from "node:path";
+import { FailureError, failure } from "../../core/index.ts";
 
 /** Expand a leading `~` — the one non-absolute form accepted from the wire. */
 function expandTilde(path: string): string {
@@ -16,10 +17,14 @@ function expandTilde(path: string): string {
 }
 
 /** Expand and validate one wire path, returning the absolute form. Throws
- * `Invalid path` on anything a git argument cannot take. */
+ * `Invalid path` on anything a git argument cannot take; it is `invalid`
+ * because the caller sent the value and repeating it cannot succeed. */
 export function absolutePathOf(path: string): string {
 	const abs = expandTilde(path);
-	if (abs === "" || abs.includes("\0") || abs.startsWith("-")) throw new Error("Invalid path");
-	if (!isAbsolute(abs)) throw new Error("Invalid path");
+	if (abs === "" || abs.includes("\0") || abs.startsWith("-") || !isAbsolute(abs)) {
+		throw new FailureError(invalidPath);
+	}
 	return abs;
 }
+
+const invalidPath = failure("invalid", "Invalid path");

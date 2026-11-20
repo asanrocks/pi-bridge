@@ -110,14 +110,17 @@ export function createConnectionPipeline(
 		// on the launcher rather than a Project home that the next aggregate
 		// removes.
 		if (push.kind === "worker_unavailable") {
-			store.getState().noteWorkerUnavailable(push.projectIds, push.reason);
+			store.getState().noteWorkerUnavailable(push.projectIds, push.failure);
 			const names = push.projectIds.map((projectId) => `"${projectId}"`).join(", ");
 			const subject = push.projectIds.length === 1 ? `Project ${names} is` : `Projects ${names} are`;
 			// One toast per set of Projects: an upsert, so a registration that flaps
 			// updates the reason instead of stacking notices.
 			store
 				.getState()
-				.pushToast(`worker-unavailable:${push.projectIds.join(",")}`, `${subject} unavailable: ${push.reason}`);
+				.pushToast(
+					`worker-unavailable:${push.projectIds.join(",")}`,
+					`${subject} unavailable: ${push.failure.message}`,
+				);
 			return;
 		}
 

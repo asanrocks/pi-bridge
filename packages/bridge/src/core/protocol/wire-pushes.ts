@@ -17,6 +17,7 @@ import {
 	SessionInfoSchema,
 	SessionRefSchema,
 } from "./wire-values.ts";
+import { FailureSchema } from "./wire-verbs.ts";
 
 export const ReplaceMessageSchema = closedObject({
 	kind: Type.Literal("replace"),
@@ -80,7 +81,7 @@ export const DaemonInfoChangedMessageSchema = closedObject({
 export const WorkerUnavailableMessageSchema = closedObject({
 	kind: Type.Literal("worker_unavailable"),
 	projectIds: Type.Array(Type.String()),
-	reason: Type.String(),
+	failure: FailureSchema,
 });
 
 export const SessionClosedMessageSchema = closedObject({

@@ -9,7 +9,7 @@
 // ============================================================================
 
 import { isAbsolute } from "node:path";
-import type { GitDiffFileStat, GitDiffFileStatus } from "../../core/index.ts";
+import { FailureError, failure, type GitDiffFileStat, type GitDiffFileStatus } from "../../core/index.ts";
 import { MAX_DIFF_FILES, MAX_UNTRACKED_FILES } from "./caps.ts";
 import type { GitDiffDirective } from "./contract.ts";
 import { execGitCapped } from "./git.ts";
@@ -184,7 +184,7 @@ function parseRawStatuses(output: string): Map<string, { status: GitDiffFileStat
  * exit-nonzero (unreachable commits included). */
 export async function runGitDiff(oldState: string, newState: string, absDirectory: string): Promise<GitDiffDirective> {
 	const pair = parseDiffStates(oldState, newState);
-	if (!isAbsolute(absDirectory)) throw new Error("Invalid directory");
+	if (!isAbsolute(absDirectory)) throw new FailureError(failure("invalid", "Invalid directory"));
 	// Two directives, two parsers: numstat is the authority for which files are
 	// listed (one record per file, so the argv is not byte-capped — the list is
 	// exact and only the *returned* slice is capped), and raw supplies the

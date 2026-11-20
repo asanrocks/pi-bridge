@@ -386,7 +386,8 @@ export const ComposeDock = memo(function ComposeDock({ onCommit }: ComposeDockPr
 		}
 		// Nothing was consumed: the instructions go back to the composer.
 		s.setDraft(saved);
-		const reason = typeof reply?.error === "string" && reply.error !== "" ? reply.error : "Compaction failed";
+		const stated = reply?.ok === false ? reply.failure?.message : undefined;
+		const reason = stated !== undefined && stated !== "" ? stated : "Compaction failed";
 		setCompactNotice(
 			stopRequestedRef.current
 				? { kind: "cancelled", text: "Compaction cancelled" }

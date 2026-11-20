@@ -9,7 +9,7 @@
 // this table second, so neither can silently drift.
 
 import { describe, expect, it } from "vitest";
-import type { ClientMessage } from "../../src/core/index.ts";
+import type { ClientMessage, FailureKind } from "../../src/core/index.ts";
 import {
 	MAX_COMPACT_INSTRUCTIONS,
 	MAX_IMAGE_BASE64_LENGTH,
@@ -30,7 +30,14 @@ function admitted(raw: unknown): ClientMessage {
 function refusal(raw: unknown): string {
 	const decoded = decodeClientFrame(raw);
 	if (decoded.kind !== "refused") throw new Error(`expected a refusal, got ${JSON.stringify(decoded)}`);
-	return decoded.error;
+	return decoded.failure.message;
+}
+
+/** Decode and require the refusal's kind: what a client branches on. */
+function refusalKind(raw: unknown): FailureKind {
+	const decoded = decodeClientFrame(raw);
+	if (decoded.kind !== "refused") throw new Error(`expected a refusal, got ${JSON.stringify(decoded)}`);
+	return decoded.failure.kind;
 }
 
 const image = { type: "image", data: "aGk=", mimeType: "image/png" };
@@ -120,14 +127,23 @@ describe("decodeClientFrame: refusals", () => {
 		expect(refusal({ id: "r1" })).toBe("Unknown verb: undefined");
 	});
 
+	it("states `invalid` for every frame outside the protocol: the sender is wrong", () => {
+		// The kind is the one thing a client branches on, and a refusal here can
+		// never mean the host failed: the same bytes would be refused again.
+		expect(refusalKind({ id: "r1", verb: "notAVerb" })).toBe("invalid");
+		expect(refusalKind({ id: "r1", verb: "openSession" })).toBe("invalid");
+		expect(refusalKind({ id: "r1", verb: "prompt", text: 42 })).toBe("invalid");
+	});
+
 	it("discards a frame it cannot attribute to an id", () => {
 		// No id means no reply to correlate: the Connection logs and drops it.
-		expect(decodeClientFrame(null)).toEqual({ kind: "discarded", error: "frame is not a JSON object" });
-		expect(decodeClientFrame([])).toEqual({ kind: "discarded", error: "frame is not a JSON object" });
-		expect(decodeClientFrame("frame")).toEqual({ kind: "discarded", error: "frame is not a JSON object" });
-		expect(decodeClientFrame({ verb: "abort" })).toEqual({ kind: "discarded", error: "frame has no `id`" });
-		expect(decodeClientFrame({ id: 7, verb: "abort" })).toEqual({ kind: "discarded", error: "frame has no `id`" });
-		expect(decodeClientFrame({ id: "", verb: "abort" })).toEqual({ kind: "discarded", error: "frame has no `id`" });
+		const invalid = (message: string) => ({ kind: "discarded", failure: { kind: "invalid", message } });
+		expect(decodeClientFrame(null)).toEqual(invalid("frame is not a JSON object"));
+		expect(decodeClientFrame([])).toEqual(invalid("frame is not a JSON object"));
+		expect(decodeClientFrame("frame")).toEqual(invalid("frame is not a JSON object"));
+		expect(decodeClientFrame({ verb: "abort" })).toEqual(invalid("frame has no `id`"));
+		expect(decodeClientFrame({ id: 7, verb: "abort" })).toEqual(invalid("frame has no `id`"));
+		expect(decodeClientFrame({ id: "", verb: "abort" })).toEqual(invalid("frame has no `id`"));
 	});
 
 	it("refuses a missing or malformed address", () => {

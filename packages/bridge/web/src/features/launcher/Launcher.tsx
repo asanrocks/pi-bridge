@@ -179,8 +179,8 @@ export const Launcher = memo(function Launcher({ retry }: { retry: () => void })
 										<span className={styles.rowName}>{entry.projectId}</span>
 										<span className={styles.rowReason}>no Worker</span>
 									</div>
-									<span className={styles.rowReasonText} title={entry.reason}>
-										{entry.reason}
+									<span className={styles.rowReasonText} title={entry.failure.message}>
+										{entry.failure.message}
 									</span>
 								</div>
 							</div>

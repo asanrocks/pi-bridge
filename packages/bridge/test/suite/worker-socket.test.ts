@@ -12,7 +12,7 @@ import { basename, join } from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
-import type { Document, Patch } from "../../src/core/index.ts";
+import type { Document, Failure, Patch } from "../../src/core/index.ts";
 import type { SessionObserver } from "../../src/host/session-runtime/index.ts";
 import type { ProjectConfig } from "../../src/host/storage/contract.ts";
 import type {
@@ -376,6 +376,38 @@ describe("worker socket transport", () => {
 		expect(remoteError).toMatch(/closed/);
 	});
 
+	it("carries a refusal's kind across the link, as the in-process Worker states it", async () => {
+		const fixture = await makeServedWorker();
+		const remote = await connectWorker({ endpoint: fixture.endpoint });
+		cleanups.push(() => remote.dispose());
+
+		/** The rejection one call produces, or the throw that says it succeeded. */
+		const refusal = (call: Promise<unknown>): Promise<{ kind: string; message: string }> =>
+			call.then(
+				() => {
+					throw new Error("expected a refusal");
+				},
+				(error: { kind: string; message: string }) => error,
+			);
+
+		// A path no host could serve. The kind is the caller's mistake, so it is
+		// the same answer whichever placement asked: that is what lets the Daemon
+		// branch on a remote refusal without reading a peer's words.
+		const local = await refusal(fixture.worker.readFile("relative.txt"));
+		const over = await refusal(remote.readFile("relative.txt"));
+		expect(over).toEqual(local);
+		expect(over.kind).toBe("invalid");
+
+		// The observation a caller still holds after the Worker released it: the
+		// handle is gone, and nothing will answer it.
+		const { sink } = framesOf();
+		writeSession(fixture, "s10");
+		const observed = await remote.observeSession({ projectId: "proj", stem: "s10" }, { cursor: null, sink });
+		await observed.observation.release();
+		const stale = await refusal(observed.observation.pull([{ entryId: "e1", fieldPath: "/message" }]));
+		expect(stale.kind).toBe("unavailable");
+	});
+
 	it("a shutdown drains and disposes the Worker through the link", async () => {
 		const fixture = await makeServedWorker();
 		writeSession(fixture, "s5");
@@ -425,8 +457,8 @@ describe("worker link liveness", () => {
 			heartbeatIntervalMs: 20,
 			heartbeatTimeoutMs: 60,
 		});
-		const reasons: string[] = [];
-		remote.onUnavailable((reason) => reasons.push(reason));
+		const reasons: Failure[] = [];
+		remote.onUnavailable((why) => reasons.push(why));
 
 		await new Promise<void>((resolve, reject) => {
 			const started = Date.now();
@@ -443,7 +475,7 @@ describe("worker link liveness", () => {
 			}, 10);
 		});
 
-		expect(reasons[0]).toMatch(/heartbeat timeout/);
+		expect(reasons[0]?.message).toMatch(/heartbeat timeout/);
 	});
 
 	it("ends a silent link from the Worker end too (its own heartbeat)", async () => {
@@ -510,9 +542,15 @@ describe("worker link liveness", () => {
 			}, 10);
 		});
 
-		const reply = frames.find((frame) => frame.id === "bogus-1") as { ok: boolean; error?: string };
+		const reply = frames.find((frame) => frame.id === "bogus-1") as {
+			ok: boolean;
+			failure?: { kind: string; message: string };
+		};
 		expect(reply.ok).toBe(false);
-		expect(String(reply.error)).toMatch(/unknown worker request/);
+		// A peer from another build is the sender's mistake, not the host's: the
+		// kind says so, and the words name the kind it asked for.
+		expect(reply.failure?.kind).toBe("invalid");
+		expect(reply.failure?.message).toMatch(/unknown worker request/);
 
 		// The link is still usable: the failure is scoped to the request.
 		ws.send(JSON.stringify({ id: "info-1", kind: "info" }));

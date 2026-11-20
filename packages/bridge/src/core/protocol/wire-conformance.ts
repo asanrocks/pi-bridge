@@ -50,6 +50,7 @@ import type {
 	DaemonInfo,
 	DaemonInfoChangedMessage,
 	DirectoryListing,
+	Failure,
 	FieldValue,
 	GitDiffFileStat,
 	ModelInfo,
@@ -129,7 +130,7 @@ import type {
 	UnknownEntrySchema,
 	UsageSchema,
 } from "./wire-values.ts";
-import type { replySchemas, requestSchemas } from "./wire-verbs.ts";
+import type { FailureSchema, replySchemas, requestSchemas } from "./wire-verbs.ts";
 
 type Exact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 type Narrow<A, B> = [A] extends [B] ? true : false;
@@ -239,3 +240,9 @@ type _DaemonInfoChanged = Assert<Exact<Static<typeof DaemonInfoChangedMessageSch
 type _WorkerUnavailable = Assert<Exact<Static<typeof WorkerUnavailableMessageSchema>, WorkerUnavailableMessage>>;
 type _SessionClosed = Assert<Exact<Static<typeof SessionClosedMessageSchema>, SessionClosedMessage>>;
 type _Pushes = Assert<Exact<Static<typeof ServerPushMessageSchema>, ServerPushMessage>>;
+
+// The refusal vocabulary both crossings carry: the schema and the value one
+// declaration, so a kind added to one is a compile error in the other. A reply's
+// field is optional (an older peer states words alone) and the Worker socket
+// reuses this schema, which is why it is asserted here rather than per envelope.
+type _Failure = Assert<Exact<Static<typeof FailureSchema>, Failure>>;

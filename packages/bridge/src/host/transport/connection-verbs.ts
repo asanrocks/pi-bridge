@@ -116,8 +116,8 @@ const sessionVerbs = {
 
 const daemonVerbs = {
 	trashSession: async (ctx, msg) => {
-		const result = await ctx.sessions.trashSession(msg.projectId, msg.stem);
-		ctx.reply(msg.id, result.ok, result.error);
+		await ctx.sessions.trashSession(msg.projectId, msg.stem);
+		ctx.reply(msg.id, true);
 	},
 	listSessions: async (ctx, msg) => {
 		const result = await ctx.queries.listSessions(msg.projectId, msg.max ?? undefined, msg.cursor ?? null);
@@ -133,8 +133,8 @@ const daemonVerbs = {
 		ctx.send({ id: msg.id, ok: true, sessions: await ctx.queries.listQueue() });
 	},
 	setSessionLocation: async (ctx, msg) => {
-		const result = await ctx.sessions.setSessionLocation(msg.projectId, msg.stem, msg.location);
-		ctx.reply(msg.id, result.ok, result.error);
+		await ctx.sessions.setSessionLocation(msg.projectId, msg.stem, msg.location);
+		ctx.reply(msg.id, true);
 	},
 	getDaemonInfo: async (ctx, msg) => {
 		const info = await ctx.settings.getDaemonInfo();

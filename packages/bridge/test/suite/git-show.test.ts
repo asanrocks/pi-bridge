@@ -17,6 +17,7 @@ import {
 	createWsPair,
 	mockDaemonVerbs,
 	mockSessionRef,
+	refusalOf,
 	waitForFrame,
 } from "./conn-helpers.ts";
 import type { BridgeHarness } from "./harness.ts";
@@ -94,7 +95,7 @@ describe("gitShow verb", () => {
 		await withConnection(async (clientWs, frames) => {
 			const reply = await callVerb(clientWs, frames, "r3", "HEAD; rm -rf /");
 			expect(reply.ok).toBe(false);
-			expect(reply.error as string).toContain("Invalid commit id");
+			expect(refusalOf(reply)).toContain("Invalid commit id");
 		});
 	});
 
@@ -110,7 +111,7 @@ describe("gitShow verb", () => {
 			unknown
 		>;
 		expect(reply.ok).toBe(false);
-		expect(reply.error as string).toContain("no session attached");
+		expect(refusalOf(reply)).toContain("no session attached");
 		serverWs.close();
 		clientWs.close();
 	});

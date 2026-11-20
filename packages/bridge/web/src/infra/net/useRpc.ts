@@ -12,6 +12,7 @@ import { useCallback, useMemo } from "react";
 import type {
 	AsrCredential,
 	DirectoryListing,
+	Failure,
 	GitDiffReply,
 	GitDiffState,
 	ImageContent,
@@ -23,6 +24,7 @@ import type {
 	SnapshotFile,
 	SnapshotState,
 } from "../../../../src/model/index.ts";
+import { failureOf } from "../../../../src/model/index.ts";
 import { projectPath, sessionPath } from "../lib/routes.ts";
 import { rememberAddress } from "../persist/index.ts";
 import { getStore, selectRenderDiverged } from "../state/index.ts";
@@ -46,9 +48,9 @@ function rpcErrorToast(err: unknown, fallback?: string): void {
 	getStore().getState().pushToast(`rpc:${Date.now()}`, message);
 }
 
-/** What every verb's outcome carries: the outcome bit and the host's reason.
- * A verb that answers with data adds its own fields on top. */
-type ReplyEnvelope = { id: string; ok: boolean; error?: string };
+/** What every verb's outcome carries: the outcome bit and the failure the host
+ * stated. A verb that answers with data adds its own fields on top. */
+type ReplyEnvelope = { id: string; ok: boolean; failure?: Failure };
 
 /**
  * Run one RPC, toasting on failure and returning the reply so callers can
@@ -61,7 +63,7 @@ async function rpc<R extends ReplyEnvelope>(
 ): Promise<R | undefined> {
 	try {
 		const reply = await fn();
-		if (reply && !reply.ok) rpcErrorToast(reply.error, fallback);
+		if (reply && !reply.ok) rpcErrorToast(reply.failure?.message, fallback);
 		return reply;
 	} catch (err) {
 		rpcErrorToast(err, fallback);
@@ -115,7 +117,7 @@ export function useRpc() {
 					);
 				return undefined;
 			}
-			if (!reply.ok) rpcErrorToast(reply.error, "prompt failed");
+			if (!reply.ok) rpcErrorToast(reply.failure?.message, "prompt failed");
 			return reply;
 		},
 		[],
@@ -136,11 +138,7 @@ export function useRpc() {
 			try {
 				return await commands.compact(customInstructions);
 			} catch (err) {
-				return {
-					id: "",
-					ok: false,
-					error: err instanceof Error ? err.message : String(err),
-				};
+				return { id: "", ok: false, failure: failureOf(err) };
 			}
 		},
 		[],
@@ -386,7 +384,7 @@ export async function asrCredentialsRpc(): Promise<{ auth: AsrCredential } | { e
 	if (!client) return { error: "not connected" };
 	try {
 		const reply = await client.asrCredentials();
-		if (!reply.ok) return { error: typeof reply.error === "string" ? reply.error : "credentials unavailable" };
+		if (!reply.ok) return { error: reply.failure?.message ?? "credentials unavailable" };
 		return { auth: reply.auth };
 	} catch (err) {
 		return { error: err instanceof Error ? err.message : "credentials unavailable" };
@@ -406,7 +404,7 @@ export async function textPolishRpc(text: string): Promise<{ text: string } | { 
 	try {
 		const reply = await client.textPolish(text);
 		if (!reply.ok) {
-			return { error: typeof reply.error === "string" ? reply.error : "Text polish is unavailable" };
+			return { error: reply.failure?.message ?? "Text polish is unavailable" };
 		}
 		return { text: reply.text };
 	} catch (err) {

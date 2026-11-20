@@ -174,7 +174,7 @@ const stubSession: SessionInfo = {
 export const mockDaemonVerbs: DaemonVerbs = {
 	listSessions: async () => ({ sessions: [stubSession], hasMore: false }),
 	listQueue: async () => [],
-	setSessionLocation: async () => ({ ok: true }),
+	setSessionLocation: async () => {},
 	getDaemonInfo: async () => ({
 		revision: 1,
 		build: buildStamp,
@@ -188,10 +188,10 @@ export const mockDaemonVerbs: DaemonVerbs = {
 	setPinnedModels: async () => {},
 	asrCredentials: async () => ({ kind: "device", deviceId: "mock-device" }),
 	textPolish: async (text: string) => `polished: ${text}`,
-	openSession: async () => ({ ok: true, session: mockSessionRef, generation: 1 }),
-	newSession: async () => ({ ok: true, session: mockSessionRef, generation: 1 }),
+	openSession: async () => ({ session: mockSessionRef, generation: 1 }),
+	newSession: async () => ({ session: mockSessionRef, generation: 1 }),
 	detach: () => {},
-	trashSession: async () => ({ ok: true }),
+	trashSession: async () => {},
 	sessionsChanged: () => {},
 	listFiles: async () => [],
 	readFile: () => {
@@ -210,3 +210,20 @@ export const mockDaemonVerbs: DaemonVerbs = {
 		throw new Error("gitDiff not wired in mock");
 	},
 };
+
+/** The words a refusal states. Every verb answers a failure through the same
+ * `{ failure }` value, so a test reads what the host refused with without
+ * naming the verb that answered — and a reply that stated no failure is a bug
+ * in the code under test, not an empty string to match against. */
+export function refusalOf(reply: unknown): string {
+	const message = (reply as { failure?: { message?: unknown } } | null | undefined)?.failure?.message;
+	if (typeof message !== "string") throw new Error(`reply stated no failure: ${JSON.stringify(reply)}`);
+	return message;
+}
+
+/** The kind a refusal states, which is what a caller branches on. */
+export function refusalKindOf(reply: unknown): string {
+	const kind = (reply as { failure?: { kind?: unknown } } | null | undefined)?.failure?.kind;
+	if (typeof kind !== "string") throw new Error(`reply stated no failure: ${JSON.stringify(reply)}`);
+	return kind;
+}

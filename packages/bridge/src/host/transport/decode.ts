@@ -31,8 +31,8 @@
 // nothing to correlate an answer with.
 // ============================================================================
 
-import type { ClientMessage } from "../../core/index.ts";
-import { wireSchema } from "../../core/index.ts";
+import type { ClientMessage, Failure } from "../../core/index.ts";
+import { failure, wireSchema } from "../../core/index.ts";
 
 /** One failure in a checked frame, as the schema read it. */
 type SchemaFailure = NonNullable<ReturnType<typeof wireSchema.requestFailure>>;
@@ -44,8 +44,8 @@ type SchemaFailure = NonNullable<ReturnType<typeof wireSchema.requestFailure>>;
  * it and drops it, which is what it did with unparseable bytes before. */
 export type DecodedFrame =
 	| { kind: "request"; msg: ClientMessage }
-	| { kind: "refused"; id: string; error: string }
-	| { kind: "discarded"; error: string };
+	| { kind: "refused"; id: string; failure: Failure }
+	| { kind: "discarded"; failure: Failure };
 
 /** Fields whose refusal reads "Missing `field`" whatever the reason: an
  * address, an id, or prose that is absent, empty, or the wrong kind is
@@ -67,35 +67,41 @@ const MISSING_FIELDS: ReadonlySet<string> = new Set([
 /** Read one frame. `raw` is `JSON.parse` output. */
 export function decodeClientFrame(raw: unknown): DecodedFrame {
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-		return { kind: "discarded", error: "frame is not a JSON object" };
+		return { kind: "discarded", failure: invalid("frame is not a JSON object") };
 	}
 	const frame = raw as Record<string, unknown>;
 	if (typeof frame.id !== "string" || frame.id === "") {
-		return { kind: "discarded", error: "frame has no `id`" };
+		return { kind: "discarded", failure: invalid("frame has no `id`") };
 	}
 	const refusal = decodeRequest(frame);
-	return "error" in refusal
-		? { kind: "refused", id: frame.id, error: refusal.error }
+	return "failure" in refusal
+		? { kind: "refused", id: frame.id, failure: refusal.failure }
 		: { kind: "request", msg: refusal.msg };
 }
 
 /** One verb's payload, checked against the schema that declares it. The
  * correlation id is not part of any payload — the schemas exclude it — so it is
  * joined after the check rather than validated with the fields a handler reads. */
-function decodeRequest(frame: Record<string, unknown>): { msg: ClientMessage } | { error: string } {
+function decodeRequest(frame: Record<string, unknown>): { msg: ClientMessage } | { failure: Failure } {
 	const verb = frame.verb;
 	if (typeof verb !== "string" || !wireSchema.isRequestVerb(verb)) {
-		return { error: `Unknown verb: ${String(verb)}` };
+		return { failure: invalid(`Unknown verb: ${String(verb)}`) };
 	}
 	const payload = normalized(verb, frame);
 
 	const failure = wireSchema.requestFailure(verb, withoutId(payload));
-	if (failure !== null) return { error: refusalWords(verb, failure) };
+	if (failure !== null) return { failure: invalid(refusalWords(verb, failure)) };
 
 	// The schema and the declared request type are one declaration (`contract.ts`
 	// derives `RpcRequestBody` from this table); `requestFailure` just proved the
 	// frame is the schema's shape, so this is the one assertion in the decoder.
 	return { msg: { ...withoutId(payload), id: frame.id } as ClientMessage };
+}
+
+/** The frame was outside the protocol. Every refusal this file words is one:
+ * the value the caller sent is wrong, and repeating it cannot succeed. */
+function invalid(message: string): Failure {
+	return failure("invalid", message);
 }
 
 /** The frame without its correlation id: the one field no request schema names. */

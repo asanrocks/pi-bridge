@@ -19,10 +19,12 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, s
 import { basename, join, sep } from "node:path";
 import {
 	compareQueueRows,
+	FailureError,
 	type SessionInfo,
 	type SessionListCursor,
 	type SessionLocation,
 	type SessionRef,
+	unknownProject,
 } from "../../core/index.ts";
 import { clampPreview } from "../preview.ts";
 import type { SessionMetadata } from "../session-runtime/index.ts";
@@ -257,7 +259,7 @@ export function createSessionCatalog(projects: Map<string, ProjectConfig>): Sess
 	return {
 		listSessions(projectId, max, cursor, live, locations): SessionPage {
 			const project = projects.get(projectId);
-			if (!project) throw new Error(`Unknown project: ${projectId}`);
+			if (!project) throw new FailureError(unknownProject(projectId));
 
 			const all = scan(project, live);
 			// Total order: sort time desc, then canonical stem desc (architecture.md §2).

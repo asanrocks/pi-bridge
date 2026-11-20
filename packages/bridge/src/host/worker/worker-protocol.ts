@@ -20,6 +20,7 @@
 
 import type { BuildStamp } from "../../core/build-identity.ts";
 import type {
+	Failure,
 	JsonValue,
 	PinnedModelSelection,
 	PrefixCursor,
@@ -171,11 +172,18 @@ export type WorkerRequest =
 type WithoutId<T> = T extends unknown ? Omit<T, "id"> : never;
 export type WorkerRequestInput = WithoutId<WorkerRequest>;
 
-/** One reply. `result` is the request's value; a rejecting request carries the
- * message the Daemon surfaces to the browser. */
+/** One reply. `result` is the request's value; a refused request carries the
+ * failure the Daemon surfaces to the browser, in the same vocabulary the
+ * browser's own reply uses (`core/protocol/failure.ts`), so one refusal is one
+ * value however many hops it crosses.
+ *
+ * `failure` is optional here for the reason it is optional on the browser wire:
+ * a refusal correlated to a pending call must settle that call, so a refusal
+ * that states nothing is `internal` rather than a frame the caller cannot read.
+ * A push states a failure it always owns (see `WorkerPush`). */
 export type WorkerReply =
 	| { readonly id: string; readonly ok: true; readonly result: JsonValue }
-	| { readonly id: string; readonly ok: false; readonly error: string };
+	| { readonly id: string; readonly ok: false; readonly failure?: Failure };
 
 /** Worker → Daemon, not a reply to any request. */
 export type WorkerPush =
@@ -197,7 +205,9 @@ export type WorkerPush =
 	| { readonly kind: "event"; readonly event: WorkerEvent }
 	/** Terminal: the Worker can serve nothing more. Sent once, before the socket
 	 * closes, so the Daemon can withdraw the registration deliberately instead
-	 * of treating a lost link as a crash. */
-	| { readonly kind: "unavailable"; readonly reason: string };
+	 * of treating a lost link as a crash. Required, unlike a reply's refusal: a
+	 * push has no caller waiting on it, and losing one degrades to the link close
+	 * that follows it. */
+	| { readonly kind: "unavailable"; readonly failure: Failure };
 
 export type WorkerFrame = WorkerRequest | WorkerReply | WorkerPush;

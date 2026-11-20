@@ -18,7 +18,7 @@ import type { DaemonVerbs } from "../../src/host/transport/index.ts";
 import { Connection } from "../../src/host/transport/index.ts";
 import { createLocalWorker, type LocalRuntimeFactory, type LocalWorker } from "../../src/host/worker/index.ts";
 import { buildStamp } from "../../src/version.ts";
-import { collectFrames, createWsPair, waitForFrame, waitForOpen } from "./conn-helpers.ts";
+import { collectFrames, createWsPair, refusalOf, waitForFrame, waitForOpen } from "./conn-helpers.ts";
 import type { Manager } from "./runtime-stub.ts";
 import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 
@@ -147,7 +147,7 @@ function makeWorker(): StubBundle {
 const stubVerbs: DaemonVerbs = {
 	listSessions: async () => ({ sessions: [], hasMore: false }),
 	listQueue: async () => [],
-	setSessionLocation: async () => ({ ok: true }),
+	setSessionLocation: async () => {},
 	getDaemonInfo: async () => ({
 		revision: 1,
 		build: buildStamp,
@@ -161,10 +161,16 @@ const stubVerbs: DaemonVerbs = {
 	setPinnedModels: async () => {},
 	asrCredentials: async () => ({ kind: "device", deviceId: "d" }),
 	textPolish: async (text: string) => text,
-	openSession: async () => ({ ok: false, error: "unused" }),
-	newSession: async () => ({ ok: false, error: "unused" }),
+	openSession: () => {
+		throw new Error("unused");
+	},
+	newSession: () => {
+		throw new Error("unused");
+	},
 	detach: () => {},
-	trashSession: async () => ({ ok: false, error: "unused" }),
+	trashSession: () => {
+		throw new Error("unused");
+	},
 	sessionsChanged: () => {},
 	listFiles: async () => [],
 	readFile: () => {
@@ -308,7 +314,7 @@ describe("LocalWorker (contract)", () => {
 			unknown
 		>;
 		expect(reply.ok).toBe(false);
-		expect(reply.error).toBe("no session attached");
+		expect(refusalOf(reply)).toBe("no session attached");
 	});
 
 	it("releasing an observation detaches without disposing the activation", async () => {

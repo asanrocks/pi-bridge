@@ -11,7 +11,8 @@
 // The module is browser-safe (no Node, no DOM) and free of policy. Refusing a
 // frame and phrasing the refusal stay with the boundary that admits it — the
 // transport's socket decoder for a browser frame, the worker link for a worker
-// frame — because that is where the error vocabulary lives.
+// frame — while the vocabulary that refusal states (`failure.ts`) is declared
+// once and carried by both, so a kind is never re-encoded per socket.
 //
 // The Daemon↔Worker socket is a second, host-owned wire: its frames are declared
 // in `host/worker/worker-schema.ts`, because a Worker frame carries Project

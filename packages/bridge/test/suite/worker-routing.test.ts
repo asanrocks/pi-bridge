@@ -17,6 +17,7 @@ import type { SessionObserver } from "../../src/host/session-runtime/index.ts";
 import type { ProjectConfig } from "../../src/host/storage/contract.ts";
 import { buildProjects } from "../../src/host/storage/index.ts";
 import { createLocalWorker, createWorkerSocketServer, type LocalWorker } from "../../src/host/worker/index.ts";
+import { refusalOf } from "./conn-helpers.ts";
 import type { Manager } from "./runtime-stub.ts";
 import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 
@@ -355,7 +356,7 @@ describe("daemon routing through several workers", () => {
 
 		const alphaId = send(ws, { verb: "openSession", projectId: "alpha", stem: "s1" });
 		const refused = await waitFor(frames, (frame) => frame.id === alphaId);
-		expect(String(refused.error)).toMatch(/Unknown project/);
+		expect(String(refusalOf(refused))).toMatch(/Unknown project/);
 
 		const betaId = send(ws, { verb: "openSession", projectId: "beta", stem: "s1" });
 		await waitFor(frames, (frame) => frame.id === betaId);
@@ -415,7 +416,7 @@ describe("daemon routing through a remote worker", () => {
 
 		send(ws, { verb: "openSession", projectId: "not-served", stem: "s1" });
 		const reply = await waitFor(frames, (frame) => frame.ok === false);
-		expect(String(reply.error)).toMatch(/Unknown project/);
+		expect(String(refusalOf(reply))).toMatch(/Unknown project/);
 	});
 
 	it("withdraws routes when the Worker goes away", async () => {
@@ -432,6 +433,6 @@ describe("daemon routing through a remote worker", () => {
 
 		const id = send(ws, { verb: "openSession", projectId: fixture.project.id, stem: "s1" });
 		const reply = await waitFor(frames, (frame) => frame.id === id);
-		expect(String(reply.error)).toMatch(/Unknown project/);
+		expect(String(refusalOf(reply))).toMatch(/Unknown project/);
 	});
 });

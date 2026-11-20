@@ -24,7 +24,7 @@ import type {
 	ModelRef,
 	PinnedModelInfo,
 	PinnedModelSelection,
-	VerbReply,
+	RpcReplyOutcomeFor,
 } from "../../../../src/model/index.ts";
 import { findNextModel } from "../../../../src/model/index.ts";
 import { getStore, lastBrowsedFile } from "../../infra/state/index.ts";
@@ -105,7 +105,7 @@ export const HomeCompose = memo(function HomeCompose({
 	) => Promise<boolean>;
 	/** Replace the daemon-global pinned list (ADR 20). Resolves with the RPC
 	 * reply so the picker can roll its copy back on a refused replacement. */
-	onSetPinnedModels: (models: PinnedModelSelection[]) => Promise<VerbReply | undefined>;
+	onSetPinnedModels: (models: PinnedModelSelection[]) => Promise<RpcReplyOutcomeFor<"setPinnedModels"> | undefined>;
 }) {
 	const draft = useStore((s) => s.draft);
 	const setDraftText = useStore((s) => s.setDraftText);

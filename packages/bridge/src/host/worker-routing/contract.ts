@@ -21,9 +21,9 @@ export interface WorkerRouting {
 	/** Every routed Project id, in acceptance order (diagnostics). */
 	readonly projectIds: readonly string[];
 
-	/** The registration serving one Project, or undefined when none does. */
-	route(projectId: string): WorkerHost | undefined;
-	/** The registration serving one Project; throws for an unroutable address. */
+	/** The registration serving one Project; throws a `FailureError` for an
+	 * unroutable address. The one read, so a caller cannot hold "undefined" and
+	 * restate the refusal beside it. */
 	require(projectId: string): WorkerHost;
 	/** The registration to ask for an absolutely addressed read: the one whose
 	 * Project cwd contains the path (longest match), else the first. */

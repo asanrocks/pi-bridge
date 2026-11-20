@@ -96,7 +96,7 @@ export function openRpcEffect(
 				return {
 					kind: "openSettled",
 					intent,
-					result: { kind: "failed", error: errorMessage(rpc?.error, "open session failed") },
+					result: { kind: "failed", error: errorMessage(rpc?.failure?.message, "open session failed") },
 					reply,
 				};
 			} catch (error) {
@@ -130,7 +130,7 @@ export function createRpcEffect(
 				return {
 					kind: "createSettled",
 					operationId,
-					result: { kind: "failed", error: errorMessage(rpc?.error, "new session failed") },
+					result: { kind: "failed", error: errorMessage(rpc?.failure?.message, "new session failed") },
 					reply,
 				};
 			} catch (error) {
@@ -188,7 +188,7 @@ export function detachEffect(
 				const rpc = await wire.detach();
 				const result: SessionResult = rpc?.ok
 					? { kind: "settled" }
-					: { kind: "failed", error: errorMessage(rpc?.error, "detach failed") };
+					: { kind: "failed", error: errorMessage(rpc?.failure?.message, "detach failed") };
 				return { kind: "launcherSettled", intent, result, reply };
 			} catch (error) {
 				return {
@@ -234,7 +234,7 @@ export function projectDetachEffect(
 				const rpc = await wire.detach();
 				const result: SessionResult = rpc?.ok
 					? { kind: "settled" }
-					: { kind: "failed", error: errorMessage(rpc?.error, "detach failed") };
+					: { kind: "failed", error: errorMessage(rpc?.failure?.message, "detach failed") };
 				return { kind: "projectSettled", intent, projectId, result, reply };
 			} catch (error) {
 				// A failed detach reports to the caller, but the Project home

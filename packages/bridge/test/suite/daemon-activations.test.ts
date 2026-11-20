@@ -16,6 +16,7 @@ import type { Document, Patch, RpcReply, SessionRef } from "../../src/core/index
 import { MAX_PINNED_MODELS } from "../../src/core/index.ts";
 import { Daemon, type DaemonOptions, type Settlement } from "../../src/host/index.ts";
 import type { SessionObserver, SessionRuntimeOptions } from "../../src/host/session-runtime/index.ts";
+import { refusalOf } from "./conn-helpers.ts";
 import type { Manager } from "./runtime-stub.ts";
 import { runtimeFactoryOf } from "./runtime-stub.ts";
 
@@ -471,7 +472,7 @@ describe("daemon: projects", () => {
 		const bad = send(ws, { verb: "listFiles", projectId: "nope", prefix: "" });
 		const badReply = await waitForReply(frames, bad);
 		expect(badReply.ok).toBe(false);
-		expect(String(badReply.error)).toContain("Unknown project");
+		expect(String(refusalOf(badReply))).toContain("Unknown project");
 
 		ws.close();
 	});
@@ -750,9 +751,12 @@ describe("daemon: projects", () => {
 			[{ verb: "setPinnedModels", models: oversize }, /Too many pinned models/],
 		];
 		for (const [frame, errorRe] of badFrames) {
-			const reply = (await waitForReply(frames, send(ws, frame))) as unknown as { ok: boolean; error?: string };
+			const reply = (await waitForReply(frames, send(ws, frame))) as unknown as {
+				ok: boolean;
+				failure?: { kind: string; message: string };
+			};
 			expect(reply.ok).toBe(false);
-			expect(reply.error).toMatch(errorRe);
+			expect(refusalOf(reply)).toMatch(errorRe);
 		}
 		// Nothing was written: shape is validated before the scope is touched.
 		const savedPath = join(agentDir, "settings.json");
@@ -1151,9 +1155,12 @@ describe("daemon: session activation", () => {
 			operationId: "op-1",
 			model: { provider: "p", modelId: "m" },
 		});
-		const reply = (await waitForReply(frames, id)) as unknown as { ok: boolean; error?: string };
+		const reply = (await waitForReply(frames, id)) as unknown as {
+			ok: boolean;
+			failure?: { kind: string; message: string };
+		};
 		expect(reply.ok).toBe(false);
-		expect(reply.error).toContain("Model not found");
+		expect(refusalOf(reply)).toContain("Model not found");
 		// Nothing survives: the activation was disposed, not left for idle GC.
 		expect(await daemon.listQueue()).toHaveLength(0);
 
@@ -1179,9 +1186,12 @@ describe("daemon: session activation", () => {
 		const projectId = basename(a).toLowerCase();
 
 		const id = send(ws, { verb: "newSession", projectId, text: "hello", operationId: "op-1" });
-		const reply = (await waitForReply(frames, id)) as unknown as { ok: boolean; error?: string };
+		const reply = (await waitForReply(frames, id)) as unknown as {
+			ok: boolean;
+			failure?: { kind: string; message: string };
+		};
 		expect(reply.ok).toBe(false);
-		expect(reply.error).toContain("no model selected");
+		expect(refusalOf(reply)).toContain("no model selected");
 		// No empty session survives: the activation was disposed, not left for
 		// idle GC.
 		expect(await daemon.listQueue()).toHaveLength(0);
@@ -1230,9 +1240,12 @@ describe("daemon: session activation", () => {
 			],
 		];
 		for (const [frame, errorRe] of badFrames) {
-			const reply = (await waitForReply(frames, send(ws, frame))) as unknown as { ok: boolean; error?: string };
+			const reply = (await waitForReply(frames, send(ws, frame))) as unknown as {
+				ok: boolean;
+				failure?: { kind: string; message: string };
+			};
 			expect(reply.ok).toBe(false);
-			expect(reply.error).toMatch(errorRe);
+			expect(refusalOf(reply)).toMatch(errorRe);
 		}
 		// Nothing was created — text is a precondition, not an option.
 		expect(await daemon.listQueue()).toHaveLength(0);
@@ -1892,9 +1905,9 @@ describe("daemon: setSessionLocation(archive)", () => {
 		const unknownProject = (await waitForReply(
 			frames,
 			send(ws, { verb: "setSessionLocation", projectId: "nope", stem: "anything", location: "archive" }),
-		)) as unknown as RpcReply & { error?: string };
+		)) as unknown as RpcReply & { failure?: { message: string } };
 		expect(unknownProject.ok).toBe(false);
-		expect(unknownProject.error).toContain("Unknown project");
+		expect(refusalOf(unknownProject)).toContain("Unknown project");
 
 		// A dormant session (a file, never activated) archives legally: the
 		// storage write is the whole operation.
@@ -1908,9 +1921,9 @@ describe("daemon: setSessionLocation(archive)", () => {
 		const ghost = (await waitForReply(
 			frames,
 			send(ws, { verb: "setSessionLocation", projectId, stem: "ghost", location: "archive" }),
-		)) as unknown as RpcReply & { error?: string };
+		)) as unknown as RpcReply & { failure?: { message: string } };
 		expect(ghost.ok).toBe(false);
-		expect(ghost.error).toContain("No such session");
+		expect(refusalOf(ghost)).toContain("No such session");
 
 		ws.close();
 	});
@@ -1991,9 +2004,9 @@ describe("daemon: setSessionLocation(archive)", () => {
 		const promptReply = (await waitForReply(
 			victimFrames,
 			send(victim, { verb: "prompt", text: "late" }),
-		)) as unknown as RpcReply & { error?: string };
+		)) as unknown as RpcReply & { failure?: { message: string } };
 		expect(promptReply.ok).toBe(false);
-		expect(promptReply.error).toContain("no session attached");
+		expect(refusalOf(promptReply)).toContain("no session attached");
 		const other = writeSessionFile(a, agentDir, "kill-notify-2");
 		expect((await waitForReply(victimFrames, send(victim, { verb: "openSession", projectId, stem: other }))).ok).toBe(
 			true,
@@ -2149,9 +2162,9 @@ describe("daemon: trashSession", () => {
 		const again = (await waitForReply(
 			frames,
 			send(ws, { verb: "trashSession", projectId, stem }),
-		)) as unknown as RpcReply & { error?: string };
+		)) as unknown as RpcReply & { failure?: { message: string } };
 		expect(again.ok).toBe(false);
-		expect(again.error).toContain("no file to trash");
+		expect(refusalOf(again)).toContain("no file to trash");
 
 		ws.close();
 	});
@@ -2209,9 +2222,9 @@ describe("daemon: trashSession", () => {
 		const late = (await waitForReply(
 			viewerFrames,
 			send(viewer, { verb: "renameSession", name: "x" }),
-		)) as unknown as RpcReply & { error?: string };
+		)) as unknown as RpcReply & { failure?: { message: string } };
 		expect(late.ok).toBe(false);
-		expect(late.error).toContain("no session attached");
+		expect(refusalOf(late)).toContain("no session attached");
 
 		viewer.close();
 		archiver.close();
@@ -2233,9 +2246,9 @@ describe("daemon: trashSession", () => {
 		const reply = (await waitForReply(
 			frames,
 			send(ws, { verb: "trashSession", projectId, stem: created.session.stem }),
-		)) as unknown as RpcReply & { error?: string };
+		)) as unknown as RpcReply & { failure?: { message: string } };
 		expect(reply.ok).toBe(false);
-		expect(reply.error).toContain("no file to trash");
+		expect(refusalOf(reply)).toContain("no file to trash");
 
 		// The stop is unconditional: the failed move does not skip it.
 		const stub = [...stubs.values()][stubs.size - 1];
@@ -2329,16 +2342,16 @@ describe("daemon: trashSession", () => {
 		const unknown = (await waitForReply(
 			frames,
 			send(ws, { verb: "trashSession", projectId: "nope", stem }),
-		)) as unknown as RpcReply & { error?: string };
+		)) as unknown as RpcReply & { failure?: { message: string } };
 		expect(unknown.ok).toBe(false);
-		expect(unknown.error).toContain("Unknown project");
+		expect(refusalOf(unknown)).toContain("Unknown project");
 
 		const reserved = (await waitForReply(
 			frames,
 			send(ws, { verb: "trashSession", projectId, stem: `.trash/${stem}` }),
-		)) as unknown as RpcReply & { error?: string };
+		)) as unknown as RpcReply & { failure?: { message: string } };
 		expect(reserved.ok).toBe(false);
-		expect(reserved.error).toContain("reserved");
+		expect(refusalOf(reserved)).toContain("reserved");
 
 		ws.close();
 	});

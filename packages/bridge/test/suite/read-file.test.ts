@@ -22,6 +22,7 @@ import {
 	createWsPair,
 	mockDaemonVerbs,
 	mockSessionRef,
+	refusalOf,
 	waitForFrame,
 } from "./conn-helpers.ts";
 import type { BridgeHarness } from "./harness.ts";
@@ -154,7 +155,7 @@ describe("readFile verb", () => {
 		await withConnection(async (clientWs, frames, managerCwd) => {
 			const reply = await readViaRpc(clientWs, frames, "1", join(managerCwd, "hello.md"), "HEAD~1");
 			expect(reply.ok).toBe(false);
-			expect(reply.error as string).toContain("Invalid snapshot state");
+			expect(refusalOf(reply)).toContain("Invalid snapshot state");
 		});
 	});
 
@@ -162,7 +163,7 @@ describe("readFile verb", () => {
 		await withConnection(async (clientWs, frames) => {
 			const reply = await readViaRpc(clientWs, frames, "1", "hello.md");
 			expect(reply.ok).toBe(false);
-			expect(reply.error as string).toContain("Invalid path");
+			expect(refusalOf(reply)).toContain("Invalid path");
 		});
 	});
 });

@@ -257,8 +257,11 @@ unavailable withdraws only its own Projects; the others keep serving, and the
 browser's queue is republished as the aggregate of the survivors while the
 daemon aggregate is re-stated without the withdrawn Projects. The withdrawal is
 announced first, as a `worker_unavailable` push naming the Projects and the
-link's reason: the observation closes and the aggregate follow it, so an open
-tab can say why a Project vanished instead of only showing that it did.
+link's failure: the observation closes and the aggregate follow it, so an open
+tab can say why a Project vanished instead of only showing that it did. The
+failure is the same `{ kind, message }` a refusal carries on either socket
+([core protocol](../core/protocol.md), "Refusals"), so the push's reader and a
+refused verb describe one fact one way.
 The daemon report (`getDaemonInfo`) merges every registration's Projects,
 catalogue, and pinned/visible scopes, deduped by identity, and adds the two
 facts only the Daemon owns: `devMode` and the `build` stamp the browser compares
@@ -429,11 +432,15 @@ worker frame automatically and fails to compile until this socket's schema
 admits it, so the two wires cannot describe different payloads.
 
 Each direction states its own refusal, because each has a different reader. A
-server answers a request it cannot admit — with the failing path, or with
-`unknown worker request: <kind>` when the kind is not one this build serves,
-which is a peer mismatch rather than a malformed payload — and leaves the link
-usable, because a caller waiting for a reply that cannot come is worse than a
-refusal. A client validates a reply's `result` before settling the call that
+server answers a request it cannot admit — with the failing path and the
+`invalid` kind, or with `unknown worker request: <kind>` when the kind is not
+one this build serves, which is a peer mismatch rather than a malformed payload
+— and leaves the link usable, because a caller waiting for a reply that cannot
+come is worse than a refusal. The refusal carries the kind the decision site
+raised (`FailureError`) through to the Daemon, so a remote refusal and an
+in-process one are the same value: a Worker that could not find the Session and
+a Worker that could not read a path are distinguishable without reading either
+one's words. A client validates a reply's `result` before settling the call that
 asked for it, and settles a malformed reply as that call's error instead of
 leaving it pending for the life of the link. A frame with no waiting caller is
 dropped: a malformed push never reaches an observation sink or an event

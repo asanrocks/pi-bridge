@@ -8,7 +8,7 @@
 // unambiguous however the Worker arrived (architecture.md §2).
 // ============================================================================
 
-import { compareQueueRows, type ProjectInfo } from "../../core/index.ts";
+import { compareQueueRows, FailureError, failure, type ProjectInfo, unknownProject } from "../../core/index.ts";
 import type { WorkerHost } from "../worker/index.ts";
 import type { WorkerRouting } from "./contract.ts";
 
@@ -46,11 +46,9 @@ export function createWorkerRouting(): WorkerRouting {
 			return [...routes.keys()];
 		},
 
-		route: (projectId) => routes.get(projectId),
-
 		require(projectId) {
 			const host = routes.get(projectId);
-			if (host === undefined) throw new Error(`Unknown project: ${projectId}`);
+			if (host === undefined) throw new FailureError(unknownProject(projectId));
 			return host;
 		},
 
@@ -72,7 +70,7 @@ export function createWorkerRouting(): WorkerRouting {
 				}
 			}
 			const fallback = best ?? hosts[0];
-			if (fallback === undefined) throw new Error("no worker is registered");
+			if (fallback === undefined) throw new FailureError(failure("unavailable", "no worker is registered"));
 			return fallback;
 		},
 

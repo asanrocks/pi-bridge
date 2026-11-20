@@ -55,7 +55,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { SessionLocation } from "../../core/index.ts";
+import { FailureError, type SessionLocation, unknownProject } from "../../core/index.ts";
 import type { ProjectConfig } from "../storage/contract.ts";
 import { containedSessionFile, normalizeStem, resolveStemPath } from "../storage/index.ts";
 
@@ -384,7 +384,7 @@ export function createSessionLocations(
 
 	const requireRecords = (projectId: string): Map<string, PlaceRecord> => {
 		const map = records.get(projectId);
-		if (map === undefined) throw new Error(`Unknown project: ${projectId}`);
+		if (map === undefined) throw new FailureError(unknownProject(projectId));
 		return map;
 	};
 
@@ -417,7 +417,7 @@ export function createSessionLocations(
 	/** Persist the live records (or a candidate copy, see `userAction`). */
 	const persist = (projectId: string, sessions: Map<string, PlaceRecord> = requireRecords(projectId)): void => {
 		const file = files.get(projectId);
-		if (file === undefined) throw new Error(`Unknown project: ${projectId}`);
+		if (file === undefined) throw new FailureError(unknownProject(projectId));
 		writeStored(file, sessions);
 	};
 

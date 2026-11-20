@@ -8,6 +8,8 @@
 // narrows by kind instead of by spelling.
 // ============================================================================
 
+import { FailureError, failure } from "../../core/index.ts";
+
 /** A state that names a tree rather than the live worktree. */
 export type CommittedState = IndexState | CommitState;
 
@@ -53,17 +55,24 @@ function parseState(raw: string): RepositoryState | null {
 	return null;
 }
 
+/** One value the caller sent that names no tree: the request is wrong, and the
+ * same bytes would be refused again. The failure is shared (it is a value);
+ * the error is not, so each throw keeps its own stack. */
+const invalidState = failure("invalid", "Invalid snapshot state");
+const invalidDiff = failure("invalid", "Invalid diff states");
+
 /** One snapshot read's state. */
 export function parseRepositoryState(raw: string): RepositoryState {
 	const state = parseState(raw);
-	if (state === null) throw new Error("Invalid snapshot state");
+	if (state === null) throw new FailureError(invalidState);
 	return state;
 }
 
-/** A diff's base, which cannot be the worktree. */
+/** A diff's base, which cannot be the worktree. Every refusal here is about
+ * the diff's two states, so it says so: the caller sent a pair, not a snapshot. */
 function parseReviewBase(raw: string): CommittedState {
 	const state = parseState(raw);
-	if (state === null || state.kind === "worktree") throw new Error("Invalid diff states");
+	if (state === null || state.kind === "worktree") throw new FailureError(invalidDiff);
 	return state;
 }
 
@@ -79,9 +88,9 @@ export type DiffPair =
 export function parseDiffStates(oldState: string, newState: string): DiffPair {
 	const base = parseReviewBase(oldState);
 	const target = parseState(newState);
-	if (target === null) throw new Error("Invalid diff states");
+	if (target === null) throw new FailureError(invalidDiff);
 	if (base.kind === "index") {
-		if (target.kind === "index") throw new Error("Invalid diff states");
+		if (target.kind === "index") throw new FailureError(invalidDiff);
 		return { base, target };
 	}
 	return { base, target };

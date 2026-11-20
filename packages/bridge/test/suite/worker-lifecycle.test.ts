@@ -237,7 +237,7 @@ describe("worker terminal withdrawal", () => {
 		const pending = remote.listSessions("alpha");
 		await waitUntil(() => service.order.includes("list:start"), "the request to be admitted");
 
-		service.emit({ kind: "unavailable", reason: "storage lock lost" });
+		service.emit({ kind: "unavailable", failure: { kind: "unavailable", message: "storage lock lost" } });
 
 		await expect(pending).rejects.toThrow(/storage lock lost/);
 		// The observation ends with the registration, so the Daemon learns its

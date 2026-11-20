@@ -71,12 +71,15 @@ export function createComponents(packageRoot) {
 			// make an internal narrowing helper a caller's surface. `wire-schema.ts`
 			// is the one module surface for the runtime shapes: the files beside it
 			// are its parts, and `wire-conformance.ts` is a type-level check rather
-			// than a caller's entry.
+			// than a caller's entry. `failure.ts` is the refusal vocabulary both
+			// crossings carry, so a consumer names a kind without reaching the
+			// envelope that carries it.
 			exportedModules: new Set([
 				"cache-record",
 				"client",
 				"compact-codec",
 				"contract",
+				"failure",
 				"limits",
 				"replies",
 				"wire-schema",

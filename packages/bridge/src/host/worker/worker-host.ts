@@ -15,7 +15,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { WebSocket } from "ws";
-import type { BuildMismatch } from "../../core/index.ts";
+import { type BuildMismatch, type Failure, failure } from "../../core/index.ts";
 import { createSessionRuntime, DEFAULT_IDLE_GC_MS, DEFAULT_UNFLUSHED_IDLE_GC_MS } from "../session-runtime/index.ts";
 import type { ProjectConfig } from "../storage/contract.ts";
 import type { WorkerEvent, WorkerInfo, WorkerService } from "./contract.ts";
@@ -56,7 +56,8 @@ export interface WorkerHostOptions {
 	readonly idleGcMs?: number;
 	readonly unflushedIdleGcMs?: number;
 	readonly onEvent: (event: WorkerEvent) => void;
-	readonly onUnavailable: (reason: string) => void;
+	/** The link can serve nothing more, with why. Called once. */
+	readonly onUnavailable: (why: Failure) => void;
 	/** The Worker runs another build. Reported by the registration, never a
 	 * refusal (see `worker-client.ts`). */
 	readonly onBuildMismatch?: (mismatch: BuildMismatch) => void;
@@ -103,7 +104,7 @@ export interface AdoptedWorkerOptions {
 	readonly hello: WorkerHello;
 	readonly reservedProjectIds: Iterable<string>;
 	readonly onEvent: (event: WorkerEvent) => void;
-	readonly onUnavailable: (reason: string) => void;
+	readonly onUnavailable: (why: Failure) => void;
 	/** The peer runs another build; reported, never a refusal. */
 	readonly onBuildMismatch?: (mismatch: BuildMismatch) => void;
 }
@@ -116,8 +117,8 @@ export async function adoptWorkerHost(options: AdoptedWorkerOptions): Promise<Wo
 		...(options.onBuildMismatch !== undefined ? { onBuildMismatch: options.onBuildMismatch } : {}),
 	});
 	remote.onEvent(options.onEvent);
-	remote.onUnavailable((reason) => options.onUnavailable(reason));
-	void remote.closed.then(() => options.onUnavailable("worker link closed"));
+	remote.onUnavailable((why) => options.onUnavailable(why));
+	void remote.closed.then(() => options.onUnavailable(failure("unavailable", "worker link closed")));
 	return {
 		service: remote,
 		info: remote.hello.info,
@@ -199,8 +200,8 @@ async function connectRemote(
 
 	const worker = remote;
 	worker.onEvent(options.onEvent);
-	worker.onUnavailable((reason) => options.onUnavailable(reason));
-	void worker.closed.then(() => options.onUnavailable("worker link closed"));
+	worker.onUnavailable((why) => options.onUnavailable(why));
+	void worker.closed.then(() => options.onUnavailable(failure("unavailable", "worker link closed")));
 
 	return {
 		service: worker,

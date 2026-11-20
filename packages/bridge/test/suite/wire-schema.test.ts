@@ -185,7 +185,17 @@ describe("browser reply schemas", () => {
 	});
 
 	it("keeps a refusal outside the success shapes", () => {
-		expect(check(wireSchema.RpcFailureReplySchema, { id: "1", ok: false, error: "no session attached" })).toBe(true);
+		const refused = {
+			id: "1",
+			ok: false,
+			failure: { kind: "unknown_session", message: "no session attached" },
+		};
+		expect(check(wireSchema.RpcFailureReplySchema, refused)).toBe(true);
+		// The kind is closed: a peer cannot invent one this build would have to
+		// switch on.
+		expect(check(wireSchema.RpcFailureReplySchema, { ...refused, failure: { kind: "gone", message: "x" } })).toBe(
+			false,
+		);
 		expect(check(wireSchema.RpcFailureReplySchema, { id: "1", ok: true })).toBe(false);
 	});
 
@@ -254,10 +264,18 @@ describe("worker frame schemas", () => {
 		expect(check(WorkerRequestSchema, { id: "1", kind: "invented" })).toBe(false);
 	});
 
-	it("requires a result on a successful reply and an error on a refusal", () => {
+	it("requires a result on a successful reply and a failure on a refusal", () => {
 		expect(check(WorkerReplySchema, { id: "1", ok: true, result: null })).toBe(true);
 		expect(check(WorkerReplySchema, { id: "1", ok: true })).toBe(false);
-		expect(check(WorkerReplySchema, { id: "1", ok: false, error: "refused" })).toBe(true);
+		// The same refusal vocabulary the browser socket carries, so the Daemon
+		// forwards a Worker's kind instead of re-stating it in prose.
+		expect(
+			check(WorkerReplySchema, {
+				id: "1",
+				ok: false,
+				failure: { kind: "unavailable", message: "refused" },
+			}),
+		).toBe(true);
 	});
 
 	it("admits an observation frame and refuses an unknown one", () => {

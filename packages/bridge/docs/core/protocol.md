@@ -30,7 +30,7 @@ projection derived from the entry declaration instead of hand-written beside it
 
 Every client-to-server frame is an `RpcRequest` with an opaque `id` and a
 string `verb`. Every server reply carries the same `id`, `ok`, and, on failure,
-`error`. A reply may carry verb-specific result fields, but never carries
+`failure`. A reply may carry verb-specific result fields, but never carries
 Document state. Document state is delivered only by server push.
 
 **The socket boundary is one decoder** (`host/transport/decode.ts`). A frame
@@ -51,7 +51,7 @@ Three outcomes, and what each is for:
   field this daemon does not know hears about it instead of being ignored. The
   value is checked, not rebuilt: the schema is what says an `ImageContent`
   carries `type: "image"`, and a frame that omits it is refused.
-- **Refused** (`{ id, ok: false, error }`): the frame named a request the
+- **Refused** (`{ id, ok: false, failure }`): the frame named a request the
   protocol does not admit — an unknown verb, a missing required field, a value
   of the wrong type, an undeclared property, or a limit the wire enforces. The
   reply carries the request's `id`, so the client correlates it like any other
@@ -68,6 +68,42 @@ that fixes its payload should not have to guess which of two problems it would
 be told about next. The one state-dependent refusal left in a handler is
 `console`'s `--dev` requirement, which asks what the daemon is rather than what
 the frame is.
+
+### Refusals
+
+A refusal is one value, declared in `core/protocol/failure.ts` and carried by
+both crossings: this socket (`RpcFailureReplySchema`) and the Daemon↔Worker
+socket (`WorkerReplySchema`, `host/worker/worker-protocol.ts`). It is
+`{ kind, message }`: a kind a caller branches on, and the words a human reads.
+The kind is closed, and each member exists because one site decides it and one
+caller acts on it differently:
+
+| Kind | Decided by | What a reader does differently |
+| --- | --- | --- |
+| `unknown_project` | the Daemon's routing table, or the Worker's listings, resolving a Project id (`Unknown project: <id>`) | the Project is gone: land on the launcher instead of a home that cannot exist ([architecture](../architecture.md) §2) |
+| `unknown_session` | a stale target or address (an Activation that ended, a Connection with no attachment) | nothing will ever answer this target; stop addressing it |
+| `unavailable` | the serving half cannot answer at all (link lost, process stopping, observation released) | retry, or wait for a registration |
+| `invalid` | a socket decoder, or a value no host could serve (a path, a repository state) | the sender is wrong; the same request cannot succeed |
+| `internal` | nowhere, by default | the host failed; the message is its own words |
+
+A decision site throws `FailureError` with the kind it chose, and the boundary
+that turns a throw into a reply calls `failureOf` exactly once
+(`host/transport/connection.ts`, `host/worker/worker-server.ts`). A throw that
+names no kind is `internal` with its message intact: pi's own refusals
+(`Cannot navigate while a turn is in flight`) are facts about a runtime, not a
+bridge vocabulary a client should branch on. A sixth kind arrives only with the
+caller that branches on it.
+
+The `failure` field is optional on the wire and required in the value a decoder
+hands back (`RpcFailureReply`): a refusal correlated to a pending call must
+settle that call, so a refusal that states nothing is `internal` rather than a
+frame the client fails to decode. The decoders apply that default in one place
+each (`core/protocol/replies.ts`, `host/worker/worker-client.ts`). A *push*
+states a failure it always owns, because it has no caller waiting on it: losing
+one degrades to the link close that follows it. A peer from another build is a
+different question — the kind it does not share is the build check's report,
+which is the page's signal to reload, not a second vocabulary this socket has to
+understand.
 
 A server push has no `id`. The connection demultiplexes by the presence of
 `id`: an id is RPC reply traffic, and no id is push traffic. The protocol owns
@@ -239,7 +275,7 @@ never advances the queue revision.
 ## RPC verb contracts
 
 The following are the complete `RpcRequestBody` verbs. All successful replies
-have `ok: true`; failures have `ok: false` and an `error` string.
+have `ok: true`; failures have `ok: false` and a `failure`.
 
 The verb list is stated once, as data: `requestSchemas` and `replySchemas` in
 `wire-verbs.ts` are the payload and reply schema of every verb, each keyed by the

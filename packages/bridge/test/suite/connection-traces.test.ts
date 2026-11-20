@@ -20,7 +20,7 @@ import { Connection } from "../../src/host/transport/index.ts";
 import type { ObservedSession, WorkerObservationSink } from "../../src/host/worker/index.ts";
 import { createLocalWorker, type LocalRuntimeFactory, type LocalWorker } from "../../src/host/worker/index.ts";
 import { buildStamp } from "../../src/version.ts";
-import { collectFrames, createWsPair, waitForFrame, waitForOpen } from "./conn-helpers.ts";
+import { collectFrames, createWsPair, refusalOf, waitForFrame, waitForOpen } from "./conn-helpers.ts";
 import type { Manager } from "./runtime-stub.ts";
 import { runtimeBuilderFromManager } from "./runtime-stub.ts";
 
@@ -181,13 +181,8 @@ function makeBundle(): Bundle {
 		// Archive ends the runtime, so the shim stops it the way the Daemon's
 		// verb does; Inbox and Later are the Worker's storage write.
 		setSessionLocation: async (projectId, stem, location) => {
-			if (location !== "archive") return { ok: true };
-			try {
-				await worker.closeSession({ projectId, stem });
-				return { ok: true };
-			} catch (err) {
-				return { ok: false, error: (err as Error).message };
-			}
+			if (location !== "archive") return;
+			await worker.closeSession({ projectId, stem });
 		},
 		getDaemonInfo: async () => ({
 			revision: 1,
@@ -207,7 +202,7 @@ function makeBundle(): Bundle {
 			const ref = await attachObserved(conn, worker, (sink) =>
 				worker.observeSession({ projectId: "proj", stem }, { cursor: cursor ?? null, sink }),
 			);
-			return { ok: true, session: ref, generation: 1 };
+			return { session: ref, generation: 1 };
 		},
 		newSession: async (_projectId, conn, text, _options, attribution) => {
 			const ref = await attachObserved(
@@ -216,10 +211,12 @@ function makeBundle(): Bundle {
 				(sink) => worker.createSession("proj", { text, sink }),
 				attribution.operationId,
 			);
-			return { ok: true, session: ref, generation: 1 };
+			return { session: ref, generation: 1 };
 		},
 		detach: (conn) => conn.detach(),
-		trashSession: async () => ({ ok: false, error: "unused" }),
+		trashSession: () => {
+			throw new Error("unused");
+		},
 		sessionsChanged: (projectId) => sessionsChanged.push(projectId),
 		listFiles: async () => [],
 		readFile: () => {
@@ -412,7 +409,7 @@ describe("Connection protocol traces", () => {
 		c2.clientWs.send(JSON.stringify({ id: "p2", verb: "prompt", text: "late" }));
 		const late = await replyFor(c2.frames, "p2");
 		expect(late.ok).toBe(false);
-		expect(late.error).toBe("no session attached");
+		expect(refusalOf(late)).toBe("no session attached");
 
 		// Shutdown drains what remains: nothing registers afterwards.
 		await bundle.worker.dispose();
@@ -434,7 +431,7 @@ describe("Connection protocol traces", () => {
 		clientWs.send(JSON.stringify({ id: "n1", verb: "newSession", projectId: "proj", text: "hello" }));
 		const missing = await replyFor(frames, "n1");
 		expect(missing.ok).toBe(false);
-		expect(missing.error).toBe("Missing `operationId`");
+		expect(refusalOf(missing)).toBe("Missing `operationId`");
 
 		// The creation's initial sync carries the operation id (the frame is
 		// emitted inside the transition, so the attribution window is exact),

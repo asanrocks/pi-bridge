@@ -24,6 +24,10 @@ import WebSocket from "ws";
 import type { BuildStamp } from "../../core/build-identity.ts";
 import {
 	type BuildMismatch,
+	type Failure,
+	FailureError,
+	failure,
+	failureFromWire,
 	type ImageContent,
 	isReleaseBuild,
 	type PullRequestItem,
@@ -108,7 +112,7 @@ export interface RemoteWorker extends WorkerService {
 	readonly hello: WorkerHello;
 	/** Resolves once the link is gone (socket close, error, or heartbeat loss). */
 	readonly closed: Promise<void>;
-	onUnavailable(listener: (reason: string) => void): () => void;
+	onUnavailable(listener: (why: Failure) => void): () => void;
 	/** Drop this link without asking the Worker to stop. A Daemon disposes a
 	 * Worker it spawned; a Worker that dialed in owns its own lifetime, so losing
 	 * the Daemon must not end its runtimes. */
@@ -143,7 +147,7 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 		/** Live observations, with the address their terminal frame names. */
 		const observations = new Map<string, { sink: WorkerObservationSink; address: SessionAddress | null }>();
 		const eventListeners = new Set<(event: WorkerEvent) => void>();
-		const unavailableListeners = new Set<(reason: string) => void>();
+		const unavailableListeners = new Set<(why: Failure) => void>();
 		let hello: WorkerHello | null = null;
 		let settled = false;
 		let closedResolve: () => void = () => {};
@@ -153,6 +157,11 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 		let lastPong = Date.now();
 		let heartbeat: ReturnType<typeof setInterval> | null = null;
 		let unavailable = false;
+
+		/** Why the link can serve nothing, once it cannot: the failure every
+		 * request admitted afterwards is refused with. `unavailable` is its flag,
+		 * set with it in `withdraw`. */
+		let unavailableFailure: Failure = failure("unavailable", "worker is unavailable");
 
 		const fail = (error: Error): void => {
 			if (!settled) {
@@ -165,12 +174,13 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 			observations.clear();
 		};
 
-		const withdraw = (reason: string): void => {
+		const withdraw = (why: Failure): void => {
 			if (unavailable) return;
 			unavailable = true;
+			unavailableFailure = why;
 			for (const listener of unavailableListeners) {
 				try {
-					listener(reason);
+					listener(why);
 				} catch {
 					// A throwing listener cannot defeat the withdrawal.
 				}
@@ -184,8 +194,8 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 		 * nothing more — so both take this one path. Without it, requests admitted
 		 * before the push would wait for replies that can never come.
 		 */
-		const terminate = (reason: string): void => {
-			withdraw(reason);
+		const terminate = (why: Failure): void => {
+			withdraw(why);
 			// Every observation ends with the registration: the Daemon must learn
 			// that its Session's stream is gone, or the browser keeps an attachment
 			// that can never progress.
@@ -197,7 +207,7 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 					// A throwing sink is the Daemon's bug, not the link's.
 				}
 			}
-			fail(new Error(reason));
+			fail(new FailureError(why));
 			if (heartbeat !== null) clearInterval(heartbeat);
 			heartbeat = null;
 			try {
@@ -210,7 +220,7 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 		const request = <K extends WorkerRequest["kind"]>(
 			body: WorkerRequestInput & { readonly kind: K },
 		): Promise<WorkerResult<K>> => {
-			if (unavailable) return Promise.reject(new Error("worker is unavailable"));
+			if (unavailable) return Promise.reject(new FailureError(unavailableFailure));
 			const id = randomUUID();
 			return new Promise<WorkerResult<K>>((resolve, reject) => {
 				pending.set(id, {
@@ -259,7 +269,7 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 				}
 				return;
 			}
-			if (push.kind === "unavailable") terminate(push.reason);
+			if (push.kind === "unavailable") terminate(push.failure);
 		};
 
 		/** Validate one handshake and make the link live. A rejection is terminal
@@ -296,7 +306,7 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 			lastPong = Date.now();
 			heartbeat = setInterval(() => {
 				if (Date.now() - lastPong > heartbeatTimeoutMs) {
-					terminate("worker link lost: heartbeat timeout");
+					terminate(failure("unavailable", "worker link lost: heartbeat timeout"));
 					return;
 				}
 				try {
@@ -317,7 +327,7 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 				if (entry === undefined) return;
 				pending.delete(reply.id);
 				if (!reply.ok) {
-					entry.reject(new Error(reply.error));
+					entry.reject(new FailureError(failureFromWire(reply.failure, "the worker refused without a reason")));
 					return;
 				}
 				const malformed = workerResultFailure(entry.kind, reply.result);
@@ -358,8 +368,9 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 		ws.on("close", () => {
 			if (heartbeat !== null) clearInterval(heartbeat);
 			heartbeat = null;
-			withdraw("worker link closed");
-			fail(new Error("worker link closed"));
+			const why = failure("unavailable", "worker link closed");
+			withdraw(why);
+			fail(new FailureError(why));
 			closedResolve();
 		});
 

@@ -22,7 +22,7 @@ import type {
 	ModelRef,
 	PinnedModelInfo,
 	PinnedModelSelection,
-	VerbReply,
+	RpcReplyOutcomeFor,
 } from "../../../../src/model/index.ts";
 import { MAX_ATTACHMENTS } from "../../infra/lib/imageResize.ts";
 import { useMediaQuery } from "../../infra/lib/useMediaQuery.ts";
@@ -113,7 +113,7 @@ export interface ComposeCardProps {
 	/** Replace the daemon-global pinned list (ADR 20): pin, unpin, and reorder
 	 * all arrive here as the whole ordered list. Resolves with the RPC reply
 	 * so the portal can roll its copy back on a refused replacement. */
-	onSetPinnedModels: (models: PinnedModelSelection[]) => Promise<VerbReply | undefined>;
+	onSetPinnedModels: (models: PinnedModelSelection[]) => Promise<RpcReplyOutcomeFor<"setPinnedModels"> | undefined>;
 
 	// ── Slots ──
 	/** Left control group (session: context % + bar + cost). */

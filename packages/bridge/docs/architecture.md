@@ -755,7 +755,7 @@ is pushed as one absolute `daemon_info_changed` frame whenever a Worker
 registration joins or withdraws, so an open tab gains and loses Projects live;
 the `getDaemonInfo` baseline and the pushes share one revision, so the two
 cannot disagree. A withdrawal is announced first as `worker_unavailable`
-(the Projects and the link's reason), ahead of the observation closes and the
+(the Projects and the link's failure), ahead of the observation closes and the
 aggregate that follow it, so a tab can explain the loss rather than only show
 it; the Launcher keeps the withdrawn Projects listed as unavailable until a
 registration serves those ids again. When a live runtime is closed out from under attached

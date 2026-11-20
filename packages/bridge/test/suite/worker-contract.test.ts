@@ -81,7 +81,7 @@ describe("worker contract values", () => {
 				outcome: "error",
 				name: "Review",
 			},
-			{ kind: "unavailable", reason: "drain failed" },
+			{ kind: "unavailable", failure: { kind: "unavailable", message: "drain failed" } },
 		];
 		for (const event of events) expect(roundTrip(event)).toEqual(event);
 	});

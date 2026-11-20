@@ -13,7 +13,7 @@
 // Session is not a row at all.
 // ============================================================================
 
-import { compareQueueRows, type SessionInfo } from "../../core/index.ts";
+import { compareQueueRows, FailureError, type SessionInfo, unknownProject } from "../../core/index.ts";
 import type { ProjectConfig } from "../storage/contract.ts";
 import type { QueueSnapshot, SessionAddress, SessionPage } from "../worker/contract.ts";
 import { assertNoSessionIdConflicts, createSessionCatalog, scanDurableSessionIds } from "./catalog.ts";
@@ -68,7 +68,7 @@ export function createSessionListings(options: ListingsOptions): SessionListings
 
 	const requireProject = (projectId: string): ProjectConfig => {
 		const project = projects.get(projectId);
-		if (project === undefined) throw new Error(`Unknown project: ${projectId}`);
+		if (project === undefined) throw new FailureError(unknownProject(projectId));
 		return project;
 	};
 

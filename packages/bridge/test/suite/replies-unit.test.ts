@@ -68,9 +68,13 @@ describe("decodePullReply", () => {
 	});
 
 	it("surfaces the daemon's reason for a refused pull", () => {
-		expect(() => decodePullReply({ id: "r1", ok: false, error: "no session attached" })).toThrow(
-			"no session attached",
-		);
+		expect(() =>
+			decodePullReply({
+				id: "r1",
+				ok: false,
+				failure: { kind: "unknown_session", message: "no session attached" },
+			}),
+		).toThrow("no session attached");
 	});
 });
 
@@ -87,11 +91,13 @@ describe("decodeOpenSessionReply", () => {
 	});
 
 	it("reads a refusal as the host stated it", () => {
-		expect(decodeOpenSessionReply({ id: "r1", ok: false, error: "no such session" })).toEqual({
-			id: "r1",
-			ok: false,
-			error: "no such session",
-		});
+		expect(
+			decodeOpenSessionReply({
+				id: "r1",
+				ok: false,
+				failure: { kind: "unknown_session", message: "no such session" },
+			}),
+		).toEqual({ id: "r1", ok: false, failure: { kind: "unknown_session", message: "no such session" } });
 	});
 
 	it("fails a success with no address", () => {
@@ -129,11 +135,9 @@ describe("decodeNewSessionReply", () => {
 	});
 
 	it("reads a refusal without demanding the operation id", () => {
-		expect(decodeNewSessionReply({ id: "r1", ok: false, error: "refused" })).toEqual({
-			id: "r1",
-			ok: false,
-			error: "refused",
-		});
+		expect(decodeNewSessionReply({ id: "r1", ok: false, failure: { kind: "internal", message: "refused" } })).toEqual(
+			{ id: "r1", ok: false, failure: { kind: "internal", message: "refused" } },
+		);
 	});
 });
 
@@ -148,11 +152,13 @@ describe("decodeAckReply", () => {
 	});
 
 	it("reads the host's reason for a refused acknowledgement", () => {
-		expect(decodeAckReply({ id: "r1", ok: false, error: "no session attached" })).toEqual({
-			id: "r1",
-			ok: false,
-			error: "no session attached",
-		});
+		expect(
+			decodeAckReply({
+				id: "r1",
+				ok: false,
+				failure: { kind: "unknown_session", message: "no session attached" },
+			}),
+		).toEqual({ id: "r1", ok: false, failure: { kind: "unknown_session", message: "no session attached" } });
 	});
 });
 
@@ -173,11 +179,13 @@ describe("decodeListSessionsReply", () => {
 	});
 
 	it("returns the host's refusal instead of a page", () => {
-		expect(decodeListSessionsReply({ id: "r1", ok: false, error: "no such project" })).toEqual({
-			id: "r1",
-			ok: false,
-			error: "no such project",
-		});
+		expect(
+			decodeListSessionsReply({
+				id: "r1",
+				ok: false,
+				failure: { kind: "unknown_project", message: "no such project" },
+			}),
+		).toEqual({ id: "r1", ok: false, failure: { kind: "unknown_project", message: "no such project" } });
 	});
 
 	it("fails a page with no rows array", () => {
@@ -397,20 +405,27 @@ describe("decodeGitDiffReply rows", () => {
 });
 
 describe("refusals", () => {
-	// A refusal is a closed shape like any other: the host's reason is a string
-	// or absent, and a frame carrying anything else is a repository bug rather
-	// than a refusal to hand a caller.
+	// A refusal is a closed shape like any other: the host's failure is a
+	// declared value or absent, and a frame carrying anything else is a
+	// repository bug rather than a refusal to hand a caller.
+	const failure = { kind: "unavailable", message: "no session attached" };
+
 	it("returns the refusal the host stated, unchanged", () => {
-		expect(decodeAckReply({ id: "r1", ok: false, error: "no session attached" })).toEqual({
+		expect(decodeAckReply({ id: "r1", ok: false, failure })).toEqual({ id: "r1", ok: false, failure });
+	});
+
+	it("states `internal` when the refusal carries no failure at all", () => {
+		// A Daemon older than the kind states words with no reason code; the page
+		// still gets an answer it can show, and no kind it would have to guess at.
+		expect(decodeAckReply({ id: "r1", ok: false })).toEqual({
 			id: "r1",
 			ok: false,
-			error: "no session attached",
+			failure: { kind: "internal", message: "the host refused without a reason" },
 		});
-		expect(decodeAckReply({ id: "r1", ok: false })).toEqual({ id: "r1", ok: false, error: undefined });
 	});
 
 	it("fails a refusal that carries a field the protocol does not declare", () => {
-		expect(() => decodeAckReply({ id: "r1", ok: false, error: "x", code: 7 })).toThrow(
+		expect(() => decodeAckReply({ id: "r1", ok: false, failure, code: 7 })).toThrow(
 			/refusal reply carried an undeclared code/,
 		);
 		expect(() => decodeListSessionsReply({ id: "r1", ok: false, sessions: [] })).toThrow(
@@ -418,14 +433,17 @@ describe("refusals", () => {
 		);
 	});
 
-	it("fails a refusal whose reason is not a string", () => {
-		expect(() => decodeAckReply({ id: "r1", ok: false, error: 7 })).toThrow(
-			/refusal reply carried a malformed error/,
+	it("fails a refusal whose failure is not a declared value", () => {
+		expect(() => decodeAckReply({ id: "r1", ok: false, failure: { kind: "gone", message: "x" } })).toThrow(
+			/refusal reply carried a malformed failure\.kind/,
+		);
+		expect(() => decodeAckReply({ id: "r1", ok: false, failure: { kind: "invalid" } })).toThrow(
+			/refusal reply carried no failure\.message/,
 		);
 	});
 
 	it("fails a refused pull whose words are outside the envelope", () => {
-		expect(() => decodePullReply({ id: "r1", ok: false, error: "gone", detail: { retry: true } })).toThrow(
+		expect(() => decodePullReply({ id: "r1", ok: false, failure, detail: { retry: true } })).toThrow(
 			/refusal reply carried an undeclared detail/,
 		);
 	});
@@ -435,7 +453,7 @@ describe("decodeListQueueReply", () => {
 	it("reads the queue rows and returns a refusal unwrapped", () => {
 		const row = { projectId: "p", sessionId: "s1", stem: "a", location: "later", timestamp: "t" };
 		expect(decodeListQueueReply(reply({ sessions: [row] }))).toMatchObject({ ok: true, sessions: [row] });
-		expect(decodeListQueueReply({ id: "r1", ok: false })).toEqual({ id: "r1", ok: false, error: undefined });
+		expect(decodeListQueueReply({ id: "r1", ok: false })).toMatchObject({ id: "r1", ok: false });
 	});
 
 	it("fails a queue with no rows array", () => {

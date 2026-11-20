@@ -40,7 +40,13 @@ import {
 	ModelRuntime as ModelRuntimeImpl,
 	type SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import type { SessionListCursor, SessionOutcome, SessionRef } from "../../core/index.ts";
+import {
+	FailureError,
+	type SessionListCursor,
+	type SessionOutcome,
+	type SessionRef,
+	unknownProject,
+} from "../../core/index.ts";
 import {
 	createSessionListings,
 	type ListingLiveSession,
@@ -144,7 +150,7 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 
 	const requireProject = (projectId: string): ProjectConfig => {
 		const project = projects.get(projectId);
-		if (!project) throw new Error(`Unknown project: ${projectId}`);
+		if (!project) throw new FailureError(unknownProject(projectId));
 		return project;
 	};
 
