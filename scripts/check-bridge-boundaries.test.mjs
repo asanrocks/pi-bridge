@@ -764,14 +764,6 @@ test("accepts plain files in a component root and modules outside one", async (t
 	assert.deepEqual(violations(root), []);
 });
 
-test("rejects a component whose declared door is missing", async (t) => {
-	const root = await fixture(t, { "src/host/worker.ts": "export const worker = 1;\n" });
-	await rm(join(root, "src", "viewmodel", "index.ts"));
-	const found = violations(root);
-	assert.equal(found.length, 1);
-	assert.match(found[0], /src\/viewmodel\/index\.ts is missing — ViewModel declares it as a public entry/);
-});
-
 test("accepts a public entry re-exporting a declared module", async (t) => {
 	// `worker-local` is one of the Worker's declared public modules: the
 	// deployment seam, not a capability the entry happens to see.

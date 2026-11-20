@@ -98,11 +98,15 @@ compiler facts.
 - Barrel re-export rules, test doors, `node:*` placement, and the web client's
   layer rules stay in `check-bridge-boundaries.mjs`, which is what the linter
   cannot see: a test door is a file allowance, not a specifier glob, and the web
-  client has no project in the partition.
+  client is outside the five `src/` layer projects. (The browser has since
+  gained its own composite project, which is where its environment edge — may it
+  name the host at all — is now refused; the aggregate and declared-module rows
+  are what the scan still holds for it. See [ADR 26](0026-logical-components-and-physical-deployment.md)
+  and `docs/boundaries.md`.)
 - The table's `core`/`viewmodel`/`host` layer-order rules stay as well for this
-  change. They are redundant with the projects for `src/`, but the projects
-  cover neither `web/src/` nor the `test/` trees, and deleting half a gate is
-  not part of moving the doors.
+  change. They are redundant with the projects for `src/`, but `npm run check`
+  compiles no layer project, the `test/` trees belong to none, and deleting half
+  a gate is not part of moving the doors.
 
 A package per component would make the door a resolution error, but it is a
 repository-policy change (the bridge stays one package), not a refactor, so it
@@ -115,9 +119,12 @@ needs an explicit decision rather than a migration commit.
 - There is no generated copy of the rules, so there is nothing to compare for
   drift: the configuration is built from the table on every run and the table
   stays the single place a door is declared.
-- The boundary scan still holds the rules the linter cannot express, so this
-  change does not shrink it. Its private-import half now overlaps the door
-  rule; deleting that half is a later, separate simplification with its own
-  test pass, not a consequence of this decision.
+- The boundary scan still holds the rules the linter cannot express. Its
+  private-import half overlapped the door rule, and that half has since been
+  deleted: the scan now reads the production tree only for the component's
+  declared surface, its dependency direction, and its layer position, while the
+  door lint owns what may cross a door. The declared entry's existence moved the
+  same way — `checkDoorTable` reports it, because it is the table the lint
+  negations are built from.
 - The refactor in ADR 24's follow-ups (session ownership, smaller closures) can
   proceed on the gate's feedback; nothing here needs a package split.

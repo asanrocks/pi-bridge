@@ -540,16 +540,9 @@ export function checkBoundaries({
 		}
 	}
 
-	// A component promises a public door: an entry the table names but the disk
-	// does not have would advertise a surface nothing can import.
-	for (const component of components) {
-		for (const entry of component.publicEntries) {
-			if (existsSync(join(component.directory, entry))) continue;
-			failures.push(
-				`${relative(packageRoot, component.directory)}/${entry} is missing — ${component.name} declares it as a public entry`,
-			);
-		}
-	}
+	// A declared entry that is not on disk is `check-bridge-doors.mjs`'s rule:
+	// `checkDoorTable` builds the lint's negations from these entries, so a
+	// missing one negates a path the rule never sees.
 
 	// A declared module surface: each wrapping door exports only what the
 	// component names, and every named module still exists. Without the first
@@ -562,7 +555,7 @@ export function checkBoundaries({
 		for (const door of component.publicEntries) {
 			if (door === "contract.ts") continue;
 			const entry = join(component.directory, door);
-			if (!existsSync(entry)) continue; // the missing-door rule already reports it
+			if (!existsSync(entry)) continue; // `checkDoorTable` owns the missing-entry rule
 			const specifiers = exportSpecifiers(readFileSync(entry, "utf8"));
 			for (const specifier of specifiers) {
 				if (!specifier.startsWith(".")) continue;

@@ -160,11 +160,15 @@ sits outside every layer directory — so the boundary scan holds the
 manifest-declared browser-safe entries to `allowNodeBuiltins: false` instead.
 
 This is the enforcement ADR 26 stage 2 accepts: entry ownership by project,
-manifest `mayImport` equal to the project references, and the browser-safe
-entry's builtin check. It is not the package split. Nothing here makes the
-browser unable to resolve a host module — that stays the layer scan until
-ADR 26 stage 3 introduces one workspace package per environment with `exports`
-maps, which is also where the host stops naming the pure layers directly.
+manifest `mayImport` equal to the project references, the browser project's
+single reference to the shared model, and the browser-safe entry's builtin
+check. The reference is what makes "the browser may not name the host" a
+resolution error (`TS6307`) rather than a scan rule: `web/tsconfig.json` lists
+`web/src` and references `tsconfig.model.json` alone, and `check:bridge-web`
+compiles that project, so the edge is checked in `npm run check` without
+building the layers. It is still not the package split: resolution by package
+name — `exports` maps, and a browser build that cannot resolve the Node package
+— and the host no longer naming the pure layers directly are what stage 3 adds.
 
 The projects are only a boundary while they stay disjoint and ordered: a file
 listed twice is importable from either side, and a reference upward makes the
@@ -183,12 +187,17 @@ so the build-free check verifies the partition's shape and
 the resolution error.
 
 Component doors and public entries are not the projects' to carry: a sibling
-component's private file is in the same project, `web/tsconfig.json` resolves
-any bridge source as an out-of-project file, and a reference exposes every file
-of the referenced project ([ADR 25](adr/0025-component-doors-and-the-compiler.md)
-has the probes). The compiler enforces the layer direction;
-`scripts/check-bridge-doors.mjs` enforces the doors inside a layer. It builds a
-Biome `noRestrictedImports` rule from the same manifest — one
+component's private file is in the same project, and a reference exposes every
+file of the referenced project ([ADR 25](adr/0025-component-doors-and-the-compiler.md)
+has the probes; its second one describes the browser project as it was before it
+became composite). What a project's file list does decide is placement, which is
+why the browser's environment edge is the compiler's while its component edges
+stay with the door lint and the aggregate rule. The projects enforce the layer
+direction at build time and in the editor, and the browser's environment edge in
+`npm run check` as well; the scan mirrors the direction at check time for `src/`,
+which `npm run check` compiles as part of the root program rather than as layer
+projects. `scripts/check-bridge-doors.mjs` enforces the doors inside a layer. It
+builds a Biome `noRestrictedImports` rule from the same manifest — one
 `**/<component>/*` glob per directory with the declared entries negated — and
 runs it over the bridge's production sources in `npm run check`, so a private
 file fails the lint pass with a location. The rule matches the specifier as

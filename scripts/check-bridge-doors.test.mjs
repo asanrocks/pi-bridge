@@ -35,6 +35,19 @@ describe("the component table as a door rule", () => {
 		}
 	});
 
+	it("rejects a declared entry that is not a file in its directory", () => {
+		// A declared entry the directory does not have would negate a path the rule
+		// never sees, so the door silently stays open. This table check is the one
+		// owner of that rule: the boundary scan builds doors from the same entries
+		// and no longer repeats the existence check.
+		const [component] = COMPONENTS;
+		const missing = {
+			...component,
+			publicEntries: new Set([...component.publicEntries, "absent.ts"]),
+		};
+		assert.match(checkDoorTable([missing])[0], /declared entry "absent\.ts" is not a file in its directory/);
+	});
+
 	it("keeps test files out of the rule, whose doors the boundary scan owns", () => {
 		assert.ok(doorSources().length > 0);
 		assert.ok(doorSources().every((path) => !/\.test\.tsx?$/.test(path)));

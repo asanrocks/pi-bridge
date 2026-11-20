@@ -200,8 +200,8 @@ Each gate holds one rule, and no gate holds two:
 | Gate | The rule only it holds |
 | --- | --- |
 | `scripts/check-bridge-layers.mjs` | the projects partition every source file exactly once, reference only lower layers, list each package entry under its own environment, and their `mayImport` equals those references; the browser project is composite, references the model alone, and lists all of `web/src` |
-| `scripts/check-bridge-boundaries.mjs` | the aggregate rule over the browser's imports (it may name the model door, not `core/index.ts`), the layer direction over files no component owns, the manifest's structure, the sanctioned test doors, and each declared re-export |
-| `scripts/check-bridge-doors.mjs` | no production import of a private component file, in every specifier form |
+| `scripts/check-bridge-boundaries.mjs` | the aggregate rule over the browser's imports (it may name the model door, not `core/index.ts`), the layer direction over files no component owns, the manifest's structure, the sanctioned test doors, and each declared re-export. Its direction rule is the table's one mirror: `npm run check` compiles no layer project, so for `src/` the scan is the only check-time enforcement, and for the browser's edge it repeats what `TS6307` already refuses |
+| `scripts/check-bridge-doors.mjs` | no production import of a private component file, in every specifier form, and that every declared entry is a file in its directory |
 | `scripts/check-bridge-doc-refs.mjs` | every document citation and section qualifier resolves |
 
 A gate is not a substitute for the decision. A rule that a table can state but
