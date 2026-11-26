@@ -21,8 +21,8 @@
 // ============================================================================
 
 import { type TProperties, type TSchema, Type } from "typebox";
-import { Check } from "typebox/value";
 import type { CacheEntry, CacheEntryRecord } from "../replication/contract.ts";
+import { checkSchema } from "./schema-check.ts";
 import {
 	BashExecutionEntrySchema,
 	BranchSummaryEntrySchema,
@@ -102,7 +102,7 @@ export const CacheEntrySchema = Type.Union([
 
 /** True for a value that is a complete cache projection of an entry. */
 export function isCacheEntry(value: unknown): value is CacheEntry {
-	return Check(CacheEntrySchema, value);
+	return checkSchema(CacheEntrySchema, value);
 }
 
 /** One stored record: the storage key, and the projection it addresses. */
@@ -121,7 +121,7 @@ export const CacheEntryRecordSchema = closedObject({
 export function decodeCacheRecord(sessionId: string, value: unknown): CacheEntryRecord | null {
 	// IndexedDB is a trust boundary: a value that is not a record of today's
 	// format is dropped, never cast into the typed projection.
-	if (!Check(CacheEntryRecordSchema, value)) return null;
+	if (!checkSchema(CacheEntryRecordSchema, value)) return null;
 	const record = value as CacheEntryRecord;
 	if (record.sessionId !== sessionId) return null;
 	if (record.entry.id !== record.entryId) return null;

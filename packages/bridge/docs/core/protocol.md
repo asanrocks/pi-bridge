@@ -389,8 +389,9 @@ forms, patches, addresses, cursors, listings, repository snapshots, the daemon
 aggregate — are the model's, because an in-process producer names them; their
 schemas re-encode them for the socket, and `wire-conformance.ts` holds the two
 spellings equal at compile time. The schemas are the only place a runtime check
-is written; a decoder looks its verb's schema up instead of re-stating the field
-list.
+is written; the check itself is compiled once per schema object by
+`protocol/schema-check.ts`, and a decoder looks its verb's schema up instead of
+re-stating the field list.
 
 - `wire-values.ts` holds what crosses the socket: the Document, its entries and
   their two lifecycle forms, patches, addresses, cursors, listings, repository
@@ -447,12 +448,18 @@ type.
 
 Checking has a cost, and it is the frame's own size. A request is a small control
 frame and a reply is at most one page of rows. A push is the expensive direction
-because it carries bulk: a `replace` measures 5 ms at 50 entries and 35 ms at 500,
-and a queue frame 2–6 ms, all on the client's thread at attach and at each
-publication; a patch, which is most of the stream, is tens of microseconds. That
-cost is accepted rather than avoided: it is the price of the same guarantee in
-both directions, and the alternative — trusting a frame because the same build
-produced it — leaves the mirror open to a frame no type describes.
+because it carries bulk: the client checks one per publication on its own thread.
+That check runs pi-schema's compiled closures over the same TypeBox declaration
+(`schema-check.ts` compiles each schema object once and caches the validator by
+schema identity). The engine matters because the outer push schema is a union
+over every push kind, so a schema walk re-walks the arms: replaying a recorded
+session, all 209,942 frames admit identically, 20,000 of them check in ~24 ms
+where `typebox/value`'s `Check` needs ~26 s, and a `replace` of the largest
+recorded document (4,398 entries) drops from 2.9 s to 3.4 ms. A patch, which is
+most of the stream, goes from ~1.9 ms to ~3 µs. The guarantee is unchanged — a
+frame is still admitted only by its declaration, in both directions. The
+alternative — trusting a frame because the same build produced it — would leave
+the mirror open to a frame no type describes.
 `test/suite/wire-producer.test.ts` remains as drift detection in the other
 direction: it runs the real Manager and daemon verbs through a Connection and
 checks every frame they emit, so a producer that stops matching the declaration

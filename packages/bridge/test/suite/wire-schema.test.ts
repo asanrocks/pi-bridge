@@ -305,6 +305,19 @@ describe("worker frame schemas", () => {
 	});
 });
 
+describe("compiled schema checks", () => {
+	it("answers per value and per schema, not once per cache entry", () => {
+		// The engine caches a compiled validator by the schema object. A cached
+		// verdict would let one frame inherit the previous one's answer, and a cache
+		// keyed by anything but the schema would let one declaration answer for
+		// another.
+		expect(check(wireSchema.EntrySchema, liveMessage)).toBe(true);
+		expect(check(wireSchema.EntrySchema, { ...liveMessage, isSealed: true })).toBe(false);
+		expect(check(wireSchema.PatchOpSchema, liveMessage)).toBe(false);
+		expect(check(wireSchema.EntrySchema, sealedMessage)).toBe(true);
+	});
+});
+
 function status() {
 	return {
 		leafId: null,

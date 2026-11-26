@@ -97,6 +97,7 @@ export function createComponents(packageRoot) {
 				"../document/contract.ts",
 				"../replication/contract.ts",
 				"../replication/index.ts",
+				"@earendil-works/pi-schema",
 				"typebox",
 			],
 			allowNodeBuiltins: false,

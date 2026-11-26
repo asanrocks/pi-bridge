@@ -27,8 +27,10 @@ import { requestSchemas } from "./wire-verbs.ts";
 /** The runtime half of these declarations: a boundary checks a frame with
  * `checkSchema`, words the refusal with `firstFailure`, and reaches one verb's
  * own schema through the lookups below rather than indexing the tables with an
- * unchecked name. */
-export { Check as checkSchema } from "typebox/value";
+ * unchecked name. The check runs pi-schema's compiled closures over a TypeBox
+ * declaration (`schema-check.ts`); `firstFailure` still reads TypeBox's error
+ * list, because which failure is reported is a decision that module owns. */
+export { checkSchema } from "./schema-check.ts";
 export { firstFailure, type SchemaFailure, type SchemaFailureKind } from "./wire-failure.ts";
 export * from "./wire-pushes.ts";
 export * from "./wire-values.ts";
