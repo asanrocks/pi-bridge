@@ -16,7 +16,8 @@ import { CaretIcon } from "../../render/icons.tsx";
 import { Markdown } from "../../render/markdown.tsx";
 import { displayModelLabel } from "../../render/modelNames.ts";
 import { formatCost, formatTokens } from "../composer/formatters.ts";
-import { AgentMessageCard, agentKindLabel } from "./AgentMessageCard.tsx";
+import { AgentMailBlock } from "./AgentMailBlock.tsx";
+import { agentKindLabel } from "./AgentMessageCard.tsx";
 import actionStyles from "./actions.module.css";
 import styles from "./turns.module.css";
 
@@ -31,16 +32,15 @@ const SYSTEM_LABEL: Record<SystemTurn["type"], string> = {
 	unknown: "Unrecognized",
 };
 
-/** Inter-agent traffic as a folded row: who sent it and what kind, expanding to
- * the envelope the recipient's model read. Folded because a `FINAL_ANSWER`
- * carries the sender's whole turn, and it is not the reader's own words: it
- * must never look like a user turn. */
+/** Inter-agent traffic as an attributed block: who sent it, what kind, and the
+ * payload as prose. The block names the sender, so it never has to borrow the
+ * user turn's shape to be read as somebody else's words. */
 const AgentMessageRow = memo(function AgentMessageRow({ turn, isDimmed }: { turn: SystemTurn; isDimmed: boolean }) {
 	return (
-		<AgentMessageCard
+		<AgentMailBlock
 			sender={turn.agentSender ?? ""}
 			label={agentKindLabel(turn.agentKind)}
-			text={turn.summary ?? ""}
+			body={turn.agentBody ?? ""}
 			isDimmed={isDimmed}
 		/>
 	);

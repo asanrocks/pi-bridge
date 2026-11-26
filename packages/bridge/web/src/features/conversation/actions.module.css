@@ -865,6 +865,68 @@
 	word-break: break-all;
 }
 
+/* Inter-agent mail — an attributed block, not a turn. The rail in the
+   collaboration hue and the sender line carry authorship; the row never borrows
+   the user turn's full-bleed tint, because that geometry is the strongest "the
+   human wrote this" convention in a chat transcript. The body is the envelope's
+   payload as prose, clamped because a final answer carries a whole turn. */
+.mailBlock {
+	border-left: 3px solid color-mix(in srgb, var(--kind-agent) 55%, transparent);
+	background: color-mix(in srgb, var(--kind-agent) var(--action-tint), transparent);
+	border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+	padding: 6px 10px;
+	margin: 2px 0;
+}
+
+.mailHead {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	margin-bottom: 4px;
+}
+
+/* The sender is a machine token (a task path), so it keeps the mono face —
+   shortened, muted, never the canonical `/root/...` address. */
+.mailSender {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: var(--fs-xs);
+	color: color-mix(in srgb, var(--kind-agent) 70%, var(--color-foreground));
+}
+
+.mailKind {
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+}
+
+.mailBody {
+	font-size: var(--fs-sm);
+}
+
+.mailClamped {
+	max-height: 16em;
+	overflow: hidden;
+}
+
+/* A word is a control (design.md, control surfaces): the clamp's toggle takes
+   the outlined tier like every other text control, at the card's small scale. */
+.mailToggle {
+	composes: outlined from "../../render/buttons.module.css";
+	margin-top: 4px;
+	font-size: var(--fs-xs);
+	padding: 1px 8px;
+	min-height: 22px;
+}
+
+/* The canonical address, shown only when the short form dropped an ancestor
+   (a grandchild reads `a / b`, and the tree it came from is worth saying). */
+.mailMeta {
+	margin-top: 4px;
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+	overflow-wrap: break-word;
+}
+
 /* Agent-control card — labeled fields and the child's folded answers */
 .agentField {
 	margin-bottom: 8px;
@@ -884,6 +946,13 @@
 	font-size: var(--fs-sm);
 	white-space: pre-wrap;
 	word-break: break-word;
+}
+
+/* An agent identity inside a card body: a task path, so it keeps the mono face,
+   muted, and only ever the short form — the canonical address is the title. */
+.agentPath {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	color: var(--color-muted-foreground);
 }
 
 .agentMeta {
@@ -930,10 +999,6 @@
 	justify-content: space-between;
 	gap: 8px;
 	font-size: var(--fs-sm);
-}
-
-.agentListName {
-	word-break: break-all;
 }
 
 .agentListStatus {

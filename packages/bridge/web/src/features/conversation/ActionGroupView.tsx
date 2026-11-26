@@ -29,7 +29,8 @@ import {
 import { enqueuePulls } from "../../infra/net/index.ts";
 import { useStore } from "../../infra/state/react.ts";
 import { CaretIcon } from "../../render/icons.tsx";
-import { AgentMessageCard, agentKindLabel } from "./AgentMessageCard.tsx";
+import { AgentMailBlock } from "./AgentMailBlock.tsx";
+import { agentKindLabel } from "./AgentMessageCard.tsx";
 import styles from "./actions.module.css";
 import { withFoldLanding } from "./foldLanding.ts";
 import { formatGroupSpan } from "./formatGroupSpan.ts";
@@ -247,7 +248,7 @@ export const ActionGroupView = memo(function ActionGroupView({
 									onToggleAction={onToggleAction}
 								/>
 							) : h.blockType === "agent" ? (
-								<AgentMessageCard sender={h.sender} label={agentKindLabel(h.kind, h.outcome)} text={h.text} />
+								<AgentMailBlock sender={h.sender} label={agentKindLabel(h.kind, h.outcome)} body={h.body} />
 							) : (
 								<ToolActionView action={h} onToggleAction={onToggleAction} />
 							)}

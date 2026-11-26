@@ -6,7 +6,7 @@
 import type { ReactNode } from "react";
 import { memo } from "react";
 import type { JsonValue } from "../../../../../src/core/document/contract.ts";
-import type { AgentReplyVM } from "../../../../../src/model/index.ts";
+import { type AgentReplyVM, displayAgentPath } from "../../../../../src/model/index.ts";
 import { Markdown } from "../../../render/markdown.tsx";
 import { AgentMessageCard } from "../AgentMessageCard.tsx";
 import actionStyles from "../actions.module.css";
@@ -63,7 +63,7 @@ function AgentReplies({ replies }: { replies: readonly AgentReplyVM[] }) {
 					key={reply.entryId}
 					sender={reply.sender}
 					label={reply.outcome === "errored" ? "Errored" : "Final answer"}
-					text={reply.text}
+					body={reply.body}
 				/>
 			))}
 		</>
@@ -108,6 +108,8 @@ export const AgentToolCardBody = memo(function AgentToolCardBody({
 		case "spawn_agent": {
 			const taskName = stringField(field("task_name"));
 			const childPath = stringField(result?.task_name);
+			const childLabel =
+				childPath === null && taskName === null ? "" : displayAgentPath(childPath ?? taskName ?? "");
 			const status = spawnStatus(agentSpawn, action.agentReplies);
 			const meta = [
 				forkTurns === null ? null : `fork: ${forkTurns}`,
@@ -116,7 +118,6 @@ export const AgentToolCardBody = memo(function AgentToolCardBody({
 			].filter((part): part is string => part !== null);
 			return (
 				<div className={actionStyles.cardBody}>
-					{taskName !== null && <Field label="Agent name">{taskName}</Field>}
 					{message !== null && message !== "" && (
 						<Field label="Task">
 							<div className={turnsStyles.markdownContent}>
@@ -125,15 +126,25 @@ export const AgentToolCardBody = memo(function AgentToolCardBody({
 						</Field>
 					)}
 					{meta.length > 0 && <div className={actionStyles.agentMeta}>{meta.join(" · ")}</div>}
-					{status !== null && agentSpawn !== undefined && (
+					{(childLabel !== "" || (status !== null && agentSpawn !== undefined)) && (
 						<div className={actionStyles.agentStatusLine}>
-							<span className={actionStyles.agentStatus}>{status}</span>
-							<button type="button" className={actionStyles.agentOpen} onClick={agentSpawn.open}>
-								Open agent
-							</button>
+							{/* The child's identity is the task path, short: the summary and the
+							    Session row already name it, so the full address stays the title. */}
+							{childLabel !== "" && (
+								<span className={actionStyles.agentPath} title={childPath ?? taskName ?? ""}>
+									{childLabel}
+								</span>
+							)}
+							{status !== null && agentSpawn !== undefined && (
+								<>
+									<span className={actionStyles.agentStatus}>{status}</span>
+									<button type="button" className={actionStyles.agentOpen} onClick={agentSpawn.open}>
+										Open agent
+									</button>
+								</>
+							)}
 						</div>
 					)}
-					{childPath !== null && <Field label="Agent">{childPath}</Field>}
 					{raw !== null && (
 						<Field label="Result">
 							<RawResult text={raw} />
@@ -145,15 +156,23 @@ export const AgentToolCardBody = memo(function AgentToolCardBody({
 		}
 		case "send_message":
 		case "followup_task":
+			// Two lines, not two labeled fields: who and what, in the reading order a
+			// message has. The target is a task path (mono, shortened); the body is
+			// prose, so nothing here repeats the mono face.
 			return (
 				<div className={actionStyles.cardBody}>
-					{target !== null && <Field label="To">{target}</Field>}
+					{target !== null && (
+						<div className={actionStyles.agentMeta}>
+							{"to "}
+							<span className={actionStyles.agentPath} title={target}>
+								{displayAgentPath(target)}
+							</span>
+						</div>
+					)}
 					{message !== null && message !== "" && (
-						<Field label="Message">
-							<div className={turnsStyles.markdownContent}>
-								<Markdown text={message} mode="static" />
-							</div>
-						</Field>
+						<div className={turnsStyles.markdownContent}>
+							<Markdown text={message} mode="static" />
+						</div>
 					)}
 				</div>
 			);
@@ -206,7 +225,9 @@ export const AgentToolCardBody = memo(function AgentToolCardBody({
 							return (
 								// biome-ignore lint/suspicious/noArrayIndexKey: a status listing has no stable id per row
 								<div key={index} className={actionStyles.agentListRow}>
-									<span className={actionStyles.agentListName}>{name}</span>
+									<span className={actionStyles.agentPath} title={name}>
+										{displayAgentPath(name)}
+									</span>
 									<span className={actionStyles.agentListStatus}>{statusLabel(agent.agent_status)}</span>
 								</div>
 							);

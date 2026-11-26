@@ -122,7 +122,7 @@ function renderWithReply(opts: { groupExpanded?: boolean } = {}): string {
 			blockIndex: 0,
 			kind: "final_answer",
 			sender: "/root/scout",
-			text: "found it",
+			body: "found it",
 		},
 	];
 	return renderToStaticMarkup(
@@ -159,7 +159,10 @@ describe("ActionGroupView — sticky ladder contract", () => {
 		expect(collapsed).toContain("read 2 files · 1 reply");
 
 		const expanded = renderWithReply({ groupExpanded: true });
-		expect(expanded).toContain("/root/scout · Final answer");
+		// The reply is an attributed block inside the group: short path, kind, payload.
+		expect(expanded).toContain("scout");
+		expect(expanded).toContain("Final answer");
+		expect(expanded).toContain("found it");
 	});
 
 	test("a collaboration exchange takes the agent hue on both halves", () => {
@@ -173,7 +176,7 @@ describe("ActionGroupView — sticky ladder contract", () => {
 				blockIndex: 0,
 				kind: "final_answer",
 				sender: "/root/scout",
-				text: "found it",
+				body: "found it",
 			},
 		];
 		const html = renderToStaticMarkup(

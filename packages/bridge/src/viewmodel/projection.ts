@@ -17,7 +17,7 @@ import { parseAgentMessageDetails } from "../core/agent-contract.ts";
 import type { Entry, MessageEntry, ToolResultEntry } from "../core/document/contract.ts";
 import { GIT_STAMP_CUSTOM_TYPE, type GitIdentity, parseGitStampEntry } from "../core/git-stamp.ts";
 import { computeRecoverableTurn } from "../core/recovery.ts";
-import { claimAgentReplies, customMessageText } from "./agent-mail.ts";
+import { claimAgentReplies, customMessageText, mailPayload } from "./agent-mail.ts";
 import type { AssistantBlockVM, InlineGitStamp, TurnRecovery, TurnVM, ViewModel, ViewModelInput } from "./contract.ts";
 import { computeTurnTransitions } from "./git-changes.ts";
 import {
@@ -344,9 +344,10 @@ export function computeViewModel(input: ViewModelInput, previousVM?: ViewModel):
 					}
 					flushSwitchTurn();
 					turns.push(
-						buildSystemTurn(entry, turns.length, "agent_message", customMessageText(entry), prevTurns, entry, {
+						buildSystemTurn(entry, turns.length, "agent_message", undefined, prevTurns, entry, {
 							agentSender: mail.sender,
 							agentKind: mail.kind,
+							agentBody: mailPayload(customMessageText(entry)),
 						}),
 					);
 					break;

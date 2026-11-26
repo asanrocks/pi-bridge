@@ -835,7 +835,7 @@ describe("agent replies", () => {
 		expect(action.toolName).toBe("spawn_agent");
 		expect(action.agentReplies).toHaveLength(1);
 		expect(action.agentReplies?.[0]?.sender).toBe("/root/scout");
-		expect(action.agentReplies?.[0]?.text).toBe("found it");
+		expect(action.agentReplies?.[0]?.body).toBe("found it");
 	});
 
 	it("carries the settlement outcome onto the folded answer", () => {
@@ -855,7 +855,7 @@ describe("agent replies", () => {
 		if (assistant?.kind !== "assistant") throw new Error("assistant turn not found");
 		const action = assistant.blocks.find((block) => block.blockType === "tool");
 		if (action?.blockType !== "tool") throw new Error("spawn action not found");
-		expect(action.agentReplies?.map((reply) => reply.text)).toEqual(["first", "second"]);
+		expect(action.agentReplies?.map((reply) => reply.body)).toEqual(["first", "second"]);
 	});
 
 	it("keeps a claimed answer out of the action list boundary", () => {
@@ -895,7 +895,7 @@ describe("agent replies", () => {
 		const last = assistant.blocks[assistant.blocks.length - 1];
 		if (last?.blockType !== "agent") throw new Error("agent block not found");
 		expect(last.sender).toBe("/root/scout");
-		expect(last.text).toBe("found it");
+		expect(last.body).toBe("found it");
 		// The row is inside the group of calls, not a segment of its own.
 		const groups = segmentBlocks(assistant.blocks).filter((segment) => segment.kind === "group");
 		expect(groups).toHaveLength(1);
@@ -903,6 +903,30 @@ describe("agent replies", () => {
 			"tool",
 			"agent",
 		]);
+	});
+
+	it("shows the payload, not the envelope's transport header", () => {
+		// The header is protocol text the recipient's model reads. The browser gets
+		// the payload the sender wrote, cut at the envelope's one separator.
+		const envelope = "Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/scout\nPayload:\nfound the bug";
+		const doc = docWithAnswer("scout", { task_name: "scout", message: "look" }, [envelope]);
+		const vm = computeViewModel({ document: doc, models: [] });
+		const assistant = vm.turns.find((turn) => turn.kind === "assistant");
+		if (assistant?.kind !== "assistant") throw new Error("assistant turn not found");
+		const action = assistant.blocks.find((block) => block.blockType === "tool");
+		if (action?.blockType !== "tool") throw new Error("spawn action not found");
+		expect(action.agentReplies?.[0]?.body).toBe("found the bug");
+		// A multi-line payload is whole, and a payload containing a header-shaped
+		// line is not cut twice: only the first separator counts.
+		const multi =
+			"Message Type: MESSAGE\nTask name: /root/scout\nSender: /root\nPayload:\nfirst\nSender: not a header";
+		const second = docWithAnswer("scout", null, [multi]);
+		const vm2 = computeViewModel({ document: second, models: [] });
+		const list = vm2.turns.find((turn) => turn.kind === "assistant");
+		if (list?.kind !== "assistant") throw new Error("assistant turn not found");
+		const block = list.blocks[list.blocks.length - 1];
+		if (block?.blockType !== "agent") throw new Error("agent block not found");
+		expect(block.body).toBe("first\nSender: not a header");
 	});
 
 	it("keeps an answer from an agent this Session did not spawn in the action list", () => {
@@ -1278,10 +1302,9 @@ describe("agent control summaries — makeActionSummary", () => {
 		expect(makeActionSummary("spawn_agent", { task_name: "scout", message: "look" })).toBe("spawn: scout");
 	});
 
-	it("message tools name their target", () => {
-		expect(makeActionSummary("send_message", { target: "/root/lead", message: "x" })).toBe(
-			"send_message: /root/lead",
-		);
+	it("message tools name their target as a reader reads it, not as an address", () => {
+		expect(makeActionSummary("send_message", { target: "/root/lead", message: "x" })).toBe("send_message: lead");
+		expect(makeActionSummary("send_message", { target: "/root/a/b", message: "x" })).toBe("send_message: a / b");
 		expect(makeActionSummary("followup_task", { target: "lead", message: "x" })).toBe("followup_task: lead");
 		expect(makeActionSummary("interrupt_agent", { target: "lead" })).toBe("interrupt_agent: lead");
 	});
@@ -1291,7 +1314,7 @@ describe("agent control summaries — makeActionSummary", () => {
 		expect(makeActionSummary("wait_agent", {})).toBe("wait_agent");
 		expect(makeActionSummary("wait_agent", { timeout_ms: 120_000 })).toBe("wait_agent: 120s");
 		expect(makeActionSummary("list_agents", {})).toBe("list_agents");
-		expect(makeActionSummary("list_agents", { path_prefix: "/root/lead" })).toBe("list_agents: /root/lead");
+		expect(makeActionSummary("list_agents", { path_prefix: "/root/lead" })).toBe("list_agents: lead");
 	});
 });
 
@@ -3149,7 +3172,10 @@ describe("computeViewModel — unrecognized entries", () => {
 		expect(sys.type).toBe("agent_message");
 		expect(sys.agentSender).toBe("/root/scout");
 		expect(sys.agentKind).toBe("final_answer");
-		expect(sys.summary).toBe("Message Type: FINAL_ANSWER\nSender: /root/scout");
+		// The transport header is not the message: the body is derived from the
+		// envelope, and a body without a `Payload:` marker is kept whole.
+		expect(sys.agentBody).toBe("Message Type: FINAL_ANSWER\nSender: /root/scout");
+		expect(sys.summary).toBeUndefined();
 	});
 
 	it("does not classify a details payload that is not agent mail", () => {

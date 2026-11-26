@@ -20,7 +20,7 @@ import type {
 } from "../core/document/contract.ts";
 import { isEntrySealed } from "../core/document/index.ts";
 import { type GitIdentity, type parseGitStampEntry, sameGitIdentity } from "../core/git-stamp.ts";
-import { customMessageText } from "./agent-mail.ts";
+import { customMessageText, mailPayload } from "./agent-mail.ts";
 import { buildBlockVM, reuseBlock } from "./blocks.ts";
 import type {
 	AgentReplyVM,
@@ -176,7 +176,7 @@ export function buildAssistantTurn(
 				blockIndex: 0,
 				kind: mail.kind,
 				sender: mail.sender,
-				text: customMessageText(ref.entry),
+				body: mailPayload(customMessageText(ref.entry)),
 				...(mail.outcome === undefined ? {} : { outcome: mail.outcome }),
 			});
 			continue;
@@ -372,7 +372,7 @@ export function buildSystemTurn(
 	summary: string | undefined,
 	prevTurns: Map<string, TurnVM>,
 	detail?: Entry,
-	extra?: Pick<SystemTurn, "tokensBefore" | "usage" | "agentSender" | "agentKind">,
+	extra?: Pick<SystemTurn, "tokensBefore" | "usage" | "agentSender" | "agentKind" | "agentBody">,
 ): SystemTurn {
 	const turn: SystemTurn = {
 		kind: "system",
@@ -396,6 +396,7 @@ export function buildSystemTurn(
 		prev.usage === turn.usage &&
 		prev.agentSender === turn.agentSender &&
 		prev.agentKind === turn.agentKind &&
+		prev.agentBody === turn.agentBody &&
 		prev.detail === turn.detail
 	) {
 		return prev;

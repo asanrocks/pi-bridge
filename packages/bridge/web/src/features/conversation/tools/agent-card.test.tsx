@@ -56,11 +56,13 @@ describe("AgentToolCardBody", () => {
 			"spawn_agent",
 			{ task_name: "scout", message: "look at the parser", fork_turns: "none", model: "gpt-6-luna" },
 			JSON.stringify({ task_name: "/root/scout" }),
-			[{ entryId: "m1", sender: "/root/scout", text: "found the bug" }],
+			[{ entryId: "m1", sender: "/root/scout", body: "found the bug" }],
 		);
 		expect(html).toContain("look at the parser");
-		expect(html).toContain("/root/scout");
-		expect(html).toContain("/root/scout · Final answer");
+		// The canonical path is identity, not a label: it rides the tooltip, and the
+		// card and the folded answer both read the short form.
+		expect(html).toContain('title="/root/scout"');
+		expect(html).toContain("scout · Final answer");
 		// The answer is a folded row, like a tool card: closed until asked for.
 		expect(html).not.toContain("found the bug");
 		expect(html).toContain("Expand agent message");
@@ -117,7 +119,7 @@ describe("AgentToolCardBody", () => {
 			"spawn_agent",
 			{ task_name: "scout", message: "look at the parser" },
 			JSON.stringify({ task_name: "/root/scout" }),
-			[{ entryId: "m1", sender: "/root/scout", text: "no such file", outcome: "errored" }],
+			[{ entryId: "m1", sender: "/root/scout", body: "no such file", outcome: "errored" }],
 			child(false),
 		);
 		expect(html).toContain("Errored");

@@ -22,6 +22,20 @@ export function customMessageText(entry: Entry): string {
 		.join("\n");
 }
 
+/** The envelope's payload: what the sender wrote, without the transport header.
+ * The body is `Message Type`/`Task name`/`Sender` lines followed by
+ * `Payload:` and the payload, so the cut is at the first header separator.
+ * Header lines are single-line by construction (a kind name and two paths), so
+ * a payload containing the same words cannot be cut in the wrong place. A body
+ * without the marker — an older entry, or a payload this bridge did not build —
+ * is returned whole rather than dropped. */
+export function mailPayload(text: string): string {
+	const start = text.indexOf("\nPayload:\n");
+	if (start !== -1) return text.slice(start + "\nPayload:\n".length);
+	if (text.startsWith("Payload:\n")) return text.slice("Payload:\n".length);
+	return text;
+}
+
 /** Fold each final answer into the spawn card of the child that sent it.
  *
  * The join key is structural: a child's canonical path is its spawner's path
@@ -38,7 +52,7 @@ export function claimAgentReplies(path: readonly Entry[]): {
 	const answers: Array<{
 		entryId: string;
 		sender: string;
-		text: string;
+		body: string;
 		outcome?: "completed" | "errored";
 		order: number;
 	}> = [];
@@ -64,7 +78,7 @@ export function claimAgentReplies(path: readonly Entry[]): {
 			answers.push({
 				entryId: entry.id,
 				sender: mail.sender,
-				text: customMessageText(entry),
+				body: mailPayload(customMessageText(entry)),
 				...(mail.outcome === undefined ? {} : { outcome: mail.outcome }),
 				order: position,
 			});
@@ -89,7 +103,7 @@ export function claimAgentReplies(path: readonly Entry[]): {
 		const reply: AgentReplyVM = {
 			entryId: answer.entryId,
 			sender: answer.sender,
-			text: answer.text,
+			body: answer.body,
 			...(answer.outcome === undefined ? {} : { outcome: answer.outcome }),
 		};
 		const replies = byAction.get(spawn.key);

@@ -102,21 +102,40 @@ describe("SystemTurnView — unrecognized entry fallback", () => {
 });
 
 describe("SystemTurnView — agent mail", () => {
-	test("names the sender and the envelope kind, folding the body", () => {
+	test("names the sender and the kind, and renders the payload as prose", () => {
 		const html = render({
 			kind: "system",
 			type: "agent_message",
 			entryId: "m1",
 			index: 0,
 			agentSender: "/root/scout",
-			agentKind: "final_answer",
-			summary: "Message Type: FINAL_ANSWER\nSender: /root/scout\nPayload:\nfound it",
+			agentKind: "message",
+			agentBody: "status?",
 		});
-		// The row is the provenance, not the payload: a final answer carries the
-		// sender's whole turn.
-		expect(html).toContain("/root/scout · Final answer");
-		expect(html).toContain("Expand agent message");
-		expect(html).not.toContain("found it");
+		// The block is attributed: short path, envelope kind, payload. The
+		// transport header the model read is not the message, so it never appears.
+		expect(html).toContain("scout");
+		expect(html).toContain("Message");
+		expect(html).toContain("status?");
+		// The address is identity, not a label: it is only in the tooltip.
+		expect(html).toContain('title="/root/scout"');
+		expect(html).not.toContain(">scout /root");
+	});
+
+	test("drops the `root` segment and joins deeper paths", () => {
+		const html = render({
+			kind: "system",
+			type: "agent_message",
+			entryId: "m3",
+			index: 0,
+			agentSender: "/root/a/b",
+			agentKind: "final_answer",
+			agentBody: "done",
+		});
+		expect(html).toContain("a / b");
+		// The short form dropped an ancestor, so the address stays visible rather
+		// than living only in a tooltip.
+		expect(html).toContain("/root/a/b");
 	});
 
 	test("falls back to the label when the provenance is missing", () => {
@@ -125,7 +144,7 @@ describe("SystemTurnView — agent mail", () => {
 			type: "agent_message",
 			entryId: "m2",
 			index: 0,
-			summary: "Message Type: MESSAGE",
+			agentBody: "Message Type: MESSAGE",
 		});
 		expect(html).toContain("Agent message");
 	});

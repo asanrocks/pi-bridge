@@ -279,10 +279,12 @@ export interface SystemTurn {
 	/** Compaction only: usage of the summary request, for the card's cost line. */
 	usage?: Usage | null;
 	/** Agent mail only: the sender's canonical path, so a folded row can say who
-	 * spoke without re-parsing the envelope. */
+	 * spoke without re-parsing the envelope. A renderer shortens it. */
 	agentSender?: string;
 	/** Agent mail only: which envelope arrived. */
 	agentKind?: AgentMessageKind;
+	/** Agent mail only: the envelope's payload, never its transport header. */
+	agentBody?: string;
 	/** Raw source entry: the prompt diff behind a `system_prompt` turn, or the
 	 * detail dump of an unrecognized one. */
 	detail?: Entry;
@@ -333,11 +335,13 @@ export interface ToolActionVM {
 
 /** One `FINAL_ANSWER` a spawned child sent its spawner. */
 export interface AgentReplyVM {
-	/** The mail entry the text came from; the Session file keeps it. */
+	/** The mail entry the body came from; the Session file keeps it. */
 	readonly entryId: string;
-	/** The child's canonical task name, as the envelope named it. */
+	/** The child's canonical task path, as the envelope named it. A renderer
+	 * shortens it; the join onto the spawn card needs the canonical form. */
 	readonly sender: string;
-	readonly text: string;
+	/** The child's own text: the envelope's payload, never its transport header. */
+	readonly body: string;
 	/** The settlement the child reported, when it was one: a failed turn is read
 	 * as a failure, not as an ordinary answer. Absent for mail and interrupts. */
 	readonly outcome?: "completed" | "errored";
@@ -352,8 +356,10 @@ export interface AgentMessageBlockVM {
 	/** Always 0: one mail entry is one block. */
 	blockIndex: number;
 	kind: AgentMessageKind;
+	/** The sender's canonical path; a renderer shortens it. */
 	sender: string;
-	text: string;
+	/** The envelope's payload, never its transport header. */
+	body: string;
 	outcome?: "completed" | "errored";
 }
 

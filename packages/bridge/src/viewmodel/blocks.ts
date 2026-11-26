@@ -136,7 +136,7 @@ export function reuseBlock(
 		}
 		case "agent": {
 			const p = prev as AgentMessageBlockVM;
-			return p.kind === vm.kind && p.sender === vm.sender && p.text === vm.text && p.outcome === vm.outcome ? p : vm;
+			return p.kind === vm.kind && p.sender === vm.sender && p.body === vm.body && p.outcome === vm.outcome ? p : vm;
 		}
 	}
 }
@@ -152,7 +152,7 @@ function sameAgentReplies(a: readonly AgentReplyVM[] | undefined, b: readonly Ag
 			other !== undefined &&
 			reply.entryId === other.entryId &&
 			reply.sender === other.sender &&
-			reply.text === other.text &&
+			reply.body === other.body &&
 			reply.outcome === other.outcome
 		);
 	});

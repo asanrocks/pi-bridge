@@ -9,7 +9,7 @@ import { isAgentTool } from "../core/agent-contract.ts";
 import type { JsonValue, ToolCallBlock } from "../core/document/contract.ts";
 import { applyPatchInput, extractApplyPatchPaths } from "./apply-patch.ts";
 import type { ActionHue, ActionKind } from "./contract.ts";
-import { displayPath } from "./paths.ts";
+import { displayAgentPath, displayPath } from "./paths.ts";
 
 // ============================================================================
 // Action summaries
@@ -107,7 +107,9 @@ export function makeActionSummary(name: string, args: JsonValue | null, cwd?: st
 		case "followup_task":
 		case "interrupt_agent": {
 			const target = recArgs ? (recArgs.target as string | undefined) : undefined;
-			return target ? `${name}: ${target}` : name;
+			// A target is a tree path, not a storage address: the row names the
+			// agent the way a person reads it (`lead`, `a / b`).
+			return target ? `${name}: ${displayAgentPath(target)}` : name;
 		}
 		case "wait_agent": {
 			const timeout = recArgs ? (recArgs.timeout_ms as number | undefined) : undefined;
@@ -116,7 +118,7 @@ export function makeActionSummary(name: string, args: JsonValue | null, cwd?: st
 		}
 		case "list_agents": {
 			const prefix = recArgs ? (recArgs.path_prefix as string | undefined) : undefined;
-			return prefix ? `list_agents: ${prefix}` : "list_agents";
+			return prefix ? `list_agents: ${displayAgentPath(prefix)}` : "list_agents";
 		}
 		default: {
 			// First argument value, truncated

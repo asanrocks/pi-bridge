@@ -21,7 +21,7 @@ export {
 	segmentBlocks,
 	turnKeyOf,
 } from "./navigation.ts";
-export { displayPath } from "./paths.ts";
+export { displayAgentPath, displayPath } from "./paths.ts";
 
 export { computeViewModel } from "./projection.ts";
 export { parseProviderError } from "./provider-error.ts";
