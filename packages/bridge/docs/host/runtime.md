@@ -416,6 +416,9 @@ The request and result tables are keyed by request kind and complete by
 construction, so a kind cannot exist without a schema and the reply is checked
 against the request it answers: `worker-schema-conformance.ts` holds both
 against `worker-protocol.ts` and the service methods that produce them.
+Admission is the compiled checker's (`wireSchema.checkSchema`); TypeBox's error
+list is built only to word a refusal, because this socket carries whole session
+snapshots and building that list costs time proportional to the payload.
 
 The eight Session commands are not restated on this socket. `worker-protocol.ts`
 derives each command frame from the shared specification

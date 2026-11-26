@@ -28,7 +28,12 @@ import type {
 	WorkerService,
 } from "../../src/host/worker/index.ts";
 import { connectWorker, createWorkerSocketServer, probeDaemonSocket } from "../../src/host/worker/index.ts";
-import { decodeWorkerFrame, parseWorkerProbeReply, WorkerFrameSchema } from "../../src/host/worker/worker-schema.ts";
+import {
+	decodeWorkerFrame,
+	parseWorkerProbeReply,
+	WorkerFrameSchema,
+	workerResultFailure,
+} from "../../src/host/worker/worker-schema.ts";
 import { buildStamp } from "../../src/version.ts";
 import { refusalOf } from "./conn-helpers.ts";
 
@@ -303,6 +308,40 @@ describe("worker wire admission: client", () => {
 		await expect(connectWorker({ endpoint: peer.endpoint, handshakeTimeoutMs: 200 })).rejects.toThrow(
 			/handshake timed out/,
 		);
+	});
+});
+
+describe("worker wire admission: whole payloads", () => {
+	// This socket carries whole session snapshots, so a frame's size is what an
+	// error tree costs (about 5us per byte of a valid payload). Admission is the
+	// compiled checker's; the list is built only to word a refusal.
+	function pageSized(): WorkerInfo {
+		return {
+			...info(["alpha"]),
+			visibleModels: Array.from({ length: 6000 }, (_, index) => `provider/model-${index}`),
+		};
+	}
+
+	it("admits a reply whose result fills a page", () => {
+		const data = JSON.stringify({ id: "info-1", ok: true, result: pageSized() });
+		expect(data.length).toBeGreaterThan(100_000);
+
+		expect(decodeWorkerFrame(data).kind).toBe("reply");
+	});
+
+	it("words the reply's refusal and its result's at the same size", () => {
+		const refused = decodeWorkerFrame(
+			JSON.stringify({ id: "info-1", ok: true, result: pageSized(), futureField: 1 }),
+		);
+		expect(refused.kind).toBe("invalid");
+		expect(refused.kind === "invalid" ? refused.error : "").toMatch(
+			/malformed worker reply: unexpected `futureField`/,
+		);
+
+		// The envelope admits any JSON in `result`; the per-kind check is where a
+		// result's shape is decided, so it takes the same path.
+		expect(workerResultFailure("info", pageSized())).toBeNull();
+		expect(workerResultFailure("info", { ...pageSized(), visibleModels: [42] })).toMatch(/invalid `visibleModels/);
 	});
 });
 

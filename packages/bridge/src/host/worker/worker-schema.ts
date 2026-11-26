@@ -430,18 +430,18 @@ export function decodeWorkerFrame(data: string): DecodedWorkerFrame {
 
 	switch (declaration.envelope) {
 		case "reply": {
-			const failure = wireSchema.firstFailure(WorkerReplySchema, frame);
+			const failure = schemaFailure(WorkerReplySchema, frame);
 			if (failure !== null) return invalid(id, null, `malformed worker reply: ${describe(failure)}`);
 			return { kind: "reply", reply: frame as unknown as WorkerReply };
 		}
 		case "request": {
 			if (id === null) return invalid(null, null, "worker request names no `id`");
-			const failure = wireSchema.firstFailure(workerRequestSchemas[declaration.kind], frame);
+			const failure = schemaFailure(workerRequestSchemas[declaration.kind], frame);
 			if (failure !== null) return invalid(id, null, `malformed worker request: ${describe(failure)}`);
 			return { kind: "request", request: frame as unknown as WorkerRequest };
 		}
 		case "push": {
-			const failure = wireSchema.firstFailure(WorkerPushSchema, frame);
+			const failure = schemaFailure(WorkerPushSchema, frame);
 			if (failure !== null) return invalid(id, null, `malformed worker push: ${describe(failure)}`);
 			return { kind: "push", push: frame as unknown as WorkerPush };
 		}
@@ -473,11 +473,21 @@ function describe(failure: SchemaFailure): string {
 	return `${failure.kind} \`${failure.path}\``;
 }
 
+/** One failure in a checked frame, or null when it conforms.
+ *
+ * Admission is the compiled checker's, not the error list's: this socket carries
+ * whole session snapshots, and building TypeBox's error tree costs about 5us per
+ * byte of a valid payload (a 100 KB `info` reply took 500 ms, blocking every
+ * client of the Daemon). The list is built only to word a refusal. */
+function schemaFailure(schema: TSchema, value: unknown): SchemaFailure | null {
+	return wireSchema.checkSchema(schema, value) ? null : wireSchema.firstFailure(schema, value);
+}
+
 /** Why a reply's `result` is not what `kind` carries, or null when it is. The
  * check sits beside the table, so a caller never indexes a schema it cannot see
  * and the wording is not repeated at every call site. */
 export function workerResultFailure(kind: WorkerRequest["kind"], value: unknown): string | null {
-	const failure = wireSchema.firstFailure(workerResultSchemas[kind], value);
+	const failure = schemaFailure(workerResultSchemas[kind], value);
 	return failure === null ? null : describe(failure);
 }
 
