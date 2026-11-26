@@ -15,7 +15,7 @@
 // only composes it.
 // ============================================================================
 
-import { existsSync, renameSync, rmSync } from "node:fs";
+import { existsSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { SessionOutcome } from "../../core/index.ts";
@@ -141,27 +141,56 @@ export function createAgentCoordinator(deps: AgentCoordinatorDeps): AgentCoordin
 		return { provider: value.slice(0, slash), modelId: value.slice(slash + 1) };
 	};
 
+	/** A claimed address whose file was never filled. `SessionManager` writes the
+	 * header as soon as the runtime takes the file over, so an empty file is the
+	 * name a spawn reserved and never used: a crash between the exclusive create
+	 * and the runtime build. No Session is there, and no lock distinguishes it
+	 * from one whose write has not landed yet. */
+	const isEmptyClaim = (abs: string): boolean => {
+		try {
+			return statSync(abs).size === 0;
+		} catch {
+			return false;
+		}
+	};
+
+	/** Claim paths this process reserved and has not finished with. One Daemon owns
+	 * a Project's session directory, so a claim outside this set that is still
+	 * empty belongs to a process that is gone rather than to a concurrent spawn. */
+	const liveClaims = new Set<string>();
+
 	/** Claim a child's address before anything is created. The exclusive create is
 	 * the reservation, so two concurrent spawns cannot both take one task name and
 	 * a name already on disk — a closed child's file, or a crashed spawn's — is
-	 * refused instead of being overwritten. */
+	 * refused instead of being overwritten. A claim that was never filled is the
+	 * exception: nothing is stored under that name, and keeping it would make the
+	 * task name unusable for the life of the Project. */
 	const claimChildAddress = (project: ProjectConfig, stem: string, path: string): string => {
-		try {
-			return reserveSessionFile(project, stem);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-				throw new Error(`agent path \`${path}\` is already in use`);
+		// One reclaim attempt: a name that is taken again after the delete is refused
+		// like any other, so a racing writer can never be deleted twice.
+		for (let attempt = 0; ; attempt += 1) {
+			try {
+				const claimed = reserveSessionFile(project, stem);
+				liveClaims.add(claimed);
+				return claimed;
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+				const abs = resolveStemPath(project, stem);
+				if (attempt > 0 || liveClaims.has(abs) || !isEmptyClaim(abs)) {
+					throw new Error(`agent path \`${path}\` is already in use`);
+				}
+				rmSync(abs, { force: true });
 			}
-			throw error;
 		}
 	};
 
 	/** Load the Session an address names, for a fragment whose recipient has no
-	 * runtime. Returns `undefined` when the file no longer exists. */
+	 * runtime. Returns `undefined` when the file no longer exists, or when it holds
+	 * only a claim: a fragment must not resurrect a Session that was never built. */
 	const loadForDelivery = async (address: AgentAddress): Promise<SessionRuntime | undefined> => {
 		const project = deps.project(address.projectId);
 		const abs = resolveStemPath(project, address.stem);
-		if (!existsSync(abs)) return undefined;
+		if (!existsSync(abs) || isEmptyClaim(abs)) return undefined;
 		const record = await deps.registry.open(project, address.stem, abs);
 		return runtimeFor(record.ref.sessionId);
 	};
@@ -217,6 +246,11 @@ export function createAgentCoordinator(deps: AgentCoordinatorDeps): AgentCoordin
 				// use the name.
 				rmSync(childPath, { force: true });
 				throw error;
+			} finally {
+				// The runtime wrote the header, so the claim is a Session and a concurrent
+				// spawn's EEXIST must be refused from here on; a failed creation removed
+				// its claim above, so no entry outlives this build either way.
+				liveClaims.delete(childPath);
 			}
 			// A full fork copies the parent's branch into the child's file, so the
 			// child's own result cannot be read past the entry the copy ended at. Codex
@@ -296,7 +330,9 @@ export function createAgentCoordinator(deps: AgentCoordinatorDeps): AgentCoordin
 			// suffix is measured from the caller rather than from the target.
 			const stem = stemForAgentPath(context.caller.stem, context.callerPath, context.path);
 			const abs = resolveStemPath(project, stem);
-			if (!existsSync(abs)) return undefined;
+			// A claim that was never filled names no Session: report it missing rather
+			// than bind a phantom agent that can neither answer nor be spawned again.
+			if (!existsSync(abs) || isEmptyClaim(abs)) return undefined;
 			const record = await deps.registry.open(project, stem, abs);
 			return bindControlledAgent(record, context, agentDeps);
 		},

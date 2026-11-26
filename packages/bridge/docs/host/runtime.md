@@ -692,6 +692,16 @@ leaving the previous branch's totals in place. A suffix that carries a
 `session_info` entry re-derives the session name, so a reopened session's
 title publishes without a rename event.
 
+Recovery's command boundary is the prompt verb's admission, not completion.
+`recoverTurn` repairs the broken tail and then does one of two things: it starts
+the silent continuation (ADR 16 — the command owns its promise, because no pi
+settle event reports that run, and abort and disposal await it through the same
+handle), or it admits the visible relay and returns at preflight. The relay is a
+normal turn, so it reports through the Document and the settlement event; a
+command that awaited it would make a resumed Session look dead for as long as
+the relay's first tool call lasts — and a crashed coordinator's tail is exactly
+`wait_agent`.
+
 For in-flight timing the runtime activity owner
 (`src/host/session-runtime/activity.ts`) keeps one bridge-only, in-memory
 `toolCallId → start` map. On `tool_execution_start` it stamps the start and

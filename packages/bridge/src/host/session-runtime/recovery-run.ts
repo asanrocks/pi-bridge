@@ -49,6 +49,9 @@ export interface RecoveryRunDeps {
 	readonly publish: (ops: readonly PatchOp[]) => void;
 	/** Relay a settlement the Manager derived. */
 	readonly notifySettled: (settlement: Settlement) => void;
+	/** Admit the interrupted-tools relay and resolve at preflight, so the recovery
+	 * command reports acceptance rather than waiting for the repaired turn. */
+	readonly admit: (text: string) => Promise<void>;
 }
 
 export interface TurnRecovery {
@@ -65,7 +68,9 @@ export interface TurnRecovery {
 	settle(): Promise<void>;
 	/** The ADR 16 recovery verb: repair the broken tail turn and report which
 	 * action ran. Refuses while a turn is in flight or the tail is not
-	 * recoverable. */
+	 * recoverable. The relay path reports admission, not completion: the turn it
+	 * starts is a normal turn whose blocking tool calls must not hold the command
+	 * open, which is exactly what a crashed coordinator's tail repeats. */
 	recover(): Promise<"retry" | "continue">;
 }
 
@@ -152,13 +157,12 @@ export function createTurnRecovery(deps: RecoveryRunDeps): TurnRecovery {
 			// interruptedTools: a visible relay through AgentSession's normal
 			// machinery (retry, overflow recovery, steering, settle events). It
 			// preserves completed results and marks calls with unknown outcomes;
-			// records are bounded and treated as untrusted data.
+			// records are bounded and treated as untrusted data. Admission is the
+			// command's boundary, as it is for the prompt verb: a relay whose model
+			// re-issues a blocking `wait_agent` would otherwise leave the recovered
+			// Session looking dead until that wait's deadline.
 			if (repair.restart === "prompt") {
-				await session.prompt(relay, {
-					source: "rpc",
-					streamingBehavior: "steer",
-					preflightResult: () => {},
-				});
+				await deps.admit(relay);
 				return "continue";
 			}
 

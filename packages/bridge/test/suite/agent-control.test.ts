@@ -568,6 +568,41 @@ describe("agent control tools", () => {
 		expect(await wait).toEqual({ message: "Wait interrupted by new input.", timed_out: false });
 	});
 
+	it("yields a wait on the turn's stop, so Stop cannot sit behind the deadline", async () => {
+		const { toolsFor } = createHarness();
+		const controller = new AbortController();
+		const tool = toolsFor(ROOT).find((candidate) => candidate.name === "wait_agent");
+		if (tool === undefined) throw new Error("no wait_agent");
+		// An hour out: nothing but the abort can end this wait.
+		const wait = tool.execute(
+			"call-1",
+			{ timeout_ms: 3_600_000 } as never,
+			controller.signal,
+			undefined,
+			{} as never,
+		);
+		controller.abort();
+		expect((await wait).details).toEqual({ message: "Wait interrupted by stop.", timed_out: false });
+	});
+
+	it("observes a turn stopped before the wait subscribed", async () => {
+		const { toolsFor } = createHarness();
+		const controller = new AbortController();
+		controller.abort();
+		const tool = toolsFor(ROOT).find((candidate) => candidate.name === "wait_agent");
+		if (tool === undefined) throw new Error("no wait_agent");
+		// A stop that landed in the window between admission and the listener must
+		// end the wait too, or the turn would block after the abort was dispatched.
+		const wait = tool.execute(
+			"call-1",
+			{ timeout_ms: 3_600_000 } as never,
+			controller.signal,
+			undefined,
+			{} as never,
+		);
+		expect((await wait).details).toEqual({ message: "Wait interrupted by stop.", timed_out: false });
+	});
+
 	it("lets a child message an ancestor but not an unrelated Session", async () => {
 		const { toolsFor, spawned, fragments } = createHarness();
 		await call(toolsFor(ROOT), "spawn_agent", { task_name: "worker", message: "first" });

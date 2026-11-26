@@ -7,9 +7,9 @@
 // `spawnControlledAgent` claiming an address and reusing the Worker's creation
 // path.
 
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import {
 	AuthStorage,
@@ -139,6 +139,23 @@ function spawnPair(worker: LocalWorker): { spawner: ActivationRecord; child: Act
 	const child = records.find((record) => record.ref.stem.includes("/"));
 	if (spawner === undefined || child === undefined) throw new Error("tree records missing");
 	return { spawner, child };
+}
+
+/** The tool-result text a finished branch carries, for a refused call.
+ *
+ * A tool that throws is recorded by pi as an error result, so the refusal the
+ * model saw is an entry rather than the tool's own return value. */
+function toolResultText(file: string): string {
+	try {
+		const results: string[] = [];
+		for (const entry of SessionManager.open(file).getBranch()) {
+			if (entry.type !== "message" || entry.message.role !== "toolResult") continue;
+			results.push(JSON.stringify(entry.message.content));
+		}
+		return results.join("\n");
+	} catch {
+		return "";
+	}
 }
 
 describe("agent control integration", () => {
@@ -423,5 +440,83 @@ describe("agent control integration", () => {
 			const envelope = entries.findIndex((entry) => userText(entry).includes("Message Type: NEW_TASK"));
 			return brief !== -1 && envelope !== -1 && brief < envelope;
 		});
+	});
+
+	// Stop must not wait out a coordinator's wait: pi's loop awaits the tool call,
+	// and AgentSession.abort() (and the runtime's disposal behind it) waits for
+	// that same turn to become idle. The brief tells a coordinator to prefer
+	// minutes-long waits, so an abortable wait is the difference between a Stop
+	// that lands and one that looks dead.
+	it("ends a stop while the spawner is blocked in wait_agent", async () => {
+		const { worker, project, faux } = await createWorker();
+		await worker.createSession(project.id, { text: "delegate", sink: () => {} });
+		await waitFor(() => worker.liveRecords().length === 2);
+		await waitFor(() => worker.liveRecords().every((record) => record.runtime.activity().phase === "idle"));
+		const { spawner } = spawnPair(worker);
+
+		const observed = await worker.observeSession(
+			{ projectId: project.id, stem: spawner.ref.stem },
+			{ sink: () => {} },
+		);
+		faux.setResponses([
+			fauxAssistantMessage(fauxToolCall("wait_agent", { timeout_ms: 3_600_000 }), { stopReason: "toolUse" }),
+		]);
+		await worker.prompt(observed.target, "wait for the child", undefined, undefined);
+		await waitFor(() => spawner.runtime.activity().phase === "tool");
+
+		await worker.abort(observed.target);
+		// The turn the stop interrupted has ended, so the wait's deadline (an hour)
+		// is not what ended it.
+		await waitFor(() => spawner.runtime.activity().phase !== "tool");
+	});
+
+	// The claim is a file, so a crash between the exclusive create and the runtime
+	// that writes the header leaves the name behind with nothing under it. Keeping
+	// that name would make the task permanently unspawnable for that Project.
+	it("reclaims a claim a crashed spawn left empty, and still refuses a filled name", async () => {
+		const root = join(tmpdir(), `pi-bridge-agent-claim-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+		const bundle = await createWorkerAt(root, [fauxAssistantMessage("ready")]);
+		cleanups.push(async () => {
+			await bundle.worker.dispose();
+		});
+		const { worker, project, faux } = bundle;
+		const observed = await worker.createSession(project.id, { text: "hello", sink: () => {} });
+		const parent = worker.liveRecords()[0];
+		const parentFile = resolveStemPath(project, parent.ref.stem);
+
+		// What a spawn that died between the claim and the runtime build leaves:
+		// `SessionManager` writes the header as soon as it takes the file over.
+		const childPath = resolveStemPath(project, `${parent.ref.stem}/worker`);
+		mkdirSync(dirname(childPath), { recursive: true });
+		writeFileSync(childPath, "");
+
+		faux.setResponses([
+			fauxAssistantMessage(
+				fauxToolCall("spawn_agent", { task_name: "worker", message: "do it", fork_turns: "none" }),
+				{
+					stopReason: "toolUse",
+				},
+			),
+			fauxAssistantMessage("ok"),
+			fauxAssistantMessage("ok"),
+		]);
+		await worker.prompt(observed.target, "spawn it", undefined, undefined);
+		await waitFor(() => worker.liveRecords().length === 2);
+		expect(statSync(childPath).size).toBeGreaterThan(0);
+
+		// The respawned name is a Session, so the same name is refused from now on:
+		// reclaiming is only for a claim that holds nothing.
+		faux.setResponses([
+			fauxAssistantMessage(
+				fauxToolCall("spawn_agent", { task_name: "worker", message: "again", fork_turns: "none" }),
+				{
+					stopReason: "toolUse",
+				},
+			),
+			fauxAssistantMessage("ok"),
+		]);
+		await worker.prompt(observed.target, "spawn it again", undefined, undefined);
+		await waitFor(() => toolResultText(parentFile).includes("already in use"));
 	});
 });

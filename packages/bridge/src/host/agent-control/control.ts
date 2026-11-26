@@ -421,19 +421,25 @@ export function createAgentControl(deps: AgentControlDeps): AgentToolProvider {
 
 	/** A wait compares two monotonic snapshots so a signal landing between
 	 * subscription and block still yields immediately: mail is counted here, input
-	 * by the Worker. The listener alone cannot see what already happened. */
-	const wait = (caller: SessionRef, timeoutMs: number): Promise<WaitReason> => {
+	 * by the Worker, and the turn's abort is a third wake. The abort is not
+	 * optional detail: pi awaits this tool call, so a Stop that could not end it
+	 * would keep the turn's idle-wait — and the runtime's disposal, which awaits
+	 * the same — behind the deadline. The listener alone cannot see what already
+	 * happened. */
+	const wait = (caller: SessionRef, timeoutMs: number, signal?: AbortSignal): Promise<WaitReason> => {
 		const seenMail = activity.get(caller.sessionId) ?? 0;
 		const seenInput = deps.inputSequence(caller.sessionId);
 		return new Promise((settle) => {
 			let done = false;
 			let stopWatching = (): void => {};
+			let stopListeningForAbort = (): void => {};
 			const finish = (reason: WaitReason): void => {
 				if (done) return;
 				done = true;
 				clearTimeout(timer);
 				waiters.delete(check);
 				stopWatching();
+				stopListeningForAbort();
 				settle(reason);
 			};
 			const check = (): void => {
@@ -445,7 +451,15 @@ export function createAgentControl(deps: AgentControlDeps): AgentToolProvider {
 			timer.unref();
 			waiters.add(check);
 			stopWatching = deps.watchInput(caller.sessionId, () => finish("steered"));
+			if (signal !== undefined) {
+				const onAbort = (): void => finish("aborted");
+				signal.addEventListener("abort", onAbort, { once: true });
+				stopListeningForAbort = () => signal.removeEventListener("abort", onAbort);
+			}
 			check();
+			// Subscribed before this check, so a stop that landed in the window still
+			// ends the wait instead of being missed by the listener.
+			if (signal?.aborted === true) finish("aborted");
 		});
 	};
 

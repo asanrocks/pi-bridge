@@ -20,8 +20,10 @@ import { Type } from "typebox";
 import type { SessionRef } from "../../core/index.ts";
 import type { AgentStatus, ControlledAgent, ForkTurns, SpawnAgentRequest } from "./contract.ts";
 
-/** Why a `wait_agent` call stopped waiting. */
-export type WaitReason = "mailbox" | "steered" | "timed_out";
+/** Why a `wait_agent` call stopped waiting. `aborted` is the turn's stop: a wait
+ * that ignored it would keep pi's idle-wait — and the runtime's disposal — behind
+ * the deadline. */
+export type WaitReason = "mailbox" | "steered" | "aborted" | "timed_out";
 
 /** One row `list_agents` reports: the canonical path and its status. */
 export interface AgentListing {
@@ -39,8 +41,9 @@ export interface AgentToolOperations {
 	message(caller: SessionRef, target: string, content: string): Promise<string>;
 	/** Deliver a `NEW_TASK` that starts an idle target or steers a running one. */
 	followUp(caller: SessionRef, target: string, content: string): Promise<string>;
-	/** Block until mail lands, input is steered, or the timeout expires. */
-	wait(caller: SessionRef, timeoutMs: number): Promise<WaitReason>;
+	/** Block until mail lands, input is steered, the turn is stopped, or the
+	 * timeout expires. */
+	wait(caller: SessionRef, timeoutMs: number, signal?: AbortSignal): Promise<WaitReason>;
 	/** Abort the target's turn and report the status observed before dispatch. */
 	interrupt(caller: SessionRef, target: string): Promise<AgentStatus>;
 	/** The caller's live tree: the root first, then spawned agents by path. */
@@ -50,6 +53,16 @@ export interface AgentToolOperations {
 const MIN_WAIT_MS = 10_000;
 const MAX_WAIT_MS = 3_600_000;
 const DEFAULT_WAIT_MS = 30_000;
+
+/** The model-facing word for each wake. A table, not a chain: every reason is a
+ * distinct fact about the caller's turn, and a missing one must fail the type
+ * check rather than fall through to "timed out". */
+const WAIT_SUMMARY: Record<WaitReason, string> = {
+	mailbox: "Wait completed.",
+	steered: "Wait interrupted by new input.",
+	aborted: "Wait interrupted by stop.",
+	timed_out: "Wait timed out.",
+};
 
 /** The tool surface bound to whichever Session is calling. `parent` is read at
  * call time, after registration, so a tool cannot capture a stale address. */
@@ -156,19 +169,17 @@ export function createAgentTools(operations: AgentToolOperations, parent: () => 
 					}),
 				),
 			}),
-			async execute(_toolCallId, params) {
+			async execute(_toolCallId, params, signal) {
 				const requested = params.timeout_ms;
 				if (requested !== undefined && requested > MAX_WAIT_MS) {
 					throw new Error(`timeout_ms must be at most ${MAX_WAIT_MS}`);
 				}
 				const timeoutMs = requested === undefined ? DEFAULT_WAIT_MS : Math.max(requested, MIN_WAIT_MS);
-				const reason = await operations.wait(parent(), timeoutMs);
-				const summary =
-					reason === "mailbox"
-						? "Wait completed."
-						: reason === "steered"
-							? "Wait interrupted by new input."
-							: "Wait timed out.";
+				// The tool's own abort signal is the only thing that can end the wait when
+				// the user stops the turn: pi's loop awaits this call, and its idle-wait
+				// (and the runtime's disposal) waits for that same call to return.
+				const reason = await operations.wait(parent(), timeoutMs, signal);
+				const summary = WAIT_SUMMARY[reason];
 				// Codex reports the clamp it applied inside the message, so a model
 				// that asked for a short poll learns why it waited longer.
 				const note =

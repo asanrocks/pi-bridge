@@ -170,6 +170,13 @@ function leafPathIds(doc: Document): string[] {
 	return ids.reverse();
 }
 
+/** Resolve once `pred` holds. A relay recovery reports admission, not
+ * completion, so the turn it started lands after the command returned. */
+async function until(pred: () => boolean): Promise<void> {
+	for (let attempt = 0; attempt < 400 && !pred(); attempt++) await new Promise((resolve) => setTimeout(resolve, 10));
+	if (!pred()) throw new Error("condition not reached");
+}
+
 /** Resolve once the Document's isStreaming flips to `value` — patch-driven,
  * so the wait is deterministic (no polling). */
 function streamingBecomes(bh: BridgeHarness, value: boolean): Promise<void> {
@@ -500,10 +507,6 @@ describe("recoverTurn (integration)", () => {
 	// wrapper-less agent.continue() started with the stale flag set and the
 	// agent_start handler killed the fresh run instantly.
 	it("a retry after a user Stop is not instantly aborted by the stale stop flag", async () => {
-		const until = async (pred: () => boolean) => {
-			for (let i = 0; i < 200 && !pred(); i++) await new Promise((r) => setTimeout(r, 10));
-			if (!pred()) throw new Error("condition not reached");
-		};
 		const bh = await createBridgeHarness({
 			fixturePath: BEFORE_COMPACTION.pathname,
 			responses: [
@@ -600,6 +603,8 @@ describe("recoverTurn (integration)", () => {
 		const danglingId = "e-asst-1";
 		const action = await bh.manager.recoverTurn();
 		expect(action).toBe("continue");
+		// The command reported admission; the relay's own turn is still running.
+		await until(() => !bh.manager.document.status.isStreaming);
 
 		const doc = bh.manager.document;
 		expect(doc.status.recoverableTurn).toBeNull();
@@ -708,6 +713,7 @@ describe("recoverTurn (integration)", () => {
 
 		const action = await bh.manager.recoverTurn();
 		expect(action).toBe("continue");
+		await until(() => !bh.manager.document.status.isStreaming);
 
 		const doc = bh.manager.document;
 		expect(doc.status.recoverableTurn).toBeNull();
@@ -726,6 +732,35 @@ describe("recoverTurn (integration)", () => {
 
 		assertMirrorInSync(mh, "after recoverTurn (stopped mid-tool)");
 	});
+
+	// A repaired tail is usually a coordinator's `wait_agent`, and the relay's
+	// model re-issues it. The command must therefore report admission, as the
+	// prompt verb does: a promise that waits for the repaired turn would leave a
+	// resumed Session looking dead for as long as the new wait lasts.
+	it("reports a relay as admitted, not as a finished turn", async () => {
+		// Seconds of streamed text, so "the answer is not there yet" is a property
+		// of the command's boundary and not of the clock.
+		const bh = await createBridgeHarness({
+			fixturePath: STOPPED_MID_TOOL.pathname,
+			responses: [fauxAssistantMessage("A relay answer the command must not wait for.")],
+			tokensPerSecond: 5,
+		});
+		harnesses.push(bh);
+
+		expect(bh.manager.document.status.recoverableTurn).toBe("interruptedTools");
+		const answer = () =>
+			findMessage(
+				bh.manager.document,
+				(e) => e.role === "assistant" && messageText(e) === "A relay answer the command must not wait for.",
+			);
+		const action = await bh.manager.recoverTurn();
+		expect(action).toBe("continue");
+		// The relay's own turn runs on: a command that awaited it would have the
+		// answer here (and would have held the RPC for its whole duration).
+		expect(answer()).toBeUndefined();
+
+		await until(() => answer() !== undefined);
+	}, 30_000);
 
 	it("refuses recovery when the tail is not broken", async () => {
 		const bh = await createBridgeHarness({

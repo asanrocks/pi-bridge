@@ -348,6 +348,7 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		refresh: (settleOptions) => refresh(settleOptions),
 		publish: (ops) => publication.publish(ops),
 		notifySettled: (settlement) => publication.notifySettled(settlement),
+		admit: (text) => admitPrompt(text),
 	});
 
 	const processEvent = (event: AgentSessionEvent) => {
@@ -460,6 +461,44 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		if (thinkingLevel !== undefined) setSessionThinkingLevel(thinkingLevel);
 	}
 
+	/** Admit one prompt and resolve at preflight, the admission signal both the
+	 * wire `prompt` verb and the recovery relay use (ADR 12 Reply semantics): a
+	 * caller is told the turn was accepted, never that it finished, so a turn
+	 * blocked in a tool cannot hold the request open. pi's `preflightResult` fires
+	 * exactly once before the turn starts (or rejects after
+	 * `preflightResult(false)` on refusal). After admission the turn's own
+	 * rejection is document state, not this promise's — swallowed so the
+	 * fire-and-forget turn never leaks an unhandled rejection.
+	 */
+	async function admitPrompt(text: string, images?: ImageContent[]): Promise<void> {
+		return new Promise<void>((resolve, reject) => {
+			let admitted = false;
+			session
+				.prompt(text, {
+					source: "rpc",
+					streamingBehavior: "steer",
+					preflightResult: () => {
+						admitted = true;
+						notifyInput();
+						resolve();
+					},
+					...(images && images.length > 0 ? { images } : {}),
+				})
+				.then(
+					() => {
+						// Belt for a resolution path pi takes without calling preflight —
+						// resolve instead of hanging.
+						if (!admitted) resolve();
+					},
+					(err) => {
+						// A failure after admission is document state: the turn ran and
+						// its outcome settles through the event stream.
+						if (!admitted) reject(err instanceof Error ? err : new Error(String(err)));
+					},
+				);
+		});
+	}
+
 	// The memoized teardown (see dispose): null until the first call.
 	let disposed: Promise<void> | null = null;
 
@@ -563,40 +602,9 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		},
 
 		async promptAdmitted(text: string, images?: ImageContent[], model?: ModelRef, thinkingLevel?: string) {
-			// Carries are applied before admission too: a reply that lands at
-			// preflight must already describe the selection the run will use.
+			// Carries first: the selection must describe the run before it is admitted.
 			await applySelection(model, thinkingLevel);
-			// pi's preflightResult fires exactly once before the turn starts (or
-			// rethrows after preflightResult(false) on refusal), so it is the
-			// admission signal. After admission the turn's own rejection is
-			// document state, not this promise's — swallow it so the
-			// fire-and-forget turn never leaks an unhandled rejection.
-			return new Promise<void>((resolve, reject) => {
-				let admitted = false;
-				session
-					.prompt(text, {
-						source: "rpc",
-						streamingBehavior: "steer",
-						preflightResult: () => {
-							admitted = true;
-							notifyInput();
-							resolve();
-						},
-						...(images && images.length > 0 ? { images } : {}),
-					})
-					.then(
-						() => {
-							// Belt for a resolution path pi takes without calling preflight —
-							// resolve instead of hanging.
-							if (!admitted) resolve();
-						},
-						(err) => {
-							// A failure after admission is document state: the turn ran and
-							// its outcome settles through the event stream.
-							if (!admitted) reject(err instanceof Error ? err : new Error(String(err)));
-						},
-					);
-			});
+			await admitPrompt(text, images);
 		},
 
 		async executeBash(command: string, options?: { excludeFromContext?: boolean }) {

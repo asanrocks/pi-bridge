@@ -68,6 +68,17 @@ closed child's file, or a spawn that crashed — is refused with ``agent path
 trashing the file, never by closing the agent. A failed creation removes its
 claim, so a retry can use the name.
 
+A claim that was never filled is not a Session. `SessionManager` writes the
+session header as soon as it takes the file over, so an empty file is a name a
+spawn reserved and died before using: the daemon reclaims it and claims the name
+again, because keeping it would make that task unspawnable for the life of the
+Project. Nothing in the file distinguishes such a claim from a write that has not
+landed yet, so the reclaim is limited to claims this process does not hold in
+flight — one daemon owns a Project's session directory, so a still-empty claim it
+did not make belongs to a process that is gone. A filled name is still refused,
+and a dormant address whose file is only a claim is reported missing rather than
+bound as an empty agent.
+
 A spawn writes no place: Inbox and Later are the user's attention list, and
 only the user's own prompt may put a Session there, so the child stays Archive,
 the absence of a record. The queue slice still carries a live spawned Session —
@@ -133,7 +144,7 @@ runtime state. Three invariants keep that true:
 | `spawn_agent(task_name, message, fork_turns?, model?, reasoning_effort?)` | Create a Session and admit `message`. Returns **only** `{task_name}`, the canonical path — Codex hides spawn metadata by default. The result details also carry the child's Session id and stem (hidden from the model, like every `details` field), which is what lets the transcript open the row the path names. `fork_turns` defaults to `all` and accepts `all`, `none`, or a legacy positive turn count (read as `all`). `fork_context` is rejected by name; `model`/`reasoning_effort` are accepted under either fork mode. No `agent_type`: see the divergences below. |
 | `send_message(target, message)` | Queue a `MESSAGE` fragment into the target's context. Never starts a turn. The model-facing body is empty, as Codex's is; the result's details carry the `submission_id` matching the recipient's agent-message entry. |
 | `followup_task(target, message)` | Deliver a `NEW_TASK` fragment to a turn that starts if the target is idle and steers it otherwise, so the input lands as an agent message rather than as a user turn the human never wrote. Rejects the root; an idle target must find a free turn slot. Empty body plus the same `submission_id` in details. |
-| `wait_agent(timeout_ms?)` | Wait for mailbox activity — a `MESSAGE`/`FINAL_ANSWER` fragment or a `followup_task` landing — or steered input. Returns `{message, timed_out}` — never content. Complete at 30 s, floor 10 s, ceiling 1 h; a below-floor request is clamped and the message says so, and a request above the ceiling is rejected (`timeout_ms must be at most 3600000`) rather than clamped. Both signals are monotonic counters snapshotted before their listeners are installed, so input admitted in that window still wakes the wait instead of blocking it to the deadline. |
+| `wait_agent(timeout_ms?)` | Wait for mailbox activity — a `MESSAGE`/`FINAL_ANSWER` fragment or a `followup_task` landing — steered input, or the turn's own stop. Returns `{message, timed_out}` — never content. Complete at 30 s, floor 10 s, ceiling 1 h; a below-floor request is clamped and the message says so, and a request above the ceiling is rejected (`timeout_ms must be at most 3600000`) rather than clamped. Mail and input are monotonic counters snapshotted before their listeners are installed, so either landing in that window still wakes the wait instead of blocking it to the deadline. The stop is the turn's abort signal: pi's loop awaits this call, so a wait that ignored it would keep `abort` — and the runtime's disposal, which waits on the same turn — behind the deadline. |
 | `interrupt_agent(target)` | Abort the current turn; the Session stays addressable. Returns `{previous_status}`. Rejects the root and the caller itself, as Codex does; an idle agent keeps its settled status. |
 | `list_agents(path_prefix?)` | Live agents in the caller's root tree as `{agents: [{agent_name, agent_status}]}`. The tree root is listed first and the rest sort by path. The prefix is resolved against the caller, then matched on a segment boundary (`/root` matches everything). |
 
@@ -266,9 +277,12 @@ the model sent and its absence must not surface as a tool failure.
 `wait_agent` exists only to yield the coordinator's turn early. It wakes when
 mail lands in the caller's own mailbox — a `MESSAGE` or `FINAL_ANSWER` fragment,
 or a `followup_task` through the sibling entry point, which Codex also counts as
-mailbox activity — or when text is admitted into the caller's own turn
-(`Manager.onInput`, notified from pi's admission preflight). It reports which
-happened without content.
+mailbox activity — when text is admitted into the caller's own turn
+(`Manager.onInput`, notified from pi's admission preflight), or when the turn is
+stopped. It reports which happened without content. The stop case is what keeps
+Stop immediate: the tool's abort signal is the only wake that can arrive without
+the caller's own context changing, and pi's idle-wait (with the runtime's
+disposal behind it) waits for this call to return.
 
 ## A dormant child is loaded, not lost
 
