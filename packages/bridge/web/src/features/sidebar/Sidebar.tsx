@@ -17,7 +17,7 @@
 
 import { memo, useCallback, useMemo } from "react";
 import type { ProjectInfo, SessionInfo, SessionLocation } from "../../../../src/model/index.ts";
-import type { SessionFolderPage } from "../../infra/state/index.ts";
+import type { AgentRows, SessionFolderPage } from "../../infra/state/index.ts";
 import { CloseIcon, MenuIcon } from "../../render/icons.tsx";
 import { PaneShell, type PaneShellHeaderActions, type PaneVariant } from "../../render/PaneShell.tsx";
 import type { PaneMode } from "../../render/usePaneMode.ts";
@@ -68,6 +68,7 @@ export const Sidebar = memo(function Sidebar({
 	currentStem,
 	queue,
 	sessionPages,
+	agentRows,
 	onOpenSession,
 	onOpenProject,
 	onMoveSession,
@@ -75,6 +76,7 @@ export const Sidebar = memo(function Sidebar({
 	onShowLauncher,
 	onLoadFolder,
 	onLoadMoreFolder,
+	onLoadAgentRows,
 	mode,
 	setMode,
 	isWide,
@@ -90,6 +92,8 @@ export const Sidebar = memo(function Sidebar({
 	queue: SessionInfo[];
 	/** Per-Project lazily fetched history pages, keyed by projectId. */
 	sessionPages: Record<string, SessionFolderPage>;
+	/** Spawned rows fetched by directory hint, keyed by `agentRowsKey`. */
+	agentRows: Record<string, AgentRows>;
 	onOpenSession: (projectId: string, stem: string, sessionId?: string) => void;
 	/** Navigate to a Project's home (the compose surface) — the sidebar's
 	 *  folder-name click. */
@@ -106,6 +110,8 @@ export const Sidebar = memo(function Sidebar({
 	onShowLauncher: () => void;
 	onLoadFolder: (projectId: string) => void;
 	onLoadMoreFolder: (projectId: string) => void;
+	/** Ask for one Project's agent directory (a spawner's children). */
+	onLoadAgentRows: (projectId: string, parentStem: string) => void;
 	/** Tri-mode state (owned by useSidebarShell) + setter for pane-level
 	 *  policy (the fullscreen dismissal below). */
 	mode: PaneMode;
@@ -166,6 +172,7 @@ export const Sidebar = memo(function Sidebar({
 					currentStem={currentStem}
 					queue={queue}
 					sessionPages={sessionPages}
+					agentRows={agentRows}
 					folders={folders}
 					onToggleAllFolders={toggleAllFolders}
 					onToggleFolder={toggleFolder}
@@ -187,6 +194,7 @@ export const Sidebar = memo(function Sidebar({
 					onShowLauncher={handleShowLauncher}
 					onLoadFolder={onLoadFolder}
 					onLoadMoreFolder={onLoadMoreFolder}
+					onLoadAgentRows={onLoadAgentRows}
 				/>
 			)}
 		</PaneShell>

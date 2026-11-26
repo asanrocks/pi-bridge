@@ -15,7 +15,9 @@ export {
 } from "./composer.ts";
 export { type ConnectionStatus, connectionStatus } from "./connectionStatus.ts";
 export {
+	type AgentRows,
 	addressKeyOf,
+	agentRowsKey,
 	type ConnectionState,
 	type SessionFolderPage,
 	type SettlementNotice,

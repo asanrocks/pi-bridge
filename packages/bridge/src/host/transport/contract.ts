@@ -99,11 +99,13 @@ export interface DaemonSessionVerbs {
 
 /** The attachment-free reads: history, the queue, and path completion. */
 export interface DaemonQueryVerbs {
-	/** Paginated history query for one Project. */
+	/** Paginated history query for one Project, or one agent-tree directory when
+	 * `parentStem` names a spawner (whole and unpaged). */
 	listSessions: (
 		projectId: string,
 		max?: number,
 		cursor?: SessionListCursor | null,
+		parentStem?: string | null,
 	) => Promise<{ sessions: SessionInfo[]; hasMore: boolean; nextCursor?: SessionListCursor }>;
 	/** The queue: the Inbox-and-Later snapshot, ordered Inbox → Later, then
 	 * placement stamp descending. */

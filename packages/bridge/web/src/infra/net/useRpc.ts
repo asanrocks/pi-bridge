@@ -27,7 +27,7 @@ import type {
 import { failureOf } from "../../../../src/model/index.ts";
 import { projectPath, sessionPath } from "../lib/routes.ts";
 import { rememberAddress } from "../persist/index.ts";
-import { getStore, selectRenderDiverged } from "../state/index.ts";
+import { agentRowsKey, getStore, selectRenderDiverged } from "../state/index.ts";
 import {
 	getSessionClient,
 	sessionCommands,
@@ -312,6 +312,27 @@ export function useRpc() {
 		}
 	}, []);
 
+	/** Fetch one agent directory: the spawned children of `parentStem`, which
+	 * history never lists (architecture.md §2). Whole and unpaged, so the reply
+	 * installs as-is; an absent entry is the only thing that triggers a request,
+	 * so a failed one waits for the next history notice rather than looping. */
+	const loadAgentRows = useCallback(async (projectId: string, parentStem: string) => {
+		const store = getStore();
+		const key = agentRowsKey(projectId, parentStem);
+		if (store.getState().agentRows[key] !== undefined) return;
+		store.getState().beginAgentRows(key);
+		const reply = await rpc(
+			() => getSessionClient()?.listSessions(projectId, undefined, null, parentStem),
+			"load agent rows failed",
+		);
+		// Superseded (reconnect reset or a history notice dropped the key): leave
+		// the newer state alone.
+		if (getStore().getState().agentRows[key]?.kind !== "loading") return;
+		const page = projectPageFromReply(reply);
+		if (page) getStore().getState().setAgentRows(key, page.sessions);
+		else getStore().getState().setAgentRowsError(key);
+	}, []);
+
 	return useMemo(
 		() => ({
 			prompt,
@@ -332,6 +353,7 @@ export function useRpc() {
 			setSessionLocation,
 			loadFolderSessions,
 			loadMoreFolderSessions,
+			loadAgentRows,
 		}),
 		[
 			prompt,
@@ -352,6 +374,7 @@ export function useRpc() {
 			setSessionLocation,
 			loadFolderSessions,
 			loadMoreFolderSessions,
+			loadAgentRows,
 		],
 	);
 }

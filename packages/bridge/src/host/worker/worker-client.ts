@@ -476,8 +476,8 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 			navigate: (target, entryId) => command({ kind: "navigate", target, entryId }),
 			recoverTurn: (target) => request({ kind: "recoverTurn", target }),
 
-			listSessions: (projectId, max, cursor) =>
-				request({ kind: "listSessions", projectId, max, cursor: cursor ?? null }),
+			listSessions: (projectId, max, cursor, parentStem) =>
+				request({ kind: "listSessions", projectId, max, cursor: cursor ?? null, parentStem: parentStem ?? null }),
 			listQueue: () => request({ kind: "listQueue" }),
 			setSessionLocation: (address, location) => command({ kind: "setSessionLocation", address, location }),
 

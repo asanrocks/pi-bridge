@@ -918,12 +918,23 @@ the target seed, not the old Document.
 
 `sessionList.ts` converts a decoded `listSessions` reply into a Project page and
 records the address-to-session identity for each row. The first page is ten rows; the
-page's compound cursor is retained for load-more requests.
+page's compound cursor is retained for load-more requests. A page holds only the
+Project's own Sessions, so its rows are the folder's roots and the page size is
+what the rail shows.
+
+Spawned rows come from the directory hint instead: an unfolded folder asks for
+the attached Session's spawner (`parentStemOf`) and the attached Session itself,
+so it can draw the reader's own row and the children under it. Those replies are
+stored by `(projectId, spawner stem)` in `agentRows` and dropped whenever the
+queue delta invalidates the Project's history; `sessionRows.ts` merges them with
+the page and the queue's live rows, deduped queue-first and ordered newest first.
+No other directory is ever requested, because no other spawned row is drawn.
 
 `latestSession.ts` resolves the `@latest` target inside the alias's scope: the
 most recently active live Session there from the global snapshot, else the most
-recent durable Session there (the Project's first `listSessions` row, or each
-Project's for the root form), which the open then activates.
+recent durable Session there (the Project's first `listSessions` row — its own
+history, so never a spawned child — or each Project's for the root form), which
+the open then activates.
 
 ### Lazy pulls
 

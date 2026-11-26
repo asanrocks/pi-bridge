@@ -28,6 +28,7 @@ export function useSidebarShell() {
 	const currentStem = useStore((s) => s.currentStem);
 	const queue = useStore((s) => s.queue);
 	const sessionPages = useStore((s) => s.sessionPages);
+	const agentRows = useStore((s) => s.agentRows);
 	const rpc = useRpc();
 	const isWide = useMediaQuery(SIDEBAR_BREAKPOINT);
 
@@ -61,6 +62,7 @@ export function useSidebarShell() {
 			currentStem={currentStem}
 			queue={queue}
 			sessionPages={sessionPages}
+			agentRows={agentRows}
 			onOpenSession={rpc.openSession}
 			onOpenProject={rpc.openProject}
 			onMoveSession={rpc.setSessionLocation}
@@ -68,6 +70,7 @@ export function useSidebarShell() {
 			onShowLauncher={showLauncher}
 			onLoadFolder={rpc.loadFolderSessions}
 			onLoadMoreFolder={rpc.loadMoreFolderSessions}
+			onLoadAgentRows={rpc.loadAgentRows}
 			mode={mode}
 			setMode={setMode}
 			isWide={isWide}

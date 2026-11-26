@@ -9,6 +9,14 @@
 // is fresher than the last flush). It owns no Activation state and never
 // disposes anything.
 //
+// Discovery has two shapes, and the storage layout decides which one a row
+// belongs to. The Project's own Session directory is its history and is read
+// one level deep; a spawned Session lives under `<spawner>/<task>.jsonl`, so it
+// is never history — a client that needs a spawner's children names that
+// spawner's stem and gets that one directory (`parentStem`). No walk of the
+// agent tree happens for a page, so a page's rows are exactly what the sidebar
+// draws.
+//
 // The module lives inside `src/host/listings/` because that is the component
 // that owns listings: the queue slice, its membership, and its publications are
 // built from these reads.
@@ -29,7 +37,7 @@ import {
 import { clampPreview } from "../preview.ts";
 import type { SessionMetadata } from "../session-runtime/index.ts";
 import type { ProjectConfig } from "../storage/contract.ts";
-import { containedSessionFile, isTrashedStem, resolveStemPath } from "../storage/index.ts";
+import { containedSessionFile, isTrashedStem, normalizeStem, resolveStemPath } from "../storage/index.ts";
 import type { SessionPage } from "../worker/contract.ts";
 import type { Placement } from "./locations.ts";
 
@@ -70,12 +78,16 @@ export interface CatalogLocationOverlay {
 }
 
 export interface SessionCatalog {
-	/** One page of a Project's Session history, newest first (sort time desc,
-	 * then canonical stem desc — architecture.md §2). */
+	/** One page of a Project's history, newest first (sort time desc, then
+	 * canonical stem desc — architecture.md §2). History is the Project's own
+	 * directory; a spawned Session is not part of it. A `parentStem` turns the
+	 * query into a directory read instead: that spawner's direct children, whole
+	 * and unpaged, with `hasMore: false` and no cursor. */
 	listSessions(
 		projectId: string,
 		max: number | undefined,
 		cursor: SessionListCursor | null,
+		parentStem: string | null | undefined,
 		live: readonly CatalogLiveEntry[],
 		locations: CatalogLocationOverlay,
 	): SessionPage;
@@ -113,54 +125,98 @@ export function createSessionCatalog(projects: Map<string, ProjectConfig>): Sess
 		return meta;
 	};
 
-	/** Recursively discover session files plus live (possibly unflushed)
-	 * activations, keyed by stem. Active entries win over disk rows. */
-	const scan = (project: ProjectConfig, live: readonly CatalogLiveEntry[]): ScanEntry[] => {
+	/** One durable row: containment first, so a symlinked file pointing outside
+	 * the namespace cannot expose foreign metadata (name, first message) in
+	 * listSessions (architecture.md §2, the containment boundary). The file's
+	 * mtime is its sort key. A stem whose parent directory escapes the namespace
+	 * is not a row — the layout is the address, and discovery cannot refuse to
+	 * list a sibling because one directory was replaced by a symlink. */
+	const durableEntry = (project: ProjectConfig, stem: string): ScanEntry | null => {
+		let candidate: string;
+		try {
+			candidate = resolveStemPath(project, stem);
+		} catch {
+			return null;
+		}
+		const real = containedSessionFile(project, candidate);
+		if (real === null) return null;
+		try {
+			return { stem, abs: real, sortTimeMs: statSync(real).mtimeMs };
+		} catch {
+			return null;
+		}
+	};
+
+	/** One live row: an unflushed activation has no file yet, so its header
+	 * creation time orders it until the first flush. */
+	const liveEntry = (entry: CatalogLiveEntry): ScanEntry => {
+		let sortTimeMs = Date.parse(entry.metadata.createdAt);
+		if (existsSync(entry.metadata.sessionFile)) {
+			try {
+				sortTimeMs = statSync(entry.metadata.sessionFile).mtimeMs;
+			} catch {
+				// fall back to the header creation time
+			}
+		}
+		return { stem: entry.ref.stem, abs: entry.metadata.sessionFile, sortTimeMs, active: entry };
+	};
+
+	/** A Project's history: its own directory, one level deep, plus the live
+	 * Sessions at that depth. A spawned Session is one directory down and belongs
+	 * to `scanContainer`, never to a page. Active entries win over disk rows. */
+	const scanTopLevel = (project: ProjectConfig, live: readonly CatalogLiveEntry[]): ScanEntry[] => {
 		const byStem = new Map<string, ScanEntry>();
 
-		let rels: string[] = [];
+		let names: string[] = [];
 		try {
-			rels = readdirSync(project.sessionDir, { recursive: true }) as string[];
+			names = readdirSync(project.sessionDir);
 		} catch {
-			rels = [];
+			names = [];
 		}
-		for (const rel of rels) {
-			if (!rel.endsWith(".jsonl")) continue;
-			const stem = rel.split(sep).join("/").slice(0, -".jsonl".length);
+		for (const name of names) {
+			if (!name.endsWith(".jsonl")) continue;
 			// The trash prefix is a storage namespace, not discovery: a trashed
 			// session is not listed and has no address.
+			const stem = name.slice(0, -".jsonl".length);
 			if (isTrashedStem(stem)) continue;
-			// Containment first: statSync follows symlinks, so a symlinked file
-			// pointing outside the namespace would otherwise expose foreign
-			// metadata (name, first message) in listSessions (architecture.md §2, the
-			// containment boundary).
-			const real = containedSessionFile(project, join(project.sessionDir, rel));
-			if (real === null) continue;
-			let st: ReturnType<typeof statSync>;
-			try {
-				st = statSync(real);
-			} catch {
-				continue;
-			}
-			byStem.set(stem, { stem, abs: real, sortTimeMs: st.mtimeMs });
+			const entry = durableEntry(project, stem);
+			if (entry !== null) byStem.set(stem, entry);
 		}
 
 		for (const entry of live) {
 			if (entry.ref.projectId !== project.id) continue;
-			let sortTimeMs = Date.parse(entry.metadata.createdAt);
-			if (existsSync(entry.metadata.sessionFile)) {
-				try {
-					sortTimeMs = statSync(entry.metadata.sessionFile).mtimeMs;
-				} catch {
-					// fall back to the header creation time
-				}
-			}
-			byStem.set(entry.ref.stem, {
-				stem: entry.ref.stem,
-				abs: entry.metadata.sessionFile,
-				sortTimeMs,
-				active: entry,
-			});
+			if (parentOf(entry.ref.stem) !== undefined) continue;
+			byStem.set(entry.ref.stem, liveEntry(entry));
+		}
+
+		return [...byStem.values()];
+	};
+
+	/** The direct children of one spawner: the directory hint's whole answer. */
+	const scanContainer = (
+		project: ProjectConfig,
+		parentStem: string,
+		live: readonly CatalogLiveEntry[],
+	): ScanEntry[] => {
+		const byStem = new Map<string, ScanEntry>();
+
+		let names: string[] = [];
+		try {
+			names = readdirSync(join(project.sessionDir, ...parentStem.split("/")));
+		} catch {
+			names = [];
+		}
+		for (const name of names) {
+			if (!name.endsWith(".jsonl")) continue;
+			const stem = `${parentStem}/${name.slice(0, -".jsonl".length)}`;
+			const entry = durableEntry(project, stem);
+			if (entry !== null) byStem.set(stem, entry);
+		}
+
+		for (const entry of live) {
+			if (entry.ref.projectId !== project.id) continue;
+			if (parentOf(entry.ref.stem) !== parentStem) continue;
+			byStem.set(entry.ref.stem, liveEntry(entry));
 		}
 
 		return [...byStem.values()];
@@ -213,6 +269,12 @@ export function createSessionCatalog(projects: Map<string, ProjectConfig>): Sess
 		};
 	};
 
+	/** A durable row's place in the sidebar: the stored location (Archive when
+	 * there is no record) and no placement stamp — a page row is not a queue
+	 * member. */
+	const durableRow = (project: ProjectConfig, entry: ScanEntry, locations: CatalogLocationOverlay): SessionInfo =>
+		toSessionInfo(project, entry, { location: locations.locationOf(project.id, entry.stem), placedAt: "" });
+
 	/** One queued row: the live overlay wins when an Activation exists (the
 	 * registry's in-memory metadata; the sort key is the file's mtime, else
 	 * the header creation time). A dormant row reads the one file its stem
@@ -257,17 +319,22 @@ export function createSessionCatalog(projects: Map<string, ProjectConfig>): Sess
 	};
 
 	return {
-		listSessions(projectId, max, cursor, live, locations): SessionPage {
+		listSessions(projectId, max, cursor, parentStem, live, locations): SessionPage {
 			const project = projects.get(projectId);
 			if (!project) throw new FailureError(unknownProject(projectId));
 
-			const all = scan(project, live);
-			// Total order: sort time desc, then canonical stem desc (architecture.md §2).
-			all.sort((a, b) => {
-				if (a.sortTimeMs !== b.sortTimeMs) return b.sortTimeMs - a.sortTimeMs;
-				if (a.stem === b.stem) return 0;
-				return a.stem < b.stem ? 1 : -1;
-			});
+			// The hint names a directory, not a page: a spawner's children are at
+			// most one fan-out, so the directory is the whole reply and neither the
+			// limit nor the cursor applies.
+			if (parentStem !== null && parentStem !== undefined) {
+				const children = scanContainer(project, normalizeStem(parentStem), live).sort(newestFirst);
+				return {
+					sessions: children.map((entry) => durableRow(project, entry, locations)),
+					hasMore: false,
+				};
+			}
+
+			const all = scanTopLevel(project, live).sort(newestFirst);
 			const after = cursor
 				? all.filter(
 						(e) =>
@@ -278,9 +345,7 @@ export function createSessionCatalog(projects: Map<string, ProjectConfig>): Sess
 			const limit = max !== undefined && max > 0 ? max : after.length;
 			const sliced = after.slice(0, limit);
 			const hasMore = after.length > sliced.length;
-			const sessions = sliced.map((e) =>
-				toSessionInfo(project, e, { location: locations.locationOf(project.id, e.stem), placedAt: "" }),
-			);
+			const sessions = sliced.map((entry) => durableRow(project, entry, locations));
 			const last = sliced[sliced.length - 1];
 			return {
 				sessions,
@@ -326,14 +391,30 @@ export function createSessionCatalog(projects: Map<string, ProjectConfig>): Sess
 	};
 }
 
+/** The stem's parent directory, or undefined for a top-level Session: the
+ * storage layout is the agent tree, so this is the only parent relation a
+ * listing knows. Mirrors the browser's `parentStemOf` (same rule, one source
+ * cannot serve both environments). */
+function parentOf(stem: string): string | undefined {
+	const cut = stem.lastIndexOf("/");
+	return cut <= 0 ? undefined : stem.slice(0, cut);
+}
+
+/** A listing's total order: sort time descending, then canonical stem
+ * descending (architecture.md §2). */
+function newestFirst(a: ScanEntry, b: ScanEntry): number {
+	if (a.sortTimeMs !== b.sortTimeMs) return b.sortTimeMs - a.sortTimeMs;
+	if (a.stem === b.stem) return 0;
+	return a.stem < b.stem ? 1 : -1;
+}
+
 /** Whether any ancestor directory of a stem holds a stored place: a live
  * spawned Session is drawn under that queued root without a place of its own. */
 function hasPlacedAncestor(placed: ReadonlyMap<string, Placement>, stem: string): boolean {
-	let cut = stem.lastIndexOf("/");
-	while (cut > 0) {
-		const parent = stem.slice(0, cut);
+	let parent = parentOf(stem);
+	while (parent !== undefined) {
 		if (placed.has(parent)) return true;
-		cut = parent.lastIndexOf("/");
+		parent = parentOf(parent);
 	}
 	return false;
 }
@@ -357,10 +438,10 @@ export function assertNoSessionIdConflicts(projects: Map<string, ProjectConfig>)
 	}
 }
 
-/** The durable session ids a Project's storage holds, keyed by stem: the
- * discovery scan (recursive `*.jsonl`, trash prefix excluded, symlink
- * containment enforced) reduced to the header ids — the startup conflict
- * check's notion of "a session that exists". */
+/** The durable session ids a Project's storage holds, keyed by stem. This is
+ * the one read that keeps walking the whole tree: the startup conflict check
+ * asks what storage exists, not what a page lists, and a spawned Session's id
+ * is as real as its spawner's. */
 export function scanDurableSessionIds(project: ProjectConfig): Map<string, string> {
 	const ids = new Map<string, string>();
 	let rels: string[];

@@ -137,6 +137,7 @@ export type WorkerRequest =
 			readonly projectId: string;
 			readonly max?: number;
 			readonly cursor?: SessionListCursor | null;
+			readonly parentStem?: string | null;
 	  }
 	| { readonly id: string; readonly kind: "listQueue" }
 	| {

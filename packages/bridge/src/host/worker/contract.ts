@@ -324,7 +324,14 @@ export interface WorkerSessionCommands extends TargetedSessionCommands<SessionTa
 
 /** Materialized reads and the placement a Session's row states. */
 export interface WorkerQueries {
-	listSessions(projectId: string, max?: number, cursor?: SessionListCursor | null): Promise<SessionPage>;
+	/** One page of a Project's history, or one agent-tree directory when
+	 * `parentStem` names a spawner (whole and unpaged). */
+	listSessions(
+		projectId: string,
+		max?: number,
+		cursor?: SessionListCursor | null,
+		parentStem?: string | null,
+	): Promise<SessionPage>;
 	/** The materialized queue slice: every Inbox and Later Session, ordered
 	 * Inbox → Later, then placement stamp descending. Read from materialized
 	 * state, so it is a snapshot of the same slice its deltas advance. */

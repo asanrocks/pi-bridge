@@ -183,6 +183,10 @@ export const ListSessionsRequestSchema = closedObject({
 	max: Type.Optional(Type.Union([Type.Number(), Type.Null()])),
 	/** The continuation a previous page returned; absent or null starts over. */
 	cursor: Type.Optional(Type.Union([SessionListCursorSchema, Type.Null()])),
+	/** The directory hint (architecture.md §2): the stem of a Session whose
+	 * spawned children the client needs. Present turns the query into a whole,
+	 * unpaged read of that one directory, and `max`/`cursor` do not apply. */
+	parentStem: Type.Optional(Type.Union([Type.String(), Type.Null()])),
 });
 
 export const ListQueueRequestSchema = closedObject({ verb: Type.Literal("listQueue") });

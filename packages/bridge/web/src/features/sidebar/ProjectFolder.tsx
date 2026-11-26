@@ -11,7 +11,9 @@
 // more attentive than its ancestor is promoted to a root of its own group (see
 // `sidebarTree.ts`). The tree also decides what is drawn at all: an unplaced
 // spawned Session is ambient, so it appears only while it works or while the
-// Session on screen is it or its spawner.
+// Session on screen is it or its spawner. History never lists a spawned Session
+// (its file is a directory down), so the reader's own Session and its children
+// come from the directory hint this folder asks for while it is unfolded.
 //
 // The heading is binary (folded / unfolded); what the unfolded list shows is a
 // reveal ladder controlled at its end: Load more adds Later, then the archived
@@ -22,17 +24,21 @@
 
 import { memo, useEffect, useMemo } from "react";
 import type { ProjectInfo, SessionInfo, SessionLocation, SessionTarget } from "../../../../src/model/index.ts";
-import type { SessionFolderPage } from "../../infra/state/index.ts";
+import { type AgentRows, agentRowsKey, type SessionFolderPage } from "../../infra/state/index.ts";
 import { CaretIcon, ChevronDownIcon, ChevronUpIcon, PlusIcon } from "../../render/icons.tsx";
 import { advanceReveal, effectiveReveal, type FolderState, floorReveal, retreatReveal } from "./foldState.ts";
 import { SessionRow } from "./SessionRow.tsx";
 import styles from "./Sidebar.module.css";
 import { splitProjectRows } from "./sessionRows.ts";
-import { buildSidebarTree, type RowedSession } from "./sidebarTree.ts";
+import { buildSidebarTree, parentStemOf, type RowedSession } from "./sidebarTree.ts";
 
 /** Stable empty page rows so memoized folders without a loaded page do not
  * churn their split. */
 const NO_ROWS: SessionInfo[] = [];
+
+/** Stable empty demand so a folder with nothing open does not re-run its
+ * directory effect on every render. */
+const NO_STEMS: string[] = [];
 
 export const ProjectFolder = memo(function ProjectFolder({
 	project,
@@ -41,6 +47,7 @@ export const ProjectFolder = memo(function ProjectFolder({
 	folder,
 	queueRows,
 	page,
+	agentRows,
 	onToggle,
 	onOpenProject,
 	onOpen,
@@ -50,6 +57,7 @@ export const ProjectFolder = memo(function ProjectFolder({
 	onRetreat,
 	onLoad,
 	onLoadMore,
+	onLoadAgentRows,
 }: {
 	project: ProjectInfo;
 	/** The attached (projectId, stem) pair — session-row selection input. */
@@ -61,6 +69,9 @@ export const ProjectFolder = memo(function ProjectFolder({
 	 * Inbox → Later, activity desc. */
 	queueRows: SessionInfo[];
 	page: SessionFolderPage | undefined;
+	/** Spawned rows this Project fetched by directory hint, keyed by
+	 * `agentRowsKey`. */
+	agentRows: Record<string, AgentRows>;
 	/** The folder heading: fold or unfold, keeping the reveal. */
 	onToggle: (projectId: string) => void;
 	/** Open the Project's home (the compose surface) — the new-session
@@ -80,6 +91,9 @@ export const ProjectFolder = memo(function ProjectFolder({
 	onRetreat: (projectId: string, hasInbox: boolean, hasLater: boolean) => void;
 	onLoad: (projectId: string) => void;
 	onLoadMore: (projectId: string) => void;
+	/** Ask for one spawned directory: the attached Session's own (its row) or its
+	 * spawner's (its children). */
+	onLoadAgentRows: (projectId: string, parentStem: string) => void;
 }) {
 	// The page is the archived tail; the queue holds the placed rows. The tree
 	// decides what is drawn where: a root opens its group and carries its
@@ -88,9 +102,26 @@ export const ProjectFolder = memo(function ProjectFolder({
 	// The Session on screen, read in this folder's terms: another Project's
 	// selection says nothing about this tree.
 	const viewedStem = project.id === currentProjectId ? currentStem : null;
+	/** The only directories this folder can draw from: the attached Session's
+	 * spawner (its own row) and the attached Session itself (its children).
+	 * Every other spawned row is ambient and hidden, so nothing else is asked
+	 * for — the hint follows the visible tree, not a policy. */
+	const demandedStems = useMemo(() => {
+		if (viewedStem === null) return NO_STEMS;
+		const spawner = parentStemOf(viewedStem);
+		return spawner === undefined ? [viewedStem] : [spawner, viewedStem];
+	}, [viewedStem]);
+	const agentRowList = useMemo(() => {
+		const rows: SessionInfo[] = [];
+		for (const parentStem of demandedStems) {
+			const entry = agentRows[agentRowsKey(project.id, parentStem)];
+			if (entry?.kind === "ready") rows.push(...entry.sessions);
+		}
+		return rows;
+	}, [agentRows, demandedStems, project.id]);
 	const tree = useMemo(
-		() => buildSidebarTree(splitProjectRows(queueRows, historyRows), { viewedStem }),
-		[queueRows, historyRows, viewedStem],
+		() => buildSidebarTree(splitProjectRows(queueRows, historyRows, agentRowList), { viewedStem }),
+		[queueRows, historyRows, agentRowList, viewedStem],
 	);
 	const hasInbox = tree.inbox.length > 0;
 	const hasLater = tree.later.length > 0;
@@ -109,6 +140,16 @@ export const ProjectFolder = memo(function ProjectFolder({
 	useEffect(() => {
 		if (showArchived && page === undefined) onLoad(project.id);
 	}, [showArchived, page, project.id, onLoad]);
+
+	// The directory hint, lazily: a folded folder draws no row, so it asks for
+	// none. A failed fetch leaves its entry in place, so this does not retry
+	// until a history notice drops it.
+	useEffect(() => {
+		if (!showChildren) return;
+		for (const parentStem of demandedStems) {
+			if (agentRows[agentRowsKey(project.id, parentStem)] === undefined) onLoadAgentRows(project.id, parentStem);
+		}
+	}, [showChildren, demandedStems, agentRows, project.id, onLoadAgentRows]);
 
 	const isSelected = (s: SessionInfo) => s.projectId === currentProjectId && s.stem === currentStem;
 

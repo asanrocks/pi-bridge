@@ -111,8 +111,8 @@ export function createSessionListings(options: ListingsOptions): SessionListings
 	published = new Map(catalog.listQueue(live(), locations).map((row) => [queueKey(row), row] as const));
 
 	return {
-		listSessions(projectId, max, cursor): SessionPage {
-			return catalog.listSessions(projectId, max, cursor, live(), locations);
+		listSessions(projectId, max, cursor, parentStem): SessionPage {
+			return catalog.listSessions(projectId, max, cursor, parentStem, live(), locations);
 		},
 
 		listQueue(): QueueSnapshot {

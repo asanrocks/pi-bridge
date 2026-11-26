@@ -120,7 +120,12 @@ const daemonVerbs = {
 		ctx.reply(msg.id, true);
 	},
 	listSessions: async (ctx, msg) => {
-		const result = await ctx.queries.listSessions(msg.projectId, msg.max ?? undefined, msg.cursor ?? null);
+		const result = await ctx.queries.listSessions(
+			msg.projectId,
+			msg.max ?? undefined,
+			msg.cursor ?? null,
+			msg.parentStem ?? null,
+		);
 		ctx.send({
 			id: msg.id,
 			ok: true,

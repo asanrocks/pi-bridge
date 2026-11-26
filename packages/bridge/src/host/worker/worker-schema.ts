@@ -203,6 +203,7 @@ export const workerRequestSchemas = {
 		projectId: Type.String(),
 		max: Type.Optional(Type.Number()),
 		cursor: Type.Optional(Type.Union([SessionListCursorSchema, Type.Null()])),
+		parentStem: Type.Optional(Type.Union([Type.String(), Type.Null()])),
 	}),
 	listQueue: closedObject({ ...requestId, kind: Type.Literal("listQueue") }),
 	setSessionLocation: closedObject({

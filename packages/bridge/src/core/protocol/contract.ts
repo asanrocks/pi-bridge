@@ -277,7 +277,10 @@ export type OpenSessionRequest = RpcPayloadFor<"openSession">;
  * disposes the fresh activation — no empty session is ever created. */
 export type NewSessionRequest = RpcPayloadFor<"newSession">;
 
-/** Paginated history query for one Project (architecture.md §2). */
+/** History for one Project, or one directory of the agent tree
+ * (architecture.md §2). History is the Project's own directory, so a spawned
+ * Session is never in a page; a `parentStem` hint asks for that spawner's
+ * direct children instead, whole and unpaged. */
 export type ListSessionsRequest = RpcPayloadFor<"listSessions">;
 
 export type GetDaemonInfoRequest = RpcPayloadFor<"getDaemonInfo">;

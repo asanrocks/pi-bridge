@@ -380,8 +380,12 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 		...commands.service,
 
 		// ── Queries ─────────────────────────────────────────────────────
-		listSessions: async (projectId: string, max?: number, cursor?: SessionListCursor | null): Promise<SessionPage> =>
-			listings.listSessions(projectId, max, cursor ?? null),
+		listSessions: async (
+			projectId: string,
+			max?: number,
+			cursor?: SessionListCursor | null,
+			parentStem?: string | null,
+		): Promise<SessionPage> => listings.listSessions(projectId, max, cursor ?? null, parentStem ?? null),
 		// The materialized slice: the same state the deltas are diffed against,
 		// so a seed and the delta that follows it cannot disagree. A query is a
 		// full rebuild, which is also where external filesystem edits are

@@ -83,8 +83,14 @@ export type ListingChange =
  * queue. Synchronous: every operation decides against in-memory state and one
  * atomic store write, so arrival order is the serialization. */
 export interface SessionListings {
-	/** One page of a Project's Session history, newest first. */
-	listSessions(projectId: string, max: number | undefined, cursor: SessionListCursor | null): SessionPage;
+	/** One page of a Project's history, newest first, or — when `parentStem`
+	 * names a spawner — that spawner's direct children, whole and unpaged. */
+	listSessions(
+		projectId: string,
+		max: number | undefined,
+		cursor: SessionListCursor | null,
+		parentStem: string | null | undefined,
+	): SessionPage;
 	/** The materialized queue slice and the version its publication advanced
 	 * to. Reading it rebuilds in full, which is also what discovers filesystem
 	 * edits. */

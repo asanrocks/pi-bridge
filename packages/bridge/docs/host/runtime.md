@@ -1298,13 +1298,27 @@ allows disposal.
 
 ### Session listing
 
-`listSessions(projectId, max?, cursor?)` recursively scans the Project's
-contained `.jsonl` files and overlays live Activations, so an unflushed live
-Session is included. A live entry wins over a disk row for the same stem. Rows
-are ordered by descending file mtime, with the in-memory Session-header
-creation time used before first flush; equal times are ordered by descending
-canonical stem. The cursor is exclusive and compound: `{ sortTimeMs, stem }`.
-The reply reports `sessions`, `hasMore`, and the last row as `nextCursor`.
+`listSessions(projectId, max?, cursor?)` reads the Project's own directory, one
+level deep: its contained `.jsonl` files, overlaid with the live Activations at
+that depth, so an unflushed live Session is included. A live entry wins over a
+disk row for the same stem. Rows are ordered by descending file mtime, with the
+in-memory Session-header creation time used before first flush; equal times are
+ordered by descending canonical stem. The cursor is exclusive and compound:
+`{ sortTimeMs, stem }`. The reply reports `sessions`, `hasMore`, and the last row
+as `nextCursor`.
+
+A spawned Session is **not** history: its file is one directory down, so no page
+contains one. A page's rows are therefore exactly the roots the sidebar can
+draw, and the page size is the visible page size — a child can neither consume a
+slot nor be filtered out after arrival. A client that needs a spawner's children
+sends the directory hint, `parentStem`, naming that spawner's stem: the reply is
+that one directory, whole and unpaged (`hasMore: false`, no cursor), still live
+first. The hint follows the tree the client is drawing — the Session on screen
+and its spawner — rather than a policy, because an unrendered spawner's children
+have no row to sit under. Dormant descendants are reachable through the hint;
+the startup session-id conflict check (`assertNoSessionIdConflicts`) is the one
+read that still walks the whole tree, because it asks what storage exists, not
+what a page lists.
 
 `SessionInfo` carries `projectId`, durable `sessionId` when known, stem,
 `timestamp`, the durable user-visible `location` (`archive` by default — the
@@ -1319,7 +1333,8 @@ creation).
 
 A spawned Session's row needs no relation of its own: its stem is stored under
 its spawner's stem, so a client draws the **agent tree** from the addresses it
-already has (the stem's parent is the stem without its last segment). The spawn
+already has (the stem's parent is the stem without its last segment), and asks
+for a spawner's directory only when it draws that spawner. The spawn
 also names the Session — `session_info` with its canonical task name — because
 its first message is the protocol envelope, and a row titled
 `Message Type: NEW_TASK` names nothing. `name` is therefore populated for a

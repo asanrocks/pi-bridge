@@ -14,7 +14,7 @@
 
 import { memo, useMemo } from "react";
 import type { ProjectInfo, SessionInfo, SessionLocation, SessionTarget } from "../../../../src/model/index.ts";
-import type { SessionFolderPage } from "../../infra/state/index.ts";
+import type { AgentRows, SessionFolderPage } from "../../infra/state/index.ts";
 import { CaretIcon, GridIcon } from "../../render/icons.tsx";
 import { DEFAULT_FOLDER_STATE, type FolderState } from "./foldState.ts";
 import { ProjectFolder } from "./ProjectFolder.tsx";
@@ -29,6 +29,7 @@ export const SidebarContent = memo(function SidebarContent({
 	currentStem,
 	queue,
 	sessionPages,
+	agentRows,
 	folders,
 	onToggleAllFolders,
 	onToggleFolder,
@@ -41,6 +42,7 @@ export const SidebarContent = memo(function SidebarContent({
 	onShowLauncher,
 	onLoadFolder,
 	onLoadMoreFolder,
+	onLoadAgentRows,
 }: {
 	projects: ProjectInfo[];
 	currentProjectId: string | null;
@@ -51,6 +53,8 @@ export const SidebarContent = memo(function SidebarContent({
 	queue: SessionInfo[];
 	/** Per-Project lazily fetched history pages, keyed by projectId. */
 	sessionPages: Record<string, SessionFolderPage>;
+	/** Spawned rows fetched by directory hint, keyed by `agentRowsKey`. */
+	agentRows: Record<string, AgentRows>;
 	/** Per-Project folder state; missing entries default to an unfolded
 	 * attention list. */
 	folders: Record<string, FolderState>;
@@ -73,6 +77,8 @@ export const SidebarContent = memo(function SidebarContent({
 	onShowLauncher: () => void;
 	onLoadFolder: (projectId: string) => void;
 	onLoadMoreFolder: (projectId: string) => void;
+	/** Ask for one Project's agent directory (a spawner's children). */
+	onLoadAgentRows: (projectId: string, parentStem: string) => void;
 }) {
 	const queueByProject = useMemo(() => {
 		const map = new Map<string, SessionInfo[]>();
@@ -134,6 +140,7 @@ export const SidebarContent = memo(function SidebarContent({
 						folder={folders[project.id] ?? DEFAULT_FOLDER_STATE}
 						queueRows={queueByProject.get(project.id) ?? NO_SESSIONS}
 						page={sessionPages[project.id]}
+						agentRows={agentRows}
 						onToggle={onToggleFolder}
 						onOpenProject={onOpenProject}
 						onOpen={onOpenSession}
@@ -143,6 +150,7 @@ export const SidebarContent = memo(function SidebarContent({
 						onRetreat={onRetreatFolder}
 						onLoad={onLoadFolder}
 						onLoadMore={onLoadMoreFolder}
+						onLoadAgentRows={onLoadAgentRows}
 					/>
 				))}
 			</div>

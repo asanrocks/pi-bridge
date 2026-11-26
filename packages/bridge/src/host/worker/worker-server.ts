@@ -263,6 +263,7 @@ export async function serveWorkerConnection(
 						request.projectId,
 						request.max,
 						request.cursor ?? null,
+						request.parentStem ?? null,
 					)) as unknown as JsonValue,
 				);
 				return;

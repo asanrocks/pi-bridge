@@ -2406,6 +2406,56 @@ describe("daemon: session listing", () => {
 		ws.close();
 	});
 
+	it("lists the Project's own directory, and one spawner's children on the hint", async () => {
+		// History is the Project's own directory, so a spawned Session is never in
+		// a page — otherwise a page would spend its rows on children the sidebar
+		// hides. The hint names a spawner and reads exactly that one directory.
+		const { agentDir, a } = makeProjectRoots();
+		const { port } = await startDaemon({ agentDir, allow: [a], runtimeFactory: runtimeFactoryOf(stubMediator()) });
+		const projectId = basename(a).toLowerCase();
+
+		const spawner = writeSessionFile(a, agentDir, "spawner", "2026-01-01T00-00-00-000Z_spawner");
+		const child = writeSessionFile(a, agentDir, "child", `${spawner}/task_1`);
+		const grandchild = writeSessionFile(a, agentDir, "grandchild", `${child}/task_2`);
+
+		const ws = await openClient(port);
+		const frames = collectFrames(ws);
+
+		const page = (await waitForReply(frames, send(ws, { verb: "listSessions", projectId }))) as unknown as {
+			sessions: Array<{ stem: string }>;
+			hasMore: boolean;
+		};
+		expect(page.sessions.map((session) => session.stem)).toEqual([spawner]);
+		expect(page.hasMore).toBe(false);
+
+		const children = (await waitForReply(
+			frames,
+			send(ws, { verb: "listSessions", projectId, parentStem: spawner }),
+		)) as unknown as { sessions: Array<{ stem: string }>; hasMore: boolean; nextCursor?: unknown };
+		expect(children.sessions.map((session) => session.stem)).toEqual([child]);
+		// A directory is not a page: the fan-out is the whole answer.
+		expect(children.hasMore).toBe(false);
+		expect(children.nextCursor).toBeUndefined();
+
+		// One level only: the child's own children are the child's hint to read.
+		const grandchildren = (await waitForReply(
+			frames,
+			send(ws, { verb: "listSessions", projectId, parentStem: child }),
+		)) as unknown as { sessions: Array<{ stem: string }> };
+		expect(grandchildren.sessions.map((session) => session.stem)).toEqual([grandchild]);
+
+		// An address with no directory is an empty answer, not a failure: a child
+		// that never spawned anything is the normal case.
+		const empty = (await waitForReply(
+			frames,
+			send(ws, { verb: "listSessions", projectId, parentStem: "2026-01-01T00-00-00-000Z_silent" }),
+		)) as unknown as { ok: boolean; sessions: unknown[] };
+		expect(empty.ok).toBe(true);
+		expect(empty.sessions).toEqual([]);
+
+		ws.close();
+	});
+
 	it("reports the latest message and last activity from a durable file", async () => {
 		const { agentDir, a } = makeProjectRoots();
 		const stem = "2026-01-01T00-00-00-000Z_durable-latest";

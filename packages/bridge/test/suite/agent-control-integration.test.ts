@@ -224,8 +224,12 @@ describe("agent control integration", () => {
 		});
 
 		// Its row is titled by the canonical task name, not by the protocol envelope
-		// its first message happens to start with.
-		const childRow = (await worker.listSessions(project.id, 50, null)).sessions.find(
+		// its first message happens to start with. A page never lists it — a spawned
+		// Session is not history — so the row comes from the directory hint that
+		// names its spawner.
+		const page = await worker.listSessions(project.id, 50, null);
+		expect(page.sessions.some((row) => row.stem === child.ref.stem)).toBe(false);
+		const childRow = (await worker.listSessions(project.id, undefined, null, spawner.ref.stem)).sessions.find(
 			(row) => row.stem === child.ref.stem,
 		);
 		expect(childRow?.name).toBe("worker");

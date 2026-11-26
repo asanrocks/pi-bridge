@@ -62,6 +62,23 @@ export type SessionFolderPage =
 	| { kind: "ready"; sessions: SessionInfo[]; hasMore: boolean; nextCursor: SessionListCursor | null };
 
 // ---------------------------------------------------------------------------
+// Agent directories — the spawned rows a folder asks for by name. History is
+// the Project's own directory, so a spawned Session is never in a page; a
+// folder that draws a tree asks for the spawner's direct children instead
+// (architecture.md §2, the directory hint). One entry per
+// (projectId, spawner stem): a spawner's fan-out is small, so the reply is the
+// whole directory and there is no cursor.
+// ---------------------------------------------------------------------------
+
+export type AgentRows = { kind: "loading" } | { kind: "error" } | { kind: "ready"; sessions: SessionInfo[] };
+
+/** The cache key of one agent directory. NUL cannot appear in a stem, so the
+ * pair cannot collide with another. */
+export function agentRowsKey(projectId: string, parentStem: string): string {
+	return `${projectId}\u0000${parentStem}`;
+}
+
+// ---------------------------------------------------------------------------
 // Settle notices — the queue-wide completion signal (host/runtime.md §Queue publication).
 //
 // A queue delta is a sampled state, so a run shorter than the publication
@@ -151,6 +168,10 @@ export interface ProtocolSlice {
 	/** Sidebar folder pages (architecture.md §2), keyed by projectId. Absent = never
 	 * expanded (fetch on expand); reset on reconnect. */
 	sessionPages: Record<string, SessionFolderPage>;
+	/** Spawned rows fetched by directory hint, keyed by `agentRowsKey`. Absent =
+	 * never asked (a folder asks when it draws the spawner); reset on reconnect
+	 * and dropped when the Project's history is invalidated. */
+	agentRows: Record<string, AgentRows>;
 	/** The daemon's Project list (architecture.md §2): static configuration in the sense that
 	 * no gesture edits it, but a live set — a Worker registration joining or
 	 * withdrawing re-states it, so an open tab gains and loses Projects. */
@@ -284,7 +305,15 @@ export interface ProtocolSlice {
 		hasMore: boolean,
 		nextCursor?: SessionListCursor | null,
 	) => void;
-	/** Drop all sidebar folder pages (reconnect — the daemon may have restarted). */
+	/** Mark one agent directory as fetching. */
+	beginAgentRows: (key: string) => void;
+	/** Install one agent directory's rows. */
+	setAgentRows: (key: string, sessions: SessionInfo[]) => void;
+	/** Mark one agent directory's fetch as failed (a folder draws nothing; the
+	 * next history notice retries it). */
+	setAgentRowsError: (key: string) => void;
+	/** Drop all sidebar folder pages and agent directories (reconnect — the
+	 * daemon may have restarted). */
 	resetSessionPages: () => void;
 	setDevMode: (mode: boolean) => void;
 	/** Replace the document from the mirror's root (wire pipeline flushes,
@@ -345,6 +374,17 @@ function withoutPages(
 ): Record<string, SessionFolderPage> {
 	const next = { ...pages };
 	for (const projectId of projectIds) delete next[projectId];
+	return next;
+}
+
+/** Drop the agent directories of the Projects a delta invalidated, for the same
+ * reason as their pages: a settled or mutated child may have appeared, changed,
+ * or left the directory. */
+function withoutAgentRows(rows: Record<string, AgentRows>, projectIds: readonly string[]): Record<string, AgentRows> {
+	const next = { ...rows };
+	for (const key of Object.keys(next)) {
+		if (projectIds.some((projectId) => key.startsWith(`${projectId}\u0000`))) delete next[key];
+	}
 	return next;
 }
 
@@ -414,6 +454,7 @@ export const createProtocolSlice: StateCreator<ClientStore, [], [], ProtocolSlic
 	currentProjectId: null,
 	currentStem: null,
 	sessionPages: {},
+	agentRows: {},
 	projects: [],
 	daemonInfoRevision: 0,
 	daemonBuild: null,
@@ -456,6 +497,7 @@ export const createProtocolSlice: StateCreator<ClientStore, [], [], ProtocolSlic
 				visibleModels: info.visibleModels,
 				thinkingLevels: info.thinkingLevels,
 				sessionPages: removed.length > 0 ? withoutPages(s.sessionPages, removed) : s.sessionPages,
+				agentRows: removed.length > 0 ? withoutAgentRows(s.agentRows, removed) : s.agentRows,
 				// A Project served again is no longer a loss: the registration that
 				// claimed its id answered the question the notice was asking.
 				unavailableProjects:
@@ -493,6 +535,7 @@ export const createProtocolSlice: StateCreator<ClientStore, [], [], ProtocolSlic
 			queue: mergeQueueRows(s.queue, upsert, remove),
 			queueRevision: revision,
 			sessionPages: invalidateHistory.length > 0 ? withoutPages(s.sessionPages, invalidateHistory) : s.sessionPages,
+			agentRows: invalidateHistory.length > 0 ? withoutAgentRows(s.agentRows, invalidateHistory) : s.agentRows,
 		})),
 
 	noteSettlement: (notice) =>
@@ -628,7 +671,13 @@ export const createProtocolSlice: StateCreator<ClientStore, [], [], ProtocolSlic
 			};
 		}),
 
-	resetSessionPages: () => set({ sessionPages: {} }),
+	beginAgentRows: (key) => set((s) => ({ agentRows: { ...s.agentRows, [key]: { kind: "loading" } } })),
+
+	setAgentRows: (key, sessions) => set((s) => ({ agentRows: { ...s.agentRows, [key]: { kind: "ready", sessions } } })),
+
+	setAgentRowsError: (key) => set((s) => ({ agentRows: { ...s.agentRows, [key]: { kind: "error" } } })),
+
+	resetSessionPages: () => set({ sessionPages: {}, agentRows: {} }),
 
 	setDevMode: (devMode) => set({ devMode }),
 

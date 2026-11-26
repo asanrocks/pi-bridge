@@ -235,12 +235,14 @@ export class BridgeClient {
 		projectId: string,
 		max?: number,
 		cursor?: SessionListCursor | null,
+		parentStem?: string | null,
 	): Promise<RpcReplyOutcomeFor<"listSessions">> {
 		return this.call({
 			verb: "listSessions",
 			projectId,
 			...(max !== undefined ? { max } : {}),
 			...(cursor !== undefined && cursor !== null ? { cursor } : {}),
+			...(parentStem !== undefined && parentStem !== null ? { parentStem } : {}),
 		}).then(decodeListSessionsReply);
 	}
 

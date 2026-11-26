@@ -16,9 +16,14 @@
 //
 // A spawner that is not in the rows at hand (an archived parent whose page is
 // not loaded) leaves its children at depth 0 with the reference, as before:
-// nothing can nest under a row that is not rendered. Live agent rows arrive
-// without a place of their own (see `ProjectRows.agent`); they join this tree
-// and are never a group root unless their spawner is absent.
+// nothing can nest under a row that is not rendered. Spawned rows arrive
+// without a place of their own (see `ProjectRows.archived`); they join this
+// tree and are never a group root unless their spawner is absent.
+//
+// Order is by time, not by fetch: roots keep the queue's order for placed rows
+// (a decision orders those, never activity) and the page's newest-first order
+// for archived ones, while siblings under one spawner are always newest first.
+// The unplaced list arrives sorted, because its sources are fetched separately.
 //
 // Not every row is drawn: an unplaced row is ambient work, so it earns a place
 // only while it works or while the reader has it (or its spawner) open. See
@@ -94,9 +99,9 @@ function drawnRows(all: readonly SessionInfo[], view: SidebarView): SessionInfo[
 /** Build the three render groups from a Project's split rows, omitting the
  * ambient descendants the reader is not looking at (`drawnRows`). */
 export function buildSidebarTree(rows: ProjectRows, view: SidebarView): SidebarTree {
-	// The input order is the queue's (Inbox, then Later) followed by the history
-	// page; roots keep it, and siblings keep it among themselves.
-	const all = drawnRows([...rows.inbox, ...rows.later, ...rows.archived, ...rows.agent], view);
+	// The input order is the queue's (Inbox, then Later) followed by the unplaced
+	// rows, already newest first; roots keep it.
+	const all = drawnRows([...rows.inbox, ...rows.later, ...rows.archived], view);
 	const byStem = new Map(all.map((row) => [row.stem, row]));
 	const children = new Map<string, SessionInfo[]>();
 	const roots: SessionInfo[] = [];
@@ -114,6 +119,10 @@ export function buildSidebarTree(rows: ProjectRows, view: SidebarView): SidebarT
 		if (parent !== undefined) promotedParent.set(row.stem, parent);
 	}
 
+	// One spawner's children are a fan-out, not a queue: newest first, whichever
+	// place each child's own row carries.
+	for (const siblings of children.values()) siblings.sort(newestFirst);
+
 	const byPlace: Record<SessionLocation, RowedSession[]> = { inbox: [], later: [], archive: [] };
 	// One walk per root, appended into the root's own group: a descendant's place
 	// never opens a second copy, so every rendered row appears exactly once.
@@ -130,4 +139,14 @@ export function buildSidebarTree(rows: ProjectRows, view: SidebarView): SidebarT
 	};
 	for (const root of roots) walk(root, 0, byPlace[root.location]);
 	return { inbox: byPlace.inbox, later: byPlace.later, archived: byPlace.archive };
+}
+
+/** Sibling order: newest first, then stem descending, so one fan-out reads the
+ * same way on every render even when two children share an mtime. */
+function newestFirst(a: SessionInfo, b: SessionInfo): number {
+	const left = Date.parse(a.timestamp);
+	const right = Date.parse(b.timestamp);
+	if (left !== right) return right - left;
+	if (a.stem === b.stem) return 0;
+	return a.stem < b.stem ? 1 : -1;
 }

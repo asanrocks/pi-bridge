@@ -89,9 +89,11 @@ then draws such a row only while it is running or while the Session on screen is
 it or its spawner, so the slice is reachability rather than a permanent row. A
 user's prompt to the child promotes it like any other message. Dormant
 descendants are not derived, because finding them would mean walking the history
-the queue is not allowed to walk (host/runtime.md §Queue publication), so an
-unloaded child appears only in
-the archived tail.
+the queue is not allowed to walk (host/runtime.md §Queue publication). A spawned
+Session is not part of a history page either — its file is a directory down — so
+the browser asks for a spawner's directory when it draws that spawner
+(`parentStem` in host/runtime.md §Session listing) and receives its children
+whole, which is what puts an unloaded child under the Session being read.
 
 The child is also given `session_info` set to its task name. The file name
 carries it already; the row's title is the place a reader sees it, and without

@@ -527,8 +527,8 @@ export class Daemon {
 	}
 
 	private daemonVerbs: DaemonVerbs = {
-		listSessions: (projectId, max, cursor) =>
-			this.routing.require(projectId).service.listSessions(projectId, max, cursor ?? null),
+		listSessions: (projectId, max, cursor, parentStem) =>
+			this.routing.require(projectId).service.listSessions(projectId, max, cursor ?? null, parentStem ?? null),
 
 		listQueue: () => this.routing.listQueue(),
 

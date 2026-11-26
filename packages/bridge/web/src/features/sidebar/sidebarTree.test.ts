@@ -3,20 +3,23 @@
 // place: nesting follows the stems, so a child is drawn under its spawner even
 // when their places differ, and only a descendant more attentive than its
 // ancestor becomes a root of its own group. A row without a place of its own is
-// drawn only while it works or while the reader has it or its spawner open.
+// drawn only while it works or while the reader has it or its spawner open, and
+// siblings are newest first.
 // ============================================================================
 
 import { describe, expect, it } from "vitest";
 import type { SessionInfo, SessionLocation } from "../../../../src/model/index.ts";
 import { buildSidebarTree, parentStemOf, type SidebarView } from "./sidebarTree.ts";
 
-function row(stem: string, location: SessionLocation = "inbox", running = false): SessionInfo {
+const AT = "2026-01-01T00:00:00.000Z";
+
+function row(stem: string, location: SessionLocation = "inbox", at = AT, running = false): SessionInfo {
 	return {
 		projectId: "p",
 		sessionId: `id-${stem}`,
 		stem,
 		location,
-		timestamp: "2026-01-01T00:00:00.000Z",
+		timestamp: at,
 		...(running ? { activity: { kind: "responding" as const } } : {}),
 	};
 }
@@ -24,10 +27,10 @@ function row(stem: string, location: SessionLocation = "inbox", running = false)
 const NOTHING_OPEN: SidebarView = { viewedStem: null };
 
 function tree(
-	rows: { inbox?: SessionInfo[]; later?: SessionInfo[]; archived?: SessionInfo[]; agent?: SessionInfo[] },
+	rows: { inbox?: SessionInfo[]; later?: SessionInfo[]; archived?: SessionInfo[] },
 	view: SidebarView = NOTHING_OPEN,
 ) {
-	return buildSidebarTree({ inbox: [], later: [], archived: [], agent: [], ...rows }, view);
+	return buildSidebarTree({ inbox: [], later: [], archived: [], ...rows }, view);
 }
 
 const shape = (rows: ReturnType<typeof tree>["inbox"]) =>
@@ -63,10 +66,10 @@ describe("buildSidebarTree", () => {
 	});
 
 	it("draws a live agent row under its spawner while the reader is there", () => {
-		// The queue slice carries the live child as an archive row: it is visible
-		// while its tree is being read, but it is not an Inbox or Later member.
+		// A spawned Session has no place of its own, so it arrives unplaced: it is
+		// visible while its tree is being read, but not an Inbox or Later member.
 		const { inbox, archived } = tree(
-			{ inbox: [row("root")], agent: [row("root/worker", "archive")] },
+			{ inbox: [row("root")], archived: [row("root/worker", "archive")] },
 			{
 				viewedStem: "root",
 			},
@@ -87,14 +90,14 @@ describe("buildSidebarTree", () => {
 	it("hides an idle agent row once the reader moves elsewhere", () => {
 		// Ambient work does not accumulate in the rail: the child is still a Session
 		// with a file, it just does not own a row while nobody is looking at it.
-		const rows = { inbox: [row("root"), row("other")], agent: [row("root/worker", "archive")] };
+		const rows = { inbox: [row("root"), row("other")], archived: [row("root/worker", "archive")] };
 		expect(stems(tree(rows, { viewedStem: "other" }).inbox)).toEqual(["root", "other"]);
 		expect(stems(tree(rows, NOTHING_OPEN).inbox)).toEqual(["root", "other"]);
 	});
 
 	it("draws a busy agent row wherever the reader is", () => {
 		const { inbox } = tree(
-			{ inbox: [row("root")], agent: [row("root/worker", "archive", true)] },
+			{ inbox: [row("root")], archived: [row("root/worker", "archive", AT, true)] },
 			{
 				viewedStem: "elsewhere",
 			},
@@ -109,7 +112,7 @@ describe("buildSidebarTree", () => {
 		// Reading a spawned Session must not hide the row that says where the
 		// reader is; its own children are drawn with it.
 		const { inbox } = tree(
-			{ inbox: [row("root")], agent: [row("root/worker", "archive"), row("root/worker/leaf", "archive")] },
+			{ inbox: [row("root")], archived: [row("root/worker", "archive"), row("root/worker/leaf", "archive")] },
 			{ viewedStem: "root/worker" },
 		);
 		expect(shape(inbox)).toEqual([
@@ -124,7 +127,7 @@ describe("buildSidebarTree", () => {
 		// not their workers.
 		const rows = {
 			inbox: [row("root")],
-			agent: [row("root/worker", "archive"), row("root/worker/leaf", "archive")],
+			archived: [row("root/worker", "archive"), row("root/worker/leaf", "archive")],
 		};
 		expect(stems(tree(rows, { viewedStem: "root" }).inbox)).toEqual(["root", "root/worker"]);
 	});
@@ -182,7 +185,7 @@ describe("buildSidebarTree", () => {
 	});
 
 	it("leaves a child whose spawner is not rendered at depth 0 with the reference", () => {
-		// The parent's page is not loaded: nothing can nest under a row that is not
+		// The parent's row is not loaded: nothing can nest under a row that is not
 		// on screen, and the jump still knows the address.
 		const { inbox } = tree({ inbox: [row("root/child")] });
 		expect(shape(inbox)).toEqual([["root/child", 0, 0]]);
@@ -190,8 +193,25 @@ describe("buildSidebarTree", () => {
 		expect(inbox[0].promotedParent).toBeUndefined();
 	});
 
-	it("keeps the input order among siblings and roots", () => {
+	it("keeps the input order among roots", () => {
+		// Placed roots are the queue's order (a decision orders those) and archived
+		// roots arrive newest first from the split.
 		const { inbox } = tree({ inbox: [row("root/b"), row("root"), row("root/a")] });
 		expect(inbox.map((r) => r.session.stem)).toEqual(["root", "root/b", "root/a"]);
+	});
+
+	it("orders siblings newest first even when their places differ", () => {
+		// A spawner's fan-out has no queue order of its own: two children that
+		// arrived from different places read by time, not by which list fetched
+		// them.
+		const { inbox } = tree(
+			{
+				inbox: [row("root")],
+				later: [row("root/older", "later", "2026-01-01T00:00:00.000Z")],
+				archived: [row("root/newer", "archive", "2026-03-01T00:00:00.000Z")],
+			},
+			{ viewedStem: "root" },
+		);
+		expect(stems(inbox)).toEqual(["root", "root/newer", "root/older"]);
 	});
 });
