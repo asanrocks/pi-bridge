@@ -1,0 +1,406 @@
+/* HistoryPane — the graph's own styles. Container surfaces (rail /
+   fullscreen overlay / peek drawer / edge-reveal strip) live in
+   render/PaneShell.module.css; the header stays here (the pane's own
+   chrome). */
+
+/* ── Header ──────────────────────────────────────────────────────────────
+   Matches the Sidebar's .sidebarSectionHeader: a quiet uppercase label with
+   an action button in the right slot. No chrome bar / border-bottom, so the
+   two panes share a top-edge treatment. 12px from the viewport top — the
+   gap the former .pane padding-top + header margin added up to. */
+.header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin-top: 12px;
+	padding: 4px var(--action-col) 4px 13px;
+	flex-shrink: 0;
+}
+
+/* Quiet uppercase label in the header slot the tab strip used to own. */
+.title {
+	font-size: var(--fs-xs);
+	font-weight: 600;
+	color: var(--color-muted-foreground);
+	text-transform: uppercase;
+	letter-spacing: var(--tracking-caps);
+}
+
+/* Peek: the drawer covers the TopBar, so its action has to take over the TopBar
+   clock's box instead of sitting in the quiet header row the rail and fullscreen
+   use. Both halves are the band's own names — its padding and its control box —
+   so the corner control never shifts between the hover target and the drawer it
+   opens. The Sidebar's .overlayHeader is the same two names for the hamburger. */
+.headerPeek {
+	margin-top: 0;
+	padding: var(--topbar-pad-y) var(--topbar-pad-x) 0;
+}
+
+.headerPeek .closeBtn {
+	width: var(--control-box);
+	height: var(--control-box);
+}
+
+/* Close button — the same pane-header action the Sidebar's .sidebarAddBtn (+)
+   uses, so the two panes' header buttons read as a matched pair. */
+.closeBtn {
+	composes: ghost from "../../render/buttons.module.css";
+	width: var(--control-box-sm);
+	height: var(--control-box-sm);
+}
+
+.scroll {
+	flex: 1;
+	overflow-y: auto;
+	overflow-x: auto;
+	/* Breathing room lives here, not on .content: padding on a positioned
+	   container becomes the origin for its absolutely-positioned children
+	   (padding box), which would desync the SVG (top:0) from the DOM rows.
+	   Keeping .content padding-free makes both share the same origin. */
+	padding: 8px 0;
+}
+
+/* Content canvas — SVG + absolutely-positioned rows share this coordinate space.
+   Width is at least the pane (fills it) and at least the JS-computed canvas
+   width (--canvas-w: graph gutter + time column + a guaranteed readable text
+   slice), whichever is larger — so wide lane graphs overflow .scroll, which
+   scrolls horizontally instead of squeezing the text off-canvas. The rows'
+   right edge is bound to this width via left:0/right:0. */
+.content {
+	position: relative;
+	min-height: 100%;
+	width: max(100%, var(--canvas-w, 100%));
+}
+
+.graph {
+	position: absolute;
+	left: 0;
+	top: 0;
+	pointer-events: none;
+}
+
+.lineageLine {
+	stroke: var(--color-border);
+	stroke-width: 1.5;
+	stroke-linecap: round;
+}
+
+.forkCurve {
+	stroke: var(--color-border);
+	stroke-width: 1.5;
+	fill: none;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+/* Node row — a flex container spanning graph gutter + meta + text. The dot
+   stays absolutely positioned in the gutter at the node's lane (aligns with
+   the SVG); .graphGutter is a transparent flex spacer that reserves the
+   gutter width so columns start after the graph. Select-none: the row is a
+   nav control (the same text stays selectable in the conversation). */
+.row {
+	position: absolute;
+	left: 0;
+	right: 0;
+	display: flex;
+	align-items: center;
+	gap: var(--col-gap, 8px);
+	padding: 0 var(--row-right-pad, 12px) 0 0;
+	background: none;
+	border: none;
+	text-align: left;
+	cursor: pointer;
+	font-family: inherit;
+	color: var(--color-foreground);
+	user-select: none;
+}
+
+.row:hover {
+	background: color-mix(in srgb, var(--color-muted-foreground) 12%, transparent);
+}
+
+.rowDisabled {
+	cursor: default;
+	opacity: 0.6;
+}
+
+.rowDisabled:hover {
+	background: none;
+}
+
+/* Rendered (peeked) path — translucent neutral so the lanes stay visible
+   under the highlight. Declared before .rowOnPath so a row on BOTH paths
+   keeps the live accent: the accent then visually ends at the fork point. */
+.rowOnRenderedPath {
+	background: color-mix(in srgb, var(--color-muted-foreground) 8%, transparent);
+}
+
+.rowOnRenderedPath:hover {
+	background: color-mix(in srgb, var(--color-muted-foreground) 14%, transparent);
+}
+
+.rowOnPath {
+	background: color-mix(in srgb, var(--color-accent) 5%, transparent);
+}
+
+.rowOnPath:hover {
+	background: color-mix(in srgb, var(--color-accent) 10%, transparent);
+}
+
+.rowCurrent {
+	background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+}
+
+.rowCurrent:hover {
+	background: color-mix(in srgb, var(--color-accent) 16%, transparent);
+}
+
+/* Dot cell — positioned in the graph gutter at the node's lane. */
+.dotCell {
+	position: absolute;
+	top: 50%;
+	transform: translateY(-50%);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	height: 100%;
+	pointer-events: none;
+}
+
+.dot {
+	width: 10px;
+	height: 10px;
+	border-radius: 50%;
+	background: var(--color-background);
+	border: 2px solid var(--color-muted-foreground);
+	box-sizing: border-box;
+}
+
+.dotOnPath {
+	border-color: var(--color-accent);
+}
+
+.dotCurrent {
+	background: var(--color-accent);
+	border-color: var(--color-accent);
+}
+
+/* Graph gutter spacer — transparent flex item reserving the graph's pixel
+   width so the meta/text columns start after the SVG. Width set inline via
+   --gutter-width (the gap + graph width). Click-through so the row's click
+   handler catches gutter clicks (dot has its own pointer-events:none). */
+.graphGutter {
+	flex: 0 0 auto;
+	width: var(--gutter-width, 0px);
+	height: 100%;
+	pointer-events: none;
+}
+
+/* Time column — fixed-width, left-aligned immediately after the graph so
+   every row's timestamp aligns in a crisp vertical column regardless of
+   preview length. The width is the label ladder's longest form, published from
+   the row geometry (scaled with the display zoom); the fallback matches the
+   unscaled constant. Tabular numerals keep 09:07 and 23:59 the same width. */
+.timeCol {
+	flex: 0 0 auto;
+	width: var(--time-col-w, 84px);
+	min-width: 0;
+	overflow: hidden;
+}
+
+.timeText {
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+/* Text column — owns the flex remainder, truncates with CSS ellipsis. No JS
+   preview slicing: ellipsis bounds the row's right edge by the viewport. */
+.textCol {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+}
+
+.textInner {
+	display: block;
+	font-size: var(--fs-sm);
+	color: var(--color-foreground);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* Label tag — a user-defined bookmark (pi label entry) resolved onto the
+   row's user message, at the beginning of the message preview. Accent-tinted
+   (text, fill, border) so it reads as a marker rather than more muted
+   metadata; bounded and ellipsized, the full label is the hover tooltip. */
+.labelTag {
+	flex: 0 0 auto;
+	max-width: 120px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: var(--fs-xs);
+	font-weight: 500;
+	color: var(--color-accent);
+	background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+	border: 1px solid color-mix(in srgb, var(--color-accent) 35%, transparent);
+	border-radius: var(--radius-xs);
+	padding: 0 6px;
+	line-height: 16px;
+	margin-right: 6px;
+}
+
+/* Superseded badge — compact "+N" chip in its own flex slot before the text.
+   Present only on keepers with folded turns; an absent badge leaves no gutter
+   so text reclaims the space. Fixed width keeps the text column's left edge
+   stable across rows that share a branch point.
+   The chrome (cursor, border, padding, the dim ink pair, the hover ink) composes
+   the `dim` tier — this chip restates no tier state. Its one host decision is
+   the surface: it rests on `--color-muted` (a tinted chip reads on the row,
+   unlike the header's bordered label chip), and the hover steps that surface
+   from the ink at `--state-fill-alpha` — the state-layer recipe, mixed into the
+   opaque base so the step keeps the chip's hue — instead of painting the
+   hairline token, whose single job is separating surfaces.
+   The badge is the only interactive child of the row (the row itself is a
+   div role=button); re-enable pointer events here so clicks toggle the
+   popover instead of navigating. The open state (accent tint) is unlayered and
+   outranks the composed tier. */
+.supersededBadge {
+	composes: dim from "../../render/buttons.module.css";
+	flex: 0 0 auto;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: var(--superseded-badge-w, 28px);
+	height: 18px;
+	font-size: var(--fs-xs);
+	background: var(--color-muted);
+	border-radius: var(--radius-xs);
+	white-space: nowrap;
+	line-height: 1;
+	pointer-events: auto;
+	font-variant-numeric: tabular-nums;
+}
+
+@media (hover: hover) {
+	.supersededBadge:hover {
+		background: color-mix(in srgb, var(--color-foreground) var(--state-fill-alpha), var(--color-muted));
+	}
+}
+
+.supersededBadgeOpen {
+	color: var(--color-foreground);
+	background: color-mix(in srgb, var(--color-accent) 25%, transparent);
+}
+
+.supersededBadgeOpen:hover {
+	background: color-mix(in srgb, var(--color-accent) 35%, transparent);
+}
+
+/* Superseded popover — overlay below the keeper row, above subsequent rows.
+   Anchors at the gutter end + time column (under the +N chip) and extends
+   rightward into the text area where the visual mass is, capped so it can't
+   run off the pane's right edge on early rows.
+
+   The surface is the shared overlay spec (render/Popover.module.css); only the
+   position is local, because the disclosure is in flow and must scroll with the
+   rows it belongs to rather than hang in the viewport. */
+.supersededPopover {
+	composes: surface from "../../render/Popover.module.css";
+	position: absolute;
+	z-index: 10;
+	padding: 4px;
+	min-width: 200px;
+	max-width: min(320px, calc(100% - 16px));
+}
+
+.supersededRow {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	background: none;
+	border: none;
+	padding: 4px 6px;
+	text-align: left;
+	cursor: pointer;
+	color: var(--color-foreground);
+	font-family: inherit;
+	font-size: var(--fs-xs);
+	user-select: none;
+}
+
+.supersededRow:hover {
+	background: var(--color-muted);
+}
+
+.supersededRow:disabled {
+	opacity: 0.6;
+	cursor: default;
+}
+
+.supersededDot {
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	border: 1.5px solid var(--color-muted-foreground);
+	box-sizing: border-box;
+	flex-shrink: 0;
+}
+
+.supersededText {
+	flex: 1;
+	min-width: 0;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.supersededTime {
+	color: var(--color-muted-foreground);
+	font-variant-numeric: tabular-nums;
+	flex-shrink: 0;
+}
+
+/* Empty-state placeholder — the wire-confirmed empty graph only; while the
+   document is unconfirmed the skeleton below renders instead. */
+.empty {
+	flex: 1;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--color-muted-foreground);
+	font-size: var(--fs-lg);
+	padding: 48px 0;
+}
+
+/* Pending placeholder (loading tri-state): graph-row-shaped bars at the
+   pane's fixed row height, previewing the layout the graph will fill. */
+.skeleton {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 12px;
+}
+
+.skeletonRow {
+	height: 16px;
+	width: min(75%, 260px);
+	border-radius: var(--radius-sm);
+	background: var(--color-muted);
+	animation: streaming-pulse 1.5s infinite;
+}
+
+.skeletonRow[data-short="true"] {
+	width: min(45%, 160px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.skeletonRow {
+		animation: none;
+	}
+}

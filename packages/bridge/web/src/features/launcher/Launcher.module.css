@@ -1,0 +1,331 @@
+/* Launcher — the home view (unattached). Fills the conversation column.
+   Down states center a full panel; the connected state is either the
+   Project home (compose card) or the global Project + active-session lists.
+   Reuses sidebar row language (gap + typography, no hairlines) and the
+   design tokens defined in app/index.css. */
+
+.launcher {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 16px 8px;
+	overflow-y: auto;
+}
+
+.header {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 0 6px 6px;
+	/* Control chrome (label + [+]) — app surfaces, not document text. */
+	user-select: none;
+}
+
+.headerTitle {
+	flex: 1;
+	font-size: var(--fs-sm);
+	font-weight: bold;
+	text-transform: uppercase;
+	color: var(--color-muted-foreground);
+	letter-spacing: var(--tracking-caps);
+}
+
+/* Empty state (no projects / no active sessions, connected). */
+.empty {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	text-align: center;
+	padding: 32px;
+}
+
+.emptyTitle {
+	font-size: var(--fs-lg);
+	font-weight: 500;
+	color: var(--color-muted-foreground);
+}
+
+.emptyHint {
+	font-size: var(--fs-md);
+	color: var(--color-muted-foreground);
+}
+
+/* Instance rows. */
+.rows {
+	display: flex;
+	flex-direction: column;
+	gap: 0;
+}
+
+/* A read-only row: the Project a withdrawn Worker took away. Same row
+   geometry as an openable one, without the pointer or the hover fill —
+   there is no gesture that works while nothing serves the id. */
+.rowStatic {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 8px 6px;
+	border-radius: var(--radius-sm);
+	user-select: none;
+}
+
+.rowLost {
+	display: inline-flex;
+	align-items: center;
+	margin-top: 2px;
+	color: var(--color-muted-foreground);
+	flex-shrink: 0;
+	line-height: 1;
+}
+
+.rowBody {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.rowReason {
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+	flex-shrink: 0;
+}
+
+/* The link's reason, on the row's second line: plain truncation (the path
+   rule's head-truncation would hide the start of a sentence). */
+.rowReasonText {
+	font-size: var(--fs-sm);
+	color: var(--color-muted-foreground);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+}
+
+/* Instance rows — the whole row is the button, so it reads as app chrome:
+   no selection on tap/drag. The cwd and preview spans opt back in below
+   (paths and message text are copy targets). */
+.row {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 8px 6px;
+	border-left: 3px solid transparent;
+	border-radius: var(--radius-sm);
+	cursor: pointer;
+	user-select: none;
+}
+
+.row:hover,
+.row:focus-within {
+	background: var(--color-muted);
+}
+
+.dot {
+	display: inline-block;
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--color-success);
+	flex-shrink: 0;
+	margin-top: 7px;
+}
+
+.dotStreaming {
+	background: var(--color-streaming);
+}
+
+/* Later: the accent tint, distinct from the Inbox green — still open, but not
+   next. */
+.dotLater {
+	background: var(--color-accent);
+}
+
+/* The Later chip: same treatment as .streaming, muted. */
+.later {
+	font-size: var(--fs-xs);
+	color: var(--color-accent);
+	font-weight: 500;
+	flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.dotStreaming {
+		animation: streaming-pulse 1.5s infinite;
+	}
+}
+
+.rowMain {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	/* button reset */
+	background: none;
+	border: none;
+	padding: 0;
+	text-align: left;
+	cursor: pointer;
+	color: inherit;
+	font-family: inherit;
+}
+
+.rowLine1 {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	min-width: 0;
+}
+
+.rowName {
+	font-size: var(--fs-md);
+	font-weight: 500;
+	color: var(--color-foreground);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	flex-shrink: 1;
+	min-width: 0;
+}
+
+.rowCwd {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	flex-shrink: 1;
+	min-width: 0;
+	/* Head-truncate on overflow: keep the path tail (the discriminative end —
+	   project dir) visible and clip from the left. direction: rtl moves the
+	   ellipsis to the left edge; text-align: left keeps fitting text at the
+	   row's left flow; <bdi> isolates the LTR path so neutrals (/, ~, .) at
+	   the edges don't attach to the RTL paragraph direction. */
+	direction: rtl;
+	text-align: left;
+	/* Copy target (path) — opts back in against the row's select-none. */
+	user-select: text;
+}
+
+.streaming {
+	font-size: var(--fs-xs);
+	color: var(--color-streaming);
+	font-weight: 500;
+	flex-shrink: 0;
+}
+
+.rowTime {
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+	flex-shrink: 0;
+	margin-left: auto;
+}
+
+/* The preview line: the running tool's chip, then the words (see the sidebar
+   row's second line — one spec, two hosts). */
+.rowPreview {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	font-size: var(--fs-sm);
+	color: var(--color-muted-foreground);
+	/* Copy target (message text) — opts back in against the row's none. */
+	user-select: text;
+}
+
+/* The words take the truncation; a clipped chip would read as a broken shape. */
+.rowPreviewText {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+}
+
+/* ── Build footer ─────────────────────────────────────────────────────── */
+/* The version line: meta ink at the bottom of the launcher, quiet enough to
+   ignore until something looks wrong. It is a copy control, so it takes the
+   `quiet` fold-label tier — words in a quiet slot, no hover fill behind a line
+   of text — and only its own placement and measure are local. */
+.buildFooter {
+	composes: quiet from "../../render/buttons.module.css";
+	margin-top: auto;
+	align-self: flex-start;
+	max-width: 100%;
+	padding: 12px 6px 0;
+	font-family: inherit;
+	font-size: var(--fs-xs);
+	font-variant-numeric: tabular-nums;
+	text-align: left;
+	overflow-wrap: anywhere;
+}
+
+/* The builds disagree: the connection control is the state, this is the fact
+   that makes it diagnosable, so it takes the same warning hue. Re-asserted on
+   hover so the pointer never mutes it. */
+.buildFooterDiffers {
+	color: var(--color-warning);
+}
+
+.buildFooterDiffers:hover {
+	color: var(--color-warning);
+}
+
+/* ── Down states (connecting / reconnecting / unreachable / init_failed) ─ */
+
+.state {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	padding: 32px;
+	text-align: center;
+}
+
+/* The failed phase's mark. A 20-slot glyph, not the 32px character it replaces:
+   the slot ladder ends at 20 and a free number per hero mark is exactly the drift
+   the ladder exists to stop. It inherits the panel's ink, as the character did. */
+.stateWarn {
+	display: inline-flex;
+	align-items: center;
+	line-height: 1;
+}
+
+.stateTitle {
+	font-size: var(--fs-lg);
+	font-weight: 500;
+	color: var(--color-foreground);
+}
+
+.stateSub {
+	font-size: var(--fs-md);
+	color: var(--color-muted-foreground);
+	max-width: 32rem;
+}
+
+.stateHint {
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+	margin-top: 4px;
+}
+
+.stateBtn {
+	composes: filled from "../../render/buttons.module.css";
+	margin-top: 8px;
+	padding: 8px 16px;
+	min-height: 36px;
+	font-size: var(--fs-md);
+	font-family: inherit;
+	font-weight: 600;
+	border-radius: var(--radius-md);
+	flex-shrink: 0;
+}
