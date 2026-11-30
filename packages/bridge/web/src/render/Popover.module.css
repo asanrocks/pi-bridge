@@ -1,0 +1,71 @@
+/* ============================================================================
+   Popover — backdrop and panel chrome for every anchored surface.
+
+   Geometry lives here and nowhere else: the panel resolves its own insets from
+   the trigger's `anchor-name` (set by render/Popover.tsx while the panel
+   exists), so a consumer picks a placement, never an offset. Sides are
+   physical because `<anchor-side>` has no `inline-start`.
+
+   The surface is one spec (`--color-popover-bg` above the portal tier,
+   `--color-portal-border`, `--radius-md`, `--shadow-2`) and the outer pad is one
+   value; a consumer that needs inner padding pads its own content, because the
+   panel's box is chrome and its body is content.
+   ========================================================================== */
+
+/* The dismiss target. It stays under the panel (`--z-portal` vs +1) and is
+   transparent: it exists to catch the click that means "close". */
+.backdrop {
+	position: fixed;
+	inset: 0;
+	z-index: var(--z-portal);
+	background: none;
+	border: none;
+	padding: 0;
+	margin: 0;
+}
+
+/* A panel inside a pane's stacking context (the viewer's endpoint lists)
+   numbers itself locally; the shell ladder would lift it out of its pane. */
+.backdrop[data-layer="local"] {
+	z-index: 1;
+}
+
+/* The overlay surface itself: tone, hairline, radius, elevation. Shared with the
+   History pane's in-flow disclosure, which positions itself from row pitch and
+   so cannot compose the panel's geometry. */
+.surface {
+	background: var(--color-popover-bg);
+	border: 1px solid var(--color-portal-border);
+	border-radius: var(--radius-md);
+	box-shadow: var(--shadow-2);
+}
+
+.panel {
+	composes: surface;
+	position: fixed;
+	position-anchor: --pi-popover;
+	top: calc(anchor(bottom) + 4px);
+	left: anchor(left);
+	position-try-fallbacks: flip-inline, flip-block;
+	z-index: calc(var(--z-portal) + 1);
+	max-height: min(320px, calc(100vh - 32px));
+	overflow-y: auto;
+	padding: 4px;
+}
+
+.panel[data-layer="local"] {
+	z-index: 2;
+}
+
+.panel[data-align="end"] {
+	left: auto;
+	right: anchor(right);
+}
+
+/* Open upward: the panel's bottom edge sits on the trigger's top edge, so a
+   control at the bottom of the viewport (the compose card) opens into the
+   conversation instead of off-screen. `flip-block` still rescues it. */
+.panel[data-placement="above"] {
+	top: auto;
+	bottom: calc(anchor(top) - 4px);
+}

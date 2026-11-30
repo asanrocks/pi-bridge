@@ -1,0 +1,289 @@
+/* Cascade layer order — repeated in app/index.css, and it has to be in both.
+   A layer's priority is fixed by the first appearance of its name in the
+   *bundled* stylesheet, and this file is inlined into each consumer by
+   `composes`; those copies reach the CSS chunk BEFORE index.css does (the
+   served build opens with this file's first bytes, while `@layer base` and
+   `@layer utilities` land 190KB later). Declaring the order only in index.css
+   therefore registered `control` first, which made preflight's
+   `button { color: inherit; background-color: transparent }` outrank every
+   ghost rule — the ink went to the document colour and the hover fill
+   vanished. The statement is idempotent, so both carriers declare the full
+   list and whichever lands first wins; a statement that only appears after
+   some rules is too late. scripts/check-bridge-styling-tokens.mjs requires
+   this line in every file that opens a `control` layer.
+
+   `control` sits between `components` and `utilities`: a host's own (unlayered)
+   rule beats the shared control spec, the shared spec beats preflight, and a
+   utility class on a control still wins. `@layer` statements are the one
+   at-rule the spec allows before `@import`. */
+@layer theme, base, components, control, utilities;
+
+/* ============================================================================
+   Ghost control — the one spec for a chromeless control, with the two dimmer
+   ink variants (`dim`, `quiet`) below it. See web/design.md,
+   "Iconography and control surfaces".
+
+   Feature modules adopt it with
+   `composes: ghost from "../../render/buttons.module.css";`
+   so the reset and the states have one declaration site without leaking a
+   global utility class into index.css.
+
+   Everything sits in the `control` cascade layer on purpose. `composes` does
+   not link rules: the bundler inlines a copy of this module into every
+   consumer, so the copies land between — and after — host rules and the last
+   copy wins the plain-class cascade. That silently stripped host padding
+   (`.composerValueBtn`'s 4px 6px lost to this file's `padding: 0`) in the
+   production build while the dev server, which injects one copy first, looked
+   correct. Unlayered declarations beat layered ones whatever their order or
+   specificity, so a host always keeps its own box, hue, and disabled rule,
+   while a host that says nothing about a property inherits this spec.
+
+   The layer's *priority* is declared at the top of this file, not in
+   index.css — see that note.
+
+   The statement above is not decoration: without it `control` lands ahead of
+   Tailwind's `base`, and preflight's `button { color: inherit }` outranks the
+   ghost ink.
+
+   A control paints no border and no background at rest: its only ink is the
+   glyph. State lives in that ink plus one fill derived from it, because the
+   `--color-muted` surface token is 1.20:1 against the page tone — below the
+   threshold where a fill reads as a change. The fill's strength is
+   `--state-fill-alpha` rather than a literal, so the number has one home; see
+   that token's note in index.css for the contrast it is sized to.
+   ========================================================================= */
+
+@layer control {
+	.ghost {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		padding: 0;
+		border: none;
+		border-radius: var(--radius-sm);
+		background: none;
+		color: var(--color-secondary);
+		cursor: pointer;
+		user-select: none;
+		transition: var(--state-transition);
+	}
+
+	/* One class selector per state, so a host's own single-class `:hover`
+	   override (`background: var(--color-surface-raised)` on a floating chip, an
+	   error hue on a recovery button) wins. Hover is scoped to hover-capable
+	   inputs so a tap never leaves the fill behind on touch. */
+	@media (hover: hover) {
+		.ghost:hover {
+			color: var(--color-foreground);
+			background: color-mix(in srgb, currentColor var(--state-fill-alpha), transparent);
+		}
+	}
+
+	.ghost:focus-visible {
+		color: var(--color-foreground);
+		background: color-mix(in srgb, currentColor var(--state-fill-alpha), transparent);
+	}
+
+	/* Two engaged states, one difference between them:
+	   - `aria-pressed` is state about the thing the control stands for (this
+	     row's pin is set). Ink only: the glyph already says it, and a chip
+	     behind every pinned row turns a column of state into a column of
+	     buttons.
+	   - `data-on` is a control that stays engaged (this toolbar's wrap is on).
+	     It takes the fill too, so the row reads as a pressed tool.
+	   Neither repaints on hover past its own hue. */
+	.ghost[aria-pressed="true"],
+	.ghost[data-on] {
+		color: var(--color-accent);
+	}
+
+	.ghost[data-on] {
+		background: color-mix(in srgb, currentColor var(--state-fill-alpha), transparent);
+	}
+
+	@media (hover: hover) {
+		.ghost[aria-pressed="true"]:hover,
+		.ghost[data-on]:hover {
+			color: var(--color-accent);
+		}
+	}
+
+	/* Disabled resets the fill *and* the ink: Chrome still matches `:hover` on a
+	   disabled button, so an ink-only reset leaves the hover hue behind under the
+	   opacity. */
+	.ghost:disabled {
+		color: var(--color-secondary);
+		background: none;
+		opacity: 0.4;
+		cursor: default;
+	}
+}
+
+/* ============================================================================
+   `dim` and `quiet` — the ghost's two dimmer ink steps, declared here for the
+   same reason as the tier itself.
+
+   A host that wants a rest ink dimmer than `--color-secondary` states it here
+   rather than in its own module, because a host declaration is unlayered and
+   therefore outranks the layered `.ghost:hover` — the same precedence that
+   makes the layer order above matter. A host-declared `color` froze the ink at
+   rest and left only the fill moving, so the fill carried a state the ink had
+   stopped reporting (the `Projects` label toggle, whose hover painted a
+   rectangle over unmoving caps, was this bug). Composing a variant keeps the
+   ink step inside the layer that wins.
+
+   `dim` is the meta ink for an icon control: --color-muted-foreground is the
+   meta tone (a full step below the tier's rest ink), which is what a glyph in a
+   dense row wants, and the fill stays because the fill is the icon control's
+   channel.
+
+   `quiet` is the same ink for a fold label — words that have to sit in a header
+   as a label rather than as a chip — and it drops the hover fill with it.
+   ========================================================================= */
+
+@layer control {
+	.dim {
+		composes: ghost;
+		color: var(--color-muted-foreground);
+	}
+
+	.quiet {
+		composes: dim;
+		background: none;
+	}
+
+	/* The ink step is `.ghost:hover`'s, and it applies again because the ink now
+	   lives in this layer. Only the fill is suppressed, and only while the
+	   control is not engaged — an engaged verb keeps `data-on`'s fill. */
+	@media (hover: hover) {
+		.quiet:hover:not([data-on]) {
+			background: none;
+		}
+	}
+}
+
+/* ============================================================================
+   `floating` and `floatingOnImage` — the floating-chip category: a glyph-only
+   ghost control that hovers over content, so it keeps a container (see
+   web/design.md, "A control that floats over content keeps a container").
+   This is the recipe's one home: a host composes it and states only what is
+   local — placement, box, and reveal.
+
+   Over uniform content (page tone, a card): opaque `--color-surface-raised`
+   fill plus `--shadow-chip`. The fill alone is 1.05:1 on the page, so the
+   half-pixel ring in the shadow is what makes the chip a shape rather than a
+   hole in the text; a bare ghost is only legible on a stable surface, and
+   content is not one.
+
+   Over an image: the luminance beneath is arbitrary, so the boundary clears
+   3:1 on its own (`--color-border-control` ring) and a drop shadow says
+   nothing against a photograph.
+
+   Hover is a state layer on the chip's own surface *plus* the ink step: the
+   fill moves to `--color-surface-raised-hover` and the glyph goes `secondary`
+   → `foreground`. A glyph-only step is one channel out of two, and it reads
+   dim: the chip is a surface, so the surface has to answer the pointer. The
+   layer is mixed into the opaque base rather than laid on as a translucent
+   fill, because a chip over content may never show the text beneath it — the
+   reason this recipe restates its background at all, at the same specificity
+   as the ghost hover fill — and it is mixed from the ink rather than named as
+   a surface tone, so the hover keeps the chip's hue instead of turning a warm
+   block over a cool page. A *persistent* member (the jump button) steps
+   elevation as well: it is already visible, so hover must read as liveness
+   rather than as the reveal.
+
+   The host owns reveal and hit-testing: a chip revealed by fading in gates
+   `pointer-events` on the same rule (an invisible box that still answers
+   clicks copies the message a tap meant to place a caret in), and on a coarse
+   pointer an always-visible chip leaves the text box rather than overlaying
+   it. Both are prose in web/design.md because the reveal's ancestor differs per
+   host and cannot live here.
+   ========================================================================= */
+
+@layer control {
+	/* The glyph-only chip box: every Copy control in the app is this one box, so
+	   the header's, the card cluster's, the message chip's, and the Markdown
+	   code-block chip's are the same control in the same place. 24 rather than
+	   the row ladder's 28 is the glyph's decision — the Copy mark is wide and
+	   squat, so 28 leaves its ink at 27% of the box height. A host whose row
+	   needs another size states it (the jump button's 36). */
+	.chip {
+		composes: ghost;
+		width: var(--chip-box);
+		height: var(--chip-box);
+	}
+
+	.floating {
+		composes: chip;
+		background: var(--color-surface-raised);
+		box-shadow: var(--shadow-chip);
+	}
+
+	@media (hover: hover) {
+		.floating:hover {
+			background: var(--color-surface-raised-hover);
+		}
+	}
+
+	.floatingOnImage {
+		composes: chip;
+		background: var(--color-surface-raised);
+		border: 1px solid var(--color-border-control);
+	}
+
+	@media (hover: hover) {
+		.floatingOnImage:hover {
+			background: var(--color-surface-raised-hover);
+		}
+	}
+}
+
+/* ============================================================================
+   Outlined and filled — the other two text tiers, declared here for the same
+   reason as the ghost: a tier is a mechanism, so a feature composes it instead
+   of restating its states.
+
+   `outlined` is the tier for a control that carries words: a glyph marks itself
+   as actionable, and a word cannot, so the boundary is what says "this is a
+   control" rather than a host container lending it one. It is the lightest
+   compliant boundary (`--color-border-control`, 3:1) and the box never fills,
+   shadows, or resizes on hover — the states are still the ghost's ink.
+
+   `filled` is the surface's primary command and nothing else — Send, Stop, a
+   dialog's confirm, the compare menu's Apply, a down-state Retry. Box and symbol
+   agree on weight (Send and Stop are also transport solids); every other text
+   control is outlined and every glyph-only one is a ghost.
+   ========================================================================= */
+
+@layer control {
+	.outlined {
+		composes: ghost;
+		border: 1px solid var(--color-border-control);
+	}
+
+	.filled {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		border: 1px solid transparent;
+		border-radius: var(--radius-sm);
+		background: var(--color-accent);
+		color: var(--color-on-accent);
+		cursor: pointer;
+		user-select: none;
+	}
+
+	@media (hover: hover) {
+		.filled:hover {
+			background: var(--color-accent-hover);
+			border-color: var(--color-accent-hover);
+		}
+	}
+
+	.filled:disabled {
+		background: var(--color-accent);
+		color: var(--color-on-accent);
+		opacity: 0.4;
+		cursor: default;
+	}
+}
