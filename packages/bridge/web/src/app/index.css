@@ -1,0 +1,777 @@
+/* Cascade layer order — also declared at the top of render/buttons.module.css,
+   and it has to be in both. A layer's priority is fixed by the first appearance
+   of its name in the *bundled* stylesheet, and `composes` inlines the ghost spec
+   into module CSS that reaches the chunk before this file does. Declaring the
+   order only here registered `control` first, so preflight's
+   `button { color: inherit; background-color: transparent }` outranked every
+   ghost rule and the hover fill vanished. The statement is idempotent:
+   whichever carrier lands first establishes the order, and a statement placed
+   after any rule is too late.
+
+   `control` sits between `components` and `utilities`: a host's own (unlayered)
+   rule beats the shared control spec, the shared spec beats preflight, and a
+   utility class on a control still wins. `@layer` statements are the one
+   at-rule the spec allows before `@import`. */
+@layer theme, base, components, control, utilities;
+
+@import "tailwindcss";
+@import "streamdown/styles.css";
+
+/* ==========================================================================
+   Design tokens — single source of truth.
+   All colors live in the --color-* namespace (Tailwind v4 @theme). Three
+   consumers, one declaration site:
+     - Tailwind generates the color utilities from these names. That includes
+       the utilities Streamdown uses: its JS carries the class names
+       (`bg-sidebar`, `bg-background/50`, `text-muted-foreground`,
+       `border-border`, `dark:bg-[var(--shiki-dark-bg,…)]`), and the @source
+       scan below generates them against these tokens. Streamdown's own
+       styles.css is animation keyframes only.
+     - CSS modules reference them via var(--color-*).
+     - index.css's own Streamdown element overrides reference them.
+   Tailwind prunes theme variables no generated utility references, so a token
+   nothing consumes is emitted nowhere. The --color-card* trio is kept anyway:
+   Streamdown names card surfaces in its component API, so the tokens reserve
+   the contract for a version whose JS actually emits bg-card/border-card.
+   Names shared with Streamdown (background, foreground, sidebar, muted,
+   muted-foreground, border, primary, secondary, accent, card, card-foreground,
+   card-border) are mapped 1:1; app-specific extensions (user-bg, on-accent,
+   surface-raised, think, code-bg, error/success/streaming/warning, overlay,
+   portal-*) live in the same namespace for consistency. Tokens that are pure
+   restatements of another token are declared as var() aliases so a retune
+   cannot diverge — the alias resolves through the dark override too.
+   Status palette (success/streaming/error) matches the PRD's status-dot table
+   (#4ade80 / #fb923c / #ef4444); the previous darker material-palette values
+   were stale from the pre-light-theme era.
+   Text hierarchy (foreground > secondary > muted-foreground) clears WCAG AA
+   4.5:1 on both --color-background and the warmer --color-sidebar; the prior
+   #9e9e9e/#6e6e6e values failed AA on the sidebar surface (muted-foreground
+   was ~2.5:1). muted-foreground is pinned to the AA floor on the sidebar,
+   which caps the lightness gap from secondary — the step is perceptible but
+   narrow by necessity.
+   Theme model: this block is the LIGHT authority; the
+   `@media (prefers-color-scheme: dark) { :root { … } }` block below restates
+   every literal-valued token here for dark. Aliases need no dark entry (they
+   resolve through what they point at), and
+   `scripts/check-bridge-styling-tokens.mjs` enforces that the two sets stay in
+   step. Nothing outside those two blocks declares a color, and the OS
+   preference is the only trigger — the app follows it automatically, with no
+   stored preference, no theme state, and no script. The one prerequisite is
+   the `<meta name="color-scheme">` in web/index.html: it is what keeps the
+   pre-stylesheet canvas (and native scrollbars/controls) dark instead of
+   flashing white on a cold load.
+   ========================================================================== */
+
+@theme {
+  /* ── Surface & text ─────────────────────────────────────────────────── */
+  --color-background: #faf9f6;            /* warm off-white page tone */
+  --color-foreground: #2c2c2c;            /* primary text */
+  --color-sidebar: #f0ede8;               /* sidebar / topbar / composer chrome */
+  --color-muted: #e8e4dc;                 /* tertiary surface, hovers, code-bg base */
+  --color-muted-foreground: #6a6a6a;      /* meta, timestamps, group headers (WCAG AA) */
+  --color-border: #d4cfc7;                /* hairlines */
+  /* The boundary of a *control*, as opposed to a hairline between surfaces: it
+     is what defines the control's extent, so WCAG 1.4.11's 3:1 non-text rule
+     applies and --color-border (1.47:1 on the page) cannot carry it. Sized to
+     3.18:1 on the page and 3.35:1 on the raised composer — the lightest warm
+     grey that clears both, so an outlined control stays the quiet tier. */
+  --color-border-control: #918c82;
+  --color-secondary: #5a5a5a;             /* secondary text (WCAG AA; darker than muted for hierarchy) */
+  --color-primary: var(--color-foreground);        /* streamdown: primary actions */
+  --color-card: var(--color-sidebar);              /* streamdown: card surface */
+  --color-card-foreground: var(--color-foreground); /* streamdown: card text */
+  --color-card-border: var(--color-border);        /* tool card border */
+  --color-code-bg: #f2efe9;              /* inline code background (warm tint) */
+
+  /* ── Accent ──────────────────────────────────────────────────────────── */
+  --color-accent: #4a7bab;               /* active state, focus, primary CTA */
+  --color-accent-hover: #3a6a9a;
+  --color-on-accent: #ffffff;             /* text/icons on accent background */
+  --color-surface-raised: #ffffff;        /* composer card (deliberately brighter than page) */
+  /* A raised surface's hover, and the one reason it is derived rather than a
+     second literal: a floating chip is opaque (it sits over text), so its state
+     layer cannot be a translucent fill — it has to be mixed *into* the surface
+     it covers. Mixing the ink rather than naming a surface token is also what
+     keeps the hue: `--color-muted` is the warm chrome tone, and a warm block
+     over the cool page tone read as a different (dimmed) control rather than as
+     the same chip under the pointer. Same strength as every other control
+     hover (`--state-fill-alpha`), so one weight, two surfaces. Follows both
+     themes through `--color-foreground` and `--color-surface-raised` — the dark
+     block restates those two and needs nothing here. */
+  --color-surface-raised-hover: color-mix(in srgb, var(--color-foreground) var(--state-fill-alpha), var(--color-surface-raised));
+
+  /* ── User message ───────────────────────────────────────────────────── */
+  --color-user-bg: #edf3f8;
+  --color-user-border: #c5d8e8;
+
+  /* ── Status (PRD status-dot table) ──────────────────────────────────── */
+  --color-success: #4ade80;              /* green: connected/idle, done, diff + */
+  --color-streaming: #fb923c;            /* orange: streaming, running */
+  --color-error: #ef4444;                /* red: disconnected, error, diff - */
+  --color-error-hover: #dc2626;          /* darker red: error-bg button hover (Stop, toast) */
+  --color-warning: #f9a825;
+  --color-think: var(--color-accent-hover); /* neutral blue: thinking — harmonized with the accent blue, clearly more visible than read */
+  /* Thinking spectrum: neutral gray → teal → blue → indigo → violet → rose.
+     These are deliberately separate from status colors; high thinking is not
+     a warning or error. Each color clears 3:1 against the page surface for
+     graphical UI, while the segment gaps provide non-color separation. */
+  --color-thinking-off: var(--color-muted-foreground);
+  --color-thinking-minimal: #3f8fa3;
+  --color-thinking-low: #3b82a0;
+  --color-thinking-medium: #4f65a6;
+  --color-thinking-high: #7c3aed;
+  --color-thinking-xhigh: #c026d3;
+  --color-thinking-max: #be185d;
+  --color-mutate: #d6336c;              /* rose: file mutation (edit + write) */
+  --color-agent: #9333ea;               /* purple: the collaboration surface — agent calls and the mail they produce (6.3:1 on the page) */
+
+  /* ── Action tinted rows ──────────────────────────────── */
+  /* Five hues, three tiers: stand-out (mutate, bash), neutral
+     (think), dimmed (read), and the collaboration purple (agent calls and the
+     mail they produce — one exchange, not a tier). */
+  --action-tint: 6%;                    /* tinted row background strength (uniform) */
+  --kind-mutate: var(--color-mutate);   /* edit + write — stand-out A */
+  --kind-bash:   var(--color-streaming); /* stand-out B */
+  --kind-think:  var(--color-think);   /* neutral */
+  --kind-read:   var(--color-muted-foreground); /* dimmed */
+  --kind-agent:  var(--color-agent);   /* collaboration: a send and its reply, one hue */
+  --kind-git:    var(--color-success); /* meta: observed repo identity — diff/merge green, not a tool action */
+
+  /* ── Overlays & portals ─────────────────────────────────────────────── */
+  --color-overlay: rgba(0, 0, 0, 0.3);
+  --color-portal-bg: var(--color-background);
+  --color-portal-border: #c8c3b8;
+  /* An anchored panel floats above whatever it covers, so it takes the raised
+     tier rather than its host's tone: the chrome tier's direction flips between
+     themes (light: recessed below the page, dark: raised above it), and a
+     floating surface that inherits it is recessed in one theme by construction.
+     An alias, so it follows --color-surface-raised through both themes. */
+  --color-popover-bg: var(--color-surface-raised);
+
+  /* ── Radius scale ───────────────────────────────────────────────────── */
+  --radius-xs: 2px;   /* tiny — pager buttons, edit chips, inline diff marks */
+  --radius-sm: 4px;   /* small — inputs, cards, code blocks */
+  --radius-md: 6px;   /* medium — portals, dropdowns */
+  --radius-xl: 16px;  /* extra large — composer card (rounder, softer) */
+  --radius-full: 999px; /* pills — fully rounded chips (compose status pill) */
+
+  /* ── Motion ─────────────────────────────────────────────────────────── */
+  /* Two steps only: UI-transition durations are visually indistinguishable
+     inside ±50ms, so finer-grained values are noise. Cadence animations
+     (streaming pulse, cursor blink) are not transitions and keep literal
+     durations. */
+  --dur-fast: 0.15s;  /* hover/fade/transform feedback, toast entrance */
+  --dur-slow: 0.3s;   /* larger geometry moves (composer expansion) */
+
+  /* A control's state transition: ink and fill move together, or a hover lands
+     in two frames (the glyph crossfades while its surface snaps). Named because
+     `transition` is one property: a host that animates its own reveal
+     (opacity, transform) must restate the whole list, and restating it by hand
+     dropped these two channels — which is what left the floating chips' hover
+     colour switching with no animation while the ghost buttons' eased. */
+  --state-transition: color var(--dur-fast) ease-out, background-color var(--dur-fast) ease-out;
+
+  /* ── Control state ──────────────────────────────────────────────────── */
+  /* The one strength for a control's hover and engaged fill, derived from
+     `currentColor` at the use site so it follows whatever hue the state already
+     chose — this token carries only the number. 20% resolves to 1.45:1 against
+     the light page tone and 1.78:1 in dark (alpha over near-black moves more
+     luminance per unit), so the light ladder binds. Below ~18% the fill stops
+     being a perceptible step — at 12% it was 1.25:1, within noise of the
+     --color-muted hover it was introduced to replace — and the ink change would
+     be carrying the state alone. */
+  --state-fill-alpha: 20%;
+
+  /* ── Row states ─────────────────────────────────────────────────────── */
+  /* A row has two dimensions: identity (selected — persistent) and position
+     (hover or keyboard cursor — transient). They share the fill channel, so
+     they are hue-locked instead of layered: identity is the accent tint,
+     position is the warm neutral --color-muted, and the selected row's own
+     hover step is the same hue one step down. Each dimension therefore keeps
+     one value per state and no rule needs an override.
+     These carry only strength, like --state-fill-alpha. The tint is mixed with
+     `transparent` at the use site so it composites over the row's own surface
+     (chrome sidebar, page-tone portal) rather than hard-coding a host. At 30%
+     it is 1.28:1 against the chrome and 1.30:1 against the portal — past
+     texture, and legible because the pair differs in hue as well as depth. */
+  --row-selected-alpha: 30%;
+  --row-selected-hover-alpha: 42%;
+
+  /* ── Elevation (shadows are structural, not a second color palette) ── */
+  --shadow-1: 0 2px 8px rgba(0, 0, 0, 0.15);   /* small floating controls */  --shadow-2: 0 4px 16px rgba(0, 0, 0, 0.12);  /* popovers, panels, portals */
+  /* Directional and composite elevation. These began as inline literals
+     (each with exactly one consumer), but dark mode has to restate every one
+     of them: a black drop shadow vanishes against a near-black page, and the
+     card's 0.5px hairline ring must invert polarity (a black ring on a dark
+     card is invisible). So elevation is tokenized throughout — geometry and
+     pigment stay together in one spec per role, and the dark block restates
+     the whole set. */
+  --shadow-edge-left: 2px 0 8px rgba(0, 0, 0, 0.15);    /* docked pane, left edge */
+  --shadow-edge-right: -2px 0 8px rgba(0, 0, 0, 0.15);  /* docked pane, right edge */
+  --shadow-compose-rest: 0 4px 24px rgba(0, 0, 0, 0.08), 0 0 0 0.5px rgba(0, 0, 0, 0.20);
+  --shadow-compose-hover: 0 4px 24px rgba(0, 0, 0, 0.08), 0 0 0 0.5px rgba(0, 0, 0, 0.35);
+  --shadow-compose-focus: 0 4px 24px rgba(0, 0, 0, 0.15), 0 0 0 0.5px rgba(0, 0, 0, 0.35);
+  --shadow-drop-up: 0 -4px 12px rgba(0, 0, 0, 0.1);     /* completion dropdown, upward */
+  /* A chip that floats over *content* (the per-message copy control) needs a
+     boundary, not a fill: it sits on the page tone, where a raised surface is
+     only 1.05:1 and cannot define a shape on its own — the chip read as a hole
+     punched in the paragraph. Same technique as the compose card at chip scale:
+     a short drop shadow plus a half-pixel ring. */
+  --shadow-chip: 0 1px 2px rgba(0, 0, 0, 0.10), 0 0 0 0.5px rgba(0, 0, 0, 0.18);
+  /* The floating copy chip's box. One value, because the chip exists twice:
+     as a composed class (`render/buttons.module.css` `.floating`) and as the
+     attribute override for Streamdown's own code-block button, whose class
+     cannot be composed. 24 rather than the row ladder's 28 is the glyph's
+     decision — the Copy mark is wide and squat, so 24 is what makes a 14-slot
+     glyph read at size. */
+  --chip-box: 24px;
+
+  /* ── Letter tracking ────────────────────────────────────────────────── */
+  --tracking-caps: 0.04em; /* uppercase structural labels — the one spec */
+
+  /* ── Z ladder (shell layering; intra-component stacking stays literal) */
+  --z-pane: 20;          /* docked sidebar rail, history pane */
+  --z-topbar: 30;        /* fixed top bar */
+  --z-float: 35;         /* jump-to-bottom button, floats over conversation */
+  --z-dock: 40;          /* composer dock, resize handles, edge reveal strip */
+  --z-overlay: 50;       /* sidebar fullscreen/peek, completion dropdown */
+  --z-toast: 80;         /* toast tray */
+  --z-drawer: 90;        /* mobile drawer; panel = +1 over backdrop */
+  --z-portal: 100;       /* portals (viewer, pickers); panel = +1 over overlay */
+
+  /* ── Font-size scale (separate from Tailwind --text-* to avoid
+        overriding Tailwind's default text utilities). Every step is
+        multiplied by --ui-scale, the display scale the pinch/font zoom
+        drives (infra/lib/zoom.ts) — the rem basis keeps the OS/browser
+        text-size preference composable underneath. ─────────────────────── */
+  --fs-xs: calc(0.6875rem * var(--ui-scale, 1));  /* 11px — meta, group headers, toggles */
+  --fs-sm: calc(0.75rem * var(--ui-scale, 1));     /* 12px — action summaries, sidebar items */
+  --fs-md: calc(0.8125rem * var(--ui-scale, 1));  /* 13px — small body, code, card content */
+  --fs-lg: calc(0.875rem * var(--ui-scale, 1));    /* 14px — empty state, completion dropdown */
+  --fs-xl: calc(1rem * var(--ui-scale, 1));        /* 16px — body, composer textarea (reading baseline) */
+}
+
+/* Scan streamdown's bundled JS for Tailwind utility class names so they
+   survive Tailwind's tree-shaking. */
+@source "../../../../../node_modules/streamdown/dist";
+
+/* ==========================================================================
+   Dark theme — the counterpart of @theme, same names, same roles, selected by
+   the OS preference alone.
+   Every literal-valued token above is restated here (aliases are not: they
+   resolve through the token they alias, which this block moves). Unlayered, so
+   it outranks the @theme layer — the same channel the mobile --fs-xl override
+   uses lower down.
+   The ladder is not an inversion of the light one. Surfaces are a warm
+   near-black family (#191713 page, #242119 chrome, #2a2720 tertiary) because
+   the light theme's warmth is a hue decision, not a lightness one; chrome sits
+   ABOVE the page here (it sits below it in light) so the panes still read as a
+   distinct surface, and --color-surface-raised steps further than its light
+   counterpart because a 1.05:1 elevation step is invisible on near-black.
+   Text: foreground #e8e4dc is the light theme's --color-muted, so the reading
+   hierarchy is rebuilt against a dark backdrop rather than dimmed from the
+   light one — secondary 8.1:1 and muted-foreground 5.8:1 on the page (both
+   >= their light values), muted-foreground 5.2:1 on chrome.
+   Accents and status invert direction: --color-on-accent becomes dark ink on a
+   lightened accent, --color-error-hover brightens instead of darkening (in
+   dark, hover must increase, not reduce, contrast), and the status hues move
+   up in lightness (error #ef4444 -> #f87171, warning #f9a825 -> #fbbf24,
+   mutate #d6336c -> #e0629a) to clear 4.5:1 as text — they are dots in the
+   light theme but diff lines, error rows, and labels here.
+   --action-tint moves 6% -> 7%: alpha compositing over near-black moves
+   luminance less per unit alpha, so 7% reproduces the light theme's row delta
+   (1.082 vs 1.088 for the mutate hue) instead of a weaker one.
+   Verified with a WCAG pass over every text/mark/surface pair above: all text
+   pairs >= 4.5:1, thinking marks >= 3:1, surface separations >= 1.05:1 and at
+   least the light theme's value (the raised card is the one deliberate
+   exception — elevation over text contrast).
+   ========================================================================== */
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+
+    /* ── Surface & text ─────────────────────────────────────────────────── */
+    --color-background: #191713;          /* warm near-black page tone */
+    --color-foreground: #e8e4dc;          /* primary text (12.8:1 on raised) */
+    --color-sidebar: #242119;             /* chrome, above the page in dark */
+    --color-muted: #2a2720;               /* tertiary surface, hovers, code base */
+    --color-muted-foreground: #9a9285;    /* meta (5.8:1 page, 5.2:1 chrome) */
+    --color-border: #3a352c;              /* hairlines (1.47:1, as in light) */
+    --color-border-control: #7a7468;      /* control boundary (3.86:1 page, 3.50:1 raised) */
+    --color-secondary: #b5aea1;           /* secondary text (8.1:1 on page) */
+    --color-code-bg: #221f1a;             /* inline code background (warm tint) */
+
+    /* ── Accent ──────────────────────────────────────────────────────────── */
+    --color-accent: #7fa8cf;              /* lightened: 7.2:1 on page, 6.4:1 on chrome */
+    --color-accent-hover: #94b8da;
+    --color-on-accent: #16150f;           /* dark ink on the lightened accent */
+    --color-surface-raised: #23201a;      /* composer card, above the page */
+
+    /* ── User message ───────────────────────────────────────────────────── */
+    --color-user-bg: #1a212a;
+    --color-user-border: #2f4256;
+
+    /* ── Status ─────────────────────────────────────────────────────────── */
+    --color-success: #4ade80;             /* unchanged: already 10.3:1 on dark */
+    --color-streaming: #fb923c;           /* unchanged: 7.9:1 on dark */
+    --color-error: #f87171;               /* lightened from #ef4444: 6.5:1 as text */
+    --color-error-hover: #fca5a5;         /* hover brightens in dark */
+    --color-warning: #fbbf24;             /* lightened from #f9a825: 10.7:1 */
+    /* Thinking spectrum, lightened per hue; each clears 3:1 on the page and the
+       gray -> teal -> blue -> indigo -> violet -> rose progression is preserved. */
+    --color-thinking-minimal: #5fb3c7;
+    --color-thinking-low: #5a9fcb;
+    --color-thinking-medium: #7f92d4;
+    --color-thinking-high: #a78bfa;
+    --color-thinking-xhigh: #d8b4fe;
+    --color-thinking-max: #f0abfc;
+    --color-mutate: #e0629a;              /* rose: file mutation (5.4:1 as text) */
+    --color-agent: #c084fc;               /* purple, lightened for the dark page (7.3:1) */
+
+    /* ── Action tint & overlays ─────────────────────────────────────────── */
+    --action-tint: 7%;                    /* see the block comment: matches the light row delta */
+    --color-overlay: rgba(0, 0, 0, 0.6);  /* modal/drawer backdrop, stronger on dark */
+    --color-portal-border: #464034;
+
+    /* ── Elevation ─────────────────────────────────────────────────────── */
+    /* Same geometry, stronger pigment; the composer's hairline ring inverts to
+       a white ring, because a black one disappears against the dark card. */
+    --shadow-1: 0 2px 8px rgba(0, 0, 0, 0.5);
+    --shadow-2: 0 4px 16px rgba(0, 0, 0, 0.5);
+    --shadow-edge-left: 2px 0 8px rgba(0, 0, 0, 0.45);
+    --shadow-edge-right: -2px 0 8px rgba(0, 0, 0, 0.45);
+    --shadow-compose-rest: 0 4px 24px rgba(0, 0, 0, 0.45), 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+    --shadow-compose-hover: 0 4px 24px rgba(0, 0, 0, 0.45), 0 0 0 0.5px rgba(255, 255, 255, 0.20);
+    --shadow-compose-focus: 0 4px 24px rgba(0, 0, 0, 0.5), 0 0 0 0.5px rgba(255, 255, 255, 0.20);
+    --shadow-drop-up: 0 -4px 12px rgba(0, 0, 0, 0.4);
+    --shadow-chip: 0 1px 2px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.16);
+  }
+}
+
+/* ==========================================================================
+   Base element styles.
+   Tokens are declared above; CSS modules reference them via var(--color-*).
+   ========================================================================== */
+
+html, body {
+	margin: 0;
+	padding: 0;
+}
+
+/* Pan-only touch input: the native pinch-zoom is removed here so the app's
+   own display-scale gesture (infra/lib/zoom.ts) can own a two-finger pinch
+   and still keep the whole document viewport-width. touch-action only
+   constrains touch pointers — mouse, keyboard, and trackpad zoom on desktop
+   are unaffected. */
+html, body {
+	touch-action: pan-x pan-y;
+}
+
+/* The document itself is the scroll container — not a nested overflow:auto
+   div. Mobile browsers only collapse the URL bar in response to
+   viewport/document scroll; a nested scroll container does not trigger it.
+   html overflow defaults to visible, which propagates to the viewport, so
+   overflowing content scrolls the viewport (hiding the URL bar on Firefox
+   mobile) and keeps the fixed composer out of the scroll render tree so it
+   doesn't ride the overscroll bounce. */
+
+body {
+	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+	font-size: var(--fs-xl);
+	line-height: 1.6;
+	background: var(--color-background);
+	color: var(--color-foreground);
+	-webkit-font-smoothing: antialiased;
+}
+
+#root {
+	min-height: 100dvh;
+}
+
+/* Layout dimensions for the fixed-chrome shell. --sidebar-w is driven at
+   runtime by the Sidebar component (220px when the desktop panel is open,
+   0 otherwise) so closing the sidebar lets the conversation re-claim the
+   gutter; --history-w is driven at runtime by the HistoryPane component
+   (400px when the desktop pane is open, 0 otherwise); --composer-h is driven
+   by the Composer's ResizeObserver so the conversation's bottom padding
+   tracks the live composer footprint. */
+:root {
+	/* Native widgets (scrollbars, textarea caret, form controls) need this to
+	   follow the theme; the dark block below flips it. */
+	color-scheme: light;
+	--topbar-h: 48px;
+	/* ── Shell coordinates ────────────────────────────────────────────────
+	   The frame's named numbers. Each is a relationship the shell modules used
+	   to restate: one action column (a list's inset plus an action slot's gap),
+	   one control box on the TopBar band, one box per header. Five hand-derived
+	   copies of one x-coordinate is what let the corner controls drift between
+	   states, so the numbers live here and the modules consume them;
+	   check-bridge-styling-tokens.mjs holds the modules to these names. */
+	--pane-inset: 6px;      /* a pane list's horizontal inset — the tree's anchor */
+	--action-gap: 4px;      /* an action slot's inset from its container's edge */
+	--action-col: calc(var(--pane-inset) + var(--action-gap)); /* where in-pane actions end */
+	--control-box: 36px;    /* the TopBar band's control: buttons, badge, peek action */
+	--control-box-sm: 32px; /* a pane header's action outside the band */
+	--control-box-xs: 24px; /* a row's action: the row menu, a folder's new session */
+	--topbar-pad-x: 12px;
+	--topbar-pad-y: 6px;
+	--topbar-row: calc(var(--topbar-h) - 2 * var(--topbar-pad-y));
+	--sidebar-w: 0px;
+	--history-w: 0px;
+	--composer-h: 64px;
+	--vv-keyboard: 0px;
+	/* Display scale for the reading surface, driven at runtime by the pinch /
+	   double-tap handlers (infra/lib/zoom.ts). Every --fs-* token multiplies
+	   by it; shell geometry stays in px so the app never overflows. */
+	--ui-scale: 1;
+	/* Markdown list indents, in em so the indent is a text relationship: it
+	   tracks --fs-* (and therefore --ui-scale and the 14px mobile baseline)
+	   and shrinks with the 12px think / tool-card Markdown hosts. Each value
+	   is marker clearance, not a design ratio — the whole point of
+	   list-style-position: outside is that the marker hangs in this padding,
+	   so it must clear the widest marker: a two-digit `ol` is ~1.4em, a disc
+	   ~1em. Level 1 clears a two-digit number; nested levels only need to
+	   clear a disc or a single digit, and every level compounds, so their
+	   step stays smaller. */
+	--list-indent: 1.5em;
+	--list-indent-nested: 1.15em;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+/* While a pane resize drag is live (html.pane-resizing, set by
+   ResizeHandle's pointerdown): uniform col-resize cursor and no text
+   selection everywhere — the pointer may travel off the handle over any
+   content, and pointer capture alone doesn't restyle the hovered element.
+   !important beats every module-level cursor/user-select rule. */
+html.pane-resizing,
+html.pane-resizing * {
+	cursor: col-resize !important;
+	user-select: none !important;
+}
+
+button {
+	font-family: inherit;
+	cursor: pointer;
+}
+
+/* Monospace for content that is literally code or terminal I/O; proportional for chrome and annotation. */
+pre, code, .mono {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+input, textarea {
+	font-family: inherit;
+}
+
+/* Visible keyboard focus everywhere. Mouse focus is suppressed by
+   :focus-visible semantics. The ring is accent-colored, 2px, offset 1px. */
+:where(button, a, input, textarea, select, summary, [tabindex]):focus-visible {
+	outline: 2px solid var(--color-accent);
+	outline-offset: 1px;
+}
+
+/* Streaming-pulse: the one shared spec for liveness dots (sidebar rows,
+   launcher rows, composer status). Modules reference this global keyframe;
+   each consumer wraps its own animation declaration in a
+   prefers-reduced-motion: no-preference guard. */
+@keyframes streaming-pulse {
+	0%, 100% { opacity: 1; }
+	50% { opacity: 0.4; }
+}
+
+/* Mobile body baseline: 14px for density. The PRD's 16px floor is the
+   desktop long-form reading baseline; below the measure cap (48rem) the
+   shorter mobile viewing distance makes 14px perceptually equivalent,
+   and the narrower viewport rewards density. Desktop keeps 16px.
+   --fs-xl is consumed by body, .composerBar, .composerTextarea — all
+   reading-baseline surfaces shrink together. Unlayered :root outranks
+   the @theme-layered token (see index.css top comment). */
+@media (max-width: 48rem) {
+	:root {
+		--fs-xl: calc(0.875rem * var(--ui-scale, 1));  /* 14px */
+	}
+}
+
+/* ==========================================================================
+   Streamdown element overrides.
+   Streamdown emits a double-boxed "card within a card" for tables and code
+   blocks (outer bg-sidebar wrapper + inner bg-background body, each
+   bordered), plus a chrome header bar and a bordered, blurred actions pill
+   on code blocks. On the warm page tone that reads as a thick, chrome-framed
+   region — incoherent with the tool-card annotation-line rhythm (edit/read/
+   write cards: .actionDetails is bg-background, radius-sm, 6px 10px padding,
+   single border, a dimmed .fileCardLine annotation, no header bar, no
+   actions pill). De-chrome both to match: bg-background + radius-sm + single
+   border, the inner body transparent and unpadded (the card padding wraps
+   the content — no double pad), and the code copy action borderless. The h-8
+   code header is kept — the sticky copy action's -mt offset is calibrated to
+   it, so shrinking it would float the action above the card. Unlayered rules
+   outrank Tailwind's layered utilities without !important. (Tool-card code
+   uses CodeSnippet — a bare <pre> — not Streamdown, so this only affects
+   markdown content.)
+   ========================================================================== */
+
+/* Table: de-chrome the outer card; the inner scroll div goes transparent. */
+[data-streamdown="table-wrapper"] {
+	background: var(--color-background);
+	border-radius: var(--radius-sm);
+}
+[data-streamdown="table-wrapper"] > div {
+	background: transparent;
+	border: 0;
+	border-radius: 0;
+}
+
+/* Code: de-chrome the card (bg-background, radius-sm, single border; inner
+   body transparent/unpadded), drop the language tag + its h-8 header bar,
+   and float the copy action at the top-right — dimmed by default, revealed on
+   hover, not clickable while hidden. (Download is disabled in markdown.tsx,
+   so the pill holds only the copy button.) */
+[data-streamdown="code-block"] {
+	position: relative;
+	background: var(--color-background);
+	/* The de-chrome comment above calls for a "single border" on the card;
+	   without it the #faf9f6 surface has no separation from the page tone. */
+	border: 1px solid var(--color-border);
+	border-radius: var(--radius-sm);
+}
+/* Drop the language tag and the h-8 bar it sits in. */
+[data-streamdown="code-block-header"] {
+	display: none;
+}
+/* Float the actions wrapper at the top-right, out of flow (no vertical strip).
+   Resets Streamdown's sticky / -mt-10 / h-8 — those were calibrated to the
+   now-hidden header. :has targets the wrapper (it has no data-streamdown
+   attribute of its own); if Streamdown restructures, revisit this. */
+[data-streamdown="code-block"] > div:has(> [data-streamdown="code-block-actions"]) {
+	position: absolute;
+	top: 2px;
+	right: 2px;
+	margin-top: 0;
+	height: auto;
+	z-index: 10;
+}
+[data-streamdown="code-block-actions"] {
+	background: transparent;
+	border: 0;
+	border-radius: 0;
+	padding: 0;
+	backdrop-filter: none;
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity var(--dur-fast) ease;
+}
+[data-streamdown="code-block"]:hover [data-streamdown="code-block-actions"],
+[data-streamdown="code-block"]:focus-within [data-streamdown="code-block-actions"] {
+	opacity: 1;
+	pointer-events: auto;
+}
+/* The copy button itself is the app's floating chip — the same recipe as the
+   per-message Copy chip and the jump button (`render/buttons.module.css`
+   `.floating`, documented in web/design.md). Streamdown ships it chromeless, which
+   is only legible on a stable surface, and code is content; the de-chrome
+   above stripped the pill that used to carry its boundary, so the container
+   moves onto the button. Streamdown is not ours, so the class cannot be
+   composed — these unlayered attribute rules outrank the button's Tailwind
+   utilities, the same seam as the rules above. Ink rests at the tier's
+   secondary, and hover is the recipe's two channels: the ink step plus the
+   opaque `--color-surface-raised-hover` state layer. `transition` replaces
+   Streamdown's `transition-all` with the app's state transition, so the node
+   animates exactly the two channels a composed chip does. */
+[data-streamdown="code-block-copy-button"] {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	/* Streamdown's own `p-1` would inset the glyph inside the chip's box; the
+	   box and the edge come from the same tokens the composed `.floating`
+	   recipe uses (`--chip-box`, `--shadow-chip`, `--color-surface-raised`), so
+	   the two copy chips cannot drift. `border-radius` restates the ghost tier's
+	   `--radius-sm` because a Streamdown element cannot compose the tier. */
+	padding: 0;
+	width: var(--chip-box);
+	height: var(--chip-box);
+	border-radius: var(--radius-sm);
+	background: var(--color-surface-raised);
+	color: var(--color-secondary);
+	box-shadow: var(--shadow-chip);
+	transition: var(--state-transition);
+}
+@media (hover: hover) {
+	[data-streamdown="code-block-copy-button"]:hover {
+		color: var(--color-foreground);
+		/* The chip's state layer: opaque, so it never shows code through, and the
+		   same value the composed `.floating` recipe's hover uses. */
+		background: var(--color-surface-raised-hover);
+	}
+}
+/* Keyboard focus gets the chip's own ink-and-surface restatement (the ghost
+   tier's focus treatment, which the Tailwind button cannot compose): the
+   wrapper's reveal covers :focus-within, and this keeps the surface opaque. */
+[data-streamdown="code-block-copy-button"]:focus-visible {
+	color: var(--color-foreground);
+	background: var(--color-surface-raised);
+}
+/* Coarse pointers have no hover, so the pill's hover-only reveal would strand
+   the copy unreachable — and an always-visible chip may not overlay content,
+   either. The same float idiom the per-message chip uses on coarse pointers
+   (turns.module.css): the wrapper leaves the overlay and enters the flow at
+   the block's top-right, and the code body — a scroll container, so its own
+   formatting context — shifts beside the float instead of sitting under it.
+   The 24px box is the WCAG 2.5.8 floor; the chip keeps the hover-revealed
+   chip's size so the two Copy controls read as one control. */
+@media (pointer: coarse) {
+	[data-streamdown="code-block"] > div:has(> [data-streamdown="code-block-actions"]) {
+		position: relative;
+		top: auto;
+		right: auto;
+		float: right;
+		margin: 0 0 0 4px;
+		z-index: auto;
+	}
+	[data-streamdown="code-block-actions"] {
+		opacity: 1;
+		pointer-events: auto;
+	}
+	/* The same 36px target every annotation chip offers on a coarse pointer:
+	   the 24 box plus the flow's own gap, as a transparent overlay so the
+	   visible box never grows (the .copyBtn rule in turns.module.css). The
+	   button needs its own anchor for the overlay to hang from. */
+	[data-streamdown="code-block-copy-button"] {
+		position: relative;
+	}
+	[data-streamdown="code-block-copy-button"]::after {
+		content: "";
+		position: absolute;
+		inset: -6px;
+	}
+}
+[data-streamdown="code-block-body"] {
+	/* Streamdown hardcodes text-sm (14px), which exceeds the 12px thinking and
+	   tool-card contexts. Use fs-sm to match CodeSnippet (tool-card code) so
+	   all code in the app is one size and never larger than its surrounding
+	   text. */
+	font-size: var(--fs-sm);
+	padding: 0;
+	background: transparent;
+	border: 0;
+	border-radius: 0;
+}
+
+/* ── Shiki token colors for our own code hosts (CodeSnippet, BashHeader,
+   EditCardBody's diff rows). The highlighter is theme-agnostic: it emits the
+   light color of every token as `--code-c` (and the root foreground as
+   `--code-fg`), plus `--shiki-dark` / `--shiki-dark-fg` for the dark theme.
+   Inline `color` is not used because an inline declaration outranks any media
+   query — the custom properties let the cascade decide, so an OS preference
+   change re-paints without re-highlighting. `.codeTokens` is the one global
+   hook class (each host declares it on its root, next to its module class);
+   the light declaration is the fallback for a host that ever renders without
+   the custom properties. Streamdown's markdown code blocks do not need this:
+   its own span classes read `--sdm-c` and `--shiki-dark` through Tailwind's
+   `dark:` variant, whose default media query this block matches. */
+.codeTokens {
+	color: var(--code-fg, inherit);
+}
+/* Block lines (CodeSnippet's highlighted output); a host may re-display a
+   line (the viewer's guttered lines override to grid) — class rules can be
+   overridden, the previous inline `display: block` could not. */
+.codeTokens .line {
+	display: block;
+}
+.codeTokens span {
+	color: var(--code-c, inherit);
+}
+@media (prefers-color-scheme: dark) {
+	.codeTokens {
+		color: var(--shiki-dark-fg, var(--code-fg, inherit));
+	}
+	.codeTokens span {
+		color: var(--shiki-dark, var(--code-c, inherit));
+	}
+}
+
+/* ── Typography scale: relative, not absolute (web/design.md §Styling Invariants
+   #2 and #4). Streamdown hardcodes Tailwind text-* utilities (text-sm …
+   text-3xl) on every element it styles — inline code, table cells, sup/sub,
+   headings — while paragraphs, list items, and blockquotes inherit. Those
+   utilities are rem-absolute and calibrated for the 16px reading baseline,
+   so in shrunken contexts (12px thinking and tool-card markdown, 14px
+   mobile body) they render at — or far above — the surrounding paragraphs:
+   an h1 is 30px inside 12px card text; inline code is 14px inside 12px
+   prose. Restate each as the em-equivalent of its Tailwind value: the
+   document baseline stays pixel-identical and every other context scales
+   proportionally. Line-height needs no override — Tailwind's text-*
+   line-heights are unitless, so they track font-size. Block code stays
+   absolute (fs-sm, rule above): a relative block-code size would fall to
+   9px in the 12px contexts. */
+[data-streamdown="inline-code"] {
+	/* One ratio for the chip role everywhere (invariant #3) — the
+	   historical 13px-on-16px-body de-emphasis. */
+	font-size: 0.8125em;
+}
+
+/* text-sm's own ratio (14px on the 16px baseline) — cells stay one step
+   below their paragraphs in every context. */
+[data-streamdown="table-header-cell"],
+[data-streamdown="table-cell"],
+[data-streamdown="superscript"],
+[data-streamdown="subscript"] {
+	font-size: 0.875em;
+}
+
+/* Heading scale: each value is the em-equivalent of its Tailwind utility
+   (text-3xl … text-sm), so the 16px document is unchanged while the 12px
+   think/card contexts and the 14px mobile body scale headings with their
+   prose instead of pinning them at document scale. */
+[data-streamdown="heading-1"] {
+	font-size: 1.875em; /* text-3xl */
+}
+[data-streamdown="heading-2"] {
+	font-size: 1.5em; /* text-2xl */
+}
+[data-streamdown="heading-3"] {
+	font-size: 1.25em; /* text-xl */
+}
+[data-streamdown="heading-4"] {
+	font-size: 1.125em; /* text-lg */
+}
+[data-streamdown="heading-5"] {
+	font-size: 1em; /* text-base */
+}
+[data-streamdown="heading-6"] {
+	font-size: 0.875em; /* text-sm */
+}
+
+/* Markdown lists — one rule for every Markdown host (conversation prose,
+   thinking, tool-card bodies, the file viewer), because Streamdown's own
+   defaults are wrong in two ways. `list-inside` puts the marker in the
+   content box, so the first line's text starts at padding + marker width
+   while wrapped lines snap back to the padding edge: no hanging indent, and
+   the apparent left margin is ~2.5em. `[li_&]:pl-6` is a rem-pinned 24px
+   nested indent that ignores both --ui-scale and the 14px mobile baseline.
+   Override to outside markers so every line of an item starts at the same
+   padding edge, and size that padding per the tokens above (see :root).
+   Unlayered, so it outranks both Tailwind utilities without !important; the
+   padding is what keeps the outside markers from being clipped in hosts
+   that zero their list padding. */
+[data-streamdown="unordered-list"],
+[data-streamdown="ordered-list"] {
+	list-style-position: outside;
+	padding-inline-start: var(--list-indent);
+}
+[data-streamdown="list-item"] > [data-streamdown="unordered-list"],
+[data-streamdown="list-item"] > [data-streamdown="ordered-list"] {
+	padding-inline-start: var(--list-indent-nested);
+}
+
+/* Line-number gutter: 1px smaller than the code (fs-xs = 11px), preserving
+   Streamdown's prior 13px-gutter-vs-14px-code de-emphasis — the gutter is
+   navigation, not content, so it recedes behind the code. Only line spans
+   carry a ::before (counter content), so the descendant selector is safe. */
+[data-streamdown="code-block-body"] span::before {
+	font-size: var(--fs-xs);
+}
