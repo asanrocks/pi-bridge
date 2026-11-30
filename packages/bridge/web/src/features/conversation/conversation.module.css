@@ -1,0 +1,201 @@
+/* ConversationArea shell — scroll container, the jump-to-bottom affordance,
+   and the loading/empty placeholders (the document-confirmation tri-state).
+   Turn chrome lives in turns.module.css; the action hue in
+   actions.module.css. */
+
+/* Scroll container (ConversationArea wraps content for auto-scroll) */
+.scrollContainer {
+	flex: 1;
+	position: relative;
+	/* Reserve the fixed composer's footprint + a small gap so the last
+	   message isn't hidden behind the floating card. --composer-h is
+	   published by the Composer's ResizeObserver. --tail-slack is the
+	   viewport hook's manufactured scroll range (useViewportTracking §3c):
+	   the minimum that keeps the live path's last user turn pinnable at the
+	   viewport top. Written as a custom property — not an inline padding
+	   override — so the composer footprint term stays live in the cascade. */
+	padding-bottom: calc(var(--composer-h, 64px) + 8px + var(--tail-slack, 0px));
+	width: 100%;
+	max-width: 48rem;
+	margin-inline: auto;
+}
+
+/* Jump to bottom — the floating-chip category (`.floating` in
+   render/buttons.module.css) as a persistent navigation control: same surface,
+   edge, and hover as the copy chips, in the category's one permitted
+   shape exception. It is round where the copy chips are square, because it is
+   the only member that is *not* an annotation on something the reader is
+   already looking at: it is a free-floating transport control over the whole
+   conversation, it never sits inside a text box, and its neighbours are none.
+   A circle says that (it is the app's only round control, so the shape alone
+   identifies it); the square chip's job is to look like a thing stamped onto
+   content, which this button has no content to be stamped onto. It also steps
+   elevation on hover (see the hover rule below): the chips answer the pointer
+   with their surface, and this one — visible whether or not it is hovered —
+   answers with its height.
+
+   Fixed positioning: the scroll container is the document itself
+   (App.module.css). Offsets clear the live composer footprint (--composer-h)
+   and the history pane's right gutter (--history-w, 0 on mobile where the
+   pane is an overlay drawer). The accent dot marks content that arrived while
+   the reader was away — set by the auto-scroll effect's skip branch, cleared
+   whenever the live end is reached.
+   Always mounted; data-visible toggles the fade/slide so appear/disappear
+   animate instead of hard mount/unmount. Hidden state is fully inert:
+   visibility (delayed to the end of the fade-out), pointer-events, and the
+   component sets tabIndex=-1 + aria-hidden so it stays out of the tab order. */
+.jumpToBottom {
+	composes: floating from "../../render/buttons.module.css";
+	position: fixed;
+	/* Horizontally centered on the conversation column (the reading
+	   position), not pinned to an edge: left/right inset to the body's content
+	   box (sidebar + history gutters) with auto margins centering the fixed
+	   36px box between them — scrollbar-correct, no 100vw math. */
+	left: var(--sidebar-w, 0px);
+	right: var(--history-w, 0px);
+	margin-inline: auto;
+	bottom: calc(var(--composer-h, 64px) + 16px);
+	z-index: var(--z-float);
+	width: 36px;
+	height: 36px;
+	border-radius: 50%;
+	opacity: 0;
+	visibility: hidden;
+	transform: translateY(8px);
+	pointer-events: none;
+	transition:
+		opacity var(--dur-fast) ease,
+		transform var(--dur-fast) ease,
+		visibility 0s linear var(--dur-fast),
+		var(--state-transition);
+}
+
+.jumpToBottom[data-visible="true"] {
+	opacity: 1;
+	visibility: visible;
+	transform: translateY(0);
+	pointer-events: auto;
+	transition:
+		opacity var(--dur-fast) ease,
+		transform var(--dur-fast) ease,
+		visibility 0s,
+		var(--state-transition);
+}
+
+/* Coarse pointers get a larger tap target, mirroring .toolbarBtn. */
+@media (pointer: coarse) {
+	.jumpToBottom {
+		width: 44px;
+		height: 44px;
+	}
+}
+
+/* The category's one persistent member takes the second hover channel as
+   well: it is always visible, so hover has to read as liveness, and an
+   elevation step is how a floating control says that. Hover-capable inputs
+   only, so a tap on touch never leaves the raised shadow behind. */
+@media (hover: hover) {
+	.jumpToBottom:hover {
+		box-shadow: var(--shadow-2);
+	}
+}
+
+/* New-content dot — top-right badge on the jump button. Ring in the
+   button's own surface color so the dot reads as a satellite, not a
+   clipped quarter-circle. Pops in/out via data-new on the button. */
+.jumpDot {
+	position: absolute;
+	top: -2px;
+	right: -2px;
+	width: 10px;
+	height: 10px;
+	border-radius: 50%;
+	background: var(--color-accent);
+	border: 2px solid var(--color-surface-raised);
+	opacity: 0;
+	/* The dot is a state mark, never a target — its hits belong to the button
+	   it sits on, so the faded-out dot takes no hit area of its own (the
+	   hidden-takes-no-hit-area rule, gated tree-wide by the icon contract). */
+	pointer-events: none;
+	transform: scale(0.4);
+	transition:
+		opacity var(--dur-fast) ease,
+		transform var(--dur-fast) ease;
+}
+
+.jumpToBottom[data-new="true"] .jumpDot {
+	opacity: 1;
+	transform: scale(1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.jumpToBottom,
+	.jumpDot {
+		transition: none;
+	}
+}
+
+/* Empty conversation placeholder — the wire-confirmed empty state only.
+   While the document is unconfirmed (loading tri-state) the skeleton below
+   renders instead: the copy is a claim about the server's transcript. */
+.empty {
+	flex: 1;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--color-muted-foreground);
+	font-size: var(--fs-lg);
+}
+
+/* Pending placeholder (loading tri-state): no confirmed content yet — a
+   cold open with no cache, before the initial sync lands. Turn-shaped bars
+   preview the transcript layout (a user tinted row + assistant text lines)
+   so the arriving content materializes into place instead of popping. Pulses
+   on the app's shared liveness keyframes; no text asserts emptiness. */
+.skeleton {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	gap: 12px;
+	padding: 16px;
+}
+
+.skeletonUser,
+.skeletonLine {
+	border-radius: var(--radius-sm);
+	animation: streaming-pulse 1.5s infinite;
+}
+
+.skeletonUser {
+	height: 44px;
+	width: min(60%, 340px);
+	background: var(--color-user-bg);
+}
+
+.skeletonLine {
+	height: 12px;
+	background: var(--color-muted);
+}
+
+.skeletonLine[data-short="true"] {
+	width: 55%;
+}
+
+/* Provisional continuation (loading tri-state): the seeded document's
+   skeleton — the same pulsing bars as the pending skeleton, laid out inline
+   at the transcript's rhythm (left-aligned, after the last turn) rather
+   than centered, so the cached transcript reads as continuing. */
+.skeletonTail {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 8px 16px 24px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.skeletonUser,
+	.skeletonLine {
+		animation: none;
+	}
+}

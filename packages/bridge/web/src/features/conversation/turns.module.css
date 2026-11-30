@@ -1,0 +1,799 @@
+/* Turn-level chrome — everything at user/assistant/system turn granularity:
+   the compact header line (ADR 21: date disclosure, label, reading, controls,
+   menu) and the two panels it opens, the user tinted row vs the flat assistant
+   turn, keyboard-focus and editing marks, the toolbar controls, shared
+   markdown and text-segment styles, error rendering, and the standalone turn
+   wrappers (git change cards, user bash runs). The action hue (tinted rows,
+   collapsed rows, details cards) lives in actions.module.css. */
+
+/* Turn header — one line shared by user and assistant turns (ADR 21):
+   [date] [label] ······ [reading] [controls] [menu].
+   One line by default; the wrap is the record's second-line fallback, so a long
+   calendar label or enlarged text moves the right group down instead of
+   clipping a value. Nothing here shrinks text or a touch target: the label is
+   the only item that yields width, and every other item keeps its own. */
+.turnHeader {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 2px 8px;
+	min-height: 28px;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+	margin-bottom: 6px;
+}
+
+/* Scroll-margin so scrollIntoView (keyboard j/k/g/G, history anchors, send
+   anchors, the jump button's latest-reply anchor) keeps the target turn clear
+   of the fixed TopBar above and the fixed Composer below. Set on every turn
+   surface that carries a turn key; the value tracks --composer-h at runtime. */
+[data-turn-key] {
+	scroll-margin-top: calc(var(--topbar-h) + 12px);
+	scroll-margin-bottom: calc(var(--composer-h, 64px) + 16px);
+}
+
+/* The date disclosure — a value readout that opens the turn's details, the same
+   classification as the composer's cost readout: the words are the value (the
+   instant), so it keeps the chromeless ink and gains a caret instead of a
+   boundary. Never shrinks: the date is the reader's anchor for "when was this",
+   and an ellipsized date reads as a different date. The 28px box is the toolbar
+   ladder, so the date and the controls sit on one optical line. */
+.turnHeaderDate {
+	composes: dim from "../../render/buttons.module.css";
+	position: relative;
+	min-height: 28px;
+	padding: 0 2px;
+	font: inherit;
+	font-size: var(--fs-xs);
+	white-space: nowrap;
+	flex-shrink: 0;
+}
+
+.turnHeaderDate time {
+	font-variant-numeric: tabular-nums;
+}
+
+/* Right group: the commands. `margin-left: auto` pins them to the end of the
+   line without a spacer element and keeps the right edge a control area, so
+   adding a command later shifts nothing on the left. When the header wraps, the
+   group keeps that right edge on its own line.
+
+   Revealed on hover, focus, or the keyboard cursor — the header is per turn and a
+   transcript is many turns, so three glyphs standing on every row is chrome the
+   reader did not ask for. Opacity (not display) keeps the reserved slot's layout
+   stable, and `pointer-events` tracks visibility: an invisible box that still
+   accepted clicks would fire Copy from a row the reader only meant to select
+   text in. State is not a command and stays visible — the `Editing` badge is
+   rendered beside the label, outside this group — and a turn being edited or
+   focused reveals its commands. Touch has no hover, so the group is simply
+   visible there. */
+.turnHeaderRight {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	margin-left: auto;
+	flex-shrink: 0;
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity var(--dur-fast) ease;
+}
+
+.userMsg:hover .turnHeaderRight,
+.userMsg:focus-within .turnHeaderRight,
+.userMsg.focused .turnHeaderRight,
+.asstMsg:hover .turnHeaderRight,
+.asstMsg:focus-within .turnHeaderRight,
+.asstMsg.focused .turnHeaderRight {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+@media (hover: none) {
+	.turnHeaderRight {
+		opacity: 1;
+		pointer-events: auto;
+	}
+}
+
+/* The trailing value reading ("17%", or the live span while a turn
+   streams). It sits in the flow beside the date rather than docked to the
+   controls: a value's x-position must not move when the tier moves commands
+   between the header and the menu. A reading opens nothing, so it is not a
+   control: no fill, no hit target, no caret. */
+.turnHeaderReading {
+	white-space: nowrap;
+	flex-shrink: 0;
+	color: var(--color-muted-foreground);
+	padding: 0 2px;
+}
+
+/* The narrow tier buys width where it can: the row gap and the reading's own
+   padding are the only slack left once the label has been squeezed, and at this
+   width every 4px is a label character. `data-density` is written by
+   TurnHeader.tsx from the measured column. */
+.turnHeader[data-density="narrow"] {
+	gap: 2px 4px;
+}
+
+.turnHeader[data-density="narrow"] .turnHeaderReading {
+	padding: 0;
+}
+
+/* Keyboard focus chrome (j/k/g/G). A 2px accent frame inside the turn's
+   box — not a background fill. A full tint (the prior approach) drowned the
+   message in blue and was indistinguishable from the user tinted row; a frame
+   marks the selection without recoloring the content surface, so the
+   user-vs-assistant tinted row distinction stays legible. box-shadow (not
+   border) so it doesn't shift layout. */
+.userMsg.focused,
+.asstMsg.focused {
+	box-shadow: inset 0 0 0 2px var(--color-accent);
+}
+
+/* Editing marker — a thicker left accent bar on the message being edited,
+   distinct from the keyboard-focus ring (which frames all four sides).
+   box-shadow so it doesn't shift layout; ordered after .focused so the
+   editing bar wins when both apply. */
+.userMsgEditing {
+	box-shadow: inset 4px 0 0 var(--color-accent);
+}
+
+/* "Editing" pill in the message header — the primary, obvious signal
+   that this message is the edit target (the dimming of later turns alone
+   was too subtle). */
+.editingBadge {
+	background: var(--color-accent);
+	color: var(--color-on-accent);
+	font-size: var(--fs-xs);
+	font-weight: 600;
+	letter-spacing: var(--tracking-caps);
+	padding: 1px 6px;
+	border-radius: var(--radius-sm);
+	text-transform: uppercase;
+}
+
+/* User-defined label (pi tree-selector bookmark) resolved onto the turn —
+   a `#`-prefixed tag chip: the value the reader recognizes a turn by, and the
+   direct edit trigger (LabelSlot). It is the header's one flexible field: it
+   yields width (ellipsis) before the date, the reading, or a control does,
+   because a truncated date or reading is wrong while a truncated label is still
+   recognizable. Right after the date, in the ADR 21 order. */
+.msgLabel {
+	display: inline-block;
+	min-width: 0;
+	max-width: 280px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+	/* The boundary defines a control the reader can click, so it is the control
+	   boundary token: --color-border (1.47:1) separates surfaces and cannot
+	   define a control (WCAG 1.4.11); --color-border-control is the lightest
+	   compliant one. The hover then steps the ink, not a correction. */
+	border: 1px solid var(--color-border-control);
+	border-radius: var(--radius-xs);
+	padding: 0 6px;
+	line-height: 16px;
+	background: none;
+	font-family: inherit;
+	cursor: pointer;
+	flex: 0 1 auto;
+}
+
+.msgLabel:hover {
+	color: var(--color-foreground);
+	border-color: var(--color-muted-foreground);
+}
+
+/* Label editor (the chip's panel): a bounded field plus Save/Cancel. A panel
+   rather than an inline swap-in, because an inline field changed the header's
+   width while it was open and could not show a long value on a narrow column
+   (ADR 21). The chrome is render/Popover.module.css; this is the body. */
+.labelPanel {
+	width: min(280px, calc(100vw - 16px));
+}
+
+.labelBody {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 6px 8px;
+}
+
+.labelField {
+	min-width: 0;
+	font: inherit;
+	font-size: var(--fs-sm);
+	color: var(--color-foreground);
+	background: var(--color-background);
+	border: 1px solid var(--color-border-control);
+	border-radius: var(--radius-xs);
+	padding: 4px 6px;
+}
+
+.labelField:focus {
+	outline: none;
+	border-color: var(--color-accent);
+}
+
+.labelActions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 6px;
+}
+
+/* The panel's primary command and its dismiss. Save takes `filled` (the one
+   primary verb on its surface) and Cancel `outlined` (it carries words, and a
+   word has nothing else marking it as actionable). */
+.labelSave {
+	composes: filled from "../../render/buttons.module.css";
+	position: relative;
+	font: inherit;
+	font-size: var(--fs-xs);
+	padding: 3px 10px;
+	min-height: 24px;
+}
+
+.labelCancel {
+	composes: outlined from "../../render/buttons.module.css";
+	position: relative;
+	font: inherit;
+	font-size: var(--fs-xs);
+	padding: 3px 10px;
+	min-height: 24px;
+}
+
+/* Turn details — the read-only ledger behind the date disclosure. Box, tone,
+   elevation, and dismissal are render/Popover.module.css; the width cap, the
+   section dividers, and the row anatomy are the ledger's. Every value keeps a
+   label, because the readings are heterogeneous (a model name, a percentage, two
+   spans): unlike the cost popover, whose values are all money, a bare "15%"
+   here is a number with no subject. Rows are label/value pairs at meta scale and
+   the value wraps instead of truncating — a branch name, commit subject, or
+   provider cut in half answers nothing, and the body scrolls. */
+.detailsPanel {
+	width: min(320px, calc(100vw - 16px));
+}
+
+/* The ledger is ONE grid. Each section used to size its own label column, so the
+   values of `Time` and of `Branch` started at different offsets and the panel
+   read as two unrelated tables. A single `max-content` label column here plus
+   `subgrid` in the sections keeps every value on one vertical edge. */
+.detailsBody {
+	padding: 4px 8px;
+	font-size: var(--fs-xs);
+	line-height: 1.5;
+	color: var(--color-secondary);
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	column-gap: 12px;
+}
+
+/* A section joins the body's columns instead of defining its own, so its rows
+   align with the rows of every other section. */
+.detailsSection {
+	display: grid;
+	grid-column: 1 / -1;
+	grid-template-columns: subgrid;
+	row-gap: 2px;
+	margin: 0;
+}
+
+/* The divider is the section's own edge, so the groups need no headings: model
+   and provider, the window reading, then the timing. Same in-panel separator as
+   every other edge (`--color-border`), and it spans both columns because the
+   section does. */
+.detailsSection + .detailsSection {
+	margin-top: 6px;
+	padding-top: 6px;
+	border-top: 1px solid var(--color-border);
+}
+
+/* A row is one line of the grid. `baseline` (not the default `stretch`) keeps a
+   label on its value's *first* line when the value wraps, which is the alignment
+   a two-line commit subject needs; stretching would drop the label to the row's
+   top edge and make every wrapped row look broken. */
+.detailsRow {
+	display: grid;
+	grid-column: 1 / -1;
+	grid-template-columns: subgrid;
+	align-items: baseline;
+}
+
+.detailsKey {
+	color: var(--color-muted-foreground);
+}
+
+/* Values are left-aligned in their column rather than right-aligned against the
+   label. Right-aligning is right for a column of numbers, but this ledger holds
+   prose — a commit subject — and a wrapped sentence that is ragged on both ends
+   reads as a mistake. */
+.detailsValue {
+	margin: 0;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+/* host/git-stamps.md — standalone (boundary) git change card wrapper: the tinted row
+   between turns (the tinted row anatomy itself is the shared action hue,
+   in actions.module.css with the git hue). */
+.gitChangeTurn {
+	margin: 4px 0;
+}
+
+/* Review-surface trigger on a git change card: the `outlined` verb tier — a
+   text control carries a boundary (see docs/web/design.md, "Iconography and
+   control surfaces") — docked beside the meta in the card's own text scale.
+   Words rather than a glyph: the label carries the object and the scope (this
+   commit against its first parent), which no glyph in the set separates from
+   the file browser's rendering of the same commit. */
+.gitDiffAction {
+	composes: outlined from "../../render/buttons.module.css";
+	font-size: var(--fs-xs);
+	padding: 1px 6px;
+	flex-shrink: 0;
+}
+
+/* Branch + short hash docked right in the collapsed row (the read tool's
+   summary abbreviates the path; here the identity abbreviates the same
+   way). Muted mono machine tokens. */
+.gitActionMeta {
+	flex-shrink: 0;
+	white-space: nowrap;
+	color: var(--color-muted-foreground);
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* Muted note inside the expanded content region (loading / unavailable /
+   truncated). */
+.gitShowNote {
+	font-size: var(--fs-sm);
+	color: var(--color-muted-foreground);
+}
+
+/* User turn — full-width tinted row (a distinct part of the document,
+   not a bubble). Hairline top/bottom borders separate it from the flat
+   assistant turns. Header line + text use the same 16px padding the
+   assistant uses, so the two align. */
+.userMsg {
+	background: var(--color-user-bg);
+	border-top: 1px solid var(--color-user-border);
+	border-bottom: 1px solid var(--color-user-border);
+	padding: 10px 16px;
+	margin: 4px 0;
+}
+
+/* Shared markdown content styles — used by user messages, assistant text, and thinking blocks */
+.markdownContent p {
+	margin: 0 0 4px 0;
+}
+
+.markdownContent p:last-child {
+	margin-bottom: 0;
+}
+
+/* Lists inherit the shared indentation rule in index.css (the
+   [data-streamdown="*-list"] block): em-based marker clearance plus outside
+   markers, so every host indents by the same text-relative amount. Only the
+   block spacing is host-local here. */
+.markdownContent ul,
+.markdownContent ol {
+	margin: 0 0 4px 0;
+}
+
+.markdownContent li {
+	margin: 0;
+}
+
+.markdownContent code {
+	background: var(--color-code-bg);
+	padding: 1px 4px;
+	border-radius: var(--radius-sm);
+	/* Font-size is the global inline-code rule (index.css, 0.8125em) — one
+	  ratio for the chip role in every host context (web/design.md §Styling Invariants #4). */
+	/* Long unbreakable tokens (paths, URLs, flags) must wrap inside the chip
+	   instead of overflowing the column — on mobile the overflow runs past
+	   the viewport edge and is unreachable (Firefox Android notably, which
+	   doesn't zoom-to-fit wide content). Same value as .userMsgText's
+	   word-break so inline code and surrounding prose wrap identically. */
+	overflow-wrap: break-word;
+}
+
+/* Block code (Streamdown's <pre><code>) must not pick up the inline-code
+   bg/padding/radius above — an inline <code> wrapping block line-spans
+   renders its box as stray rectangles at the start and end of the block.
+   Reset it so the code-block card owns the surface. */
+.markdownContent pre code {
+	background: none;
+	padding: 0;
+	border-radius: 0;
+	font-size: inherit;
+}
+
+/* Streamdown owns table cell styling (divide-y row separators + thead
+   bg-muted/80). The legacy full-grid cell borders stacked a second grid on
+   top of Streamdown's wrappers — removed. */
+.markdownContent table {
+	border-collapse: collapse;
+}
+
+.userMsgText {
+	word-break: break-word;
+}
+
+/* The sibling pager reads as one control: two square arrows from the same box
+   ladder as the toolbar's other controls, around a count that holds its width
+   (tabular figures plus a floor sized for "99 / 99" — 6ch covers four digit
+   advances, two spaces, and the slash in any UI sans) so stepping never shifts
+   the arrows under the pointer. */
+.userMsgPager {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	font-size: var(--fs-xs);
+	font-variant-numeric: tabular-nums;
+	color: var(--color-secondary);
+}
+
+.userMsgPager > span {
+	min-width: 6ch;
+	text-align: center;
+}
+
+/* Toolbar controls — Copy / Edit (icon-only) and the sibling pager (two arrows
+   around a position readout, so it keeps its width). Ghost spec at the 28px
+   square; touch takes the target outward from it (see the coarse rule below). */
+.toolbarBtn {
+	composes: ghost from "../../render/buttons.module.css";
+	position: relative;
+	width: 28px;
+	height: 28px;
+	font-size: var(--fs-xs);
+}
+
+/* The pager's own buttons: arrow, position readout, arrow. `composes` needs a
+   single class selector, so the pager styles its buttons directly instead of
+   descending from `.userMsgPager`. */
+.pagerBtn {
+	composes: ghost from "../../render/buttons.module.css";
+	position: relative;
+	width: 28px;
+	height: 28px;
+	font-size: var(--fs-xs);
+}
+
+.toolbarBtn:disabled,
+.pagerBtn:disabled {
+	opacity: 0.4;
+	cursor: not-allowed;
+}
+
+/* Touch takes the target outward instead of growing the box: the 28px square a
+   pointer aims at is the square a finger aims at, and a transparent overlay
+   carries the 40px target. Growing the box itself lifted the header row from 28
+   to 40 and pulled Copy, the pager, and Edit apart, which read as looseness
+   rather than as reach. The overlay is 6px — the row's own gap — so neighbouring
+   targets meet exactly and never overlap, and the focus ring still draws on the
+   box the user sees. */
+@media (pointer: coarse) {
+	.toolbarBtn::after,
+	.pagerBtn::after {
+		content: "";
+		position: absolute;
+		inset: -6px;
+	}
+
+	/* The date is a word-shaped target, so only its height is short: the 28px
+	   box plus the row's own gap reaches 40 without touching the label chip
+	   that follows it. */
+	.turnHeaderDate::after {
+		content: "";
+		position: absolute;
+		inset: -6px;
+	}
+
+	/* The editor's two verbs sit in a 6px-gapped row: the overlay meets the
+	   neighbouring target exactly, as with the toolbar. */
+	.labelSave::after,
+	.labelCancel::after {
+		content: "";
+		position: absolute;
+		inset: -6px;
+	}
+}
+
+/* Copy — the one glyph-only Copy box (`chip` in render/buttons.module.css, i.e.
+   `--chip-box`), so the header's Copy and the floating chips are the same glyph
+   in the same box. Positioned so the coarse-pointer overlay can outgrow it
+   without moving layout. */
+.copyBtn {
+	composes: chip from "../../render/buttons.module.css";
+	position: relative;
+}
+
+@media (pointer: coarse) {
+	.copyBtn::after {
+		content: "";
+		position: absolute;
+		inset: -6px;
+	}
+}
+
+/* Dimmed messages in edit mode */
+.msgDimmed {
+	opacity: 0.4;
+	transition: opacity var(--dur-fast) ease;
+}
+
+/* Assistant message — flat (no tinted row). Same 16px horizontal padding as the
+   user tinted row so the two turns' headers and text share a left edge. */
+.asstMsg {
+	padding: 10px 16px;
+}
+
+/* Text segment */
+/* The turn's failure line is a sentence the user reads, not machine output, so
+   it takes the UI stack; only the attribute rows below it (`errorAttrs`: status
+   codes, ids) are machine tokens and keep the mono face. */
+.errorLine {
+	margin-top: 6px;
+	padding: 6px 10px;
+	font-size: var(--fs-sm);
+	color: var(--color-error);
+	background: color-mix(in srgb, var(--color-error) 6%, transparent);
+	border-left: 2px solid var(--color-error);
+	border-radius: var(--radius-sm);
+}
+
+.errorAttrs {
+	margin: 0 0 0 10px;
+	padding: 3px 10px;
+	font-size: var(--fs-xs);
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	color: color-mix(in srgb, var(--color-foreground) 60%, transparent);
+	border-left: 2px solid color-mix(in srgb, var(--color-error) 40%, transparent);
+}
+
+.errorAttr {
+	line-height: 1.5;
+}
+
+/* ── Broken-tail recovery (ADR 16) ───────────────────────────────── */
+
+/* The error line and its aside action buttons share one row; the line keeps
+   its own spec, the actions dock right. */
+.errorRow {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-top: 6px;
+	flex-wrap: wrap;
+}
+
+.errorRow .errorLine {
+	margin-top: 0;
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.recoveryActions {
+	display: inline-flex;
+	gap: 6px;
+	flex-shrink: 0;
+}
+
+/* Outlined text control — the tier every worded control takes, because a word
+   cannot mark itself as actionable the way a glyph can. `.recoveryBtn` is the
+   case the tier was written for: the labels predict the mechanism before the
+   click, so none of them can become a glyph. Kept to the lightest compliant
+   boundary (`--color-border-control`) so the action does not compete with the
+   message describing the failure. */
+.recoveryBtn {
+	composes: outlined from "../../render/buttons.module.css";
+	color: var(--color-error);
+	font-size: var(--fs-xs);
+	font-weight: 600;
+	font-family: inherit;
+	padding: 5px 12px;
+	min-height: 28px;
+	flex-shrink: 0;
+	white-space: nowrap;
+}
+
+/* The failure hue is the button's whole signal, so hover holds it rather than
+   letting the ghost spec move the ink to the foreground. */
+.recoveryBtn:hover {
+	color: var(--color-error);
+}
+
+.errorAttrKey {
+	font-weight: 600;
+}
+
+.textSegment {
+	position: relative;
+	margin-bottom: 6px;
+}
+
+/* Placement for the per-message copy chip on assistant text segments:
+   the floating-chip category (`.floating` in render/buttons.module.css — the
+   same recipe as the code-block copy chip, the jump button, and the
+   attachment remove), anchored inside the segment's top-right corner. Two
+   placement decisions are deliberate:
+
+   - It stays *inside* the segment. The earlier -8px offset pushed it above the
+     segment, which put it behind the fixed TopBar whenever the line sat at the
+     top of the viewport — the chip looked clipped. A control may overlap its
+     own text (it is hover-revealed and opaque, so it never occludes anything
+     being read) but it must not cross its own box upward.
+   - The box is the shared `chip` slot (`--chip-box`), not this host's ladder:
+     every Copy control in the app draws the same square, so the header's Copy
+     and this chip are one control.
+
+   Hit-testing tracks visibility as well: a `pointer-events: none` chip is not
+   a click target while it is invisible, and the reveal (a rule on the hovered
+   or focused ancestor) turns both on together. Without it the invisible chip
+   still answered clicks on the first line's right end — a tap that meant to
+   place a caret or start a selection copied the message instead.
+
+   Only placement, hit-testing, and reveal live here — recipe, ink, hover, and
+   box belong to `.floating`. */
+.msgCopyBtn {
+	composes: floating from "../../render/buttons.module.css";
+	position: absolute;
+	top: 2px;
+	right: 0;
+	/* Intra-component stacking stays literal: keep the chip above any positioned
+	   Markdown (code-block chrome, table wrappers) inside the same segment. */
+	z-index: 1;
+	opacity: 0;
+	pointer-events: none;
+	/* The reveal plus the state transition: restating `transition` here would
+	   otherwise drop the ghost's ink and fill channels (see --state-transition). */
+	transition:
+		opacity var(--dur-fast) ease,
+		var(--state-transition);
+}
+
+.textSegment:hover .msgCopyBtn,
+.textSegment:focus-within .msgCopyBtn,
+.msgCopyBtn:focus-visible {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+@media (pointer: coarse) {
+	/* Coarse pointers have no hover, so the chip is visible at all times. It
+	   still cannot be an overlay on the first line: that corner must place a
+	   caret, and a tap there would copy instead. Take it out of the overlay and
+	   into the flow — a float that precedes the Markdown sits at the segment's
+	   top-right and the paragraph wraps around it. Scroll containers (the
+	   code-block body, the table wrapper) establish their own formatting
+	   context, so they shift beside the float instead of sitting under it.
+
+	   The float's outer box is exactly one line of its own type — narrower than
+	   the prose line box, because the chip is --fs-xs inside body text. That is
+	   the whole point of the number: a float shortens every line box it
+	   intersects, so a 24px chip plus its margins also trimmed the second line
+	   and left two ragged line ends (the chip is taller than one 22px prose
+	   line). One line box of the chip is what keeps the squeeze to the opening
+	   line. The left margin is optical clearance from the wrapped text, not
+	   padding; the target still comes from the chip's own ::after overlay. */
+	.msgCopyBtn {
+		position: relative;
+		top: auto;
+		right: auto;
+		float: right;
+		height: 1lh;
+		margin: 0 0 0 4px;
+		opacity: 1;
+		pointer-events: auto;
+	}
+}
+
+/* Touch targets grow outward by the row's own gap rather than by repainting the
+   box (the `.toolbarBtn` rule): the chip keeps the one 24 box every copy
+   control has on screen and still offers a 36px target. */
+@media (pointer: coarse) {
+	.msgCopyBtn::after {
+		content: "";
+		position: absolute;
+		inset: -6px;
+	}
+}
+
+/* Blinking cursor at end of streaming text */
+.streamingCursor {
+	display: inline-block;
+	color: var(--color-accent);
+	font-weight: bold;
+	margin-left: 1px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.streamingCursor {
+		animation: blink 0.8s action-end infinite;
+	}
+}
+
+@keyframes blink {
+	0%, 100% { opacity: 1; }
+	50% { opacity: 0; }
+}
+
+/* User bash turn — a standalone bash-tinted row card for a user-initiated shell
+   run (see UserBashView). Same margins as the other turn wrappers; the
+   tinted row itself is the shared .action with the bash hue
+   (actions.module.css). */
+.userBashTurn {
+	margin: 8px 0;
+}
+
+/* `$` prompt at the start of the tinted row header — mono, muted; marks the run
+   as the user's own (the agent's bash cards have no prompt glyph). */
+.userBashPrompt {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: var(--fs-sm);
+	color: var(--color-muted-foreground);
+	flex-shrink: 0;
+	user-select: none;
+}
+
+/* System turns — markdown summary body for compaction/branch_summary */
+.systemSummary {
+	padding: 4px 24px 8px;
+	font-size: var(--fs-sm);
+	color: var(--color-secondary);
+}
+
+/* System dividers */
+.systemDivider {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 16px;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+}
+
+/* Merged model-switch line — divider rules on both sides, markdown content
+ * inline between them (Streamdown's root div sits as the flex item). */
+.systemSwitch {
+	font-size: var(--fs-sm);
+}
+
+.systemDivider::before,
+.systemDivider::after {
+	content: "";
+	flex: 1;
+	border-top: 1px solid var(--color-border);
+}
+
+.systemDividerLabel {
+	text-transform: uppercase;
+	letter-spacing: var(--tracking-caps);
+	flex-shrink: 0;
+}
+
+/* Unrecognized-entry fallback: the raw source entry, collapsed by default so a
+ * large payload (e.g. a system prompt) never floods the conversation. */
+.systemRawWrap {
+	padding: 0 24px 8px;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+}
+.systemRawSummary {
+	cursor: pointer;
+	user-select: none;
+}
+.systemRaw {
+	margin: 4px 0 0;
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: var(--fs-xs);
+	line-height: 1.4;
+	white-space: pre-wrap;
+	word-break: break-word;
+	max-height: 320px;
+	overflow: auto;
+}

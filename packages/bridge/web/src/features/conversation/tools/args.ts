@@ -1,0 +1,180 @@
+// ============================================================================
+// Action-details argument helpers — the ToolArgs shape, the uniform details
+// props, file-extension → language mapping, path display, and argument-value
+// formatting for the fallback details renderer.
+// ============================================================================
+
+import { useCallback } from "react";
+import type { ImageContent, JsonValue } from "../../../../../src/core/document/contract.ts";
+import type { SessionInfo } from "../../../../../src/core/protocol/contract.ts";
+import type { ToolActionVM } from "../../../../../src/model/index.ts";
+import { displayPath } from "../../../../../src/model/index.ts";
+import { useStore } from "../../../infra/state/react.ts";
+import { sanitizeOutputText } from "./sanitize.ts";
+
+/** Parsed tool arguments keyed by field name. Use type-narrowing at usage sites. */
+export interface ToolArgs extends Record<string, unknown> {
+	path?: unknown;
+	command?: unknown;
+	pattern?: unknown;
+	content?: unknown;
+	offset?: unknown;
+	limit?: unknown;
+	timeout?: unknown;
+}
+
+/**
+ * Uniform props every tool details renderer accepts. Co-locates per-tool
+ * argument extraction inside each body (the body knows its own arg shape) so
+ * the dispatcher is a plain lookup with no per-tool branching — adding a tool
+ * is one file plus one registry line.
+ */
+export interface ActionDetailsProps {
+	action: ToolActionVM;
+	args: ToolArgs | null;
+	resultText: string | null;
+	/** Image blocks from the tool result, in order. Empty when none. */
+	resultImages: ImageContent[];
+	/** Agent-control spawn only: the child's row while it is live, and the way to
+	 * open its address. Absent on other tools and when the result names no
+	 * address (an older spawn, before the details carried one). */
+	agentSpawn?: AgentSpawnView;
+}
+
+/** What a spawn card needs from outside the tool result: the drawn row and the
+ * navigation gesture. The card stays store-free so it renders the same in SSR
+ * tests and in the app. */
+export interface AgentSpawnView {
+	readonly child: SessionInfo | null;
+	readonly open: () => void;
+}
+
+// ---------------------------------------------------------------------------
+// Live arguments — store-direct so summaries/identities stream
+// ---------------------------------------------------------------------------
+
+/**
+ * Live tool-call arguments for an action, read store-direct so they update as
+ * the call's arguments stream in (the VM cache key excludes argument
+ * values; the snapshot copy goes stale mid-stream). Falls back to the VM
+ * snapshot while the entry is not yet in the document.
+ */
+export function useLiveArgs(action: ToolActionVM): JsonValue | null {
+	return useStore(
+		useCallback(
+			(s) => {
+				const entry = s.document.entries[action.entryId];
+				if (!entry || entry.kind !== "message") return action.arguments ?? null;
+				const block = entry.content[action.blockIndex];
+				if (block?.type === "toolCall") return block.arguments ?? null;
+				return action.arguments ?? null;
+			},
+			[action.entryId, action.blockIndex, action.arguments],
+		),
+	);
+}
+
+// ---------------------------------------------------------------------------
+// Result text — sanitized display/copy form of the tool result
+// ---------------------------------------------------------------------------
+
+/**
+ * Sanitized, trimmed tool-result text for an action (ANSI/binary/\r cleaned,
+ * see sanitize.ts), or null while absent/empty. Subscribes to the result
+ * entry's lazy-pulled content.
+ */
+export function useResultText(action: ToolActionVM): string | null {
+	return useStore(
+		useCallback(
+			(s) => {
+				if (!action.result) return null;
+				const entry = s.document.entries[action.result.entryId];
+				if (!entry || entry.kind !== "tool_result") return null;
+				const raw = (entry.content ?? []).map((c) => (c.type === "text" && c.text) || "").join("\n");
+				const text = sanitizeOutputText(raw).trim();
+				return text || null;
+			},
+			[action.result],
+		),
+	);
+}
+
+// ---------------------------------------------------------------------------
+// Edit-argument normalization (TUI prepareArguments parity)
+// ---------------------------------------------------------------------------
+
+function isSingleEdit(value: unknown): value is { oldText: string; newText: string } {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+	const e = value as Record<string, unknown>;
+	return typeof e.oldText === "string" && typeof e.newText === "string";
+}
+
+/**
+ * Normalize edit-tool arguments for display: models sometimes emit `edits`
+ * as a JSON string or a single edit object, or use the legacy top-level
+ * `oldText`/`newText` pair. Mirrors the coding-agent's prepareEditArguments
+ * so the card renders what the tool actually executed.
+ */
+export function normalizeEditArgs(args: ToolArgs | null): Array<{ oldText: string; newText: string }> | null {
+	if (!args) return null;
+	let edits: unknown = args.edits;
+	if (typeof edits === "string") {
+		try {
+			const parsed: unknown = JSON.parse(edits);
+			edits = Array.isArray(parsed) ? parsed : isSingleEdit(parsed) ? [parsed] : parsed;
+		} catch {
+			// malformed JSON — fall through to the legacy check
+		}
+	}
+	if (isSingleEdit(edits)) edits = [edits];
+	const list: Array<{ oldText: string; newText: string }> = [];
+	if (Array.isArray(edits)) {
+		for (const e of edits) {
+			if (isSingleEdit(e)) list.push(e);
+		}
+	}
+	// Legacy top-level pair appends to the normalized list (TUI parity).
+	if (typeof args.oldText === "string" && typeof args.newText === "string") {
+		list.push({ oldText: args.oldText, newText: args.newText });
+	}
+	return list.length > 0 ? list : null;
+}
+
+// ---------------------------------------------------------------------------
+// CWD hook — reads the open Project's cwd from the store (architecture.md §2)
+// ---------------------------------------------------------------------------
+
+/** Subscribe to the open Project's cwd. Returns null when no Project is open. */
+export function useCwd(): string | null {
+	return useStore(
+		useCallback((s) => {
+			if (!s.currentProjectId) return null;
+			return s.projects.find((p) => p.id === s.currentProjectId)?.cwd ?? null;
+		}, []),
+	);
+}
+
+// ---------------------------------------------------------------------------
+// Display path — strip the instance cwd prefix for project-relative paths
+// Re-exported from the viewmodel (pure, browser-safe).
+// ---------------------------------------------------------------------------
+
+export { displayPath };
+
+// ---------------------------------------------------------------------------
+// Argument formatting
+// ---------------------------------------------------------------------------
+
+/** Format a single argument value for display */
+export function formatArgValue(value: unknown): string {
+	if (value === null || value === undefined) return "-";
+	if (typeof value === "string") {
+		return value.length > 80 ? `${value.slice(0, 77)}...` : value;
+	}
+	if (Array.isArray(value)) return `[${value.length} items]`;
+	if (typeof value === "object") {
+		const keys = Object.keys(value as Record<string, unknown>);
+		return `{${keys.length === 1 ? keys[0] : `${keys.length} keys`}}`;
+	}
+	return String(value);
+}
