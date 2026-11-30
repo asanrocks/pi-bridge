@@ -23,7 +23,7 @@ export {
 	parseSkillBlock,
 	type SessionStats,
 } from "./core/agent-session.ts";
-export { readStoredCredential } from "./core/auth-storage.ts";
+export { AuthStorage, readStoredCredential } from "./core/auth-storage.ts";
 export type { CacheWarmingDecision, CacheWarmingStatus } from "./core/cache-warmer.ts";
 // Compaction
 export {
@@ -31,11 +31,13 @@ export {
 	type BranchSummaryResult,
 	type CollectEntriesResult,
 	type CompactionResult,
+	type ContextUsageEstimate,
 	type CutPointResult,
 	calculateContextTokens,
 	collectEntriesForBranchSummary,
 	compact,
 	DEFAULT_COMPACTION_SETTINGS,
+	estimateProjectedContextTokens,
 	estimateTokens,
 	type FileOperations,
 	findCutPoint,
@@ -49,6 +51,10 @@ export {
 	serializeConversation,
 	shouldCompact,
 } from "./core/compaction/index.ts";
+// The fallback thinking level of the default resolution chain (per-model
+// override, else the settings default, else this) — exported so hosts that
+// mirror the chain (bridge's pre-session display) share one constant.
+export { DEFAULT_THINKING_LEVEL } from "./core/defaults.ts";
 export { createEventBus, type EventBus, type EventBusController } from "./core/event-bus.ts";
 // Extension system
 export type {
@@ -228,6 +234,8 @@ export type { RegisteredMcpServer } from "./core/mcp-servers.ts";
 export { convertToLlm } from "./core/messages.ts";
 export { ModelRegistry } from "./core/model-registry.ts";
 export {
+	findInitialModel,
+	type InitialModelResult,
 	type ModelScopeDiagnostic,
 	type ResolveCliModelResult,
 	type ResolveModelScopeResult,
@@ -295,6 +303,7 @@ export {
 	type CustomEntry,
 	type CustomMessageEntry,
 	type FileEntry,
+	getDefaultSessionDir,
 	getLatestCompactionEntry,
 	type ModelChangeEntry,
 	migrateSessionEntries,
