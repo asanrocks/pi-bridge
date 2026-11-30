@@ -1,0 +1,38 @@
+// ============================================================================
+// Read bounds — the caps every repository read and git spawn is held to.
+//
+// A cap is a product decision, not tuning: it is what keeps a browser read
+// surface bounded on a pathological repository (a huge file, a mass rename, a
+// directory with a million children). Each cap that discards data is reported
+// back to the caller as a count or a truncation flag, never applied silently.
+// Caps local to one mechanism live beside it; these are shared across the
+// component's files, and the three a caller or test names are re-exported from
+// the component entry.
+// ============================================================================
+
+/** Byte cap for snapshot reads. Larger content returns a prefix with
+ * `truncated=true` — this is a human reading surface, not a data channel, and
+ * an unbounded reply would stall the socket on huge files. A truncated
+ * snapshot cannot be diffed; the review surface refuses it rather than
+ * rendering a phantom tail. */
+export const MAX_READ_FILE_BYTES = 256 * 1024;
+
+/** Byte cap for `git show` output. Same rationale as MAX_READ_FILE_BYTES:
+ * a human reading surface, not a data channel. */
+export const MAX_GIT_SHOW_BYTES = 128 * 1024;
+
+/** Cap on changed files one diff directive returns; the remainder is reported
+ * through `filesOmitted`. Keeps a pathological diff (a mass rename, a bad
+ * commit) from crossing the wire and rendering as an unbounded review. */
+export const MAX_DIFF_FILES = 2000;
+
+/** Cap on untracked files one review directive lists. git's own diff omits
+ * untracked paths, so the host enumerates them separately; the count is
+ * bounded and the remainder reported as `untrackedOmitted` rather than
+ * silently dropped. Untracked entries carry no line counts — content comes
+ * from the payload fetch, so no per-file `--no-index` spawn is needed. */
+export const MAX_UNTRACKED_FILES = 200;
+
+/** Cap on entries one directory listing returns; the remainder is reported
+ * through `omitted`. */
+export const MAX_DIRECTORY_ENTRIES = 2000;

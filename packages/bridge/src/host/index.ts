@@ -1,0 +1,20 @@
+// ============================================================================
+// host — the Node-only side of pi-bridge, as one entry.
+//
+// This is the package's host entry (`src/index.ts` stays browser-safe). It
+// re-exports the declared components through their doors and the flat host
+// modules the daemon composes: Projects, the repository read surface, settings,
+// the storage lock, the process title, and the daemon-global credential
+// services. See `architecture.md` §3 for the ownership split.
+// ============================================================================
+
+export type {} from "./agent-control/index.ts";
+export {} from "./agent-control/index.ts";
+export type {} from "./listings/index.ts";
+export {} from "./listings/index.ts";
+export type {} from "./session-runtime/index.ts";
+export {} from "./session-runtime/index.ts";
+export type { AcquireStorageLockOptions, StorageLock } from "./storage/contract.ts";
+export { acquireStorageLock, storageLockPath, storageReclaimPath } from "./storage/index.ts";
+export * from "./transport/index.ts";
+export * from "./worker/index.ts";
