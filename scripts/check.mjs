@@ -13,6 +13,7 @@ const require = createRequire(import.meta.url);
 const TSC = join(dirname(require.resolve("typescript/package.json")), "bin", "tsc");
 const ROOT = process.cwd();
 const P4 = join(ROOT, "apps", "p4");
+const NPM = process.platform === "win32" ? "npm.cmd" : "npm";
 
 // tsc keeps what it checked in a build info file and rechecks only what an edit affects (5-6 s down to 1-2 s). The
 // files live in the worktree's own node_modules/.cache (gitignored, one per worktree), so they never travel in git.
@@ -31,12 +32,15 @@ const STEPS = [
 	["asr types", ROOT, [TSC, "-p", "packages/asr/tsconfig.json", ...incremental("asr")]],
 	["asr assets", ROOT, ["scripts/check-asr-assets.mjs"]],
 	["coding-agent install lock", ROOT, ["scripts/generate-coding-agent-install-lock.mjs", "--check"]],
+	["bridge check", join(ROOT, "packages", "bridge"), NPM, ["run", "check"]],
 	["tsc", ROOT, [TSC, "--noEmit", ...incremental("root")]],
 	[
 		"tsc coding-agent examples",
 		ROOT,
 		[TSC, "--noEmit", "-p", "packages/coding-agent/examples/tsconfig.json", ...incremental("examples")],
 	],
+	["bridge styling", ROOT, ["scripts/check-bridge-styling-tokens.mjs"]],
+	["bridge icons", ROOT, ["scripts/check-bridge-icon-contract.mjs"]],
 	["browser smoke", ROOT, ["scripts/check-browser-smoke.mjs"]],
 	["p4 biome", P4, ["../../scripts/biome-check.mjs", "--write", ...BIOME_SCOPE]],
 	["p4 tsc", P4, [TSC, "--noEmit", ...incremental("p4")]],
@@ -49,16 +53,16 @@ const STEPS = [
 	],
 ];
 
-const results = await Promise.all(STEPS.map(([name, cwd, args]) => run(name, cwd, args)));
+const results = await Promise.all(STEPS.map(([name, cwd, args, executable]) => run(name, cwd, args, executable)));
 const failed = results.filter((result) => result.code !== 0);
 for (const { name, code } of failed) console.error(`check failed: ${name} (exit ${code})`);
 process.exit(failed.length === 0 ? 0 : 1);
 
 /** Runs one step, printing its output in one piece when it ends. */
-function run(name, cwd, args) {
+function run(name, cwd, args, executable = process.execPath) {
 	const started = performance.now();
 	return new Promise((done) => {
-		const child = spawn(process.execPath, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+		const child = spawn(executable, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
 		const output = [];
 		child.stdout.on("data", (chunk) => output.push(chunk));
 		child.stderr.on("data", (chunk) => output.push(chunk));

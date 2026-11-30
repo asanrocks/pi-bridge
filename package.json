@@ -61,7 +61,10 @@
 		"release:major": "node scripts/release.mjs major",
 		"release:fix-links": "node scripts/release-notes.mjs fix-github-releases",
 		"prepare": "node scripts/git-hooks.mjs",
-		"check:asr-assets": "node scripts/check-asr-assets.mjs"
+		"check:asr-assets": "node scripts/check-asr-assets.mjs",
+		"check:bridge": "npm --prefix packages/bridge run check",
+		"check:bridge-styling": "node scripts/check-bridge-styling-tokens.mjs",
+		"check:bridge-icons": "node --test scripts/check-bridge-icon-contract.test.mjs && node scripts/check-bridge-icon-contract.mjs"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.3.5",
