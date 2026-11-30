@@ -262,6 +262,12 @@ and missing tool-result details become an empty object. A committed entry is
 therefore never canonically left with a lazy null merely because its wire
 projection was lazy.
 
+The complement holds for every optional, non-lazy field — a live assistant
+form's `stopReason`, a tool call's `thoughtSignature`, a label's `label`: an
+absent value is omitted, never written as `null`. The wire schema reads `null`
+as a value and refuses it where the field is a string, so one such field makes a
+whole `replace` unreadable.
+
 ## Bootstrap and reconnect
 
 `initFromEntries` projects the complete durable `SessionEntry[]` into a full

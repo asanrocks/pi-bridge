@@ -11,7 +11,14 @@ import { computeObjectDiff, entryAddOp, entryPath, getAtPath, statusOp } from ".
 import type { SessionLifecycleEvent } from "./contract.ts";
 import { jsonValue, toContent } from "./convert.ts";
 
-type AnyRecord = Record<string, unknown>;
+// pi's own payload types, derived from the lifecycle contract the component
+// already names: the projection consumes them field by field instead of
+// re-typing them as bags and casting back. The derivation keeps pi-ai out of
+// this component's outside world (see scripts/bridge-manifest.mjs).
+type LifecycleMessage = Extract<SessionLifecycleEvent, { type: "message_start" }>["message"];
+type AssistantLifecycleMessage = Extract<LifecycleMessage, { role: "assistant" }>;
+type UserLifecycleMessage = Extract<LifecycleMessage, { role: "user" }>;
+type LifecycleToolCall = Extract<AssistantLifecycleMessage["content"][number], { type: "toolCall" }>;
 
 // ============================================================================
 // applyEvent — consume the session lifecycle, produce Patch
@@ -36,9 +43,9 @@ export function applyEvent(doc: Document, event: SessionLifecycleEvent): Patch |
 			if (event.entryId === undefined) break;
 			const id = event.entryId;
 			if (msg.role === "user") {
-				ops.push(entryAddOp(userMessageSkeleton(id, doc.status.leafId, msg as unknown as AnyRecord)));
+				ops.push(entryAddOp(userMessageSkeleton(id, doc.status.leafId, msg)));
 			} else if (msg.role === "assistant") {
-				ops.push(entryAddOp(assistantMessageSkeleton(id, doc.status.leafId, msg as unknown as AnyRecord)));
+				ops.push(entryAddOp(assistantMessageSkeleton(id, doc.status.leafId, msg)));
 				ops.push(statusOp("leafId", id));
 			}
 			break;
@@ -55,7 +62,7 @@ export function applyEvent(doc: Document, event: SessionLifecycleEvent): Patch |
 					ops.push({
 						op: "add",
 						path: `${prefix}/content/${ame.contentIndex}`,
-						value: { type: "text", text: "" } as JsonValue,
+						value: { type: "text", text: "" },
 					});
 					break;
 				case "text_delta":
@@ -76,7 +83,7 @@ export function applyEvent(doc: Document, event: SessionLifecycleEvent): Patch |
 					ops.push({
 						op: "add",
 						path: `${prefix}/content/${ame.contentIndex}`,
-						value: { type: "thinking", thinking: null } as JsonValue,
+						value: { type: "thinking", thinking: null },
 					});
 					break;
 				case "thinking_delta":
@@ -99,17 +106,14 @@ export function applyEvent(doc: Document, event: SessionLifecycleEvent): Patch |
 					// Pi's LLM adapters reconstruct the partial arguments object from
 					// streaming JSON fragments — we store it directly as JsonValue.
 					// The wire contract: null = not pulled, object = partial or final.
-					const partial = ame.partial as unknown as
-						| { content: Array<{ type: string; id: string; name: string; arguments: Record<string, unknown> }> }
-						| undefined;
-					const block = partial?.content[ame.contentIndex];
+					const block = ame.partial.content[ame.contentIndex];
 					const name = block?.type === "toolCall" ? block.name : "";
 					const id = block?.type === "toolCall" ? block.id : "";
 					const args = block?.type === "toolCall" ? (block.arguments as JsonValue) : null;
 					ops.push({
 						op: "add",
 						path: `${prefix}/content/${ame.contentIndex}`,
-						value: { type: "toolCall", id, name, arguments: args } as JsonValue,
+						value: { type: "toolCall", id, name, arguments: args },
 					});
 					break;
 				}
@@ -118,33 +122,21 @@ export function applyEvent(doc: Document, event: SessionLifecycleEvent): Patch |
 					// from pi's parseStreamingJson. Emit granular json-patch ops
 					// (add/replace/append on sub-paths) so the client mirror
 					// always holds a valid partial object — no serialization.
-					const partial = ame.partial as unknown as
-						| { content: Array<{ type: string; arguments: Record<string, unknown> }> }
-						| undefined;
-					const block = partial?.content[ame.contentIndex];
+					const block = ame.partial.content[ame.contentIndex];
 					if (block?.type === "toolCall") {
 						const argsPath = `${prefix}/content/${ame.contentIndex}/arguments`;
 						const currentArgs = getAtPath(doc, argsPath) as Record<string, unknown> | undefined;
-						ops.push(
-							...computeObjectDiff(currentArgs ?? {}, block.arguments as Record<string, unknown>, argsPath),
-						);
+						ops.push(...computeObjectDiff(currentArgs ?? {}, block.arguments, argsPath));
 					}
 					break;
 				}
-				case "toolcall_end": {
-					const tc = ame.toolCall as unknown as {
-						id: string;
-						name: string;
-						arguments: Record<string, unknown>;
-						thoughtSignature?: string;
-					};
+				case "toolcall_end":
 					ops.push({
 						op: "replace",
 						path: `${prefix}/content/${ame.contentIndex}`,
-						value: toolCallBlockToJson(tc),
+						value: toolCallBlock(ame.toolCall),
 					});
 					break;
-				}
 				case "done":
 				case "error":
 					break;
@@ -156,21 +148,20 @@ export function applyEvent(doc: Document, event: SessionLifecycleEvent): Patch |
 			const msg = event.message;
 			if (msg.role === "assistant") {
 				if (event.entryId === undefined) break;
-				const am = msg as unknown as AnyRecord;
 				const prefix = entryPath(event.entryId);
-				ops.push({ op: "replace", path: `${prefix}/api`, value: am.api as string });
-				ops.push({ op: "replace", path: `${prefix}/provider`, value: am.provider as string });
-				ops.push({ op: "replace", path: `${prefix}/model`, value: am.model as string });
-				if (am.responseModel)
-					ops.push({ op: "replace", path: `${prefix}/responseModel`, value: am.responseModel as string });
-				if (am.responseId)
-					ops.push({ op: "replace", path: `${prefix}/responseId`, value: am.responseId as string });
-				ops.push({ op: "replace", path: `${prefix}/stopReason`, value: am.stopReason as string });
-				if (am.errorMessage)
-					ops.push({ op: "replace", path: `${prefix}/errorMessage`, value: am.errorMessage as string });
-				if (am.usage) ops.push({ op: "replace", path: `${prefix}/usage`, value: am.usage as JsonValue });
-				if (typeof am.durationMs === "number")
-					ops.push({ op: "replace", path: `${prefix}/durationMs`, value: am.durationMs });
+				ops.push({ op: "replace", path: `${prefix}/api`, value: msg.api });
+				ops.push({ op: "replace", path: `${prefix}/provider`, value: msg.provider });
+				ops.push({ op: "replace", path: `${prefix}/model`, value: msg.model });
+				if (msg.responseModel !== undefined)
+					ops.push({ op: "replace", path: `${prefix}/responseModel`, value: msg.responseModel });
+				if (msg.responseId !== undefined)
+					ops.push({ op: "replace", path: `${prefix}/responseId`, value: msg.responseId });
+				ops.push({ op: "replace", path: `${prefix}/stopReason`, value: msg.stopReason });
+				if (msg.errorMessage !== undefined)
+					ops.push({ op: "replace", path: `${prefix}/errorMessage`, value: msg.errorMessage });
+				ops.push({ op: "replace", path: `${prefix}/usage`, value: jsonValue(msg.usage) });
+				if (msg.durationMs !== undefined)
+					ops.push({ op: "replace", path: `${prefix}/durationMs`, value: msg.durationMs });
 				ops.push(statusOp("leafId", event.entryId));
 			} else if (event.entryId !== undefined && doc.entries[event.entryId]) {
 				// A user/system/tool-result message advances the leaf to its own
@@ -256,7 +247,7 @@ export function applyEvent(doc: Document, event: SessionLifecycleEvent): Patch |
 // Skeleton factories (for applyEvent)
 // ============================================================================
 
-function assistantMessageSkeleton(id: string, parentId: string | null, msg: AnyRecord): LiveEntry {
+function assistantMessageSkeleton(id: string, parentId: string | null, msg: AssistantLifecycleMessage): LiveEntry {
 	return {
 		kind: "message",
 		id,
@@ -269,15 +260,16 @@ function assistantMessageSkeleton(id: string, parentId: string | null, msg: AnyR
 		provider: msg.provider,
 		model: msg.model,
 		responseModel: msg.responseModel ?? null,
-		responseId: null,
+		responseId: msg.responseId ?? null,
 		usage: null,
-		stopReason: null,
+		// No stop reason yet, and the field is optional: a live form omits what it
+		// cannot state instead of writing null, which the wire refuses.
 		errorMessage: null,
 		durationMs: null,
-	} as unknown as LiveEntry;
+	};
 }
 
-function userMessageSkeleton(id: string, parentId: string | null, msg: AnyRecord): LiveEntry {
+function userMessageSkeleton(id: string, parentId: string | null, msg: UserLifecycleMessage): LiveEntry {
 	return {
 		kind: "message",
 		id,
@@ -285,11 +277,8 @@ function userMessageSkeleton(id: string, parentId: string | null, msg: AnyRecord
 		timestamp: "",
 		isSealed: false,
 		role: "user",
-		content:
-			typeof msg.content === "string"
-				? [{ type: "text", text: msg.content }]
-				: (msg.content as unknown[]).map(toContent),
-	} as unknown as LiveEntry;
+		content: typeof msg.content === "string" ? [{ type: "text", text: msg.content }] : msg.content.map(toContent),
+	};
 }
 
 function streamedToolContentOp(doc: Document, id: string, content: unknown): PatchOp | null {
@@ -327,22 +316,20 @@ function toolResultSkeleton(id: string, parentId: string | null, toolCallId: str
 		details: null,
 		isError: false,
 		durationMs: null,
-	} as unknown as LiveEntry;
+	};
 }
 
-function toolCallBlockToJson(tc: {
-	id: string;
-	name: string;
-	arguments: Record<string, unknown>;
-	thoughtSignature?: string;
-}): JsonValue {
+function toolCallBlock(tc: LifecycleToolCall): JsonValue {
 	return {
 		type: "toolCall",
 		id: tc.id,
 		name: tc.name,
-		// The final arguments object — already a Record from pi's parser.
-		// Store it directly as JsonValue, no serialization.
-		arguments: tc.arguments as unknown as JsonValue,
-		thoughtSignature: tc.thoughtSignature ?? null,
-	} as unknown as JsonValue;
+		// The final arguments object — already a record from pi's parser, stored
+		// without serialization. pi spells JSON arrays readonly where the bridge's
+		// `JsonValue` mutates; that spelling is the only difference.
+		arguments: tc.arguments as JsonValue,
+		// Omitted, not nulled: only some providers report a thought signature, and
+		// the field is optional on the wire.
+		...(tc.thoughtSignature === undefined ? {} : { thoughtSignature: tc.thoughtSignature }),
+	};
 }

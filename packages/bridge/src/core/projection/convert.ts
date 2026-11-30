@@ -23,7 +23,6 @@ import type {
 	MessageEntryBody,
 	PersistedEntry,
 	ToolResultEntryBody,
-	Usage,
 } from "../document/contract.ts";
 
 export function jsonValue(v: unknown): JsonValue {
@@ -93,84 +92,97 @@ function splitSectionNames(sections: JsonValue | null): { set: string[]; removed
 
 function toMessageEntry(entry: SessionMessageEntry): MessageEntryBody {
 	const msg = entry.message;
-	const role = msg.role as "user" | "assistant" | "system";
-	const msgRaw = msg as unknown as AnyRecord;
-	const rawContent = msgRaw.content;
-	const contentBlocks: Content[] =
-		typeof rawContent === "string"
-			? [{ type: "text", text: rawContent }]
-			: ((rawContent as unknown[]) ?? []).map(toContent);
-	const base = {
-		id: entry.id,
-		parentId: entry.parentId,
-		timestamp: entry.timestamp,
-		kind: "message" as const,
-		role,
-		content: contentBlocks,
-	};
-
-	if (role === "assistant") {
-		const am = msg as unknown as AnyRecord;
+	const base = { id: entry.id, parentId: entry.parentId, timestamp: entry.timestamp };
+	if (msg.role === "assistant") {
+		// pi's own message type: every field below is checked at construction, so a
+		// value the wire refuses (a null `stopReason`, say) cannot be written here.
 		return {
 			...base,
-			api: am.api as string,
-			provider: am.provider as string,
-			model: am.model as string,
-			responseModel: (am.responseModel as string | undefined) ?? null,
-			responseId: (am.responseId as string | undefined) ?? null,
-			usage: am.usage as JsonValue,
-			stopReason: am.stopReason as string,
-			errorMessage: (am.errorMessage as string | undefined) ?? null,
-			durationMs: typeof am.durationMs === "number" ? am.durationMs : null,
-		} as unknown as MessageEntryBody;
+			kind: "message",
+			role: "assistant",
+			content: msg.content.map(toContent),
+			api: msg.api,
+			provider: msg.provider,
+			model: msg.model,
+			responseModel: msg.responseModel ?? null,
+			responseId: msg.responseId ?? null,
+			usage: msg.usage,
+			stopReason: msg.stopReason,
+			errorMessage: msg.errorMessage ?? null,
+			durationMs: msg.durationMs ?? null,
+		};
 	}
-	if (role === "system") {
+	if (msg.role === "system") {
 		// The prompt diff: eager section names for the collapsed summary, the
 		// section text lazily (see LAZY_FIELD_PATTERNS).
-		const sections = (msgRaw.sections as JsonValue | undefined) ?? null;
+		const sections: JsonValue = msg.sections ?? null;
 		const { set, removed } = splitSectionNames(sections);
 		return {
 			...base,
+			kind: "message",
+			role: "system",
+			content: typeof msg.content === "string" ? [{ type: "text", text: msg.content }] : msg.content.map(toContent),
 			sectionNames: set,
 			removedSectionNames: removed,
 			sections,
-		} as unknown as MessageEntryBody;
+		};
 	}
-	return base;
+	if (msg.role === "user") {
+		return {
+			...base,
+			kind: "message",
+			role: "user",
+			content: typeof msg.content === "string" ? [{ type: "text", text: msg.content }] : msg.content.map(toContent),
+		};
+	}
+	// pi's remaining message roles (custom, branchSummary, compactionSummary,
+	// bashExecution) never reach this function from a `message` session entry:
+	// the first three persist as their own entry types and the last is dispatched
+	// above. The branch keeps the entry addressable if an older file disagrees.
+	return { ...base, kind: "message", role: "user", content: [] };
 }
 
-function toToolResultEntry(msg: unknown, entry: SessionMessageEntry): ToolResultEntryBody {
-	const m = msg as AnyRecord;
+type ToolResultLifecycleMessage = Extract<SessionMessageEntry["message"], { role: "toolResult" }>;
+
+function toToolResultEntry(msg: ToolResultLifecycleMessage, entry: SessionMessageEntry): ToolResultEntryBody {
 	return {
 		kind: "tool_result",
 		id: entry.id,
 		parentId: entry.parentId,
 		timestamp: entry.timestamp,
-		toolCallId: m.toolCallId as string,
-		toolName: m.toolName as string,
-		content: ((m.content as unknown[]) ?? []).map(toContent),
+		toolCallId: msg.toolCallId,
+		toolName: msg.toolName,
+		content: msg.content.map(toContent),
 		// Normalize absent details to {} (core/data-model.md §Lazy values: a wire `null`
 		// means "not pulled").
-		details: jsonValue(m.details) ?? {},
-		isError: (m.isError as boolean) ?? false,
-		durationMs: typeof m.durationMs === "number" ? m.durationMs : null,
+		details: jsonValue(msg.details) ?? {},
+		isError: msg.isError,
+		durationMs: msg.durationMs ?? null,
 	};
 }
 
-function toBashExecutionEntry(msg: unknown, entry: SessionMessageEntry): BashExecutionEntryBody {
-	const m = msg as AnyRecord;
+type BashExecutionLifecycleMessage = Extract<SessionMessageEntry["message"], { role: "bashExecution" }>;
+
+/** pi's shell-run message is one of the custom roles coding-agent registers by
+ * declaration merging, so the union has no discriminant to narrow on: the role
+ * name is the only fact to compare. */
+function isBashExecutionMessage(msg: SessionMessageEntry["message"]): msg is BashExecutionLifecycleMessage {
+	return (msg as { role: string }).role === "bashExecution";
+}
+
+function toBashExecutionEntry(msg: BashExecutionLifecycleMessage, entry: SessionMessageEntry): BashExecutionEntryBody {
 	return {
 		kind: "bash_execution",
 		id: entry.id,
 		parentId: entry.parentId,
 		timestamp: entry.timestamp,
-		command: (m.command as string) ?? "",
-		output: (m.output as string) ?? "",
-		exitCode: typeof m.exitCode === "number" ? m.exitCode : null,
-		cancelled: (m.cancelled as boolean) ?? false,
-		truncated: (m.truncated as boolean) ?? false,
-		fullOutputPath: (m.fullOutputPath as string | undefined) ?? null,
-		excludeFromContext: (m.excludeFromContext as boolean) ?? false,
+		command: msg.command,
+		output: msg.output,
+		exitCode: msg.exitCode ?? null,
+		cancelled: msg.cancelled,
+		truncated: msg.truncated,
+		fullOutputPath: msg.fullOutputPath ?? null,
+		excludeFromContext: msg.excludeFromContext ?? false,
 	};
 }
 
@@ -183,7 +195,7 @@ function toCompactionEntry(entry: PiCompactionEntry): CompactionEntryBody {
 		summary: entry.summary,
 		firstKeptEntryId: entry.firstKeptEntryId,
 		tokensBefore: entry.tokensBefore,
-		usage: (entry.usage as unknown as Usage) ?? null,
+		usage: entry.usage ?? null,
 		details: jsonValue(entry.details),
 		fromHook: entry.fromHook ?? false,
 	};
@@ -274,9 +286,7 @@ function toCustomEntry(entry: PiCustomEntry): EntryBody {
 
 function toCustomMessageEntry(entry: PiCustomMessageEntry): EntryBody {
 	const msgContent: Content[] =
-		typeof entry.content === "string"
-			? [{ type: "text", text: entry.content }]
-			: (entry.content as unknown[]).map(toContent);
+		typeof entry.content === "string" ? [{ type: "text", text: entry.content }] : entry.content.map(toContent);
 	return {
 		kind: "custom_message",
 		id: entry.id,
@@ -293,7 +303,7 @@ function toCustomMessageEntry(entry: PiCustomMessageEntry): EntryBody {
  * with its file position. The projection owns this call; a caller cannot pass
  * a body without a position. */
 export function projectEntry(entry: SessionEntry, ord: number): PersistedEntry {
-	return { ...toEntry(entry), isSealed: true, ord } as PersistedEntry;
+	return { ...toEntry(entry), isSealed: true, ord };
 }
 
 export function toEntry(entry: SessionEntry): EntryBody {
@@ -302,7 +312,7 @@ export function toEntry(entry: SessionEntry): EntryBody {
 		if (msg.role === "toolResult") {
 			return toToolResultEntry(msg, entry);
 		}
-		if ((msg as { role?: string }).role === "bashExecution") {
+		if (isBashExecutionMessage(msg)) {
 			return toBashExecutionEntry(msg, entry);
 		}
 		return toMessageEntry(entry);

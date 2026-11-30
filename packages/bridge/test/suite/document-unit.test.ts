@@ -74,7 +74,13 @@ function se(type: string, overrides: Record<string, unknown> = {}): SessionEntry
 			timestamp: (overrides.timestamp as string) ?? "2024-01-01T00:00:00Z",
 			message: {
 				role: (overrides.role as string) ?? "user",
-				content: (overrides.content as string) ?? "hello",
+				// pi types assistant content as blocks only; a fixture naming a string
+				// gets the one text block pi itself would have written.
+				content:
+					(overrides.role as string) === "assistant" &&
+					(overrides.content === undefined || typeof overrides.content === "string")
+						? [{ type: "text", text: (overrides.content as string) ?? "hello" }]
+						: ((overrides.content as string) ?? "hello"),
 				timestamp: 0,
 			},
 		} as SessionEntry;
@@ -213,7 +219,7 @@ describe("initFromEntries", () => {
 				id: "a1",
 				parentId: null,
 				timestamp: "t",
-				message: { role: "assistant", content: "hi", timestamp: 0, durationMs: 1234 },
+				message: { role: "assistant", content: [{ type: "text", text: "hi" }], timestamp: 0, durationMs: 1234 },
 			} as unknown as SessionEntry,
 			{
 				type: "message",

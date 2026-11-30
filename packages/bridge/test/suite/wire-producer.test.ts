@@ -12,7 +12,9 @@
 // (see `client.ts`). This test is where that cost is paid instead — once, in
 // the suite, against the producer that would otherwise drift.
 
-import type { TSchema } from "typebox";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/compat";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { type TSchema, Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { wireSchema } from "../../src/core/index.ts";
 import { Connection } from "../../src/host/transport/index.ts";
@@ -50,10 +52,24 @@ function firstNonconforming(frames: unknown[], schema: TSchema) {
 const harnesses: BridgeHarness[] = [];
 const sockets: Array<{ close: () => void }> = [];
 
+/** Released by the gated-tool test in its `finally`; a test that throws before
+ * its own teardown would otherwise leave the Manager mid-turn. */
+let releaseGate: () => void = () => {};
+
 afterEach(() => {
 	while (sockets.length) sockets.pop()?.close();
 	while (harnesses.length) harnesses.pop()?.cleanup();
 });
+
+/** Best-effort poll: teardown proceeds on timeout rather than masking the
+ * assertion that failed first. */
+async function waitUntil(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (!predicate()) {
+		if (Date.now() > deadline) return;
+		await new Promise((resolve) => setTimeout(resolve, 5));
+	}
+}
 
 describe("produced push frames", () => {
 	it("an attach's initial sync and its live patches are declared pushes", async () => {
@@ -77,6 +93,62 @@ describe("produced push frames", () => {
 
 		const offender = firstNonconforming(frames, wireSchema.ServerPushMessageSchema);
 		expect(offender, `unexpected frame ${JSON.stringify(offender)?.slice(0, 400)}`).toBeNull();
+	}, 30_000);
+
+	it("an attach during a running tool ships the live forms, and the schema accepts them", async () => {
+		// The window a reconnect lands in: a tool is running, so the replace carries
+		// live forms (the running result, and the assistant turn that issued the
+		// call). A live form states only what it knows: a field it cannot state is
+		// absent, never null, or the browser refuses the whole snapshot.
+		let markStarted: () => void = () => {};
+		const started = new Promise<void>((resolve) => {
+			markStarted = resolve;
+		});
+		const gated: ToolDefinition = {
+			name: "gated",
+			label: "Gated",
+			description: "Reports its start, then blocks until the test releases it.",
+			parameters: Type.Object({}),
+			async execute() {
+				markStarted();
+				await new Promise<void>((resolve) => {
+					releaseGate = resolve;
+				});
+				return { content: [{ type: "text", text: "released" }], details: {} };
+			},
+		};
+		const bh = await createBridgeHarness({
+			fixturePath: FIXTURE_URL.pathname,
+			customTools: [gated],
+			responses: [
+				fauxAssistantMessage(fauxToolCall("gated", {}), { stopReason: "toolUse" }),
+				fauxAssistantMessage("finished"),
+			],
+		});
+		harnesses.push(bh);
+		try {
+			void bh.manager.prompt("run the gated tool");
+			await started;
+
+			const { serverWs, clientWs } = await createWsPair();
+			sockets.push(serverWs, clientWs);
+			await waitForOpen(clientWs);
+			const frames = collectFrames(clientWs);
+			const conn = new Connection(serverWs, mockDaemonVerbs, null, false);
+			const ref = { projectId: "proj", sessionId: bh.manager.liveSessionId, stem: mockSessionRef.stem };
+			await attachTestManager(conn, bh.manager, ref, null);
+			const replace = (await waitForFrame(frames, (f) => (f as { kind?: string }).kind === "replace")) as {
+				document: { entries: Record<string, { isSealed?: boolean }> };
+			};
+			expect(Object.values(replace.document.entries).some((entry) => entry.isSealed === false)).toBe(true);
+
+			const offender = firstNonconforming(frames, wireSchema.ServerPushMessageSchema);
+			expect(offender, `unexpected frame ${JSON.stringify(offender)?.slice(0, 400)}`).toBeNull();
+		} finally {
+			// Let the released turn settle before the harness removes its temp dir.
+			releaseGate();
+			await waitUntil(() => !bh.manager.document.status.isStreaming);
+		}
 	}, 30_000);
 });
 

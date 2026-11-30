@@ -14,6 +14,7 @@ import {
 	type SessionRef,
 	seedDocument,
 	validateCursor as validateProjectionCursor,
+	wireSchema,
 } from "../../src/core/index.ts";
 import { applyEvent, createDriver, type ProjectionDriver } from "./projection-driver.ts";
 
@@ -278,6 +279,53 @@ describe("buildInitialSync: full replacement", () => {
 		const content = frame.document.entries.a1 as unknown as { content: Array<Record<string, unknown>> };
 		expect(content.content[0]?.thinking).toBeNull();
 		expect(content.content[1]?.text).toBe("answer");
+	});
+
+	it("a replace carrying the live forms of a running tool admits the wire schema", () => {
+		// The two fields a live assistant form must not invent: a stop reason it has
+		// not reached yet (`message_end` installs pi's) and a thought signature no
+		// provider sent. Both are optional on the wire, and a null for either makes
+		// the browser refuse the whole snapshot as a malformed replace push.
+		const driver = createDriver(emptyDoc());
+		driver.refresh([userEntry("a")]);
+		driver.applyEvent({
+			type: "message_start",
+			entryId: "a2",
+			message: { role: "assistant", content: [], api: "anthropic", provider: "anthropic", model: "claude" },
+		} as unknown as AgentSessionEvent);
+		const partial = {
+			role: "assistant",
+			content: [{ type: "toolCall", id: "c1", name: "bash", arguments: { command: "ls" } }],
+			api: "anthropic",
+			provider: "anthropic",
+			model: "claude",
+		};
+		driver.applyEvent({
+			type: "message_update",
+			message: partial,
+			entryId: "a2",
+			assistantMessageEvent: { type: "toolcall_start", contentIndex: 0, partial },
+		} as unknown as AgentSessionEvent);
+		driver.applyEvent({
+			type: "message_update",
+			message: partial,
+			entryId: "a2",
+			assistantMessageEvent: {
+				type: "toolcall_end",
+				contentIndex: 0,
+				toolCall: { type: "toolCall", id: "c1", name: "bash", arguments: { command: "ls" } },
+			},
+		} as unknown as AgentSessionEvent);
+
+		const frame = buildInitialSync(driver.document, [userEntry("a")], REF, null);
+		if (frame.kind !== "replace") throw new Error("expected replace");
+		expect(isEntrySealed(frame.document.entries.a2!)).toBe(false);
+
+		// The Connection stamps the attachment generation; the frame above is the
+		// transport-neutral half the daemon builds.
+		const wire = JSON.parse(JSON.stringify({ ...frame, generation: 1 }));
+		const failure = wireSchema.firstFailure(wireSchema.ReplaceMessageSchema, wire);
+		expect(failure, JSON.stringify(failure)).toBeNull();
 	});
 
 	it("falls back to replace when the cursor is invalid", () => {
