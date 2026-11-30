@@ -9,3 +9,12 @@
 // the door.
 // ============================================================================
 
+export type {
+	GitRunner,
+	GitRunOptions,
+	GitRunResult,
+	GitStampDeps,
+	GitStampObserveContext,
+} from "./contract.ts";
+export { createGitStampExtension, createGitStampExtensionWithTrigger } from "./extension.ts";
+export { spawnGit } from "./runner.ts";
