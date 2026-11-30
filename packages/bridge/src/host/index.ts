@@ -8,8 +8,18 @@
 // services. See `architecture.md` §3 for the ownership split.
 // ============================================================================
 
-export type {} from "./agent-control/index.ts";
-export {} from "./agent-control/index.ts";
+export type {
+	AgentControlDeps,
+	AgentFragment,
+	AgentResumeContext,
+	AgentSpawnContext,
+	AgentStatus,
+	AgentToolProvider,
+	ControlledAgent,
+	ForkTurns,
+	SpawnAgentRequest,
+} from "./agent-control/index.ts";
+export { createAgentControl } from "./agent-control/index.ts";
 export type {} from "./listings/index.ts";
 export {} from "./listings/index.ts";
 export type {} from "./session-runtime/index.ts";

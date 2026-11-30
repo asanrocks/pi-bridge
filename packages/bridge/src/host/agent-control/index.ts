@@ -11,3 +11,19 @@
 // Session runtime is given only the `AgentToolProvider` this module returns.
 // ============================================================================
 
+export { ROOT_PATH } from "./addressing.ts";
+export type {
+	AgentAddress,
+	AgentControlDeps,
+	AgentFragment,
+	AgentResumeContext,
+	AgentSpawnContext,
+	AgentStatus,
+	AgentToolProvider,
+	ControlledAgent,
+	ForkTurns,
+	SpawnAgentRequest,
+} from "./contract.ts";
+export { createAgentControl, MAX_CONCURRENT_TURNS } from "./control.ts";
+export { interAgentBody, settledStatus } from "./mail.ts";
+export { POLICY_CUSTOM_TYPE, subAgentPolicy } from "./policy.ts";
