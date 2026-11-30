@@ -1,0 +1,1163 @@
+/* ==========================================================================
+   ComposeCard — the shared compose-surface styles: the card shell (also
+   used by ComposeBar), the expanded body (textarea, chips, control row),
+   and the sub-component surfaces (model-picker portal, path completion,
+   cost popover). One module per feature: the composer's sub-components
+   share it. Dock-only layout (the fixed bottom wrapper) lives in
+   ComposeDock.module.css; the Project home's centered wrapper in
+   HomeCompose.module.css.
+   ========================================================================== */
+
+/* Drop-target highlight while image files are dragged over the card. */
+.composerCard[data-dragover] {
+	outline: 2px dashed var(--color-accent);
+	outline-offset: -2px;
+}
+
+/* Hidden file input backing the attach button (kept in the DOM so the
+   click() focus chain stays inside the card for blur handling). */
+.attachInput {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	opacity: 0;
+	pointer-events: none;
+}
+
+/* ── Card shell (shared by the collapsed bar and the expanded card) ──── */
+
+.composerCard {
+	/* Anchors the path-completion dropdown (bottom: 100% of the card) and
+	   the dragover outline. */
+	position: relative;
+	/* desktop: center within the measure, aligned to messages. */
+	margin: 0 auto;
+	max-width: 48rem;
+	border: none;
+	border-radius: var(--radius-xl);
+	overflow: hidden;
+	background: var(--color-surface-raised);
+	/* Claude-style layered elevation (surface kept raised, per PRD): a soft
+	   symmetric drop (0 4px 20px) + a 0.5px hairline ring. Two independent
+	   axes — hover firms the ring, focus-within deepens the drop — so focus
+	   reads as "elevated more", not just hovered. Alphas are scaled up from
+	   Claude's (drop 3.5/7.5%, ring 0.15/0.3) for prominence on the warm page;
+	   bottom-anchored, but the low-alpha drop's visible upper spread still
+	   reads as lift. */
+	box-shadow: var(--shadow-compose-rest);
+	transition: box-shadow var(--dur-fast) ease;
+}
+
+.composerCard:hover {
+	box-shadow: var(--shadow-compose-hover);
+}
+
+.composerCard:focus-within {
+	box-shadow: var(--shadow-compose-focus);
+}
+
+@media (max-width: 48rem) {
+	.composerCard {
+		/* mobile: own gutter so the rounded card floats above the
+		   full-bleed reading surface. The conversation gutter is zeroed
+		   on mobile; without this the card's radius + shadow clip at
+		   the viewport edge. */
+		margin: 0 8px;
+	}
+}
+
+/* ── Collapsed bar — 44px pill inside the card shell (ComposeBar) ────── */
+
+.composerBar {
+	height: 44px;
+	display: flex;
+	align-items: center;
+	padding: 0 16px;
+	cursor: pointer;
+	color: var(--color-muted-foreground);
+	font-size: var(--fs-xl);
+	font-family: inherit;
+	background: transparent;
+	border: none;
+	border-bottom: 1px solid transparent;
+	width: 100%;
+	user-select: none;
+}
+
+.composerBar:hover {
+	color: var(--color-secondary);
+}
+
+.composerBar:disabled {
+	cursor: default;
+}
+
+/* ── Status dot ──────────────────────────────────────────────────────── */
+
+.composerDot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	margin-right: 8px;
+	flex-shrink: 0;
+}
+
+.composerDotGreen {
+	background: var(--color-success);
+}
+
+.composerDotOrange {
+	background: var(--color-streaming);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.composerDotOrange {
+		animation: streaming-pulse 1.5s infinite;
+	}
+}
+
+.composerDotRed {
+	background: var(--color-error);
+}
+
+/* ── Body (textarea + control row) — the expanded card ───────────────── */
+
+.composerBody {
+}
+
+/* ── Edit header — visible while editing, makes the mode legible at the
+   input. Matches the target message's accent marker. Cancel mirrors
+   Escape (clearDraft + collapse). ── */
+.editHeader {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 6px 16px 0;
+	color: var(--color-accent);
+	font-size: var(--fs-xs);
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: var(--tracking-caps);
+}
+
+.editHeaderLabel {
+}
+
+/* ── Compaction line (same slot as the edit header) ──────────────────────
+   The run is the composer's own status, like the edit header: the reader is
+   waiting on it here, and Stop (in the control row) is its cancel. The outcome
+   reuses the line for one sentence so a press is answered in place. */
+.compactHeader {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	padding: 6px 16px 0;
+	font-size: var(--fs-xs);
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: var(--tracking-caps);
+	color: var(--color-accent);
+}
+
+/* The outcome is a sentence, not a state: it keeps the line but drops the
+   all-caps state treatment. Failures wear the error hue; "cancelled" is a
+   neutral report, not a failure to correct. */
+.compactHeader[data-kind="done"] {
+	color: var(--color-success);
+	text-transform: none;
+	letter-spacing: normal;
+	font-weight: 500;
+}
+.compactHeader[data-kind="failed"] {
+	color: var(--color-error);
+	text-transform: none;
+	letter-spacing: normal;
+	font-weight: 500;
+}
+.compactHeader[data-kind="cancelled"] {
+	color: var(--color-muted-foreground);
+	text-transform: none;
+	letter-spacing: normal;
+	font-weight: 500;
+}
+
+.compactHeaderLabel {
+	flex-shrink: 0;
+}
+
+/* The instructions in flight: one line, clipped. They were the draft, so they
+   are content the reader wrote and should be recognizable, never reflowing the
+   header into a paragraph. */
+.compactHeaderDetail {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	text-transform: none;
+	letter-spacing: normal;
+	font-weight: 400;
+	color: var(--color-muted-foreground);
+}
+
+/* Cancel beside the edit header. A glyph, not the word: this card already draws
+   "abandon what is in here" as `CloseIcon` twice — the pending steers and an
+   attached image — so the word was the outlier in one surface. Square from the
+   24 step with the box ladder's negative margin, so the 24px hit rect leaves the
+   11px label beside it where it was. */
+.editCancelBtn {
+	composes: ghost from "../../render/buttons.module.css";
+	width: 24px;
+	height: 24px;
+	margin: -2px 0;
+	padding: 0;
+	flex-shrink: 0;
+}
+
+/* ── Pending-steer draft chips (shown above the textarea while queued) ── */
+
+.steerChips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	align-items: center;
+	padding: 8px 12px 0;
+}
+
+.steerChip {
+	max-width: 22rem;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	padding: 3px 8px;
+	border-radius: var(--radius-sm);
+	background: var(--color-muted);
+	border: 1px solid var(--color-border);
+	color: var(--color-secondary);
+	font-size: var(--fs-sm);
+	font-family: inherit;
+	/* Distinguish queued drafts from committed user messages. */
+	font-style: italic;
+}
+
+.steerClearBtn {
+	composes: ghost from "../../render/buttons.module.css";
+	width: 24px;
+	height: 24px;
+	margin-left: 2px;
+	flex-shrink: 0;
+}
+
+/* ── Textarea ─────────────────────────────────────────────────────────── */
+
+.composerTextarea {
+	width: 100%;
+	box-sizing: border-box;
+	padding: 14px 16px;
+	font-size: var(--fs-xl);
+	font-family: inherit;
+	line-height: 1.5;
+	color: var(--color-foreground);
+	background: transparent;
+	border: none;
+	resize: none;
+	min-height: 56px;
+	max-height: 40vh;
+	field-sizing: content;
+}
+
+.composerTextarea:focus-visible {
+	outline: none;
+}
+
+.composerTextarea:disabled {
+	color: var(--color-muted-foreground);
+	cursor: not-allowed;
+}
+
+/* ── Image attachments ─────────────────────────────────────────────────── */
+
+.attachChips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding: 10px 16px 0;
+}
+
+.attachChip {
+	position: relative;
+	display: inline-block;
+}
+
+.attachThumb {
+	display: block;
+	width: 48px;
+	height: 48px;
+	object-fit: cover;
+	border-radius: var(--radius-sm);
+	border: 1px solid var(--color-border);
+}
+
+/* Attachment remove — the floating-chip category's image variant
+   (`.floatingOnImage` in render/buttons.module.css): opaque raised fill plus
+   a 1px control-boundary ring and no shadow, because a photograph's luminance
+   is arbitrary and a drop shadow says nothing against it. It deliberately
+   hangs off the corner (a corner badge on media, not an in-document overlay —
+   the no-crossing rule protects segments from the fixed TopBar, and a
+   thumbnail has none above it); nothing between it and the card clips. */
+.attachRemove {
+	composes: floatingOnImage from "../../render/buttons.module.css";
+	position: absolute;
+	top: -8px;
+	right: -8px;
+}
+
+.attachBtn {
+	composes: ghost from "../../render/buttons.module.css";
+	width: 28px;
+	height: 28px;
+	flex-shrink: 0;
+}
+
+/* ── Dictation (microphone + toolbar) ──────────────────────────────────
+   The microphone is a disclosure, not a transport: it opens and closes the
+   dictation toolbar, where every state transition lives. That is why it has no
+   phase colours — an expanded control reads as accent, and the toolbar says
+   what the controller is doing (see DictationToolbar). */
+.dictationBtn {
+	composes: ghost from "../../render/buttons.module.css";
+	width: 28px;
+	height: 28px;
+}
+
+/* Expanded: the toolbar it controls is on screen. The ghost spec's `data-on`
+   state carries the accent — it is not a recording state (the toolbar owns
+   that), so this is the only colour the button ever takes. */
+.dictationBtn[data-on] {
+	color: var(--color-accent);
+}
+
+/* ── Dictation toolbar ────────────────────────────────────────────────
+   The panel the microphone discloses. It outlives an utterance, so it has an
+   idle form (record); while one runs it is a status — phase word, elapsed
+   clock, level meter — plus the two endings. The fill reads `--asr-level`,
+   which DictationToolbar writes to this element directly: the ~50 Hz channel
+   never enters React state, the same rule the microphone halo used to follow. */
+.dictationToolbar {
+	--asr-level: 0;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 2px 16px 0;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+	user-select: none;
+}
+
+.dictationDot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--color-error);
+	flex-shrink: 0;
+}
+
+/* Starting, finishing and polishing are the accent phases: the dot agrees with
+   the control row's streaming/compacting vocabulary rather than inventing a
+   second one. Polish has no phases of its own — it is one round trip — so its
+   dot is the pending one. */
+.dictationToolbar[data-phase="preparing"] .dictationDot,
+.dictationToolbar[data-phase="committing"] .dictationDot,
+.dictationToolbar[data-phase="polishing"] .dictationDot {
+	background: var(--color-accent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	/* The live dot pulses on the app's own streaming keyframes: the
+	   conversation's streaming dot already means "something is in flight". */
+	.dictationToolbar[data-phase="listening"] .dictationDot {
+		animation: streaming-pulse 1.5s infinite;
+	}
+
+	.dictationToolbar[data-phase="preparing"] .dictationDot,
+	.dictationToolbar[data-phase="committing"] .dictationDot,
+	.dictationToolbar[data-phase="polishing"] .dictationDot {
+		animation: dictation-pending 1s ease-in-out infinite;
+	}
+}
+
+.dictationLabel {
+	color: var(--color-secondary);
+	font-weight: 600;
+}
+
+/* The capability answer, in the toolbar's own voice: a sentence, not a label, so
+   it reads as an explanation rather than a state name. */
+.dictationReason {
+	color: var(--color-muted-foreground);
+}
+
+.dictationClock {
+	font-variant-numeric: tabular-nums;
+}
+
+/* Capture is live: the bar tracks the smoothed level as presence, not as a
+   calibrated meter (noise suppression removes the room floor, §5.7), so it shows
+   what the ASR is about to see rather than how loud the room is. */
+.dictationMeter {
+	position: relative;
+	width: 48px;
+	height: 4px;
+	border-radius: var(--radius-full);
+	background: var(--color-muted);
+	overflow: hidden;
+	flex-shrink: 0;
+}
+
+.dictationMeterFill {
+	display: block;
+	height: 100%;
+	width: 100%;
+	border-radius: inherit;
+	background: var(--color-error);
+	transform: scaleX(var(--asr-level));
+	transform-origin: left center;
+}
+
+/* Three controls, told apart at a glance: a microphone records, a check keeps
+   what was heard, a close discards it. Icon-only, because worded buttons would
+   crowd the field on a phone; the words live in `aria-label`/`title`. */
+.dictationActions {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	margin-left: auto;
+}
+
+.dictationAction {
+	composes: ghost from "../../render/buttons.module.css";
+	width: 28px;
+	height: 28px;
+}
+
+/* The affirmative actions carry the accent the committing dot uses; discard
+   stays muted so the destructive ending is never the loudest control. Polish
+   belongs here: it is the row's other way of producing text. */
+.dictationAction[data-action="record"],
+.dictationAction[data-action="keep"],
+.dictationAction[data-action="polish"] {
+	color: var(--color-accent);
+}
+
+.dictationAction[data-action="record"]:hover,
+.dictationAction[data-action="keep"]:hover,
+.dictationAction[data-action="polish"]:hover {
+	color: var(--color-accent-hover);
+}
+
+/* Undo is the quiet one: it takes back an edit that already looks right. */
+.dictationAction[data-action="undo"] {
+	color: var(--color-secondary);
+}
+
+@media (pointer: coarse) {
+	.dictationAction {
+		width: 36px;
+		height: 36px;
+	}
+}
+
+@keyframes dictation-pending {
+	0%,
+	100% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0.35;
+	}
+}
+
+/* ── Control row ──────────────────────────────────────────────────────── */
+
+.composerControlRow {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 6px 16px;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+	font-family: inherit;
+	user-select: none;
+	flex-wrap: wrap;
+	row-gap: 4px;
+}
+
+/* Narrow: compact control row, hide non-essential metrics. Mobile and
+   desktop keep the same element order (ledger | model, send) — only the
+   presentation changes: bar hidden, model name clipped.
+
+   The clip keeps the name's own words: a fixed "Models" label told the row
+   nothing, while a name's leading token (its family) is what identifies the
+   model at a glance. The tail — version, thinking suffix — is what an ellipsis
+   eats, so the thinking part drops here instead of dangling half-cut; the
+   picker's own toggle still shows it. */
+@media (max-width: 640px) {
+	.composerContextBar {
+		display: none;
+	}
+
+	.composerModelMuted {
+		display: none;
+	}
+
+	.composerModelName {
+		/* `em`, not `rem`: the cap has to follow `--ui-scale` with the label's
+		   own `--fs-xs` size, or a reader scale clips a shorter word. */
+		max-width: 8em;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+}
+
+.composerControlLeft {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex: 1;
+	min-width: 0;
+}
+
+.composerControlRight {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-shrink: 0;
+}
+
+/* ── The row's value readouts ──────────────────────────────────────────── */
+
+/* One box for the row's two value readouts — cost and model. The words
+   are the value, so the box is the row's small step (28, the same box as the
+   attach and microphone squares) rather than a box of the readout's own: the
+   model picker carried a 32px box and a `--fs-sm` label beside a 26px ledger,
+   which left three heights in a strip that reads as one line, and a caret pair
+   at two optical sizes. Send and Stop are now the row's only boxes of their own
+   size.
+
+   `position: relative` is for the coarse-pointer target below. */
+.composerValueBtn {
+	position: relative;
+	font: inherit;
+	padding: 4px 6px;
+	min-height: 28px;
+	white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+	/* Touch grows the target, never the border box (web/design.md): the row's own 8px
+	   gap, split between the two controls that share it, takes the 28px box to
+	   36 without repainting the control or lifting the row. */
+	.composerValueBtn::after {
+		content: "";
+		position: absolute;
+		inset: -4px;
+	}
+}
+
+/* ── Cost button (token-breakdown popover) — session ledger ────────────── */
+
+.composerCostBtn {
+	composes: dim from "../../render/buttons.module.css";
+	composes: composerValueBtn;
+}
+
+/* ── Cost ledger — the readout's panel ────────────────────────────────── */
+
+/* The ledger anatomy: a body that owns the inner padding the shared panel does
+   not carry, hairline-separated sections, and key/value rows on the meta step
+   (--fs-xs, the step every row in a ledger takes). */
+.ledgerBody {
+	padding: 4px 8px;
+	font-size: var(--fs-xs);
+	color: var(--color-secondary);
+	white-space: nowrap;
+	line-height: 1.6;
+}
+
+.ledgerHeader {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 12px;
+}
+
+.ledgerLabel {
+	color: var(--color-muted-foreground);
+}
+
+.ledgerValue {
+	color: var(--color-primary);
+	font-weight: 600;
+}
+
+/* The next section: a hairline in the panel's own edge color, like every other
+   in-panel edge. */
+.ledgerSection {
+	margin-top: 6px;
+	padding-top: 6px;
+	border-top: 1px solid var(--color-border);
+}
+
+.ledgerRows {
+	display: flex;
+	flex-direction: column;
+}
+
+.ledgerRow {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 12px;
+}
+
+/* A model id is prose-shaped chrome, not code: the monospace stack is for code,
+   terminal I/O, and paths (Typography). The picker rows keep the UI stack. */
+.ledgerKey {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.ledgerNote {
+	color: var(--color-muted-foreground);
+}
+
+/* ── Context bar — session ledger ─────────────────────────────────────── */
+
+/* Track and fill are spans because the bar sits inside the disclosure button,
+   which may only hold phrasing content. The track is blockified as a flex item
+   of that button — its display is deliberately not stated here, where it would
+   outrank the narrow-viewport `display: none` above — while the fill needs it:
+   width and height on an inline box are ignored, and the bar would paint empty
+   at every value. */
+.composerContextBar {
+	width: 60px;
+	height: 6px;
+	background: var(--color-muted);
+	border-radius: var(--radius-sm);
+	overflow: hidden;
+	flex-shrink: 0;
+}
+
+.composerContextBarFill {
+	display: block;
+	height: 100%;
+	background: var(--color-accent);
+	border-radius: var(--radius-sm);
+	transition: width var(--dur-slow) ease;
+}
+
+/* The context disclosure: the percentage and the bar it explains are one
+   control, so aiming at the meter opens the one action that changes it. Same
+   box as the cost ledger, chromeless at rest — a value disclosure, not a
+   button with a glyph (web/design.md). */
+.composerContextBtn {
+	composes: dim from "../../render/buttons.module.css";
+	composes: composerValueBtn;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-variant-numeric: tabular-nums;
+}
+
+/* Wide enough for a three-digit percentage, right-aligned: the bar keeps its
+   place as the number gains a digit, and the whole group stays one target. */
+.composerContextPct {
+	min-width: 4ch;
+	text-align: right;
+}
+
+/* ── Model picker button ──────────────────────────────────────────────── */
+
+/* A value control: the label is the model name, so the glyph budget is one
+   chevron and the words stay. Same box as the ledger it sits beside
+   (`.composerValueBtn`); its ink is the tier's own rest step because the model
+   in force is a value, not meta. */
+.composerModelBtn {
+	composes: ghost from "../../render/buttons.module.css";
+	composes: composerValueBtn;
+	gap: 4px;
+	color: var(--color-foreground);
+}
+
+.composerModelMuted {
+	color: var(--color-muted-foreground);
+}
+
+/* The label is a model id, which is a name rather than code, so it takes the UI
+   stack like any other control chrome (Typography). Narrow rows clip it
+   (`text-overflow`) rather than renaming it; the button's `title` carries the
+   whole name for a hover on a narrow desktop window. */
+.composerModelName {
+	white-space: nowrap;
+}
+
+/* ── Send / Stop ─────────────────────────────────────────────────────── */
+
+/* The composer's two filled controls — the primary commit and the interrupt —
+   and its only labelled-by-nothing pair: square, one glyph, no words, because
+   the transport solids carry the meaning (see web/design.md). The client's other
+   filled commands sit at their own surface edges (dialog confirm, compare
+   Apply, the down-state Retry). */
+.composerSendBtn,
+.composerStopBtn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 32px;
+	height: 32px;
+	padding: 0;
+	border: none;
+	border-radius: var(--radius-md);
+	cursor: pointer;
+	flex-shrink: 0;
+}
+
+.composerSendBtn {
+	composes: filled from "../../render/buttons.module.css";
+}
+
+.composerSendBtn:disabled {
+	opacity: 0.4;
+	cursor: not-allowed;
+}
+
+/* Stop is the same filled tier carrying the interrupt's own hue: a destructive
+   command at the surface's edge, not a second tier. */
+.composerStopBtn {
+	composes: filled from "../../render/buttons.module.css";
+	background: var(--color-error);
+}
+
+@media (hover: hover) {
+	.composerStopBtn:hover {
+		background: var(--color-error-hover);
+		border-color: var(--color-error-hover);
+	}
+}
+
+/* ── Path completion dropdown ─────────────────────────────────────────── */
+
+/* Position is computed inline from the card's rect and applied as
+	   `position: fixed` (PathCompletion.tsx) so the dropdown escapes the
+	   card's `overflow: hidden` and the launcher's scroll clip — the same
+	   approach as the model-picker portal. */
+.completionDropdown {
+	position: fixed;
+	z-index: var(--z-overlay);
+	background: var(--color-background);
+	border: 1px solid var(--color-border);
+	border-radius: var(--radius-md);
+	max-height: 180px;
+	overflow-y: auto;
+	box-shadow: var(--shadow-drop-up);
+}
+
+.completionItem {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	width: 100%;
+	padding: 4px 10px;
+	border: none;
+	background: transparent;
+	color: var(--color-foreground);
+	font-size: var(--fs-lg);
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	cursor: pointer;
+	/* Menu item, not content: the chosen path lands in the textarea, where
+	   it stays selectable. */
+	user-select: none;
+}
+
+.completionItemSelected {
+	background: var(--color-muted);
+}
+
+.completionIcon {
+	display: inline-flex;
+	align-items: center;
+	flex-shrink: 0;
+	color: var(--color-muted-foreground);
+}
+
+.completionLabel {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* ── ThinkingLevelRow — pill toggle inside the model picker portal ──── */
+/* A form control's label ("Thinking") and a level word: UI stack. */
+.thinkingLevelRow {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 10px;
+	border-bottom: 1px solid var(--color-border);
+	font-size: var(--fs-sm);
+	color: var(--color-muted-foreground);
+	user-select: none;
+}
+
+.thinkingLevelLabel {
+	flex: 0 0 auto;
+}
+
+.thinkingLevelValue {
+	flex: 0 0 58px;
+	overflow: hidden;
+	color: var(--color-foreground);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.thinkingLevelControl {
+	position: relative;
+	flex: 1 1 auto;
+	min-width: 0;
+	height: 24px;
+}
+
+.thinkingLevelTrack {
+	display: flex;
+	position: absolute;
+	top: 9px;
+	left: 0;
+	right: 0;
+	height: 6px;
+	gap: 2px;
+	overflow: hidden;
+	border-radius: var(--radius-full);
+}
+
+.thinkingLevelSegment {
+	position: relative;
+	display: block;
+	flex: 1 1 0;
+	height: 100%;
+	min-width: 0;
+	border-radius: var(--radius-full);
+}
+
+.thinkingLevelOff { color: var(--color-thinking-off); }
+.thinkingLevelMinimal { color: var(--color-thinking-minimal); }
+.thinkingLevelLow { color: var(--color-thinking-low); }
+.thinkingLevelMedium { color: var(--color-thinking-medium); }
+.thinkingLevelHigh { color: var(--color-thinking-high); }
+.thinkingLevelXhigh { color: var(--color-thinking-xhigh); }
+.thinkingLevelMax { color: var(--color-thinking-max); }
+
+.thinkingLevelSegment.thinkingLevelOff { background: var(--color-thinking-off); }
+.thinkingLevelSegment.thinkingLevelMinimal { background: var(--color-thinking-minimal); }
+.thinkingLevelSegment.thinkingLevelLow { background: var(--color-thinking-low); }
+.thinkingLevelSegment.thinkingLevelMedium { background: var(--color-thinking-medium); }
+.thinkingLevelSegment.thinkingLevelHigh { background: var(--color-thinking-high); }
+.thinkingLevelSegment.thinkingLevelXhigh { background: var(--color-thinking-xhigh); }
+.thinkingLevelSegment.thinkingLevelMax { background: var(--color-thinking-max); }
+
+.thinkingLevelSlider {
+	position: absolute;
+	inset: 0;
+	z-index: 1;
+	width: 100%;
+	margin: 0;
+	background: transparent;
+	appearance: none;
+	cursor: pointer;
+}
+
+.thinkingLevelSlider::-webkit-slider-runnable-track {
+	height: 4px;
+	background: transparent;
+}
+
+.thinkingLevelSlider::-moz-range-track {
+	height: 4px;
+	background: transparent;
+}
+
+.thinkingLevelSlider::-webkit-slider-thumb {
+	width: 14px;
+	height: 14px;
+	margin-top: -5px;
+	border: 2px solid var(--color-background);
+	border-radius: 50%;
+	background: currentColor;
+	appearance: none;
+}
+
+.thinkingLevelSlider::-moz-range-thumb {
+	width: 10px;
+	height: 10px;
+	border: 2px solid var(--color-background);
+	border-radius: 50%;
+	background: currentColor;
+}
+
+
+/* ── Model picker portal (floating, searchable, grouped by provider) ──
+   Chrome for this one is still the hand-rolled pair below: the portal takes a
+   trigger rect, not an anchor name (see web/design.md, the remaining
+   rect-anchored surfaces). Everything else that anchors uses render/Popover. */
+.portalOverlay {
+	position: fixed;
+	inset: 0;
+	z-index: var(--z-portal);
+	background: transparent;
+	border: none;
+	padding: 0;
+	margin: 0;
+}
+
+.portal {
+	position: fixed;
+	z-index: calc(var(--z-portal) + 1);
+	width: 320px;
+	max-height: 360px;
+	background: var(--color-portal-bg);
+	border: 1px solid var(--color-portal-border);
+	border-radius: var(--radius-md);
+	box-shadow: var(--shadow-2);
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+
+.portalSearch {
+	padding: 6px 10px;
+	border-bottom: 1px solid var(--color-border);
+	flex-shrink: 0;
+}
+
+.portalSearchInput {
+	width: 100%;
+	background: var(--color-muted);
+	color: var(--color-foreground);
+	border: 1px solid var(--color-border);
+	font-size: var(--fs-sm);
+	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+	padding: 4px 8px;
+	border-radius: var(--radius-sm);
+}
+
+.portalList {
+	overflow-y: auto;
+	flex: 1;
+}
+
+.portalGroup {
+	border-bottom: 1px solid var(--color-border);
+}
+
+.portalGroup:last-child {
+	border-bottom: none;
+}
+
+.portalGroupHeader {
+	padding: 4px 10px;
+	font-size: var(--fs-xs);
+	font-weight: 600;
+	color: var(--color-muted-foreground);
+	text-transform: uppercase;
+	letter-spacing: var(--tracking-caps);
+}
+
+/* Per-group "More…" row (ADR 15): hides a provider's folded tail. It reads as
+   a list row, not a section header; clicking reveals the tail in place and the
+   row disappears. */
+.portalMore {
+	display: block;
+	width: 100%;
+	text-align: left;
+	padding: 4px 10px 4px 16px;
+	font-size: var(--fs-sm);
+	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+	color: var(--color-muted-foreground);
+	background: none;
+	border: none;
+	cursor: pointer;
+}
+
+.portalMore:hover {
+	color: var(--color-foreground);
+	background: var(--color-muted);
+}
+
+/* Row: a flex container so the select area and the ghost pin button share one
+   line. The row owns hover/selected/focused styling; it is not itself a button
+   (the pin must be a nested button). */
+.portalItem {
+	display: flex;
+	align-items: center;
+	user-select: none;
+}
+
+/* `--fs-sm` is the menu-row step — `render/AnchoredMenu` and this portal's own
+   thinking row take it. The picker's rows were `--fs-md`, one step above the
+   trigger label they open from and above every other menu row in the app, which
+   made the panel read as a page of content rather than a list of choices. */
+.portalItemSelect {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: baseline;
+	gap: 6px;
+	text-align: left;
+	padding: 4px 0 4px 16px;
+	font-size: var(--fs-sm);
+	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+	color: var(--color-foreground);
+	background: none;
+	border: none;
+	cursor: pointer;
+}
+
+.portalItemName {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* provider/modelId is exposed through the row's built-in `title` tooltip; no
+   custom hover affordance. */
+
+/* Ghost pin toggle. The glyph is state only: a filled accent pin on a pinned
+   row, an outline pin on an unpinned row. Hover never swaps the glyph — the
+   action lives in the tooltip/aria-label, and hover is signalled by the button
+   surface. Unpinned pins stay hidden until the row is hovered so the row reads
+   as the model; a pinned row keeps its pin visible so the pinned set is
+   scannable. The box is reserved either way, so revealing a pin never shifts
+   the row. */
+/* Ghost pin toggle. The glyph is state only: a filled accent pin on a pinned
+   row, an outline pin on an unpinned row. Hover never swaps the glyph — the
+   action lives in the tooltip/aria-label, and hover is signalled by the button
+   surface. Unpinned pins stay hidden until the row is hovered *or carries the
+   keyboard cursor* (`data-cursor`), so Shift+Enter's target is visible to the
+   user who needs it; a pinned row keeps its pin visible so the pinned set is
+   scannable. The box is reserved either way, so revealing a pin never shifts
+   the row. */
+.portalPin {
+	composes: ghost from "../../render/buttons.module.css";
+	flex-shrink: 0;
+	width: 24px;
+	height: 24px;
+	margin: 0 6px;
+	opacity: 0;
+	/* An invisible pin still answers clicks in the row's trailing slot — a tap
+	   that meant to select the row would pin the model instead. Hit-testing
+	   tracks visibility; the reveal and the pinned state restore it. */
+	pointer-events: none;
+}
+
+.portalItem:hover .portalPin,
+.portalItem[data-cursor] .portalPin {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+/* Declared after `.portalPin`, so equal specificity resolves to the pinned
+   state and the pin stays visible without row hover. */
+/* Pinned rows keep their pin visible so the pinned set is scannable; the
+   pressed state (and the filled glyph) carries the rest. */
+.portalPinActive {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+/* Reorder handle for a curated-group row (ADR 20). Ghost tier like the pin, but
+   unlike an unpinned row's pin it stays visible: a handle nobody can see is not
+   an affordance, and ordering is a control here, not a detail. Hover and the
+   keyboard cursor bring it to full ink. `touch-action: none` keeps the browser
+   from scrolling the list under a drag that started on the grip; dragging
+   anywhere else still scrolls. */
+.portalGrip {
+	composes: ghost from "../../render/buttons.module.css";
+	flex-shrink: 0;
+	width: 20px;
+	height: 24px;
+	margin: 0 0 0 4px;
+	opacity: 0.55;
+	cursor: grab;
+	touch-action: none;
+}
+
+.portalItem:hover .portalGrip,
+.portalItem[data-cursor] .portalGrip {
+	opacity: 1;
+}
+
+.portalItem[data-dragging] {
+	opacity: 0.55;
+}
+
+.portalItem[data-dragging] .portalGrip {
+	cursor: grabbing;
+}
+
+/* The insertion point a drop would land on: one hairline in the identity hue,
+   drawn on the boundary between rows. */
+.portalDropLine {
+	height: 2px;
+	margin: -1px 6px -1px 16px;
+	background: var(--color-accent);
+	border-radius: 1px;
+}
+
+/* "default" marks the head of the curated group — the model a fresh Session
+   starts on. A micro label, not a control: it states a fact the order carries. */
+.portalItemDefault {
+	flex-shrink: 0;
+	margin-left: 2px;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+	text-transform: uppercase;
+	letter-spacing: var(--tracking-caps);
+}
+
+/* One highlight surface for row hover and the keyboard cursor — `--color-muted`
+   is the token's documented hover role and matches the sidebar's rows, so a
+   row reads the same whether the pointer or the cursor is on it. Identity is
+   the accent tint; the two dimensions are hue-locked (see Row states in
+   app/index.css), so no state needs an override and the selected row still
+   answers the pointer. */
+.portalItem:hover {
+	background: var(--color-muted);
+}
+
+.portalItemSelected {
+	background: color-mix(in srgb, var(--color-accent) var(--row-selected-alpha), transparent);
+}
+
+.portalItemSelected .portalItemName {
+	font-weight: 500;
+}
+
+/* Keyboard cursor on a non-selected row; same surface as hover. */
+.portalItemFocused {
+	background: var(--color-muted);
+}
+
+/* Cursor on the selected row: the identity hue's next step, not a second
+   channel. Declared after both base rules so equal specificity resolves here. */
+.portalItemSelected.portalItemFocused,
+.portalItemSelected:hover {
+	background: color-mix(in srgb, var(--color-accent) var(--row-selected-hover-alpha), transparent);
+}
+
+.portalNoMatch {
+	padding: 12px 10px;
+	font-size: var(--fs-md);
+	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+	color: var(--color-muted-foreground);
+	text-align: center;
+}
