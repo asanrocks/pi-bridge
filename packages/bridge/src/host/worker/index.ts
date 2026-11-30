@@ -42,7 +42,31 @@ export type {
 	WorkerSessionCommands,
 	WorkerSettings,
 } from "./contract.ts";
+export type { DaemonSocket, DaemonSocketOptions } from "./daemon-socket.ts";
+export {
+	defaultDaemonSocketPath,
+	probeDaemonSocket,
+	removeStaleSocket,
+	startDaemonSocket,
+	webBaseUrlFromEndpoint,
+	windowsPipeName,
+} from "./daemon-socket.ts";
 export type { DiscoverySteps, ProbeResult, StartupRole } from "./discovery.ts";
 export { isSocketTaken, resolveStartupRole } from "./discovery.ts";
+export type { ConnectWorkerOptions, RemoteWorker, WorkerHello } from "./worker-client.ts";
+export { connectWorker } from "./worker-client.ts";
+export type { WorkerHost, WorkerHostMode, WorkerHostOptions } from "./worker-host.ts";
+export { adoptWorkerHost, createWorkerHost } from "./worker-host.ts";
 export type { LocalRuntimeFactory, LocalWorker, LocalWorkerOptions } from "./worker-local.ts";
 export { createLocalWorker, startLocalWorker } from "./worker-local.ts";
+export type {
+	WorkerClientOptions,
+	WorkerClientProcess,
+	WorkerProcess,
+	WorkerProcessOptions,
+} from "./worker-process.ts";
+export { runWorkerClient, runWorkerProcess } from "./worker-process.ts";
+export type { WorkerFrame, WorkerPush, WorkerReply, WorkerRequest } from "./worker-protocol.ts";
+export { WORKER_REJECTED_CLOSE_CODE } from "./worker-protocol.ts";
+export type { WorkerSocketServerOptions } from "./worker-server.ts";
+export { createWorkerSocketServer, serveWorkerConnection } from "./worker-server.ts";

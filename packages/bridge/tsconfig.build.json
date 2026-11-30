@@ -1,0 +1,13 @@
+{
+	// Solution file: `npm run build` builds every layer in reference order. The
+	// emitted layout is unchanged (`dist/core`, `dist/viewmodel`, `dist/host`,
+	// and the package entries beside them).
+	"files": [],
+	"references": [
+		{ "path": "./tsconfig.core.json" },
+		{ "path": "./tsconfig.viewmodel.json" },
+		{ "path": "./tsconfig.model.json" },
+		{ "path": "./tsconfig.host.json" },
+		{ "path": "./tsconfig.shell.json" }
+	]
+}

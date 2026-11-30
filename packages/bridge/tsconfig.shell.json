@@ -1,0 +1,17 @@
+{
+	"extends": "./tsconfig.layer.json",
+	"compilerOptions": {
+		"tsBuildInfoFile": "./dist/.tsbuildinfo/shell.tsbuildinfo",
+		"types": ["node"]
+	},
+	// The package entries. Listed by name rather than by `src/*.ts` so a new
+	// root-level module cannot join this project by accident: it would either
+	// belong to a layer or need a decision here.
+	"include": ["src/node.ts", "src/cli.ts", "src/cli-args.ts", "src/cli-banner.ts"],
+	"references": [
+		{ "path": "./tsconfig.core.json" },
+		{ "path": "./tsconfig.viewmodel.json" },
+		{ "path": "./tsconfig.model.json" },
+		{ "path": "./tsconfig.host.json" }
+	]
+}

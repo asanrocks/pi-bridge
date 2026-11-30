@@ -6,3 +6,5 @@
 // Callers enter here only.
 // ============================================================================
 
+export type { WorkerRouting } from "./contract.ts";
+export { createWorkerRouting } from "./registry.ts";
