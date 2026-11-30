@@ -10,6 +10,11 @@
 - Added `imageModelOverrides` and `classifierModelOverrides` to `models.json` providers: the `modelOverrides` of image and decision models ([#11223](https://github.com/earendil-works/pi/issues/11223))
 - Added `ToolDefinition.directCallError(name, loadout)`: while the tool is active, it gives the error text of the model's direct call of a tool the turn does not have, instead of `Tool <name> not found`
 - When you use the Radius provider, the footer shows `(sub)` for membership credits or `(payg)` for pay-as-you-go credits next to the estimated session cost. The label appears only when the latest HTTP 2xx response Pi observed was for the selected model. Pi warns you as soon as Radius reports a switch from membership to pay-as-you-go credits on that model, without waiting for the stream to finish
+- Session events name the entry they will persist as. `message_start`, `message_update`, `message_end`, and the tool-execution lifecycle carry `entryId`, reserved before the item can be observed and consumed by the matching append, so a consumer never has to match a streamed item to its persisted entry by heuristic. `SessionManager.reserveEntryId()`, `releaseEntryId()`, and `appendMessage(message, reservedId?)` expose the reservation, and `readEntries(from)` returns the appended suffix with its next position, selected leaf, and list version.
+- Emitted `entry_appended` when a user-initiated bash message is persisted, so a viewer renders the run without waiting for the turn to settle.
+- Added `ExtensionAPI.registerProxyResolver()`, which returns a proxy URL for a model and routes that model's provider requests through it. Resolvers chain; the first non-null value wins.
+- Exported `findInitialModel()`, `InitialModelResult`, `DEFAULT_THINKING_LEVEL`, `AuthStorage`, and `getDefaultSessionDir()` from the package root: a host that mirrors pi's model resolution chain, reads credentials, or addresses session files no longer reaches inside the package.
+- Exported `estimateProjectedContextTokens()` and `ContextUsageEstimate` from the package root: a host that mirrors pi's context readout can estimate the projection where `AgentSession.getContextUsage()` reports the window unknown, the gap a completed compaction opens until the next response.
 
 ### Changed
 
@@ -24,6 +29,9 @@
 
 ### Fixed
 
+- Fixed a stale internal abort flag instantly killing runs continued outside `prompt()`'s wrapper (e.g. an SDK-driven `Agent.continue()` after a stopped run): the per-run "abort requested" flag is now consumed when the run settles instead of only being reset by the next `prompt()`.
+- Fixed usage costs splitting one model into several ledger rows when a gateway reports an unstable snapshot alias (e.g. `glm-5-3-260814` for `glm-5.3`). A reported id that resolves in the model catalog is used, and one that does not falls back to the requested model, so router providers that report a concrete model stay attributed to it.
+- Fixed user extensions failing to resolve the pi packages in an esbuild-bundled or moved binary: the runtime detects that it has no workspace tree beside it and uses the embedded module table, as a Bun binary already did.
 - Fixed the thinking level selectors showing token budgets (`high` as ~16k tokens, `xhigh` as ~32k) that most models do not use: adaptive Claude, GPT-5 and Gemini 3 models take an effort level, and budget-based models send 16k tokens for `xhigh` too. The selectors now describe the levels without token counts
 - Fixed the chat giving no sign that earlier messages are gone after a compaction while the session is open: the redrawn chat started at the first kept message, with the summary further down. The top of the chat now shows a box saying the earlier messages were compacted into the summary below and that `/tree` shows the full history. A reopened session already starts with the summary and shows no box
 - Fixed the `powershell` and `bash` tools on Windows looking their shell up before every command, which started `where.exe` (and for Git outside `Program Files` also `git var`) and blocked pi for ~100 to 250 ms each time: they keep the shell found, including a Store (MSIX) `pwsh.exe`, and look again only once its file is gone (a `pwsh` command took ~456 ms, now ~331 ms). Linux and macOS are unchanged
