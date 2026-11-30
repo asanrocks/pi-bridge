@@ -1,0 +1,32 @@
+{
+	"extends": "../../../tsconfig.base.json",
+	"compilerOptions": {
+		"noEmit": true,
+		"lib": ["ES2022", "DOM", "DOM.Iterable"],
+		"jsx": "react-jsx",
+		"types": ["vite/client"],
+		// This project is where the environment boundary is enforced
+		// (docs/boundaries.md §3): composite, with one reference to the shared
+		// model, turns a browser file that names the host, the daemon, or the CLI
+		// shell into TS6307 instead of a rule only the layer scan reads. The one
+		// reference is also the aggregate rule's compiler half: `core` and
+		// `viewmodel` arrive through the model door, so a browser file may name
+		// them, and `host` is in no project this one can reach.
+		//
+		// A package in this program resolves to its declarations like every layer
+		// project, so `@earendil-works/pi-asr/*` reads `packages/asr/dist/*.d.ts`;
+		// the web build still bundles ASR from source through its own vite alias,
+		// and `check:asr-types` type-checks those sources.
+		"composite": true,
+		// The project never emits, so a rewritten `.ts` specifier has no output
+		// file to point at and reports TS2878 on every import of the shared model.
+		"rewriteRelativeImportExtensions": false
+	},
+	// `include` de-duplicates a `.ts`/`.tsx` pair by extensionless name, so the
+	// React store context would sit outside its own project (TS6307) while
+	// `store.ts` — the DOM-free half the suite imports under Node — is listed.
+	// A composite project lists every file, so the pair is named here.
+	"files": ["src/infra/state/store.tsx"],
+	"include": ["src/**/*.ts", "src/**/*.tsx"],
+	"references": [{ "path": "../tsconfig.model.json" }]
+}
