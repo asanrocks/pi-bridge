@@ -1,0 +1,236 @@
+.topBar {
+	position: fixed;
+	top: 0;
+	/* Shares the viewport width with the side panes: left edge clears the
+	   Sidebar gutter, right edge clears the HistoryPane gutter. On mobile
+	   both gutters are 0 (the panes are off-canvas drawers), so the topbar
+	   spans the full width there. */
+	left: var(--sidebar-w, 0px);
+	right: var(--history-w, 0px);
+	z-index: var(--z-topbar);
+	height: var(--topbar-h);
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: var(--topbar-pad-y) var(--topbar-pad-x);
+	background: var(--color-sidebar);
+	border-bottom: 1px solid var(--color-border);
+}
+
+.topBarInput {
+	flex: 1;
+	background: var(--color-muted);
+	color: var(--color-foreground);
+	border: 1px solid var(--color-border);
+	border-radius: var(--radius-sm);
+	font-size: inherit;
+	font-weight: bold;
+	padding: 0 8px;
+	outline: none;
+	line-height: 1;
+}
+
+/* App chrome, not document text — click-to-rename makes the title a control
+   (the name stays selectable in the rename input). The title is bold
+   foreground — there is no ink step left — and its box is the flex-wide
+   center strip, so a hover fill would paint the strip rather than the name.
+   The pointer answer is an underline on the name itself: an edit affordance
+   that scales with the value, the same signal an inline link carries. */
+/* The center slot names the rendered object: a Session name (a button, since
+   it renames) or the Project id on its home (text, since nothing there can be
+   renamed). One typography and one slot, so the bar does not shift between the
+   two views; only the pointer affordance is conditional. */
+.topBarTitle {
+	flex: 1;
+	font-weight: bold;
+	color: var(--color-foreground);
+	background: none;
+	border: none;
+	text-align: left;
+	font-size: inherit;
+	padding: 0;
+	user-select: none;
+}
+
+.topBarTitleEditable {
+	cursor: pointer;
+}
+
+@media (hover: hover) {
+	.topBarTitleEditable:hover {
+		text-decoration: underline;
+		text-underline-offset: 3px;
+	}
+}
+
+.topBarBtn {
+	composes: ghost from "../../render/buttons.module.css";
+	position: relative;
+	width: var(--control-box);
+	height: var(--control-box);
+}
+
+/* Waiting count on the menu button: the one number in the chrome that means
+   "an answer is owed somewhere else" (ADR 23) — Inbox Sessions with nothing
+   running, minus the one being read when it is itself waiting, so the badge is
+   always "+N more". A count, so it is a value on the control that opens the
+   switcher — not a separate button. It takes the success hue the Inbox mark
+   already uses, which is what makes the badge and the rows it counts read as
+   the same fact.
+
+   Novelty is a second channel, not a second hue: the green keeps meaning "owed"
+   and a separate mark means "and something unread arrived", so neither statement
+   has to be inferred from the other. The mark is state and persists; the arrival
+   is a short pulse that ends by itself. */
+.topBarBadge {
+	position: absolute;
+	top: 1px;
+	right: 1px;
+	min-width: 14px;
+	height: 14px;
+	padding: 0 3px;
+	border-radius: 7px;
+	background: var(--color-success);
+	color: var(--color-background);
+	font-size: var(--fs-xs);
+	font-variant-numeric: tabular-nums;
+	line-height: 14px;
+	text-align: center;
+	pointer-events: none;
+}
+
+.topBarBadgeNew::after {
+	content: "";
+	position: absolute;
+	/* Clear of the chip's own corner rather than on it: a dot sitting inside a
+	   14px chip is read as one of the digits, and one clipped to the edge reads
+	   as a rendering artifact. */
+	top: -3px;
+	right: -3px;
+	width: 5px;
+	height: 5px;
+	border-radius: 50%;
+	background: var(--color-success);
+	/* The chip sits on the chrome bar: a ring in that tone detaches the dot from
+	   the chip without needing a border of its own. */
+	box-shadow: 0 0 0 2px var(--color-sidebar);
+}
+
+/* The arrival: three beats, each weaker than the last, ending at rest — a
+   countdown rather than a loop, so nothing keeps asking for attention once the
+   user has been told. Amplitude, not duration, is what decays. */
+@media (prefers-reduced-motion: no-preference) {
+	.topBarBadgeArrival {
+		animation: badge-arrival 3.6s cubic-bezier(0.2, 0.7, 0.3, 1);
+	}
+}
+
+@keyframes badge-arrival {
+	0% {
+		transform: scale(1.35);
+	}
+	12% {
+		transform: scale(0.98);
+	}
+	22% {
+		transform: scale(1.16);
+	}
+	32% {
+		transform: scale(1);
+	}
+	44% {
+		transform: scale(1.06);
+	}
+	54% {
+		transform: scale(1);
+	}
+}
+
+/* Repository menu — the Project's files, and its live dirt as a count chip.
+   Unlike the panes' toggles this control is always on while a Project is
+   rendered: it is the chrome entry to the file browser, so a clean worktree or
+   a non-git Project must not remove it. The count is the state, not the
+   control's identity — absent when clean, and never a `0` — which is why a
+   value control composes `dim`'s muted ink instead of the control ink.
+
+   Same 36px box and radius as the .topBarBtn controls beside it: at its old 4px
+   vertical padding it was a ~24px chip, and a short pill next to two square
+   buttons read as a different class of control. Width stays content-driven
+   because the count is a value, so the height and the corners are what make it
+   a sibling — and so does the folder mark's 20 slot: the count is a meta step,
+   but the mark is sized by the row. */
+.repositoryMenu {
+	composes: dim from "../../render/buttons.module.css";
+	gap: 2px;
+	height: var(--topbar-row);
+	font-size: var(--fs-xs);
+	padding: 0 8px;
+	white-space: nowrap;
+}
+
+/* Connection icon — shown only on down states. Icon-only broken-link button
+   on the .topBarBtn spec (no chip surface); the Launcher renders the full
+   text panel when unattached. Motion grammar (see connectionStatus.ts):
+   moving = trying, still = failed, pulsing = the user must act. Hue is
+   secondary: muted while first connecting, error red once dropped/broken,
+   amber when the app and the daemon are different builds (a deployment
+   problem, not a network one) — never the streaming orange. Rhythm (2s slow
+   reach, 0.8s fast retry, 1.2s attention) is deliberately unlike the 1.5s
+   streaming pulse so even the animations don't rhyme. */
+.connMuted {
+	color: var(--color-muted-foreground);
+}
+
+.connErr {
+	color: var(--color-error);
+}
+
+.connWarn {
+	color: var(--color-warning);
+}
+
+/* .ghost:hover would gray the state hue out on hover — re-assert it so the
+   pointer never mutes a down-state signal. (The muted tone is identical to the
+   default hover and needs no override.) */
+.connErr:hover {
+	color: var(--color-error);
+}
+
+.connWarn:hover {
+	color: var(--color-warning);
+}
+
+@keyframes conn-reach {
+	0%,
+	100% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0.35;
+	}
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.connTrying {
+		animation: conn-reach 2s ease-in-out infinite;
+	}
+
+	.connTryingErr {
+		animation: conn-reach 0.8s ease-in-out infinite;
+	}
+
+	/* Builds disagree: nothing is retrying, but the user must act. */
+	.connAttention {
+		animation: conn-reach 1.2s ease-in-out infinite;
+	}
+}
+
+/* Reduced-motion fallback: animation is gone, so the trying/failed
+   distinction falls back to steady dimness vs full-strength red. */
+@media (prefers-reduced-motion: reduce) {
+	.connTrying,
+	.connTryingErr,
+	.connAttention {
+		opacity: 0.5;
+	}
+}

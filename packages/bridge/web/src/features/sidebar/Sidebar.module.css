@@ -1,0 +1,490 @@
+/* Container surfaces (rail / fullscreen overlay / hover-peek drawer /
+   edge-reveal strip) live in render/PaneShell.module.css; this module keeps
+   only the sidebar's own chrome and content. */
+
+/* Overlay toggle row — shared by the fullscreen overlay (close glyph) and the
+   hover-peek drawer (hamburger, pins the rail open). Docked LEFT at the
+   TopBar hamburger's position, so the same screen corner always toggles
+   the sidebar: the band's own padding plus the control box is that position,
+   not arithmetic restated here. */
+.overlayHeader {
+	display: flex;
+	justify-content: flex-start;
+	padding: var(--topbar-pad-y) var(--topbar-pad-x) 0;
+}
+
+/* The corner toggle takes the TopBar's own box (--control-box, .topBarBtn), not
+   the pane-header action's smaller one (.sidebarAddBtn). */
+.overlayHeader .sidebarAddBtn {
+	width: var(--control-box);
+	height: var(--control-box);
+}
+
+/* Edge-reveal strip, fullscreen overlay, and the peek drawer container are
+   PaneShell surfaces (render/PaneShell.module.css). */
+.sidebarList {
+	flex: 1;
+	overflow-y: auto;
+	/* Horizontal inset so row fills are rounded blocks that never butt
+	   against the pane edge — the alignment anchor for the whole tree. */
+	padding: 2px var(--pane-inset);
+}
+
+/* ── Folder tree ─────────────────────────────────────────────────────────
+   A Project is a foldable branch; sessions are flat leaves — no extra
+   indent, hierarchy is carried by the chevron, the section header, and
+   the row fill geometry. The whole tree lives in .sidebarList (which owns
+   the horizontal inset) and scrolls there. */
+
+/* Folder row group: the fold button (chevron + name — one target) plus the
+   new-session button. The action gap on the right puts that button in the
+   pane's one action column, the same slot the section header's actions and each
+   session row's menu occupy; previously this was the only control outside it. */
+.sidebarFolderRowGroup {
+	display: flex;
+	align-items: stretch;
+	width: 100%;
+	padding-right: var(--action-gap);
+}
+
+/* Fold button: chevron + name, one click target. Toggling is its only job —
+   navigation to a Project home lives on the + button beside it. Quiet by
+   construction — dimmed text, no fill at rest; hover darkens the text
+   rather than painting a tinted row. That ink-only hover is the fold
+   control's signature, and the `Projects` label toggle above takes the same
+   one from the `quiet` tier, so the pane's two fold targets do not invent a
+   hover channel each.
+   Weight 600 is deliberate: the section header (xs/600) → folder (sm/600) →
+   session (md/400) ladder makes the folder read as a branch header without
+   being louder in color than the sessions under it. */
+.sidebarFolderRow {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: 1;
+	min-width: 0;
+	text-align: left;
+	padding: 6px 4px;
+	cursor: pointer;
+	font-size: var(--fs-sm);
+	font-weight: 600;
+	font-family: inherit;
+	color: var(--color-muted-foreground);
+	background: none;
+	border: none;
+	user-select: none;
+	white-space: nowrap;
+	overflow: hidden;
+}
+
+.sidebarFolderRow:hover {
+	color: var(--color-foreground);
+}
+
+/* New-session button (folder rows) and all-projects button (header): the
+   folder's one navigation target — opens the Project home (the compose
+   surface). Fixed 24×24 icon slot, not auto-height: the class serves two
+   rows with different cross-axis behavior (stretch in a folder row,
+   center in .headerActions), and auto-height made the header variant
+   collapse to the bare 12px SVG while folder rows grew to the row height. */
+.sidebarFolderNewBtn {
+	composes: ghost from "../../render/buttons.module.css";
+	flex-shrink: 0;
+	align-self: center;
+	width: var(--control-box-xs);
+	height: var(--control-box-xs);
+}
+
+/* Fold caret: right (collapsed), diagonal (working rows only — parked and
+   inactive rows stay hidden), down (all). The three states are the glyph's own
+   directions (`CaretIcon`), so there is no rotation here to drift from the
+   state. */
+.sidebarChevron {
+	flex-shrink: 0;
+	color: var(--color-muted-foreground);
+}
+
+/* Leaves: flush with the folder row — no indent. No hairline or other
+   chrome — the liveness dot is the visual signal (minimalist). Two sibling
+   containers use this: the pinned rows and the history. */
+.sidebarFolderChildren {
+	width: 100%;
+}
+
+/* Quiet in-folder status line (loading / empty folder). */
+.sidebarFolderMsg {
+	padding: 6px 10px;
+	font-size: var(--fs-sm);
+	color: var(--color-muted-foreground);
+}
+
+/* Failed folder load: same slot, but clickable to retry — a text verb, so it
+   carries the `outlined` tier's boundary and states. */
+.sidebarFolderRetry {
+	composes: outlined from "../../render/buttons.module.css";
+	justify-content: flex-start;
+	padding: 6px 10px;
+	font-size: var(--fs-sm);
+	font-family: inherit;
+	text-align: left;
+}
+
+/* The only full-strength element in the tree: inset + rounded so the fill
+   starts at the row's own indent (hierarchy visible in the fill geometry,
+   not just text offset). */
+.sidebarItem {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	width: 100%;
+	text-align: left;
+	padding: 6px var(--action-col);
+	cursor: pointer;
+	font-size: var(--fs-md);
+	font-family: inherit;
+	color: var(--color-foreground);
+	background: none;
+	border: none;
+	border-radius: var(--radius-sm);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	user-select: none;
+}
+
+.sidebarItem:hover {
+	background: var(--color-muted);
+}
+
+/* Attached session ("you are here"): the accent tint, cool against the warm
+   --color-muted hover so the pair differs in hue and not only in depth, plus
+   weight on the name. Exactly one row wears it. The tint's strength is the
+   token's business (see Row states in app/index.css), not this rule's. */
+.sidebarItem.sidebarItemSelected {
+	background: color-mix(in srgb, var(--color-accent) var(--row-selected-alpha), transparent);
+}
+
+/* The selected row keeps pointer feedback: same hue, next step. There is no
+   `selected:hover` + `selected` collapse because position and identity never
+   paint the same value. */
+.sidebarItem.sidebarItemSelected:hover {
+	background: color-mix(in srgb, var(--color-accent) var(--row-selected-hover-alpha), transparent);
+}
+
+.sidebarItemSelected .sidebarItemName {
+	font-weight: 500;
+}
+
+/* Row wrapper: positioning context for the hover-revealed row-menu
+   button. Wraps the row button (a button cannot contain the menu button). */
+.sidebarItemWrap {
+	position: relative;
+}
+
+/* Row-menu button — revealed on row hover / keyboard focus, in the slot the
+   timestamp leaves. The meta yields to it (see .sidebarItemTime below) rather
+   than sitting under a fill: the button is a control box and the timestamp is
+   wider than that, so no background could cover it, and a fill only made the
+   overlap visible. pointer-events track visibility so a hidden button never
+   swallows row clicks. */
+.sidebarMenuBtn {
+	composes: ghost from "../../render/buttons.module.css";
+	position: absolute;
+	right: var(--action-gap);
+	top: 50%;
+	transform: translateY(-50%);
+	width: var(--control-box-xs);
+	height: var(--control-box-xs);
+	opacity: 0;
+	pointer-events: none;
+}
+
+.sidebarItemWrap:hover .sidebarMenuBtn,
+.sidebarMenuBtn:focus-visible {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+/* Touch devices have no hover, and a tap never triggers :focus-visible — the
+   hover reveal would make the menu unreachable. Always show it instead, and
+   reserve its slot in the row layout so name + time never run underneath. */
+@media (hover: none) {
+	.sidebarMenuBtn {
+		opacity: 1;
+		pointer-events: auto;
+	}
+
+	/* Touch targets: rows sit below the minimum at desktop density, so the
+	   overlay drawer pays in vertical space. */
+	.sidebarItem {
+		padding: 9px var(--control-box-sm) 9px var(--action-col);
+	}
+
+	.sidebarFolderRow {
+		padding-top: 9px;
+		padding-bottom: 9px;
+	}
+}
+
+.sidebarMenuBtn:hover {
+	color: var(--color-foreground);
+}
+
+/* Row text: the name/time line, plus the working row's status line below it.
+   Column, so the two lines share one left edge and the time stays on the
+   first. */
+.sidebarItemText {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	flex: 1;
+	min-width: 0;
+}
+
+/* The status line: one line, quieter than the name, clamped rather than
+   wrapping — a busy row must not grow the rail by a live tool name. */
+/* The second line is a row of its own: the running tool's chip, then the
+   words. It keeps its own hit area (no `pointer-events: none`) so its hover
+   title can answer — the row button underneath is still the only click target,
+   and a span inside it forwards the press. */
+.sidebarItemStatus {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+}
+
+/* Spawned-agent count: a value beside the name, not a control. It answers how
+   much work a parent handed out without opening anything. */
+.sidebarChildCount {
+	flex: none;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+}
+
+/* A spawned row drawn outside its spawner's group: the arrow is the visible
+   link back, and its title names the parent. Meta ink, no fill — a reference,
+   not a control; the jump lives in the row menu. */
+.sidebarParentMark {
+	flex: none;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+}
+
+/* The words take the truncation: the chip is the mark in front of them, and a
+   clipped pill would read as a broken shape. */
+.sidebarItemStatusText {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+}
+
+.sidebarItemRow {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex: 1;
+	min-width: 0;
+}
+
+.sidebarItemName {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	flex: 1;
+	min-width: 0;
+	/* Truncation fades instead of stopping at a hard ellipsis: the row's right
+	   edge is where the action appears, so a crisp cut there reads as a
+	   collision. A short name never reaches the fade, so nothing moves.
+	   `currentColor` rather than a pigment: a mask reads the alpha channel, so the
+	   ink's own hue is irrelevant and the token boundary stays intact. */
+	mask-image: linear-gradient(to right, currentColor calc(100% - 12px), transparent);
+}
+
+.sidebarItemTime {
+	flex-shrink: 0;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+	margin-left: 8px;
+	transition: opacity var(--dur-fast) ease;
+}
+
+/* One thing at a time in the trailing slot: the timestamp at rest, the menu
+   button on hover or focus. The time keeps its space (it is flex-shrink: 0 and
+   only opacity changes), so revealing the action never reflows the name — the
+   row hands the slot over in place instead of stacking the two. Scoped to hover
+   inputs: on touch the button is always visible in its own reserved slot (see
+   the `hover: none` block), so there is nothing to yield. */
+@media (hover: hover) {
+	.sidebarItemWrap:hover .sidebarItemTime,
+	.sidebarItemWrap:focus-within .sidebarItemTime {
+		opacity: 0;
+		/* A faded element takes no hit area: the slot now belongs to the menu
+		   button, and a click the time still answered would race the very
+		   handover it is yielding (the hidden-takes-no-hit-area rule). */
+		pointer-events: none;
+	}
+}
+
+/* The list's end: Load more and Show less, a continuation rather than an
+   action on an object, and "more below" / "less below" is a meaning a chevron
+   already carries — so the glyph rather than the word, and with it the
+   chromeless `dim` tier instead of a boundary, because a glyph marks itself as
+   actionable. The pair shares the row and centres each mark in the row action's
+   box: it reads as the list's own edge, not as one more row. Coarse pointers get
+   a taller band — the mark is the whole target here. */
+.sidebarListEnd {
+	display: flex;
+	gap: 2px;
+	margin-top: 2px;
+}
+
+.sidebarListEndBtn {
+	composes: dim from "../../render/buttons.module.css";
+	display: flex;
+	flex: 1;
+	justify-content: center;
+	height: var(--control-box-xs);
+}
+
+@media (pointer: coarse) {
+	.sidebarListEndBtn {
+		height: 40px;
+	}
+}
+
+/* Fold-all toggle: the section header's label doubles as the button that
+   folds or unfolds every folder. `quiet` keeps the header's meta ink and
+   adds the ink step its folder rows already have; it must not declare `color`
+   itself — an unlayered ink outranks the tier's hover rule and left this
+   control painting a fill over unmoving caps. Typography still inherits. */
+.sidebarSectionToggle {
+	composes: quiet from "../../render/buttons.module.css";
+	justify-content: flex-start;
+	gap: 6px;
+	padding: 0;
+	font: inherit;
+	text-transform: inherit;
+	letter-spacing: inherit;
+}
+
+/* Right slot of a section header: stacks multiple action buttons (the
+   instance-list button, +) with the pane's gap hierarchy. */
+.headerActions {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+
+.sidebarEmpty {
+	padding: 20px 10px;
+	text-align: center;
+	font-size: var(--fs-md);
+	color: var(--color-muted-foreground);
+}
+
+/* Section header: bold uppercase, flush. No separator line — sections
+   break by a generous gap above (suppressed on the first, which sits at
+   the sidebar top). Gap > group gap > row gap carries the hierarchy.
+   user-select: none — label + action buttons are pane chrome. Horizontal
+   padding is the action column: the header sits outside .sidebarList (no pane
+   inset), so one number puts its 12px chevron where the folder chevrons start
+   and lands the label on the folder names' text column. */
+.sidebarSectionHeader {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin-top: 16px;
+	padding: 4px var(--action-col);
+	font-size: var(--fs-xs);
+	font-weight: 600;
+	color: var(--color-muted-foreground);
+	text-transform: uppercase;
+	letter-spacing: var(--tracking-caps);
+	user-select: none;
+}
+
+/* First section sits at the top of the sidebar — no section gap above it. */
+.sidebarSectionHeader:first-child {
+	margin-top: 6px;
+}
+
+/* Pane header action control (the rail/fullscreen header slot) — shared chrome
+   across panes: this +, the instance-list button next to it, Launcher .addBtn,
+   HistoryPane .closeBtn. */
+.sidebarAddBtn {
+	composes: ghost from "../../render/buttons.module.css";
+	width: var(--control-box-sm);
+	height: var(--control-box-sm);
+}
+
+/* Location mark on a session row: Inbox = green (yours to read), Later = the
+   parked tint, Archive = muted history, and running overwrites all three with
+   orange + pulse. Location is durable; running is the runtime's own fact, which
+   is why they are one mark and two independent inputs. */
+.sidebarLiveDot {
+	display: inline-block;
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--color-success);
+	flex-shrink: 0;
+}
+
+/* Archived: same slot, muted — no liveness claim. */
+.sidebarDotArchived {
+	background: var(--color-border);
+}
+
+/* Later: the accent tint says "still open, not next" — distinct from archived
+   history, which makes no claim. */
+.sidebarDotLater {
+	background: var(--color-accent);
+}
+
+.sidebarLiveDotStreaming {
+	background: var(--color-streaming);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.sidebarLiveDotStreaming {
+		animation: streaming-pulse 1.5s infinite;
+	}
+}
+
+/* ── Compact switcher (narrow viewport, ADR 23) ───────────────────────────────
+   An anchored panel off the TopBar menu button: the Inbox rows, grouped by
+   Project, plus the handoff to the full switcher. The panel's box — tone,
+   hairline, 4px pad, height cap, scroll — is `render/Popover.module.css`'s, so
+   this module adds content only: a width that keeps a row readable at phone
+   width. */
+.quickSwitcher {
+	width: min(320px, calc(100vw - 24px));
+}
+
+.quickGroupLabel {
+	padding: 6px 10px 2px;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+	letter-spacing: var(--tracking-caps);
+	text-transform: uppercase;
+}
+
+/* Same quiet slot as an empty folder: one sentence, no chrome. */
+.quickEmpty {
+	padding: 6px 10px;
+	font-size: var(--fs-sm);
+	color: var(--color-muted-foreground);
+}
+
+/* The handoff to the full switcher: one more row of the panel, in the action
+   row's own anatomy (`render/ActionRow.module.css`) rather than a boxed control
+   — the panel owns the edge, so a second boundary inside it would read as a
+   nested surface. It is a row of the list, not an item of a menu: the panel is
+   a dialog and this row navigates out of it. */
+.quickViewAll {
+	composes: row from "../../render/ActionRow.module.css";
+}
