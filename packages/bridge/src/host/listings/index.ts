@@ -6,3 +6,12 @@
 // implementation details; the boundary check enforces the rule.
 // ============================================================================
 
+export type { ListingsOptions } from "./component.ts";
+export { createSessionListings } from "./component.ts";
+export type {
+	ListingChange,
+	ListingLiveSession,
+	ListingLiveSource,
+	ListingPublication,
+	SessionListings,
+} from "./contract.ts";

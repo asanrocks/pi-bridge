@@ -20,8 +20,15 @@ export type {
 	SpawnAgentRequest,
 } from "./agent-control/index.ts";
 export { createAgentControl } from "./agent-control/index.ts";
-export type {} from "./listings/index.ts";
-export {} from "./listings/index.ts";
+export type {
+	ListingChange,
+	ListingLiveSession,
+	ListingLiveSource,
+	ListingPublication,
+	ListingsOptions,
+	SessionListings,
+} from "./listings/index.ts";
+export { createSessionListings } from "./listings/index.ts";
 export type {
 	DaemonTitleState,
 	SessionActivity,

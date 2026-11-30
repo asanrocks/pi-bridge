@@ -42,3 +42,7 @@ export type {
 	WorkerSessionCommands,
 	WorkerSettings,
 } from "./contract.ts";
+export type { DiscoverySteps, ProbeResult, StartupRole } from "./discovery.ts";
+export { isSocketTaken, resolveStartupRole } from "./discovery.ts";
+export type { LocalRuntimeFactory, LocalWorker, LocalWorkerOptions } from "./worker-local.ts";
+export { createLocalWorker, startLocalWorker } from "./worker-local.ts";

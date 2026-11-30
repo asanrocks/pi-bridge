@@ -1,0 +1,12 @@
+{
+	"extends": "./tsconfig.layer.json",
+	"compilerOptions": {
+		"tsBuildInfoFile": "./dist/.tsbuildinfo/host.tsbuildinfo",
+		"types": ["node"]
+	},
+	// `version.ts` is the build-stamp leaf the daemon reports and the CLI
+	// requires. It belongs to the lowest project that needs it, so the CLI
+	// shell can keep importing it downward instead of upward.
+	"include": ["src/host/**/*.ts", "src/host/**/*.d.ts", "src/version.ts"],
+	"references": [{ "path": "./tsconfig.core.json" }, { "path": "./tsconfig.viewmodel.json" }]
+}
