@@ -17,3 +17,14 @@
 // entry's only modules.
 // ============================================================================
 
+export { Connection } from "./connection.ts";
+export type {
+	DaemonAttachmentVerbs,
+	DaemonQueryVerbs,
+	DaemonRepositoryVerbs,
+	DaemonServiceVerbs,
+	DaemonSessionVerbs,
+	DaemonSettingsVerbs,
+	DaemonVerbs,
+	VerbContext,
+} from "./contract.ts";

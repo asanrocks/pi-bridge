@@ -18,3 +18,27 @@
 // table change rather than an accidental public surface.
 // ============================================================================
 
+export type {
+	CreateSessionOptions,
+	ObservationId,
+	ObservedSession,
+	ObserveSessionOptions,
+	SessionAddress,
+	SessionPage,
+	SessionTarget,
+	WorkerEnvironment,
+	WorkerEvent,
+	WorkerInfo,
+	WorkerLifecycle,
+	WorkerObservation,
+	WorkerObservationFrame,
+	WorkerObservationSink,
+	WorkerObservations,
+	WorkerPulledValue,
+	WorkerQueries,
+	WorkerRegistration,
+	WorkerRepository,
+	WorkerService,
+	WorkerSessionCommands,
+	WorkerSettings,
+} from "./contract.ts";

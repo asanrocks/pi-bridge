@@ -1,0 +1,73 @@
+// ============================================================================
+// Session commands — the typed command surface one attached Session exposes.
+//
+// A Connection does not hold a Session's runtime, and after the Worker split it
+// does not hold a capability either: it holds a **Session target** (the address,
+// the durable session id, the Worker registration, and the activation
+// generation) and a command surface bound to it. Every command names the
+// Activation it was composed for, so a target whose registration ended is
+// refused by the owner rather than retargeted at its successor — a property the
+// Daemon gets locally and a remote link gets by sending the same target.
+//
+// The surface is what a verb handler may call, and nothing else: no Manager, no
+// admission object, no generic "run this against the runtime" escape. `pull`
+// belongs here too because it is an attachment-bound read of the same stream.
+// ============================================================================
+
+import type {
+	SessionCommandSurface as CommandSurface,
+	PullRequestItem,
+	TargetedSessionCommands,
+} from "../core/index.ts";
+import type { SessionTarget, WorkerObservation, WorkerPulledValue } from "./worker/contract.ts";
+
+/** The typed commands of one Session, unbound: what any owner of a runtime can
+ * offer. A Worker implements it per target; an actor admission implements it
+ * for the registration it belongs to.
+ *
+ * The verb set, argument order, and result type come from the shared command
+ * specification (ADR 26); this interface adds only the reads that are scoped to
+ * an observation rather than to a runtime. */
+export interface SessionCommandSurface extends CommandSurface {
+	/** Read lazy values through this Session's observation. */
+	pull(requests: readonly PullRequestItem[]): Promise<WorkerPulledValue[]>;
+}
+
+/** The commands of one attachment: a target plus the surface that serves it. */
+export interface SessionCommands extends SessionCommandSurface {
+	readonly target: SessionTarget;
+}
+
+/** Bind a command surface to the target it serves. The binding is identity,
+ * not liveness: admission (and therefore staleness) is decided by the surface's
+ * owner, which is the only component that can see the registration's state.
+ *
+ * The spread is the binding: the verb set is the shared specification's, so
+ * restating each member here would be a second declaration that could drift. */
+export function bindSessionCommands(target: SessionTarget, surface: SessionCommandSurface): SessionCommands {
+	return { ...surface, target };
+}
+
+/** The Worker's view of one target: its contract methods take the target, so
+ * the adapter re-supplies the bound one. This is the local Daemon's binding;
+ * a remote Daemon's link client supplies the same shape over the socket. It
+ * names the command capability, not the whole service: an adapter cannot reach
+ * an observation, a query, or the Worker's lifetime from here. */
+export function bindWorkerCommands(
+	worker: TargetedSessionCommands<SessionTarget>,
+	target: SessionTarget,
+	observation: WorkerObservation,
+): SessionCommands {
+	const surface: SessionCommandSurface = {
+		prompt: (text, images, model, thinkingLevel) => worker.prompt(target, text, images, model, thinkingLevel),
+		abort: () => worker.abort(target),
+		discardSteer: () => worker.discardSteer(target),
+		compact: (customInstructions) => worker.compact(target, customInstructions),
+		renameSession: (name) => worker.renameSession(target, name),
+		setLabel: (entryId, label) => worker.setLabel(target, entryId, label),
+		navigate: (entryId) => worker.navigate(target, entryId),
+		recoverTurn: () => worker.recoverTurn(target),
+		pull: (requests) => observation.pull(requests),
+	};
+	return bindSessionCommands(target, surface);
+}

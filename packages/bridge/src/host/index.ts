@@ -30,6 +30,8 @@ export type {
 	WorkerTitleState,
 } from "./process-title.ts";
 export { bootstrapProcessTitle, setDaemonTitle, setWorkerTitle } from "./process-title.ts";
+export type { SessionCommandSurface, SessionCommands } from "./session-commands.ts";
+export { bindSessionCommands, bindWorkerCommands } from "./session-commands.ts";
 export type {
 	ActivationAuthorization,
 	ContextMail,
