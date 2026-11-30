@@ -29,6 +29,7 @@ const STEPS = [
 	["ts imports", ROOT, ["scripts/check-ts-relative-imports.mjs"]],
 	["entry graphs", ROOT, ["scripts/check-entry-graphs.mjs"]],
 	["asr types", ROOT, [TSC, "-p", "packages/asr/tsconfig.json", ...incremental("asr")]],
+	["asr assets", ROOT, ["scripts/check-asr-assets.mjs"]],
 	["coding-agent install lock", ROOT, ["scripts/generate-coding-agent-install-lock.mjs", "--check"]],
 	["tsc", ROOT, [TSC, "--noEmit", ...incremental("root")]],
 	[

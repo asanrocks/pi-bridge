@@ -8,7 +8,8 @@
 		"packages/chord/test/examples/61-tutorial",
 		"packages/coding-agent/examples/extensions/with-deps",
 		"packages/coding-agent/examples/extensions/custom-provider-anthropic",
-		"packages/coding-agent/examples/extensions/gondolin"
+		"packages/coding-agent/examples/extensions/gondolin",
+		"packages/asr/tools/protocol-probe"
 	],
 	"scripts": {
 		"clean": "npm run clean --workspaces --if-present",
@@ -59,7 +60,8 @@
 		"release:minor": "node scripts/release.mjs minor",
 		"release:major": "node scripts/release.mjs major",
 		"release:fix-links": "node scripts/release-notes.mjs fix-github-releases",
-		"prepare": "node scripts/git-hooks.mjs"
+		"prepare": "node scripts/git-hooks.mjs",
+		"check:asr-assets": "node scripts/check-asr-assets.mjs"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.3.5",
