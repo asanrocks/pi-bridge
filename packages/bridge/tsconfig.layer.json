@@ -1,0 +1,25 @@
+{
+	// Shared options for the five layer projects. Each project compiles one layer
+	// separately so that an import across layers is a resolution error (TS6307)
+	// rather than a rule only `scripts/check-bridge-boundaries.mjs` reads. All
+	// projects share `rootDir` and `outDir`, so a relative import between layers
+	// keeps the same relative path after emit and no runtime specifier changes.
+	"extends": "../../tsconfig.base.json",
+	"compilerOptions": {
+		"composite": true,
+		"rootDir": "./src",
+		"outDir": "./dist",
+		// The bridge embeds these packages; declarations keep the layer projects
+		// independent of their source trees.
+		"paths": {
+			"@earendil-works/pi-coding-agent": ["../coding-agent/dist/index.d.ts"],
+			"@earendil-works/pi-coding-agent/*": ["../coding-agent/dist/*.d.ts"],
+			"@earendil-works/pi-agent-core": ["../agent/dist/index.d.ts"],
+			"@earendil-works/pi-agent-core/*": ["../agent/dist/*.d.ts"],
+			"@earendil-works/pi-ai": ["../ai/dist/index.d.ts"],
+			"@earendil-works/pi-ai/*": ["../ai/dist/*.d.ts", "../ai/dist/providers/*.d.ts"],
+			"@earendil-works/pi-asr": ["../asr/dist/index.d.ts"],
+			"@earendil-works/pi-asr/*": ["../asr/dist/*.d.ts"]
+		}
+	}
+}

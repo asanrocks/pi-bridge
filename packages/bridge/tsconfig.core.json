@@ -1,0 +1,12 @@
+{
+	"extends": "./tsconfig.layer.json",
+	"compilerOptions": {
+		"tsBuildInfoFile": "./dist/.tsbuildinfo/core.tsbuildinfo",
+		// The pure layer names no outside world: no Node builtins, no DOM. A
+		// `node:` import or a `document`/`fetch` reference fails to compile here
+		// instead of only failing the boundary gate.
+		"lib": ["ES2024"],
+		"types": []
+	},
+	"include": ["src/core/**/*.ts", "src/core/**/*.d.ts"]
+}

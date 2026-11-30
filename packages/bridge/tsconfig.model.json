@@ -1,0 +1,17 @@
+{
+	"extends": "./tsconfig.layer.json",
+	"compilerOptions": {
+		"tsBuildInfoFile": "./dist/.tsbuildinfo/model.tsbuildinfo",
+		// The model is the surface both placements share (ADR 26), so it must be
+		// usable from a browser. `lib` without `dom` makes a DOM reference fail
+		// here rather than only in the boundary scan; `types: []` keeps ambient
+		// packages out of the program, so the entry cannot lean on a Node global
+		// either. A `node:` *import* resolves through `@types/node` regardless of
+		// `types`, which is what the boundary gate's `allowNodeBuiltins: false`
+		// covers for this layer.
+		"lib": ["ES2024"],
+		"types": []
+	},
+	"include": ["src/model/**/*.ts", "src/index.ts"],
+	"references": [{ "path": "./tsconfig.core.json" }, { "path": "./tsconfig.viewmodel.json" }]
+}

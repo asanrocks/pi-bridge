@@ -1,0 +1,11 @@
+{
+	"extends": "./tsconfig.layer.json",
+	"compilerOptions": {
+		"tsBuildInfoFile": "./dist/.tsbuildinfo/viewmodel.tsbuildinfo",
+		// Browser-safe like `core`, and dependent on it alone.
+		"lib": ["ES2024"],
+		"types": []
+	},
+	"include": ["src/viewmodel/**/*.ts", "src/viewmodel/**/*.d.ts"],
+	"references": [{ "path": "./tsconfig.core.json" }]
+}

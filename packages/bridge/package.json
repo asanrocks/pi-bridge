@@ -1,0 +1,88 @@
+{
+	"name": "@earendil-works/pi-bridge",
+	"version": "1.5.2",
+	"description": "Browser-based coding agent session protocol \u2014 monitor, steer, and explore agent work from a browser",
+	"type": "module",
+	"main": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"import": "./dist/index.js"
+		},
+		"./node": {
+			"types": "./dist/node.d.ts",
+			"import": "./dist/node.js"
+		},
+		"./cli": {
+			"types": "./dist/cli.d.ts",
+			"import": "./dist/cli.js"
+		},
+		"./package.json": "./package.json"
+	},
+	"bin": {
+		"pi-bridge": "./dist/cli.js"
+	},
+	"files": [
+		"dist",
+		"!dist/.tsbuildinfo",
+		"README.md"
+	],
+	"scripts": {
+		"clean": "shx rm -rf dist",
+		"build": "tsc -b tsconfig.build.json",
+		"build:web": "vite build --config web/vite.config.ts web",
+		"build:web:dev": "NODE_ENV=development vite build --mode development --config web/vite.config.ts web",
+		"dev": "npm run build && npm run build:web:dev && node ./dist/cli.js --port 33339",
+		"build:binary": "npm run build && npm run build:web && node scripts/bundle-single.mjs",
+		"test": "vitest --run",
+		"test:shuffle": "vitest --run --sequence.shuffle.files --project=shared",
+		"prepublishOnly": "npm run clean && npm run build",
+		"check": "node --test scripts/*.test.mjs && node scripts/check-bridge-boundaries.mjs && node scripts/check-bridge-doors.mjs && node scripts/check-bridge-layers.mjs && node scripts/check-bridge-doc-refs.mjs && tsc -b tsconfig.model.json && tsc --noEmit -p web/tsconfig.json"
+	},
+	"dependencies": {
+		"@earendil-works/pi-ai": "1.7.0",
+		"@earendil-works/pi-asr": "1.4.0",
+		"@earendil-works/pi-coding-agent": "1.7.0",
+		"@earendil-works/pi-schema": "1.7.0",
+		"shiki": "4.3.1",
+		"diff": "8.0.4",
+		"minimatch": "10.2.6",
+		"streamdown": "2.5.0",
+		"typebox": "1.3.27",
+		"ws": "8.21.0",
+		"zustand": "5.0.14"
+	},
+	"devDependencies": {
+		"@shikijs/langs": "4.3.1",
+		"@tailwindcss/vite": "4.3.3",
+		"@types/node": "24.12.4",
+		"@types/react": "19.2.14",
+		"@types/react-dom": "19.2.3",
+		"@types/ws": "8.18.1",
+		"@vitejs/plugin-react": "6.0.3",
+		"react": "19.3.0",
+		"react-dom": "19.3.0",
+		"shx": "0.3.4",
+		"tailwindcss": "4.3.3",
+		"vite": "8.3.4",
+		"vitest": "4.1.12"
+	},
+	"keywords": [
+		"ai",
+		"agent",
+		"bridge",
+		"browser",
+		"websocket"
+	],
+	"author": "",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/earendil-works/pi.git",
+		"directory": "packages/bridge"
+	},
+	"engines": {
+		"node": ">=22.19.0"
+	}
+}
