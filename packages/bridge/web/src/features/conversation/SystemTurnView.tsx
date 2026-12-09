@@ -16,8 +16,7 @@ import { CaretIcon } from "../../render/icons.tsx";
 import { Markdown } from "../../render/markdown.tsx";
 import { displayModelLabel } from "../../render/modelNames.ts";
 import { formatCost, formatTokens } from "../composer/formatters.ts";
-import { AgentMailBlock } from "./AgentMailBlock.tsx";
-import { agentKindLabel } from "./AgentMessageCard.tsx";
+import { AgentMessageCard, agentKindLabel } from "./AgentMessageCard.tsx";
 import actionStyles from "./actions.module.css";
 import styles from "./turns.module.css";
 
@@ -32,14 +31,13 @@ const SYSTEM_LABEL: Record<SystemTurn["type"], string> = {
 	unknown: "Unrecognized",
 };
 
-/** Inter-agent traffic as an attributed block: who sent it, what kind, and the
- * payload as prose. The block names the sender, so it never has to borrow the
- * user turn's shape to be read as somebody else's words. */
+/** Sub-agent traffic that arrived with no open assistant turn: the same folded
+ * tool-like row it renders as inside an action list, still chronological. */
 const AgentMessageRow = memo(function AgentMessageRow({ turn, isDimmed }: { turn: SystemTurn; isDimmed: boolean }) {
 	return (
-		<AgentMailBlock
+		<AgentMessageCard
 			sender={turn.agentSender ?? ""}
-			label={agentKindLabel(turn.agentKind)}
+			label={agentKindLabel(turn.agentKind, turn.agentOutcome)}
 			body={turn.agentBody ?? ""}
 			isDimmed={isDimmed}
 		/>

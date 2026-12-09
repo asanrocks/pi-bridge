@@ -1107,62 +1107,43 @@ clipping a value when the essential fields cannot fit one line.
   with its text as Markdown; an upstream entry type with no bridge kind renders
   as an `Unrecognized` divider. Each names the source type, with the raw source
   entry in a collapsed detail block, so a path entry is never dropped silently.
-  An **agent message** — mail another agent sent this Session — renders as an
-  attributed block: a 3px rail and a wash in the purple collaboration hue, the
-  sender's short path in the mono identity face, the envelope kind (`New task`,
-  `Message`, `Final answer`), and the payload as prose. Authorship is carried by
-  that shape and the sender line, never by tint alone: the block deliberately
-  does not borrow the full-bleed tinted row of a user message, because that
-  geometry is the strongest "the human wrote this" convention in a transcript,
-  and a blue-versus-purple wash does not survive color-vision deficiency. The
-  body is the envelope's payload only — the `Message Type`/`Task name`/`Sender`
-  header is transport text the recipient's model reads, and the browser is never
-  given it — so a mail row shows what the other agent said, not how the bridge
-  framed it. It is clamped to a readable height with one `Show more` control
-  rather than folded by kind, so a short message reads without a click and a
-  whole turn's answer cannot push the conversation off screen. Paths are short
-  (`scout`, `a / b`, never `/root/scout`): the canonical address rides the
-  tooltip, and a path deep enough that the short form dropped an ancestor keeps
-  its address on a muted mono line. The block and the calls it answers share the
-  collaboration hue, so an exchange is found by color while the label says which
-  half it is: the call reads `spawn: scout`, the block reads `scout · Final
-  answer`. The block is an action of the receiving assistant turn, not a turn of
-  its own: it sits in the list with the calls before and after it, folds with
-  their group, and the collapsed group names the exchange (`2 agent calls · 1
-  reply`). A `Final answer` whose child was spawned on this path folds into that
-  `spawn_agent` card instead (the join is the child's canonical path), because
-  the reply belongs to the call that made the agent; the collapsed spawn row
-  counts the replies, so a folded answer is not invisible. Each folded answer is
-  a row inside the card, folded like a tool card: the header names the child's
-  short path and the settlement it reported (`Final answer`, or `Errored`), and
-  expanding shows the answer's payload — or its error text — so a failed child is
-  not read as an ordinary reply and a long answer does not push the spawn call
-  off screen. The spawn card itself states the child's lifecycle:
-  `running` while its row reports activity, the last settlement's `completed` or
-  `errored` otherwise, `idle` for a live child between turns, and `not loaded`
-  for a dormant address; beside it, `Open agent` attaches the Session its
-  address names. No status is stored: the card reads the child's drawn row and
-  the mail, and an unobserved outcome is absent rather than guessed. A folded
-  answer is invisible at its path position and therefore
-  does not split the assistant turn either: the action cards on either side of
-  it stay one list. A block of its own remains only for an answer whose spawn
-  arguments (a lazy field) have not arrived yet, and for mail that arrived before
-  the Session answered the human; either way it is the same attributed block, and
-  never a user turn: the human did not write it, and a tinted user bubble would
-  claim they did. Classification reads the entry's structured details, not its
-  custom type, so a malformed payload degrades to `Extension message`
-  instead of being shown as traffic. The row is the arrival half of a send: the
-  sender's call and the recipient's row carry the same submission id in their
-  entries, so only the recipient's row proves the message landed (a `Stop` can
-  clear the steer queue). Nothing renders that id — the browser carries no tool
-  details — so the pairing is read from the Session files. The sending call is an
-  ordinary action card whose summary names what it did, with the target as a
-  reader reads it: `spawn: scout`, `send_message: lead`, `wait_agent: 30s`. Its
-  body is the agent-control renderer: the task or message as prose, one identity
-  line for the target (short path in the mono face, canonical address in the
-  tooltip), the spawn's fork/model/effort choices and the child's lifecycle on
-  its status line, the wait outcome, the interrupt status, or the `list_agents`
-  status rows — never the tool's raw JSON result, and never the same path twice.
+- **Agent messages** — mail another agent sent this Session — are classified
+  by its structured details, never by its custom type, so a malformed payload
+  degrades to `Extension message` rather than being shown as traffic. Its
+  direction, read from the canonical sender and recipient paths, picks the
+  surface. A message from an ancestor renders as a user-like turn in the purple
+  collaboration hue at its arrival position, chronological with the rest of the
+  transcript: the header names the sender's short path in the mono identity
+  face (canonical address in the tooltip) and the envelope kind (`New task`,
+  `Message`, `Final answer`, or `Errored` for a failed settlement), and the body
+  is the envelope's payload as Markdown. It borrows the user turn's full-bleed
+  geometry but not its edit, branch, or label surface, and never borrows the
+  human's blue wash: authorship is carried by the sender line and the purple
+  hue together. A message from a sub-agent — or a sibling, or a legacy entry
+  with no recipient — renders as a folded tool-like row in the receiving
+  turn's action list at its arrival position, never nested into the spawn card
+  that created the sender: the header names the child's short path and the
+  envelope kind or settlement, the payload stays closed until expanded, and the
+  row shares the receiving group and its `2 agent calls · 1 reply` summary.
+  Mail that arrived with no open assistant turn renders the same folded row as
+  a standalone turn. The body is always the payload — the `Message Type`/
+  `Task name`/`Sender` header is transport text the recipient's model reads,
+  and the browser is never given it. Nothing reorders an arrival: a `Final
+  answer` stays at the position it landed, and a failed one reads as `Errored`
+  there rather than as an ordinary reply.
+  The sending call is always an ordinary action card whose summary names what
+  it did, with the target as a reader reads it: `spawn: scout`, `send_message:
+  lead`, `wait_agent: 30s`. Its body is the agent-control renderer: metadata
+  such as the spawn's fork/model/effort choices and the child's identity and
+  lifecycle comes first, above the task or message, so a long message cannot
+  push it off screen; the message text itself is always Markdown, never raw
+  text. The spawn card states `running` while its child row reports activity,
+  `idle` for a live child between turns, and `not loaded` for a dormant
+  address; beside it, `Open agent` attaches the Session its address names. No
+  status is stored or guessed: settlement outcomes live on the chronological
+  answer row. The other cards render the wait outcome, the interrupt status,
+  or the `list_agents` status rows — never the tool's raw JSON result, and
+  never the same path twice.
 - **User-bash turns** are standalone bash-tinted action rows. The command is
   shown beside `$`; the shared wrap toggle governs it like the output (wrap
   on: full multi-line command; off: one-line ellipsis). Output uses the

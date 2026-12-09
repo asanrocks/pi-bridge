@@ -1,14 +1,13 @@
 // AgentToolCardBody — the details body for the Codex-style agent-control tools.
 // The generic fallback printed the call's arguments and the tool's JSON result;
-// here each call states what it did to whom, and a spawn card owns the answers
-// its child sent, folded out of their own transcript rows.
+// here each call states what it did to whom. Calls are tool cards; the mail a
+// call produces is rendered at its own receipt position, not inside this card.
 
 import type { ReactNode } from "react";
 import { memo } from "react";
 import type { JsonValue } from "../../../../../src/core/document/contract.ts";
-import { type AgentReplyVM, displayAgentPath } from "../../../../../src/model/index.ts";
+import { displayAgentPath } from "../../../../../src/model/index.ts";
 import { Markdown } from "../../../render/markdown.tsx";
-import { AgentMessageCard } from "../AgentMessageCard.tsx";
 import actionStyles from "../actions.module.css";
 import turnsStyles from "../turns.module.css";
 import type { ActionDetailsProps, AgentSpawnView } from "./args.ts";
@@ -55,33 +54,13 @@ function statusLabel(status: JsonValue | undefined): string {
 	return "unknown";
 }
 
-function AgentReplies({ replies }: { replies: readonly AgentReplyVM[] }) {
-	return (
-		<>
-			{replies.map((reply) => (
-				<AgentMessageCard
-					key={reply.entryId}
-					sender={reply.sender}
-					label={reply.outcome === "errored" ? "Errored" : "Final answer"}
-					body={reply.body}
-				/>
-			))}
-		</>
-	);
-}
-
-/** The spawn card's lifecycle line: the child's runtime while it is live, else
- * the settlement it last reported. `not loaded` is a dormant address the card
- * cannot see past; `idle` is a live child between turns. */
-function spawnStatus(
-	agentSpawn: AgentSpawnView | undefined,
-	replies: readonly AgentReplyVM[] | undefined,
-): string | null {
+/** The spawn card's lifecycle line from the child row the browser already
+ * holds: `running` while it reports activity, `idle` for a live child between
+ * turns, and `not loaded` for a dormant address the card cannot see past.
+ * Settlement outcomes arrive as their own chronological mail rows. */
+function spawnStatus(agentSpawn: AgentSpawnView | undefined): string | null {
 	if (agentSpawn === undefined) return null;
 	if (agentSpawn.child?.activity !== undefined) return "running";
-	const last = replies?.[replies.length - 1];
-	if (last?.outcome === "errored") return "errored";
-	if (last !== undefined) return "completed";
 	return agentSpawn.child === null ? "not loaded" : "idle";
 }
 
@@ -110,7 +89,7 @@ export const AgentToolCardBody = memo(function AgentToolCardBody({
 			const childPath = stringField(result?.task_name);
 			const childLabel =
 				childPath === null && taskName === null ? "" : displayAgentPath(childPath ?? taskName ?? "");
-			const status = spawnStatus(agentSpawn, action.agentReplies);
+			const status = spawnStatus(agentSpawn);
 			const meta = [
 				forkTurns === null ? null : `fork: ${forkTurns}`,
 				model === null ? null : `model: ${model}`,
@@ -118,13 +97,8 @@ export const AgentToolCardBody = memo(function AgentToolCardBody({
 			].filter((part): part is string => part !== null);
 			return (
 				<div className={actionStyles.cardBody}>
-					{message !== null && message !== "" && (
-						<Field label="Task">
-							<div className={turnsStyles.markdownContent}>
-								<Markdown text={message} mode="static" />
-							</div>
-						</Field>
-					)}
+					{/* Metadata first: the choices the spawn ran with (and the child's
+					    identity/lifecycle) stay above the task, so a long task cannot hide them. */}
 					{meta.length > 0 && <div className={actionStyles.agentMeta}>{meta.join(" · ")}</div>}
 					{(childLabel !== "" || (status !== null && agentSpawn !== undefined)) && (
 						<div className={actionStyles.agentStatusLine}>
@@ -145,12 +119,18 @@ export const AgentToolCardBody = memo(function AgentToolCardBody({
 							)}
 						</div>
 					)}
+					{message !== null && message !== "" && (
+						<Field label="Task">
+							<div className={turnsStyles.markdownContent}>
+								<Markdown text={message} mode="static" />
+							</div>
+						</Field>
+					)}
 					{raw !== null && (
 						<Field label="Result">
 							<RawResult text={raw} />
 						</Field>
 					)}
-					{action.agentReplies !== undefined && <AgentReplies replies={action.agentReplies} />}
 				</div>
 			);
 		}

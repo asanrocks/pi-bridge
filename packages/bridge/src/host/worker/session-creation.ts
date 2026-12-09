@@ -91,11 +91,17 @@ export function createSessionCreation(deps: SessionCreationDeps): SessionCreatio
 					await builder.discard();
 					throw new Error(`Session already active: ${stem}`);
 				}
-				const record = await deps.registry.register(builder, {
-					projectId: project.id,
-					sessionId: builder.sessionId,
-					stem,
-				});
+				let record: ActivationRecord;
+				try {
+					record = await deps.registry.register(builder, {
+						projectId: project.id,
+						sessionId: builder.sessionId,
+						stem,
+					});
+				} catch (error) {
+					await builder.discard();
+					throw error;
+				}
 				const runtime = record.runtime;
 				// Pre-session choices from the Project home (ADR 12 slice): apply the
 				// picked model and thinking level, then admit the first prompt (with

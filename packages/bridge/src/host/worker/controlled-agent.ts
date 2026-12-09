@@ -18,8 +18,8 @@
 // ============================================================================
 
 import { type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
-import { AGENT_MESSAGE_CUSTOM_TYPE, type SessionOutcome } from "../../core/index.ts";
-import type { ControlledAgent } from "../agent-control/index.ts";
+import { AGENT_MESSAGE_CUSTOM_TYPE, type AgentMessageDetails, type SessionOutcome } from "../../core/index.ts";
+import type { AgentTaskAdmission, ControlledAgent, RecordedSettlement } from "../agent-control/index.ts";
 import type { ActivationRecord } from "./activation-registry.ts";
 
 /** The tree position a spawn or resume inherits. Narrower than either context:
@@ -34,11 +34,19 @@ export interface ControlledAgentIdentity {
 }
 
 /** What the adapter needs from the Worker: the registry's disposal path for
- * `close`. Everything else arrives through the record. */
+ * `close`, and the journaled delivery of a task. Everything else arrives through
+ * the record. */
 export interface ControlledAgentDeps {
 	/** Collect the record's Activation. The registry owns both the runtime's
 	 * teardown and the address bookkeeping, so this adapter only asks. */
 	readonly collect: (record: ActivationRecord) => Promise<void>;
+	/** Journal one task and deliver it as pi's trigger-turn input, so an idle
+	 * recipient starts working and a crash replays the task as a task rather than
+	 * as inert context. The Worker owns the journal, so the adapter asks. */
+	readonly startTask: (
+		record: ActivationRecord,
+		mail: { readonly customType: string; readonly content: string; readonly details: AgentMessageDetails },
+	) => Promise<"started" | "steered">;
 }
 
 export interface ControlledAgentOptions {
@@ -47,6 +55,18 @@ export interface ControlledAgentOptions {
 	/** The entry a full fork copied last: the child's own result cannot be read
 	 * past it. */
 	readonly boundary?: string;
+}
+
+/** The last assistant text of one entry, or `undefined` when the turn produced
+ * none: a failed turn persists an empty message. */
+function assistantText(message: Extract<SessionEntry, { type: "message" }>["message"]): string | undefined {
+	if (message.role !== "assistant") return undefined;
+	const text = message.content
+		.filter((part) => part.type === "text")
+		.map((part) => part.text)
+		.join("\n")
+		.trim();
+	return text === "" ? undefined : text;
 }
 
 /** The last assistant text a branch produced, stopping at the entry a full fork
@@ -60,15 +80,19 @@ export function lastAssistantTextBefore(
 		const entry = entries[index];
 		if (entry === undefined) continue;
 		if (entry.id === boundaryId) return undefined;
-		if (entry.type !== "message" || entry.message.role !== "assistant") continue;
-		const text = entry.message.content
-			.filter((part) => part.type === "text")
-			.map((part) => part.text)
-			.join("\n")
-			.trim();
-		if (text !== "") return text;
+		if (entry.type !== "message") continue;
+		const text = assistantText(entry.message);
+		if (text !== undefined) return text;
 	}
 	return undefined;
+}
+
+/** Whether a turn ended by a stop, a failure, or its own completion, read from
+ * the stop reason pi persisted: the same vocabulary ADR 16's recovery uses. */
+function outcomeOf(message: Extract<SessionEntry, { type: "message" }>["message"]): SessionOutcome {
+	if (message.role !== "assistant") return "completed";
+	if (message.stopReason === "aborted") return "aborted";
+	return message.stopReason === "error" ? "error" : "completed";
 }
 
 /** The last assistant text in a Session's durable branch. Read from the file
@@ -83,6 +107,26 @@ export function lastAssistantText(sessionFile: string, boundaryId?: string): str
 	}
 }
 
+/** The last turn a Session's own file records: the stop reason pi persisted and
+ * the text that turn produced. A resumed agent reports this, so a reload says
+ * what the Session did instead of claiming it never ran. */
+export function lastTurn(sessionFile: string, boundaryId?: string): RecordedSettlement | undefined {
+	try {
+		const entries = SessionManager.open(sessionFile).getBranch();
+		for (let index = entries.length - 1; index >= 0; index--) {
+			const entry = entries[index];
+			if (entry === undefined) continue;
+			if (entry.id === boundaryId) return undefined;
+			if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+			const message = assistantText(entry.message);
+			return { outcome: outcomeOf(entry.message), ...(message === undefined ? {} : { message }) };
+		}
+		return undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /** Present one Activation's runtime as a controlled agent. `bind` is called
  * after registration, so the capability it takes is the one the record owns. */
 export function bindControlledAgent(
@@ -92,16 +136,24 @@ export function bindControlledAgent(
 	options: ControlledAgentOptions = {},
 ): ControlledAgent {
 	const runtime = record.runtime;
+	// What the file says before this runtime ran anything. A tail that needs repair
+	// (ADR 16) is an interruption, not a Session that never started: the turn was
+	// killed by the process, and no settlement event will ever report it.
+	const recordedSettlement: RecordedSettlement | undefined = runtime.activity().recoverable
+		? { outcome: "aborted" }
+		: lastTurn(runtime.sessionFile, options.boundary);
 	const capability = runtime.capability();
-	const listeners = new Set<(outcome: SessionOutcome) => void>();
+	const listeners = new Set<(outcome: SessionOutcome, sequence: number) => void>();
 	let lastOutcome: SessionOutcome | undefined;
+	let settlementSeq = 0;
 	let closed = false;
 	// The subscription is installed synchronously, so a settlement that lands
 	// before this returns still reaches every listener.
 	const unsubscribe = runtime.onSettled((settlement) => {
 		if (settlement.boundary !== "execution") return;
 		lastOutcome = settlement.outcome;
-		for (const listener of [...listeners]) listener(settlement.outcome);
+		settlementSeq += 1;
+		for (const listener of [...listeners]) listener(settlement.outcome, settlementSeq);
 	});
 	return {
 		id: record.ref.sessionId,
@@ -117,8 +169,11 @@ export function bindControlledAgent(
 		// Codex's `TriggerTurn` for agent mail: the same envelope `send_message`
 		// queues, but the recipient starts work if it is idle. It lands as an agent
 		// message, so the transcript never claims the human wrote it.
-		startTask: (content, details) =>
-			runtime.commands().startWithContextMessage(AGENT_MESSAGE_CUSTOM_TYPE, content, { display: true, details }),
+		startTask: async (content, details): Promise<AgentTaskAdmission> => {
+			const mode = await deps.startTask(record, { customType: AGENT_MESSAGE_CUSTOM_TYPE, content, details });
+			return { mode, settlementSeq };
+		},
+		settlementSequence: () => settlementSeq,
 		interrupt: () => runtime.commands().abort(),
 		close: async () => {
 			if (closed) return;
@@ -128,9 +183,10 @@ export function bindControlledAgent(
 			await deps.collect(record);
 		},
 		lastMessage: () => Promise.resolve(lastAssistantText(runtime.sessionFile, options.boundary)),
+		...(recordedSettlement === undefined ? {} : { recordedSettlement }),
 		onSettled: (listener) => {
 			if (lastOutcome !== undefined) {
-				listener(lastOutcome);
+				listener(lastOutcome, settlementSeq);
 				return () => {};
 			}
 			listeners.add(listener);

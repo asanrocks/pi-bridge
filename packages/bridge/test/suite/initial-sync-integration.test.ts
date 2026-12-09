@@ -344,7 +344,7 @@ describe("initial sync: subscription reset", () => {
 			onCompacted: () => () => {},
 			inputSequence: () => 0,
 			sendContextMessage: async () => {},
-			startWithContextMessage: async () => {},
+			startWithContextMessage: async () => "started",
 			activity: () => ({ phase: "idle" as const, tool: null, recoverable: false }),
 			onActivityChange: () => () => {},
 			addConnection(handle) {

@@ -101,8 +101,8 @@ describe("SystemTurnView — unrecognized entry fallback", () => {
 	});
 });
 
-describe("SystemTurnView — agent mail", () => {
-	test("names the sender and the kind, and renders the payload as prose", () => {
+describe("SystemTurnView — sub-agent mail", () => {
+	test("renders like a folded tool row with the sender and kind", () => {
 		const html = render({
 			kind: "system",
 			type: "agent_message",
@@ -112,11 +112,12 @@ describe("SystemTurnView — agent mail", () => {
 			agentKind: "message",
 			agentBody: "status?",
 		});
-		// The block is attributed: short path, envelope kind, payload. The
-		// transport header the model read is not the message, so it never appears.
+		// The row is attributed: short path and envelope kind; the payload stays
+		// folded until asked for, like a tool card.
 		expect(html).toContain("scout");
 		expect(html).toContain("Message");
-		expect(html).toContain("status?");
+		expect(html).not.toContain("status?");
+		expect(html).toContain("Expand agent message");
 		// The address is identity, not a label: it is only in the tooltip.
 		expect(html).toContain('title="/root/scout"');
 		expect(html).not.toContain(">scout /root");
@@ -136,6 +137,21 @@ describe("SystemTurnView — agent mail", () => {
 		// The short form dropped an ancestor, so the address stays visible rather
 		// than living only in a tooltip.
 		expect(html).toContain("/root/a/b");
+	});
+
+	test("labels a failed settlement on the row", () => {
+		const html = render({
+			kind: "system",
+			type: "agent_message",
+			entryId: "m4",
+			index: 0,
+			agentSender: "/root/scout",
+			agentKind: "final_answer",
+			agentOutcome: "errored",
+			agentBody: "boom",
+		});
+		expect(html).toContain("Errored");
+		expect(html).not.toContain("Final answer");
 	});
 
 	test("falls back to the label when the provenance is missing", () => {

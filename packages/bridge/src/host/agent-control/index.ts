@@ -14,16 +14,19 @@
 export { ROOT_PATH } from "./addressing.ts";
 export type {
 	AgentAddress,
+	AgentControl,
 	AgentControlDeps,
 	AgentFragment,
 	AgentResumeContext,
 	AgentSpawnContext,
 	AgentStatus,
+	AgentTaskAdmission,
 	AgentToolProvider,
 	ControlledAgent,
 	ForkTurns,
+	RecordedSettlement,
 	SpawnAgentRequest,
 } from "./contract.ts";
 export { createAgentControl, MAX_CONCURRENT_TURNS } from "./control.ts";
-export { interAgentBody, settledStatus } from "./mail.ts";
+export { interAgentBody, mailEnvelope, settledStatus } from "./mail.ts";
 export { POLICY_CUSTOM_TYPE, subAgentPolicy } from "./policy.ts";

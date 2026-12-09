@@ -23,11 +23,12 @@ const TOOLS_SENTENCE =
 const SHARED_SENTENCE =
 	"All agents in the team are equally capable and have the same tools, working directory, and filesystem, so an edit made by one is immediately visible to all.";
 
-/** Codex's model-override guidance, with its "do not accept overrides" clause
- * dropped: the Worker does apply an override under a full-history fork, so the
- * text steers the choice instead of describing a rejection the bridge lacks. */
+/** The model guidance. Codex offers `model` as an optional override and tells its
+ * agents not to accept one; the bridge requires it, so the text steers the
+ * choice — pass the session's own model — instead of describing an omission the
+ * schema no longer allows. */
 const MODEL_OVERRIDE_HINT =
-	'Full-history forks (`fork_turns` omitted or `"all"`) inherit the parent model and reasoning effort. Only set `model` or `reasoning_effort` when explicitly requested by the user, applicable `AGENTS.md` instructions, or skill instructions; when doing so, set `fork_turns` to `"none"`.';
+	'`model` is required on every `spawn_agent` call: pass the model you are running on unless the user, an applicable `AGENTS.md`, or skill instructions name a different one. `reasoning_effort` is optional and stays the parent effort when omitted. A full-history fork (`fork_turns` omitted or `"all"`) copies the parent branch, so a spawn that runs on a different model or effort belongs with `fork_turns` set to `"none"`.';
 
 /** The incoming-envelope grammar. The kinds differ by role: a child's first
  * input is a `NEW_TASK`, which its own brief must name or its opening envelope

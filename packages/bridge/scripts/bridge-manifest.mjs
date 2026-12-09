@@ -279,6 +279,7 @@ export function createComponents(packageRoot) {
 				join(testRoot, "suite", "activation-addressing.test.ts"),
 				join(testRoot, "suite", "activation-terminal.test.ts"),
 				join(testRoot, "suite", "agent-control-integration.test.ts"),
+				join(testRoot, "suite", "agent-mail-journal.test.ts"),
 				join(testRoot, "suite", "observation-table.test.ts"),
 				join(testRoot, "suite", "ownership-gates.test.ts"),
 				join(testRoot, "suite", "wire-schema.test.ts"),

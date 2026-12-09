@@ -132,7 +132,7 @@ function makeStubManager(opts: {
 		onCompacted: () => () => {},
 		inputSequence: () => 0,
 		sendContextMessage: async () => {},
-		startWithContextMessage: async () => {},
+		startWithContextMessage: async () => "started",
 		onSettled(listener) {
 			settledListeners.add(listener);
 			return () => settledListeners.delete(listener);

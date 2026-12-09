@@ -1,8 +1,8 @@
 // AgentToolCardBody — SSR tests for the agent-control card bodies. The
 // regression this guards is the fallback card the six tools used to get: a
 // labelled argument grid plus the tool's raw JSON result. The body must state
-// the call in readable fields and fold the child's answers, never print the
-// envelope object.
+// the call in readable fields with metadata upfront, never print the envelope
+// object.
 //
 // SSR runs no effects; Markdown is mocked to its text so the assertions are
 // about what the body chose to render, not about streamdown.
@@ -10,7 +10,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test, vi } from "vitest";
-import type { AgentReplyVM, ToolActionVM } from "../../../../../src/model/index.ts";
+import type { ToolActionVM } from "../../../../../src/model/index.ts";
 import type { ActionDetailsProps, AgentSpawnView } from "./args.ts";
 
 vi.mock("../../../render/markdown.tsx", () => ({
@@ -23,10 +23,9 @@ function render(
 	toolName: string,
 	args: ActionDetailsProps["args"],
 	resultText: string | null = null,
-	agentReplies?: readonly AgentReplyVM[],
 	agentSpawn?: AgentSpawnView,
 ): string {
-	const action = { toolName, ...(agentReplies === undefined ? {} : { agentReplies }) } as ToolActionVM;
+	const action = { toolName } as ToolActionVM;
 	return renderToStaticMarkup(
 		createElement(AgentToolCardBody, {
 			action,
@@ -51,23 +50,20 @@ const child = (activity: boolean): AgentSpawnView => ({
 });
 
 describe("AgentToolCardBody", () => {
-	test("spawn states the task and the spawned path, and folds the answer as a row", () => {
+	test("spawn states metadata upfront and the task, with the spawned path", () => {
 		const html = render(
 			"spawn_agent",
 			{ task_name: "scout", message: "look at the parser", fork_turns: "none", model: "gpt-6-luna" },
 			JSON.stringify({ task_name: "/root/scout" }),
-			[{ entryId: "m1", sender: "/root/scout", body: "found the bug" }],
 		);
 		expect(html).toContain("look at the parser");
 		// The canonical path is identity, not a label: it rides the tooltip, and the
-		// card and the folded answer both read the short form.
+		// card reads the short form.
 		expect(html).toContain('title="/root/scout"');
-		expect(html).toContain("scout · Final answer");
-		// The answer is a folded row, like a tool card: closed until asked for.
-		expect(html).not.toContain("found the bug");
-		expect(html).toContain("Expand agent message");
 		expect(html).toContain("fork: none");
 		expect(html).toContain("model: gpt-6-luna");
+		// Metadata precedes the task so a long task cannot push it off screen.
+		expect(html.indexOf("model: gpt-6-luna")).toBeLessThan(html.indexOf("look at the parser"));
 		// The tool's JSON result must not leak into the card.
 		expect(html).not.toContain("task_name&quot;");
 		expect(html).not.toContain('"task_name"');
@@ -107,25 +103,10 @@ describe("AgentToolCardBody", () => {
 			"spawn_agent",
 			{ task_name: "scout", message: "look at the parser" },
 			JSON.stringify({ task_name: "/root/scout" }),
-			undefined,
 			child(true),
 		);
 		expect(html).toContain("running");
 		expect(html).toContain("Open agent");
-	});
-
-	test("a failed child reply is labelled as a failure, not as an answer", () => {
-		const html = render(
-			"spawn_agent",
-			{ task_name: "scout", message: "look at the parser" },
-			JSON.stringify({ task_name: "/root/scout" }),
-			[{ entryId: "m1", sender: "/root/scout", body: "no such file", outcome: "errored" }],
-			child(false),
-		);
-		expect(html).toContain("Errored");
-		expect(html).toContain("errored");
-		expect(html).not.toContain("Final answer");
-		expect(html).not.toContain("no such file");
 	});
 
 	test("list_agents renders status rows", () => {

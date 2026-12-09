@@ -9,7 +9,7 @@
 // recomputations.
 // ============================================================================
 
-import { parseAgentMessageDetails } from "../core/agent-contract.ts";
+import { type AgentMessageKind, parseAgentMessageDetails } from "../core/agent-contract.ts";
 import type {
 	BashExecutionEntry,
 	CustomMessageEntry,
@@ -23,7 +23,7 @@ import { type GitIdentity, type parseGitStampEntry, sameGitIdentity } from "../c
 import { customMessageText, mailPayload } from "./agent-mail.ts";
 import { buildBlockVM, reuseBlock } from "./blocks.ts";
 import type {
-	AgentReplyVM,
+	AgentMailTurn,
 	AssistantBlockVM,
 	AssistantTurn,
 	GitChangeTurn,
@@ -47,6 +47,45 @@ import { computeToolMs, diffMs, lowerBound } from "./timing.ts";
 export type BlockRef =
 	| { readonly kind: "block"; readonly entry: MessageEntry; readonly blockIndex: number }
 	| { readonly kind: "agent"; readonly entry: CustomMessageEntry };
+
+/** A parent message as a turn of its own: chronological at the entry's path
+ * position, with the same reuse discipline as every other turn builder. */
+export function buildAgentMailTurn(
+	entry: CustomMessageEntry,
+	index: number,
+	prevTurns: Map<string, TurnVM>,
+	mail: {
+		readonly sender: string;
+		readonly mailKind: AgentMessageKind;
+		readonly body: string;
+		readonly outcome?: "completed" | "errored";
+	},
+): AgentMailTurn {
+	const turn: AgentMailTurn = {
+		kind: "agentMail",
+		entryId: entry.id,
+		index,
+		timestamp: entry.timestamp,
+		sender: mail.sender,
+		mailKind: mail.mailKind,
+		body: mail.body,
+		...(mail.outcome === undefined ? {} : { outcome: mail.outcome }),
+	};
+	const prev = prevTurns.get(`agentMail:${entry.id}`);
+	if (
+		prev &&
+		prev.kind === "agentMail" &&
+		prev.index === turn.index &&
+		prev.timestamp === turn.timestamp &&
+		prev.sender === turn.sender &&
+		prev.mailKind === turn.mailKind &&
+		prev.body === turn.body &&
+		prev.outcome === turn.outcome
+	) {
+		return prev;
+	}
+	return turn;
+}
 
 export function buildUserTurn(
 	entry: MessageEntry,
@@ -162,7 +201,6 @@ export function buildAssistantTurn(
 	gitChanges: InlineGitStamp[] = [],
 	recovery: TurnRecovery | undefined = undefined,
 	expandedActions?: ReadonlySet<string>,
-	agentReplies?: ReadonlyMap<string, readonly AgentReplyVM[]>,
 ): AssistantTurn {
 	// Flatten pass: one descriptor per accumulated ref, in order.
 	const blocks: AssistantBlockVM[] = [];
@@ -183,14 +221,7 @@ export function buildAssistantTurn(
 		}
 		const { entry, blockIndex } = ref;
 		const isProvisional = !isEntrySealed(entry);
-		const vm = buildBlockVM(
-			entry.id,
-			blockIndex,
-			entry.content[blockIndex],
-			isProvisional,
-			toolResultMap,
-			agentReplies,
-		);
+		const vm = buildBlockVM(entry.id, blockIndex, entry.content[blockIndex], isProvisional, toolResultMap);
 		if (vm) blocks.push(reuseBlock(prevBlocks, vm, expandedActions));
 	}
 
@@ -372,7 +403,7 @@ export function buildSystemTurn(
 	summary: string | undefined,
 	prevTurns: Map<string, TurnVM>,
 	detail?: Entry,
-	extra?: Pick<SystemTurn, "tokensBefore" | "usage" | "agentSender" | "agentKind" | "agentBody">,
+	extra?: Pick<SystemTurn, "tokensBefore" | "usage" | "agentSender" | "agentKind" | "agentBody" | "agentOutcome">,
 ): SystemTurn {
 	const turn: SystemTurn = {
 		kind: "system",
@@ -397,6 +428,7 @@ export function buildSystemTurn(
 		prev.agentSender === turn.agentSender &&
 		prev.agentKind === turn.agentKind &&
 		prev.agentBody === turn.agentBody &&
+		prev.agentOutcome === turn.agentOutcome &&
 		prev.detail === turn.detail
 	) {
 		return prev;

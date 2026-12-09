@@ -89,11 +89,10 @@ export function createAgentTools(operations: AgentToolOperations, parent: () => 
 							"Parent history to inherit. Defaults to `all`; use `none` to start without parent history. Only `all` and `none` are supported.",
 					}),
 				),
-				model: Type.Optional(
-					Type.String({
-						description: "Model override for the new agent. Omit unless an explicit override is needed.",
-					}),
-				),
+				model: Type.String({
+					description:
+						"Model the new agent runs on, as `provider/modelId`. Required: pass your own model unless the user, an applicable `AGENTS.md`, or skill instructions name a different one.",
+				}),
 				reasoning_effort: Type.Optional(
 					Type.String({
 						description: "Reasoning effort override for the new agent. Omit to inherit the parent effort.",
@@ -121,7 +120,7 @@ export function createAgentTools(operations: AgentToolOperations, parent: () => 
 					taskName: params.task_name,
 					message: params.message,
 					forkTurns,
-					...(params.model === undefined ? {} : { model: params.model }),
+					model: params.model,
 					...(params.reasoning_effort === undefined ? {} : { reasoningEffort: params.reasoning_effort }),
 				});
 				return spawnResult(agent);

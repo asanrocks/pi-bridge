@@ -121,12 +121,13 @@ The union has exactly these thirteen variants:
   `content`, nullable `details`, and `display`. Rendered only when `display`
   is set, and classified by its `details`: one that carries agent mail
   (`bridge: "agent_message"`, with the envelope kind, both paths, and the
-  submission id) renders as an agent-message turn — a bridge-claimed payload,
-  the way a `custom` entry's git stamp is. The type, the payload, and the parse
-  are `core/agent-contract.ts`, shared by the host that writes them and the
-  browser that reads them. A final answer is the one kind the
-  projection folds into the spawn action that created its sender, so only
-  unmatched mail renders a turn of its own.
+  submission id) is rendered by its direction: mail from an ancestor becomes a
+  user-like agent-mail turn at its arrival position, and mail from a sub-agent
+  (or a sibling, or a legacy entry without a recipient) becomes a chronological
+  agent-message action inside the receiving turn. The type, the payload, the
+  parse, and the direction rule are `core/agent-contract.ts`, shared by the host
+  that writes them and the browser that reads them. No kind is folded into the
+  spawn action that created its sender.
 - `UnknownEntry`, `kind: "unknown"`: `sourceType` and the raw `data` of an
   upstream entry type the projection cannot classify. Rendered as the
   unrecognized fallback so drift stays visible.

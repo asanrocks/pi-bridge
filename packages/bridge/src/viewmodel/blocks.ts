@@ -11,7 +11,6 @@ import type { Content, ToolResultEntry } from "../core/document/contract.ts";
 import { isEntrySealed } from "../core/document/index.ts";
 import type {
 	AgentMessageBlockVM,
-	AgentReplyVM,
 	AssistantBlockVM,
 	TextBlockVM,
 	ThinkActionVM,
@@ -26,7 +25,6 @@ export function buildBlockVM(
 	block: Content,
 	isProvisional: boolean,
 	toolResultMap: Map<string, ToolResultEntry>,
-	agentReplies?: ReadonlyMap<string, readonly AgentReplyVM[]>,
 ): AssistantBlockVM | null {
 	switch (block.type) {
 		case "text":
@@ -60,7 +58,6 @@ export function buildBlockVM(
 				// "running" = arguments present (tool dispatched) but no result yet.
 				status = block.arguments !== null ? "running" : "pending";
 			}
-			const replies = block.name === "spawn_agent" ? agentReplies?.get(`${entryId}:b${blockIndex}`) : undefined;
 			return {
 				blockType: "tool",
 				entryId,
@@ -71,7 +68,6 @@ export function buildBlockVM(
 				result,
 				summary: buildActionSummary(block),
 				status,
-				...(replies === undefined ? {} : { agentReplies: replies }),
 			};
 		}
 		case "image":
@@ -129,8 +125,7 @@ export function reuseBlock(
 				p.arguments === vm.arguments &&
 				p.summary === vm.summary &&
 				p.status === vm.status &&
-				sameResult &&
-				sameAgentReplies(p.agentReplies, vm.agentReplies)
+				sameResult
 				? p
 				: vm;
 		}
@@ -139,21 +134,4 @@ export function reuseBlock(
 			return p.kind === vm.kind && p.sender === vm.sender && p.body === vm.body && p.outcome === vm.outcome ? p : vm;
 		}
 	}
-}
-
-/** Element-wise equality for the folded answers, so an unchanged spawn card
- * keeps its VM (and its React memo) across recomputations. */
-function sameAgentReplies(a: readonly AgentReplyVM[] | undefined, b: readonly AgentReplyVM[] | undefined): boolean {
-	if (a === b) return true;
-	if (a === undefined || b === undefined || a.length !== b.length) return false;
-	return a.every((reply, index) => {
-		const other = b[index];
-		return (
-			other !== undefined &&
-			reply.entryId === other.entryId &&
-			reply.sender === other.sender &&
-			reply.body === other.body &&
-			reply.outcome === other.outcome
-		);
-	});
 }

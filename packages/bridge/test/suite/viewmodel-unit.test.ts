@@ -7,6 +7,7 @@
 // ============================================================================
 
 import { describe, expect, it } from "vitest";
+import { agentMessageDirection } from "../../src/core/agent-contract.ts";
 import type { Document } from "../../src/core/document/contract.ts";
 import {
 	assignGroupGitChanges,
@@ -778,12 +779,12 @@ describe("system turns", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Agent replies folded into the spawn card
+// Agent mail: direction decides the surface, and arrival order is preserved
 // ---------------------------------------------------------------------------
 
-describe("agent replies", () => {
-	/** One spawn call plus the answer its child sent back. The spawner's own path
-	 * is `/root`, so the child's canonical path is `/root/<task>`. */
+describe("agent mail", () => {
+	/** One spawn call plus the answers its child sent back. The spawner's own
+	 * path is `/root`, so the child's canonical path is `/root/<task>`. */
 	function docWithAnswer(
 		taskName: string,
 		argumentsValue: unknown,
@@ -823,45 +824,38 @@ describe("agent replies", () => {
 		return doc;
 	}
 
-	it("folds a final answer into the spawn card that owns the child", () => {
+	function parentMailDoc(sender: string, kind: "message" | "new_task", body: string): Document {
+		const doc = emptyDoc();
+		appendEntry(
+			doc,
+			makeEntry("p1", null, "2024-01-01T00:01:00Z", "custom_message", {
+				customType: "multi_agent.inter_agent_message",
+				content: [
+					{ type: "text", text: `Message Type: X\nTask name: /root/worker\nSender: ${sender}\nPayload:\n${body}` },
+				],
+				display: true,
+				details: {
+					bridge: "agent_message",
+					kind,
+					sender,
+					recipient: "/root/worker",
+					submissionId: "sub-parent",
+				},
+			}),
+		);
+		return doc;
+	}
+
+	it("classifies direction by canonical paths", () => {
+		expect(agentMessageDirection({ sender: "/root", recipient: "/root/worker" })).toBe("from_parent");
+		expect(agentMessageDirection({ sender: "/root/a", recipient: "/root/a/b" })).toBe("from_parent");
+		expect(agentMessageDirection({ sender: "/root/worker", recipient: "/root" })).toBe("from_subagent");
+		expect(agentMessageDirection({ sender: "/root/a", recipient: "/root/b" })).toBe("from_subagent");
+		expect(agentMessageDirection({ sender: "/root/worker" })).toBe("from_subagent");
+	});
+
+	it("keeps a final answer chronological in the action list, never folded into the spawn card", () => {
 		const doc = docWithAnswer("scout", { task_name: "scout", message: "look" }, ["found it"]);
-		const vm = computeViewModel({ document: doc, models: [] });
-		// No standalone agent-message turn: the answer lives in the card.
-		expect(vm.turns.some((turn) => turn.kind === "system" && turn.type === "agent_message")).toBe(false);
-		const assistant = vm.turns.find((turn) => turn.kind === "assistant");
-		if (assistant?.kind !== "assistant") throw new Error("assistant turn not found");
-		const action = assistant.blocks.find((block) => block.blockType === "tool");
-		if (action?.blockType !== "tool") throw new Error("spawn action not found");
-		expect(action.toolName).toBe("spawn_agent");
-		expect(action.agentReplies).toHaveLength(1);
-		expect(action.agentReplies?.[0]?.sender).toBe("/root/scout");
-		expect(action.agentReplies?.[0]?.body).toBe("found it");
-	});
-
-	it("carries the settlement outcome onto the folded answer", () => {
-		const doc = docWithAnswer("scout", { task_name: "scout" }, ["boom"], ["errored"]);
-		const vm = computeViewModel({ document: doc, models: [] });
-		const assistant = vm.turns.find((turn) => turn.kind === "assistant");
-		if (assistant?.kind !== "assistant") throw new Error("assistant turn not found");
-		const action = assistant.blocks.find((block) => block.blockType === "tool");
-		if (action?.blockType !== "tool") throw new Error("spawn action not found");
-		expect(action.agentReplies?.[0]?.outcome).toBe("errored");
-	});
-
-	it("keeps later answers in arrival order on the same card", () => {
-		const doc = docWithAnswer("scout", { task_name: "scout" }, ["first", "second"]);
-		const vm = computeViewModel({ document: doc, models: [] });
-		const assistant = vm.turns.find((turn) => turn.kind === "assistant");
-		if (assistant?.kind !== "assistant") throw new Error("assistant turn not found");
-		const action = assistant.blocks.find((block) => block.blockType === "tool");
-		if (action?.blockType !== "tool") throw new Error("spawn action not found");
-		expect(action.agentReplies?.map((reply) => reply.body)).toEqual(["first", "second"]);
-	});
-
-	it("keeps a claimed answer out of the action list boundary", () => {
-		// The answer is rendered inside the spawn card, so it is invisible between the
-		// spawn and the wait: both cards stay one group instead of two.
-		const doc = docWithAnswer("scout", { task_name: "scout" }, ["found it"]);
 		appendEntry(
 			doc,
 			makeEntry("a2", "m0", "2024-01-01T00:04:00Z", "message", {
@@ -870,56 +864,104 @@ describe("agent replies", () => {
 			}),
 		);
 		const vm = computeViewModel({ document: doc, models: [] });
+		expect(vm.turns.some((turn) => turn.kind === "system" && turn.type === "agent_message")).toBe(false);
 		const assistantTurns = vm.turns.filter((turn) => turn.kind === "assistant");
 		expect(assistantTurns).toHaveLength(1);
 		const assistant = assistantTurns[0];
 		if (assistant?.kind !== "assistant") throw new Error("assistant turn not found");
+		const spawn = assistant.blocks.find((block) => block.blockType === "tool");
+		if (spawn?.blockType !== "tool") throw new Error("spawn action not found");
+		expect("agentReplies" in spawn).toBe(false);
+		const agent = assistant.blocks.find((block) => block.blockType === "agent");
+		if (agent?.blockType !== "agent") throw new Error("agent block not found");
+		expect(agent.sender).toBe("/root/scout");
+		expect(agent.body).toBe("found it");
+		// The answer sits between the spawn and the wait in arrival order, in the
+		// same action list and group as the calls around it.
+		const seen = assistant.blocks.map((block) =>
+			block.blockType === "tool" ? block.toolName : block.blockType === "agent" ? "agent" : block.blockType,
+		);
+		expect(seen.slice(0, 3)).toEqual(["spawn_agent", "agent", "wait_agent"]);
 		const groups = segmentBlocks(assistant.blocks).filter((segment) => segment.kind === "group");
 		expect(groups).toHaveLength(1);
-		if (groups[0]?.kind !== "group") throw new Error("action group not found");
-		expect(groups[0].actions.map((action) => (action.blockType === "tool" ? action.toolName : "think"))).toEqual([
-			"spawn_agent",
-			"wait_agent",
-		]);
 	});
 
-	it("folds an unclaimed answer into the turn's action list", () => {
-		// `arguments` is a lazy field: without the task name there is no join key, so
-		// the answer cannot fold into a spawn card. It joins the action list that
-		// received it instead of becoming a turn of its own.
-		const doc = docWithAnswer("scout", null, ["found it"]);
+	it("carries the settlement outcome onto the chronological answer", () => {
+		const doc = docWithAnswer("scout", { task_name: "scout" }, ["boom"], ["errored"]);
 		const vm = computeViewModel({ document: doc, models: [] });
-		expect(vm.turns.some((turn) => turn.kind === "system")).toBe(false);
 		const assistant = vm.turns.find((turn) => turn.kind === "assistant");
 		if (assistant?.kind !== "assistant") throw new Error("assistant turn not found");
-		const last = assistant.blocks[assistant.blocks.length - 1];
-		if (last?.blockType !== "agent") throw new Error("agent block not found");
-		expect(last.sender).toBe("/root/scout");
-		expect(last.body).toBe("found it");
-		// The row is inside the group of calls, not a segment of its own.
-		const groups = segmentBlocks(assistant.blocks).filter((segment) => segment.kind === "group");
-		expect(groups).toHaveLength(1);
-		expect(groups[0]?.kind === "group" ? groups[0].actions.map((action) => action.blockType) : []).toEqual([
-			"tool",
-			"agent",
-		]);
+		const agent = assistant.blocks.find((block) => block.blockType === "agent");
+		if (agent?.blockType !== "agent") throw new Error("agent block not found");
+		expect(agent.outcome).toBe("errored");
+	});
+
+	it("keeps later answers in arrival order", () => {
+		const doc = docWithAnswer("scout", { task_name: "scout" }, ["first", "second"]);
+		const vm = computeViewModel({ document: doc, models: [] });
+		const assistant = vm.turns.find((turn) => turn.kind === "assistant");
+		if (assistant?.kind !== "assistant") throw new Error("assistant turn not found");
+		const agents = assistant.blocks.filter((block) => block.blockType === "agent");
+		expect(agents.map((block) => (block.blockType === "agent" ? block.body : ""))).toEqual(["first", "second"]);
+	});
+
+	it("renders parent mail as its own user-like turn at its arrival position", () => {
+		const doc = parentMailDoc("/root", "new_task", "do the work");
+		appendEntry(
+			doc,
+			makeEntry("a1", "p1", "2024-01-01T00:02:00Z", "message", {
+				role: "assistant",
+				content: [{ type: "text", text: "working" }],
+			}),
+		);
+		// A message steered into the running turn splits the assistant turn at its
+		// arrival position instead of disappearing into a card.
+		appendEntry(
+			doc,
+			makeEntry("p2", "a1", "2024-01-01T00:03:00Z", "custom_message", {
+				customType: "multi_agent.inter_agent_message",
+				content: [
+					{ type: "text", text: "Message Type: MESSAGE\nTask name: /root/worker\nSender: /root\nPayload:\nmore" },
+				],
+				display: true,
+				details: {
+					bridge: "agent_message",
+					kind: "message",
+					sender: "/root",
+					recipient: "/root/worker",
+					submissionId: "sub-parent-2",
+				},
+			}),
+		);
+		appendEntry(
+			doc,
+			makeEntry("a2", "p2", "2024-01-01T00:04:00Z", "message", {
+				role: "assistant",
+				content: [{ type: "text", text: "done" }],
+			}),
+		);
+		const vm = computeViewModel({ document: doc, models: [] });
+		expect(vm.turns.map((turn) => turn.kind)).toEqual(["agentMail", "assistant", "agentMail", "assistant"]);
+		const first = vm.turns[0];
+		if (first?.kind !== "agentMail") throw new Error("agent mail turn not found");
+		expect(first.sender).toBe("/root");
+		expect(first.mailKind).toBe("new_task");
+		expect(first.body).toBe("do the work");
 	});
 
 	it("shows the payload, not the envelope's transport header", () => {
-		// The header is protocol text the recipient's model reads. The browser gets
-		// the payload the sender wrote, cut at the envelope's one separator.
 		const envelope = "Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/scout\nPayload:\nfound the bug";
 		const doc = docWithAnswer("scout", { task_name: "scout", message: "look" }, [envelope]);
 		const vm = computeViewModel({ document: doc, models: [] });
 		const assistant = vm.turns.find((turn) => turn.kind === "assistant");
 		if (assistant?.kind !== "assistant") throw new Error("assistant turn not found");
-		const action = assistant.blocks.find((block) => block.blockType === "tool");
-		if (action?.blockType !== "tool") throw new Error("spawn action not found");
-		expect(action.agentReplies?.[0]?.body).toBe("found the bug");
+		const agent = assistant.blocks.find((block) => block.blockType === "agent");
+		if (agent?.blockType !== "agent") throw new Error("agent block not found");
+		expect(agent.body).toBe("found the bug");
 		// A multi-line payload is whole, and a payload containing a header-shaped
 		// line is not cut twice: only the first separator counts.
 		const multi =
-			"Message Type: MESSAGE\nTask name: /root/scout\nSender: /root\nPayload:\nfirst\nSender: not a header";
+			"Message Type: MESSAGE\nTask name: /root\nSender: /root/scout\nPayload:\nfirst\nSender: not a header";
 		const second = docWithAnswer("scout", null, [multi]);
 		const vm2 = computeViewModel({ document: second, models: [] });
 		const list = vm2.turns.find((turn) => turn.kind === "assistant");
@@ -930,15 +972,10 @@ describe("agent replies", () => {
 	});
 
 	it("keeps an answer from an agent this Session did not spawn in the action list", () => {
-		// A different task name has no matching spawn card on the path, so the row
-		// is the only place the answer appears.
 		const doc = docWithAnswer("stranger", { task_name: "scout" }, ["found it"]);
 		const vm = computeViewModel({ document: doc, models: [] });
 		const assistant = vm.turns.find((turn) => turn.kind === "assistant");
 		if (assistant?.kind !== "assistant") throw new Error("assistant turn not found");
-		const spawn = assistant.blocks.find((block) => block.blockType === "tool");
-		if (spawn?.blockType !== "tool") throw new Error("spawn action not found");
-		expect(spawn.agentReplies).toBeUndefined();
 		const agent = assistant.blocks.find((block) => block.blockType === "agent");
 		if (agent?.blockType !== "agent") throw new Error("agent block not found");
 		expect(agent.sender).toBe("/root/stranger");

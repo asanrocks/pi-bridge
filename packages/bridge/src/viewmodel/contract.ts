@@ -45,7 +45,7 @@ export interface ViewModel {
 	textKey: string;
 }
 
-export type TurnVM = UserTurn | AssistantTurn | SystemTurn | UserBashTurn | GitChangeTurn;
+export type TurnVM = UserTurn | AgentMailTurn | AssistantTurn | SystemTurn | UserBashTurn | GitChangeTurn;
 
 /** Review diff window (git-stamp timeline). `old` is the pinned commit in
  * effect at the window's start; `new` is the next distinct commit observed
@@ -135,6 +135,25 @@ export interface UserTurn {
 	 * User messages are the only labeled surface; labels on other entry
 	 * kinds are ignored. */
 	label?: string;
+}
+
+/** A message an ancestor agent sent this Session. It renders at its arrival
+ * position as a user-like turn in the collaboration hue: the words are an
+ * instruction from above, but the human did not write them and there is no
+ * branch, edit, or label surface. */
+export interface AgentMailTurn {
+	kind: "agentMail";
+	entryId: string;
+	index: number;
+	/** The sender's canonical path; the renderer shortens it. */
+	sender: string;
+	/** Which envelope arrived (`NEW_TASK`, `MESSAGE`, `FINAL_ANSWER`). */
+	mailKind: AgentMessageKind;
+	/** The envelope's payload, never its transport header. */
+	body: string;
+	/** The settlement a final answer reported, when it was one. */
+	outcome?: "completed" | "errored";
+	timestamp: string;
 }
 
 export interface UserBashTurn {
@@ -285,6 +304,8 @@ export interface SystemTurn {
 	agentKind?: AgentMessageKind;
 	/** Agent mail only: the envelope's payload, never its transport header. */
 	agentBody?: string;
+	/** Agent mail only: the settlement a final answer reported. */
+	agentOutcome?: "completed" | "errored";
 	/** Raw source entry: the prompt diff behind a `system_prompt` turn, or the
 	 * detail dump of an unrecognized one. */
 	detail?: Entry;
@@ -326,25 +347,6 @@ export interface ToolActionVM {
 	/** e.g. "read: src/main.ts" */
 	summary: string;
 	status: "pending" | "running" | "done" | "error";
-	/** Spawn only: the answers this child has sent its spawner, in arrival
-	 * order, folded out of their own transcript rows. Present once the spawn's
-	 * arguments and the mail are both on the projected path; until then the
-	 * mail keeps its own row rather than disappearing. */
-	agentReplies?: readonly AgentReplyVM[];
-}
-
-/** One `FINAL_ANSWER` a spawned child sent its spawner. */
-export interface AgentReplyVM {
-	/** The mail entry the body came from; the Session file keeps it. */
-	readonly entryId: string;
-	/** The child's canonical task path, as the envelope named it. A renderer
-	 * shortens it; the join onto the spawn card needs the canonical form. */
-	readonly sender: string;
-	/** The child's own text: the envelope's payload, never its transport header. */
-	readonly body: string;
-	/** The settlement the child reported, when it was one: a failed turn is read
-	 * as a failure, not as an ordinary answer. Absent for mail and interrupts. */
-	readonly outcome?: "completed" | "errored";
 }
 
 /** One inter-agent message inside the action list. Its body is inline (the

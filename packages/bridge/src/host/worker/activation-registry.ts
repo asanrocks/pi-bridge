@@ -246,7 +246,7 @@ export class ActivationRegistry {
 			await builder.discard();
 			throw new Error(`Session id is already addressed as ${owner.projectId}/${owner.stem}`);
 		}
-		return this.register(builder, { projectId: project.id, sessionId, stem });
+		return this.install(builder, { projectId: project.id, sessionId, stem });
 	}
 
 	/** Register a built runtime under its address.
@@ -259,6 +259,23 @@ export class ActivationRegistry {
 	 * the runtime is gone before the drain can return.
 	 */
 	async register(builder: SessionRuntimeBuilder, ref: SessionRef): Promise<ActivationRecord> {
+		// Refuse an address already live, collecting, or being created: a spawn's
+		// fresh file can be opened concurrently by the browser, and a plain
+		// check-then-register across an await would let both bind one address.
+		if (!this.disposed) {
+			const key = addressKey(ref.projectId, ref.stem);
+			if (this.byAddress.has(key) || this.pending.has(key)) {
+				throw new Error(`Session already active: ${ref.stem}`);
+			}
+			const owner = this.sessionOwnerById.get(ref.sessionId);
+			if (owner && (owner.projectId !== ref.projectId || owner.stem !== ref.stem)) {
+				throw new Error(`Session id is already addressed as ${owner.projectId}/${owner.stem}`);
+			}
+		}
+		return this.install(builder, ref);
+	}
+
+	private async install(builder: SessionRuntimeBuilder, ref: SessionRef): Promise<ActivationRecord> {
 		if (this.disposed) {
 			await builder.discard();
 			throw new Error("daemon is shutting down");

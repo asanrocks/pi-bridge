@@ -3,10 +3,12 @@
 //
 // The parent's faux model calls `spawn_agent`; the tool must create, register,
 // and prompt a second Session stored at its task path. This is the wiring the
-// unit tests cannot see: `createManager` handing the tools to the runtime, and
+// unit tests cannot see: `createManager` handing the tools to the runtime,
 // `spawnControlledAgent` claiming an address and reusing the Worker's creation
-// path.
+// path, the mail journal surviving a Worker restart, and a reloaded child
+// reporting the turn its file records.
 
+import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -20,6 +22,7 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
+import { AGENT_MESSAGE_CUSTOM_TYPE } from "../../src/core/index.ts";
 import { createSessionRuntime } from "../../src/host/session-runtime/index.ts";
 import type { ProjectConfig } from "../../src/host/storage/contract.ts";
 import { resolveStemPath } from "../../src/host/storage/index.ts";
@@ -27,8 +30,13 @@ import type { ActivationRecord } from "../../src/host/worker/activation-registry
 import { stemForAgentPath } from "../../src/host/worker/agent-coordinator.ts";
 import { lastAssistantTextBefore } from "../../src/host/worker/controlled-agent.ts";
 import { createLocalWorker, type LocalWorker } from "../../src/host/worker/index.ts";
+import { appendMail, readMail } from "../../src/host/worker/mail-journal.ts";
 
 const cleanups: Array<() => Promise<void> | void> = [];
+
+/** The registered faux model as `spawn_agent` requires it: `model` is a required
+ * parameter, so every spawn names the model its child runs on. */
+const FAUX_MODEL_REF = "faux/faux-1";
 
 afterEach(async () => {
 	while (cleanups.length > 0) await cleanups.pop()?.();
@@ -41,19 +49,6 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<voi
 		await new Promise((resolve) => setTimeout(resolve, 10));
 	}
 	throw new Error("timed out");
-}
-
-/** The user-role text an entry contributes, as pi renders it: a plain string or
- * text parts. Empty for every other entry. */
-function userText(entry: SessionEntry): string {
-	if (entry.type !== "message" || entry.message.role !== "user") return "";
-	const { content } = entry.message;
-	return typeof content === "string"
-		? content
-		: content
-				.map((part) => (part.type === "text" ? part.text : ""))
-				.filter((text) => text !== "")
-				.join("\n");
 }
 
 type WorkerBundle = {
@@ -118,9 +113,17 @@ async function createWorkerAt(root: string, responses: FauxResponses): Promise<W
 async function createWorker(): Promise<WorkerBundle> {
 	const root = join(tmpdir(), `pi-bridge-agent-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 	const bundle = await createWorkerAt(root, [
-		fauxAssistantMessage(fauxToolCall("spawn_agent", { task_name: "worker", message: "do it", fork_turns: "none" }), {
-			stopReason: "toolUse",
-		}),
+		fauxAssistantMessage(
+			fauxToolCall("spawn_agent", {
+				task_name: "worker",
+				message: "do it",
+				fork_turns: "none",
+				model: FAUX_MODEL_REF,
+			}),
+			{
+				stopReason: "toolUse",
+			},
+		),
 		fauxAssistantMessage("child done"),
 		fauxAssistantMessage("parent done"),
 	]);
@@ -139,6 +142,22 @@ function spawnPair(worker: LocalWorker): { spawner: ActivationRecord; child: Act
 	const child = records.find((record) => record.ref.stem.includes("/"));
 	if (spawner === undefined || child === undefined) throw new Error("tree records missing");
 	return { spawner, child };
+}
+
+/** The text of every tool result in a branch, unescaped: a tool that returns JSON
+ * is read as the payload the model saw. */
+function toolTexts(file: string): string[] {
+	try {
+		return SessionManager.open(file)
+			.getBranch()
+			.flatMap((entry) =>
+				entry.type === "message" && entry.message.role === "toolResult"
+					? entry.message.content.filter((part) => part.type === "text").map((part) => part.text)
+					: [],
+			);
+	} catch {
+		return [];
+	}
 }
 
 /** The tool-result text a finished branch carries, for a refused call.
@@ -266,7 +285,12 @@ describe("agent control integration", () => {
 		cleanups.push(() => rmSync(root, { recursive: true, force: true }));
 		const first = await createWorkerAt(root, [
 			fauxAssistantMessage(
-				fauxToolCall("spawn_agent", { task_name: "worker", message: "do it", fork_turns: "none" }),
+				fauxToolCall("spawn_agent", {
+					task_name: "worker",
+					message: "do it",
+					fork_turns: "none",
+					model: FAUX_MODEL_REF,
+				}),
 				{
 					stopReason: "toolUse",
 				},
@@ -335,7 +359,12 @@ describe("agent control integration", () => {
 		faux.setResponses([
 			fauxAssistantMessage("warm up"),
 			fauxAssistantMessage(
-				fauxToolCall("spawn_agent", { task_name: "worker", message: "do it", fork_turns: "all" }),
+				fauxToolCall("spawn_agent", {
+					task_name: "worker",
+					message: "do it",
+					fork_turns: "all",
+					model: FAUX_MODEL_REF,
+				}),
 				{ stopReason: "toolUse" },
 			),
 			fauxAssistantMessage("child done"),
@@ -364,9 +393,10 @@ describe("agent control integration", () => {
 	it("refuses a task name the spawner already used", async () => {
 		const { worker, project, faux } = await createWorker();
 		const spawn = (message: string) =>
-			fauxAssistantMessage(fauxToolCall("spawn_agent", { task_name: "worker", message, fork_turns: "none" }), {
-				stopReason: "toolUse",
-			});
+			fauxAssistantMessage(
+				fauxToolCall("spawn_agent", { task_name: "worker", message, fork_turns: "none", model: FAUX_MODEL_REF }),
+				{ stopReason: "toolUse" },
+			);
 		// One queue serves both Sessions: the child's first turn is requested inside
 		// the spawn, so its step lands between the spawner's two calls.
 		faux.setResponses([
@@ -408,7 +438,7 @@ describe("agent control integration", () => {
 		await waitFor(() => worker.liveRecords().length === 0);
 	});
 
-	it("gives the child its canonical path as Codex's NEW_TASK envelope", async () => {
+	it("gives the child its canonical path as Codex's NEW_TASK agent message", async () => {
 		const { worker, project } = await createWorker();
 		await worker.createSession(project.id, { text: "delegate", sink: () => {} });
 
@@ -417,19 +447,42 @@ describe("agent control integration", () => {
 		const childFile = resolveStemPath(project, child.ref.stem);
 
 		// Codex names the recipient and the sender in the child's first input, which
-		// is how a subagent learns its own canonical path.
+		// is how a subagent learns its own canonical path. It arrives as an agent
+		// message with structured details, so the browser renders it as a parent
+		// message rather than a human prompt.
 		await waitFor(() => {
-			const texts = SessionManager.open(childFile)
-				.getBranch()
-				.flatMap((entry) => {
-					if (entry.type !== "message" || entry.message.role !== "user") return [];
-					const { content } = entry.message;
-					return typeof content === "string"
-						? [content]
-						: content.map((part) => (part.type === "text" ? part.text : "")).filter((text) => text !== "");
-				});
-			return texts.includes("Message Type: NEW_TASK\nTask name: /root/worker\nSender: /root\nPayload:\ndo it");
+			const entries = SessionManager.open(childFile).getBranch();
+			return entries.some((entry) => {
+				if (
+					entry.type !== "custom_message" ||
+					entry.customType !== AGENT_MESSAGE_CUSTOM_TYPE ||
+					entry.display !== true ||
+					typeof entry.content !== "string" ||
+					entry.content !== "Message Type: NEW_TASK\nTask name: /root/worker\nSender: /root\nPayload:\ndo it"
+				) {
+					return false;
+				}
+				if (typeof entry.details !== "object" || entry.details === null) return false;
+				const details = entry.details as Record<string, unknown>;
+				return (
+					details.bridge === "agent_message" &&
+					details.kind === "new_task" &&
+					details.sender === "/root" &&
+					details.recipient === "/root/worker"
+				);
+			});
 		});
+		// The child's first input is never a user turn: the human did not write it.
+		expect(
+			SessionManager.open(childFile)
+				.getBranch()
+				.some(
+					(entry) =>
+						entry.type === "message" &&
+						entry.message.role === "user" &&
+						JSON.stringify(entry.message.content).includes("Message Type: NEW_TASK"),
+				),
+		).toBe(false);
 
 		// The brief precedes the envelope, so the child knows what the envelope is
 		// before it reads it, and knows its answer leaves to its parent.
@@ -441,7 +494,13 @@ describe("agent control integration", () => {
 					typeof entry.content === "string" &&
 					entry.content.includes("You are an agent in a team"),
 			);
-			const envelope = entries.findIndex((entry) => userText(entry).includes("Message Type: NEW_TASK"));
+			const envelope = entries.findIndex(
+				(entry) =>
+					entry.type === "custom_message" &&
+					entry.customType === AGENT_MESSAGE_CUSTOM_TYPE &&
+					typeof entry.content === "string" &&
+					entry.content.includes("Message Type: NEW_TASK"),
+			);
 			return brief !== -1 && envelope !== -1 && brief < envelope;
 		});
 	});
@@ -474,6 +533,502 @@ describe("agent control integration", () => {
 		await waitFor(() => spawner.runtime.activity().phase !== "tool");
 	});
 
+	// A message is work: if it only landed in an idle child's transcript, the
+	// delegation would sit in an inactive history and the parent would wait for a
+	// result nobody is producing.
+	it("continues an idle child's work when the parent sends it a message", async () => {
+		const { worker, project, faux } = await createWorker();
+		await worker.createSession(project.id, { text: "delegate", sink: () => {} });
+		await waitFor(() => worker.liveRecords().length === 2);
+		const { spawner, child } = spawnPair(worker);
+		const childFile = resolveStemPath(project, child.ref.stem);
+		await waitFor(() => worker.liveRecords().every((record) => record.runtime.activity().phase === "idle"));
+
+		const observed = await worker.observeSession(
+			{ projectId: project.id, stem: spawner.ref.stem },
+			{ sink: () => {} },
+		);
+		faux.setResponses([
+			fauxAssistantMessage(fauxToolCall("send_message", { target: "worker", message: "keep going" }), {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("second step done"),
+			fauxAssistantMessage("parent again"),
+		]);
+		await worker.prompt(observed.target, "send it more", undefined, undefined);
+
+		// The child acted on the message: its turn ran, instead of the fragment
+		// resting in the transcript until someone typed there.
+		await waitFor(() =>
+			SessionManager.open(childFile)
+				.getBranch()
+				.some(
+					(entry) =>
+						entry.type === "message" &&
+						entry.message.role === "assistant" &&
+						JSON.stringify(entry.message.content).includes("second step done"),
+				),
+		);
+		// A message owes no answer: the parent reads progress from the tree, and only
+		// the task it delegated produced a final answer.
+		const answers = SessionManager.open(resolveStemPath(project, spawner.ref.stem))
+			.getBranch()
+			.filter(
+				(entry) =>
+					entry.type === "custom_message" &&
+					typeof entry.content === "string" &&
+					entry.content.startsWith("Message Type: FINAL_ANSWER"),
+			);
+		expect(answers).toHaveLength(1);
+	});
+
+	// The journal records how the recipient takes a fragment, so a replay of a task
+	// is a task: it starts the turn instead of landing as context in an idle
+	// Session that would never read it.
+	it("replays a journaled task so the reloaded child starts working", async () => {
+		const root = join(tmpdir(), `pi-bridge-agent-replay-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+		const first = await createWorkerAt(root, [
+			fauxAssistantMessage(
+				fauxToolCall("spawn_agent", {
+					task_name: "worker",
+					message: "do it",
+					fork_turns: "none",
+					model: FAUX_MODEL_REF,
+				}),
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("child done"),
+			fauxAssistantMessage("parent done"),
+		]);
+		cleanups.push(async () => {
+			await first.worker.dispose();
+		});
+		await first.worker.createSession(first.project.id, { text: "delegate", sink: () => {} });
+		await new Promise((resolve) => setTimeout(resolve, 1_000));
+		await waitFor(() => first.worker.liveRecords().length === 2);
+		const { child } = spawnPair(first.worker);
+		const childStem = child.ref.stem;
+		await waitFor(() => first.worker.liveRecords().every((record) => record.runtime.activity().phase === "idle"));
+		await first.worker.dispose();
+
+		// A task accepted before the crash, never delivered: the journal's `trigger`
+		// is what makes the replay continue the work.
+		appendMail(first.project, childStem, {
+			customType: AGENT_MESSAGE_CUSTOM_TYPE,
+			content: "Message Type: NEW_TASK\nTask name: /root/worker\nSender: /root\nPayload:\nfinish it",
+			details: {
+				bridge: "agent_message",
+				kind: "new_task",
+				sender: "/root",
+				recipient: "/root/worker",
+				submissionId: randomUUID(),
+			},
+			trigger: true,
+		});
+
+		const second = await createWorkerAt(root, [fauxAssistantMessage("finished after reload")]);
+		cleanups.push(async () => {
+			await second.worker.dispose();
+		});
+		await second.worker.observeSession({ projectId: second.project.id, stem: childStem }, { sink: () => {} });
+
+		const childFile = resolveStemPath(second.project, childStem);
+		await waitFor(() =>
+			SessionManager.open(childFile)
+				.getBranch()
+				.some(
+					(entry) =>
+						entry.type === "message" &&
+						entry.message.role === "assistant" &&
+						JSON.stringify(entry.message.content).includes("finished after reload"),
+				),
+		);
+	});
+
+	// The accepted path in one run: a message to a *running* child is a steer, which
+	// pi keeps in the process until the turn's next request. The journal is written
+	// before the steer, so the fragment survives both a crash and a Stop, and it is
+	// cleared once the recipient's transcript holds it.
+	it("journals a message steered into a running child, and clears it once the turn took it", async () => {
+		const root = join(tmpdir(), `pi-bridge-agent-steer-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+		const { worker, project, faux } = await createWorkerAt(root, [
+			fauxAssistantMessage(
+				fauxToolCall("spawn_agent", {
+					task_name: "worker",
+					message: "do it",
+					fork_turns: "none",
+					model: FAUX_MODEL_REF,
+				}),
+				{ stopReason: "toolUse" },
+			),
+			// The child holds its turn open, so it is running — not idle — when the
+			// parent's next turn delivers the message.
+			fauxAssistantMessage(fauxToolCall("wait_agent", { timeout_ms: 30_000 }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("parent done"),
+		]);
+		cleanups.push(async () => {
+			await worker.dispose();
+		});
+		await worker.createSession(project.id, { text: "delegate", sink: () => {} });
+		await waitFor(() => worker.liveRecords().length === 2);
+		const { spawner, child } = spawnPair(worker);
+		const childStem = child.ref.stem;
+		const childFile = resolveStemPath(project, childStem);
+		await waitFor(() => child.runtime.activity().phase === "tool");
+
+		const observed = await worker.observeSession(
+			{ projectId: project.id, stem: spawner.ref.stem },
+			{ sink: () => {} },
+		);
+		faux.setResponses([
+			fauxAssistantMessage(fauxToolCall("send_message", { target: "worker", message: "note" }), {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("child done"),
+			fauxAssistantMessage("parent again"),
+		]);
+		await worker.prompt(observed.target, "send it", undefined, undefined);
+
+		await waitFor(() =>
+			SessionManager.open(childFile)
+				.getBranch()
+				.some(
+					(entry) =>
+						entry.type === "custom_message" &&
+						typeof entry.content === "string" &&
+						entry.content.includes("Payload:\nnote"),
+				),
+		);
+		// The transcript holds the fragment, so the journal owes nothing: the
+		// settlement checkpoint cleared it, and a later drain cannot deliver it twice.
+		await waitFor(() => readMail(project, childStem).length === 0);
+	});
+
+	// A steer is in pi's queue, not the transcript, until the recipient's next
+	// request. Another fragment arriving in that window must not make the drain
+	// read the queued one as missing and steer it a second time.
+	it("delivers two fragments to a running spawner without duplicating the first", async () => {
+		const root = join(tmpdir(), `pi-bridge-agent-steer-dup-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+		const { worker, project, faux } = await createWorkerAt(root, [
+			fauxAssistantMessage(
+				fauxToolCall("spawn_agent", {
+					task_name: "worker",
+					message: "do it",
+					fork_turns: "none",
+					model: FAUX_MODEL_REF,
+				}),
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("child done"),
+			fauxAssistantMessage("parent done"),
+		]);
+		cleanups.push(async () => {
+			await worker.dispose();
+		});
+		await worker.createSession(project.id, { text: "delegate", sink: () => {} });
+		await waitFor(() => worker.liveRecords().length === 2);
+		const { spawner, child } = spawnPair(worker);
+		await waitFor(() => worker.liveRecords().every((record) => record.runtime.activity().phase === "idle"));
+
+		const spawnerObserved = await worker.observeSession(
+			{ projectId: project.id, stem: spawner.ref.stem },
+			{ sink: () => {} },
+		);
+		const childObserved = await worker.observeSession(
+			{ projectId: project.id, stem: child.ref.stem },
+			{ sink: () => {} },
+		);
+		// Hold the spawner's turn open with a shell call while the child sends two
+		// messages; both steers are queued before the spawner's next request.
+		faux.setResponses([
+			fauxAssistantMessage(fauxToolCall("bash", { command: "sleep 1" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("parent done"),
+		]);
+		await worker.prompt(spawnerObserved.target, "work", undefined, undefined);
+		await waitFor(() => spawner.runtime.activity().phase === "tool");
+
+		faux.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("send_message", { target: "/root", message: "first" }),
+					fauxToolCall("send_message", { target: "/root", message: "second" }),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("child done"),
+		]);
+		await worker.prompt(childObserved.target, "send both", undefined, undefined);
+		await waitFor(() => worker.liveRecords().every((record) => record.runtime.activity().phase === "idle"));
+		await new Promise((resolve) => setTimeout(resolve, 250));
+
+		const spawnerFile = resolveStemPath(project, spawner.ref.stem);
+		const payloads = SessionManager.open(spawnerFile)
+			.getBranch()
+			.flatMap((entry) =>
+				entry.type === "custom_message" &&
+				typeof entry.content === "string" &&
+				entry.content.startsWith("Message Type: MESSAGE")
+					? [entry.content]
+					: [],
+			);
+		expect(payloads.filter((text) => text.includes("Payload:\nfirst"))).toHaveLength(1);
+		expect(payloads.filter((text) => text.includes("Payload:\nsecond"))).toHaveLength(1);
+	});
+
+	// A triggered turn must not hold the mail path it will itself need: the child
+	// sends a message to its parent while it is the one running a follow-up task.
+	it("lets a triggered child send mail while its follow-up run is in flight", async () => {
+		const root = join(tmpdir(), `pi-bridge-agent-trigger-mail-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+		const { worker, project, faux } = await createWorkerAt(root, [
+			fauxAssistantMessage(
+				fauxToolCall("spawn_agent", {
+					task_name: "worker",
+					message: "do it",
+					fork_turns: "none",
+					model: FAUX_MODEL_REF,
+				}),
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("child ready"),
+			fauxAssistantMessage("parent ready"),
+		]);
+		cleanups.push(async () => {
+			await worker.dispose();
+		});
+		await worker.createSession(project.id, { text: "delegate", sink: () => {} });
+		await waitFor(() => worker.liveRecords().length === 2);
+		const { spawner, child } = spawnPair(worker);
+		await waitFor(() => worker.liveRecords().every((record) => record.runtime.activity().phase === "idle"));
+
+		// Route by transcript so the two sessions' concurrent LLM calls can arrive in
+		// any order: the child's follow-up turn sends progress and finishes; the
+		// spawner asks for the follow-up, then finishes once the tool returns.
+		const route = (context: { messages: Array<{ role: string }> }) => {
+			const text = JSON.stringify(context.messages);
+			const last = context.messages[context.messages.length - 1];
+			if (text.includes("Payload:\\nagain")) {
+				return last?.role === "toolResult"
+					? fauxAssistantMessage("child finished")
+					: fauxAssistantMessage(fauxToolCall("send_message", { target: "/root", message: "progress" }), {
+							stopReason: "toolUse",
+						});
+			}
+			if (last?.role === "toolResult") return fauxAssistantMessage("parent finished");
+			return fauxAssistantMessage(fauxToolCall("followup_task", { target: "worker", message: "again" }), {
+				stopReason: "toolUse",
+			});
+		};
+		faux.setResponses(Array.from({ length: 12 }, () => route));
+		const observed = await worker.observeSession(
+			{ projectId: project.id, stem: spawner.ref.stem },
+			{ sink: () => {} },
+		);
+		await worker.prompt(observed.target, "work", undefined, undefined);
+
+		const childFile = resolveStemPath(project, child.ref.stem);
+		const parentFile = resolveStemPath(project, spawner.ref.stem);
+		const branchText = (file: string): string =>
+			SessionManager.open(file)
+				.getBranch()
+				.map((entry) => (entry.type === "custom_message" || entry.type === "message" ? JSON.stringify(entry) : ""))
+				.join("\n");
+		await waitFor(() => branchText(childFile).includes("child finished"));
+		await waitFor(() => branchText(parentFile).includes("Payload:\\nprogress"));
+		await waitFor(() => branchText(parentFile).includes("Message Type: FINAL_ANSWER"));
+		await waitFor(() => worker.liveRecords().every((record) => record.runtime.activity().phase === "idle"));
+	});
+
+	// Mail a running recipient takes as a steer lives in pi's queue, not in the
+	// file, so a crash between acceptance and the turn's next request would drop a
+	// message whose sender already holds a receipt. The journal is the durable
+	// copy: the next Worker hands it to the Session when the Session is opened.
+	it("delivers mail the journal owed a Session when a restarted Worker opens it", async () => {
+		const root = join(tmpdir(), `pi-bridge-agent-mail-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+		const first = await createWorkerAt(root, [
+			fauxAssistantMessage(
+				fauxToolCall("spawn_agent", {
+					task_name: "worker",
+					message: "do it",
+					fork_turns: "none",
+					model: FAUX_MODEL_REF,
+				}),
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("child done"),
+			fauxAssistantMessage("parent done"),
+		]);
+		cleanups.push(async () => {
+			await first.worker.dispose();
+		});
+		await first.worker.createSession(first.project.id, { text: "delegate", sink: () => {} });
+		await waitFor(() => first.worker.liveRecords().length === 2);
+		const { child } = spawnPair(first.worker);
+		const childStem = child.ref.stem;
+		await waitFor(() => first.worker.liveRecords().every((record) => record.runtime.activity().phase === "idle"));
+		await first.worker.dispose();
+
+		// What the crashed process left: the child's file, and one accepted fragment
+		// the running turn never drained.
+		const submissionId = randomUUID();
+		appendMail(first.project, childStem, {
+			customType: AGENT_MESSAGE_CUSTOM_TYPE,
+			content: "Message Type: MESSAGE\nTask name: /root/worker\nSender: /root\nPayload:\noffline note",
+			details: {
+				bridge: "agent_message",
+				kind: "message",
+				sender: "/root",
+				recipient: "/root/worker",
+				submissionId,
+			},
+			trigger: false,
+		});
+
+		const second = await createWorkerAt(root, [fauxAssistantMessage("ready")]);
+		cleanups.push(async () => {
+			await second.worker.dispose();
+		});
+		// Opening the Session is what gives the journal somewhere to go: no tool has
+		// to address the child first, and nothing starts a turn on its behalf.
+		await second.worker.observeSession({ projectId: second.project.id, stem: childStem }, { sink: () => {} });
+
+		const childFile = resolveStemPath(second.project, childStem);
+		await waitFor(() =>
+			SessionManager.open(childFile)
+				.getBranch()
+				.some(
+					(entry) =>
+						entry.type === "custom_message" &&
+						typeof entry.content === "string" &&
+						entry.content.includes("Payload:\noffline note"),
+				),
+		);
+		// The journal keeps what it just sent until a checkpoint can read the
+		// transcript again (whether a steer landed is only knowable once the turn it
+		// joined has ended), so the run that ends here is what clears it — and the
+		// fragment stays delivered exactly once.
+		const observed = await second.worker.observeSession(
+			{ projectId: second.project.id, stem: childStem },
+			{
+				sink: () => {},
+			},
+		);
+		second.faux.setResponses([fauxAssistantMessage("carried on")]);
+		await second.worker.prompt(observed.target, "carry on", undefined, undefined);
+		await waitFor(() => readMail(second.project, childStem).length === 0);
+		const notes = SessionManager.open(childFile)
+			.getBranch()
+			.filter(
+				(entry) =>
+					entry.type === "custom_message" &&
+					typeof entry.content === "string" &&
+					entry.content.includes("Payload:\noffline note"),
+			);
+		expect(notes).toHaveLength(1);
+	});
+
+	// A child is a normal Session, so the human can open it and ask their own
+	// question. That turn was never delegated: its text must not arrive at the
+	// spawner as the child's answer, or the parent would read work nobody gave it.
+	it("sends no final answer for a turn the human started on the child", async () => {
+		const { worker, project, faux } = await createWorker();
+		await worker.createSession(project.id, { text: "delegate", sink: () => {} });
+		await waitFor(() => worker.liveRecords().length === 2);
+		const { spawner, child } = spawnPair(worker);
+		const spawnerFile = resolveStemPath(project, spawner.ref.stem);
+		const answers = (): number =>
+			SessionManager.open(spawnerFile)
+				.getBranch()
+				.filter(
+					(entry) =>
+						entry.type === "custom_message" &&
+						typeof entry.content === "string" &&
+						entry.content.startsWith("Message Type: FINAL_ANSWER"),
+				).length;
+		await waitFor(() => answers() === 1);
+		await waitFor(() => worker.liveRecords().every((record) => record.runtime.activity().phase === "idle"));
+
+		faux.setResponses([fauxAssistantMessage("human answer")]);
+		await child.runtime.commands().prompt("your own question");
+		const childFile = resolveStemPath(project, child.ref.stem);
+		await waitFor(() =>
+			SessionManager.open(childFile)
+				.getBranch()
+				.some(
+					(entry) =>
+						entry.type === "message" &&
+						entry.message.role === "assistant" &&
+						JSON.stringify(entry.message.content).includes("human answer"),
+				),
+		);
+		await waitFor(() => worker.liveRecords().every((record) => record.runtime.activity().phase === "idle"));
+		// The settlement handler's tail is one file read; give it the same window the
+		// unit harness uses before asserting that nothing arrived.
+		await new Promise((resolve) => setTimeout(resolve, 250));
+		expect(answers()).toBe(1);
+	});
+
+	// A Worker restart ends the records, never the Sessions. A reloaded child
+	// reports the turn its file records instead of a Session that never ran.
+	it("reports what a reloaded child's file records", async () => {
+		const root = join(tmpdir(), `pi-bridge-agent-tail-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+		const first = await createWorkerAt(root, [
+			fauxAssistantMessage(
+				fauxToolCall("spawn_agent", {
+					task_name: "worker",
+					message: "do it",
+					fork_turns: "none",
+					model: FAUX_MODEL_REF,
+				}),
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("child done"),
+			fauxAssistantMessage("parent done"),
+		]);
+		cleanups.push(async () => {
+			await first.worker.dispose();
+		});
+		await first.worker.createSession(first.project.id, { text: "delegate", sink: () => {} });
+		await waitFor(() => first.worker.liveRecords().length === 2);
+		const { spawner, child } = spawnPair(first.worker);
+		const spawnerStem = spawner.ref.stem;
+		const childStem = child.ref.stem;
+		await waitFor(() => first.worker.liveRecords().every((record) => record.runtime.activity().phase === "idle"));
+
+		const second = await createWorkerAt(root, [
+			// Loading the address without starting work: an interrupt reports the status
+			// it observed, which is the one the file records.
+			fauxAssistantMessage(fauxToolCall("interrupt_agent", { target: "worker" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage(fauxToolCall("list_agents", {}), { stopReason: "toolUse" }),
+			fauxAssistantMessage("listed"),
+		]);
+		cleanups.push(async () => {
+			await second.worker.dispose();
+		});
+		const observed = await second.worker.observeSession(
+			{ projectId: second.project.id, stem: spawnerStem },
+			{ sink: () => {} },
+		);
+		await second.worker.prompt(observed.target, "check the tree", undefined, undefined);
+
+		// Addressing the dormant child loads it; the listing then reports the turn its
+		// file records rather than `pending_init`.
+		await waitFor(() => toolTexts(resolveStemPath(second.project, spawnerStem)).length >= 2);
+		const listing = toolTexts(resolveStemPath(second.project, spawnerStem))
+			.map((text) => JSON.parse(text) as Record<string, unknown>)
+			.find((payload) => payload.agents !== undefined);
+		expect(listing?.agents).toEqual([
+			{ agent_name: "/root", agent_status: "running" },
+			{ agent_name: "/root/worker", agent_status: { completed: "child done" } },
+		]);
+		expect(second.worker.liveRecords().map((record) => record.ref.stem)).toContain(childStem);
+	});
+
 	// The claim is a file, so a crash between the exclusive create and the runtime
 	// that writes the header leaves the name behind with nothing under it. Keeping
 	// that name would make the task permanently unspawnable for that Project.
@@ -497,7 +1052,12 @@ describe("agent control integration", () => {
 
 		faux.setResponses([
 			fauxAssistantMessage(
-				fauxToolCall("spawn_agent", { task_name: "worker", message: "do it", fork_turns: "none" }),
+				fauxToolCall("spawn_agent", {
+					task_name: "worker",
+					message: "do it",
+					fork_turns: "none",
+					model: FAUX_MODEL_REF,
+				}),
 				{
 					stopReason: "toolUse",
 				},
@@ -513,7 +1073,12 @@ describe("agent control integration", () => {
 		// reclaiming is only for a claim that holds nothing.
 		faux.setResponses([
 			fauxAssistantMessage(
-				fauxToolCall("spawn_agent", { task_name: "worker", message: "again", fork_turns: "none" }),
+				fauxToolCall("spawn_agent", {
+					task_name: "worker",
+					message: "again",
+					fork_turns: "none",
+					model: FAUX_MODEL_REF,
+				}),
 				{
 					stopReason: "toolUse",
 				},

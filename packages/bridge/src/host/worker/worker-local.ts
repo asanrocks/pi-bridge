@@ -223,6 +223,11 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			listings.note({ kind: "settled", address: ref });
 			if (settlement.boundary === "execution") {
 				agents.noteOutcome(ref.sessionId, settlement.outcome);
+				// The turn that just ended is where steered mail has either landed or been
+				// cleared from the steer queue: the journal is verified against the
+				// transcript here, so an accepted fragment cannot outlive its runtime
+				// unread.
+				agents.drainMailbox(ref);
 				emitSettled(ref, settlement.outcome);
 			}
 			refreshTitle();
@@ -247,7 +252,10 @@ export function createLocalWorker(options: LocalWorkerOptions): LocalWorker {
 			// new registration re-arms it here, before the first turn.
 			agents.rearm(record);
 		},
-		onCollected: (record) => observations.endFor(record),
+		onCollected: (record) => {
+			agents.agentCollected(record);
+			observations.endFor(record);
+		},
 	});
 
 	/**

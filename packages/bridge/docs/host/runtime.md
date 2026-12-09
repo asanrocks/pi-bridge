@@ -762,6 +762,15 @@ The Manager API has these Session operations:
   run uses). The daemon uses it for the wire `prompt` verb and for the first
   prompt of `newSession`; the tracked work it registers ends at admission, and
   the run stays live through the Document's streaming status.
+- `sendContextMessage` / `startWithContextMessage` deliver agent mail. The first
+  queues or steers a custom message without starting a turn; the second starts
+  an idle recipient's turn or steers a running one, and resolves as `started`
+  when the triggered run begins (pi's `agent_start`) or `steered` when the
+  running turn takes it, rather than at run settlement, matching
+  `promptAdmitted`'s admission boundary so an agent's mail delivery is never
+  held for the turn it triggered. A call made while pi is emitting the
+  `agent_settled` boundary waits for that emission first, so its admission is
+  never the deferred queue's immediate acceptance.
 - `executeBash(command, options?)` runs a user `!`/`!!` command in the Session
   cwd and records a `bashExecution` message. The host uses the persisted entry
   as the `user_bash_end` git-stamp boundary.
@@ -1145,7 +1154,11 @@ needs with no index and no directory scan; the stem is stable for every
 session the system serves, and the one case the durable session id would have
 covered — a manual move to a different stem — loses the placement, by
 decision). Archive is the absence of a record, which is why a Session nobody
-placed costs no write.
+placed costs no write. The same directory holds the agent-mail journal
+(`.pi-bridge/mail`), the durable copy of inter-agent fragments a running
+recipient took as a steer (agent-control.md §Completion is pushed, not polled);
+it is daemon state, not a Session, and it carries no `.jsonl` suffix so no
+scanner reads it as one.
 
 Placement is independent of execution. Running is the runtime's own fact
 (A.9), derived for a listing row from the live Document (§ Session listing), so

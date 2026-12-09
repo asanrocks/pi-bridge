@@ -13,6 +13,7 @@ import { useElementWidth } from "../../infra/lib/useElementWidth.ts";
 import { getStore, selectRenderDiverged } from "../../infra/state/index.ts";
 import { useStore } from "../../infra/state/react.ts";
 import { ArrowDownIcon } from "../../render/icons.tsx";
+import { AgentMailTurnView } from "./AgentMailTurnView.tsx";
 import { AssistantTurnView } from "./AssistantTurnView.tsx";
 import styles from "./conversation.module.css";
 import { GitChangeView } from "./GitChangeView.tsx";
@@ -121,6 +122,8 @@ export const ConversationArea = memo(function ConversationArea({
 		<div className={styles.scrollContainer} ref={scrollContainerRef}>
 			{vm.turns.map((turn) => {
 				switch (turn.kind) {
+					case "agentMail":
+						return <AgentMailTurnView key={turn.entryId} turn={turn} />;
 					case "user":
 						return (
 							<UserTurnView

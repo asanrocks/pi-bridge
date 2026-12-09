@@ -1,5 +1,6 @@
 export type {
 	AgentMessageDetails,
+	AgentMessageDirection,
 	AgentMessageKind,
 	AgentMessageProvenance,
 	AgentSettlementOutcome,
@@ -8,6 +9,7 @@ export type {
 export {
 	AGENT_MESSAGE_CUSTOM_TYPE,
 	AGENT_TOOL_NAMES,
+	agentMessageDirection,
 	isAgentTool,
 	parseAgentMessageDetails,
 } from "./agent-contract.ts";

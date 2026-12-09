@@ -9,11 +9,13 @@
 // ============================================================================
 
 export type {
+	AgentControl,
 	AgentControlDeps,
 	AgentFragment,
 	AgentResumeContext,
 	AgentSpawnContext,
 	AgentStatus,
+	AgentTaskAdmission,
 	AgentToolProvider,
 	ControlledAgent,
 	ForkTurns,
@@ -43,6 +45,7 @@ export type { SessionCommandSurface, SessionCommands } from "./session-commands.
 export { bindSessionCommands, bindWorkerCommands } from "./session-commands.ts";
 export type {
 	ActivationAuthorization,
+	ContextAdmission,
 	ContextMail,
 	RuntimeCapability,
 	RuntimeCommands,

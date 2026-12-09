@@ -210,11 +210,14 @@ and [core protocol](core/protocol.md).
     the file lives. The tree is derived from the stem (A.3); the row is titled
     with the task name; the model never sees the stem.
 16. An **agent message** *(coined)* is one inter-agent envelope — `MESSAGE`,
-    `NEW_TASK`, or `FINAL_ANSWER` — delivered into a Session's context and shown
-    in the receiving turn's action list as a folded row. Its **submission id** *(coined)*
-    is the acceptance id both ends carry: the sending tool's result details and
-    the recipient's entry hold the same value, so acceptance (queued) can be
-    paired with arrival (in the transcript), which a Stop can separate.
+    `NEW_TASK`, or `FINAL_ANSWER` — delivered into a Session's context. Mail
+    from an ancestor renders as a user-like turn in the collaboration hue at its
+    arrival position; mail from a sub-agent renders as a folded, tool-shaped
+    row in the action list at its arrival position, never nested into its
+    spawn card. Its **submission id** *(coined)* is the acceptance id both ends
+    carry: the sending tool's result details and the recipient's entry hold the
+    same value, so acceptance (queued) can be paired with arrival (in the
+    transcript), which a Stop can separate.
 
 ## C. Document sync
 
@@ -273,15 +276,16 @@ and [web design](web/design.md).
    path is a conversation branch.
 3. A turn is one node of that tree and is composed of one or more entries.
    A user turn is one entry; an **assistant turn** merges consecutive
-   assistant entries. Turns are user, assistant, system, user-bash, or
-   git-change. A system turn covers compaction and branch summaries, model
-   and thinking switches, a system-prompt diff, an extension entry or
-   message, an **agent message** (A.16) that had no assistant turn to join — a
-   folded row naming its sender and envelope kind, never a user turn — and the
-   unrecognized fallback.
-4. Inside an assistant turn, consecutive tool, thinking, and agent-message
-   blocks become an **action group** *(composed)*; text blocks never join a
-   group.
+   assistant entries. Turns are user, agent-mail, assistant, system, user-bash,
+   or git-change. An agent-mail turn is a message from an ancestor agent,
+   user-like in the collaboration hue. A system turn covers compaction and
+   branch summaries, model and thinking switches, a system-prompt diff, an
+   extension entry or message, a sub-agent **agent message** (A.16) that had no
+   assistant turn to join — a folded tool-shaped row naming its sender and
+   envelope kind — and the unrecognized fallback.
+4. Inside an assistant turn, consecutive tool, thinking, and sub-agent
+   agent-message blocks become an **action group** *(composed)*; text blocks
+   never join a group.
 5. A member of an action group is an **action** *(common word)*: a tool
    call/result pair, thinking content, or an agent message.
 6. An action has a **kind** *(common word)* — read, write, edit, bash,

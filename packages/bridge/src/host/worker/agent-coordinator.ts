@@ -18,28 +18,50 @@
 import { existsSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import type { SessionOutcome } from "../../core/index.ts";
+import type { SessionOutcome, SessionRef } from "../../core/index.ts";
 import {
 	type AgentAddress,
+	type AgentControl,
 	type AgentResumeContext,
 	type AgentSpawnContext,
 	type AgentStatus,
 	type AgentToolProvider,
 	type ControlledAgent,
 	createAgentControl,
-	interAgentBody,
 	MAX_CONCURRENT_TURNS,
+	mailEnvelope,
 	POLICY_CUSTOM_TYPE,
 	ROOT_PATH,
 	type SpawnAgentRequest,
 	settledStatus,
 	subAgentPolicy,
 } from "../agent-control/index.ts";
-import type { SessionRuntime, SessionRuntimeBuilder } from "../session-runtime/index.ts";
+import type { ContextAdmission, SessionRuntime, SessionRuntimeBuilder } from "../session-runtime/index.ts";
 import type { ProjectConfig } from "../storage/contract.ts";
 import { reserveSessionFile, resolveStemPath, stemFromSessionPath } from "../storage/index.ts";
 import type { ActivationRecord, ActivationRegistry } from "./activation-registry.ts";
 import { bindControlledAgent, lastAssistantText } from "./controlled-agent.ts";
+import { appendMail, type JournaledMail, readMail, rewriteMail } from "./mail-journal.ts";
+
+/** The submission ids a Session's transcript already holds: the journal's own
+ * verification, so a fragment is delivered unless its entry is already there.
+ * `undefined` when the file cannot be read, which keeps the mail rather than
+ * risking a duplicate. */
+function landedIds(sessionFile: string): Set<string> | undefined {
+	try {
+		const ids = new Set<string>();
+		for (const entry of SessionManager.open(sessionFile).getBranch()) {
+			if (entry.type !== "custom_message") continue;
+			const details = entry.details;
+			if (typeof details !== "object" || details === null || Array.isArray(details)) continue;
+			const id = (details as Record<string, unknown>).submissionId;
+			if (typeof id === "string") ids.add(id);
+		}
+		return ids;
+	} catch {
+		return undefined;
+	}
+}
 
 /** The file stem a canonical task path names, read from any Session in the same
  * tree: a child is stored at `<spawner stem>/<task name>`, so the tree hangs off
@@ -89,8 +111,15 @@ export interface AgentCoordinator {
 	 * record, so this is the only truthful source for its `list_agents` status. */
 	noteOutcome(sessionId: string, outcome: SessionOutcome): void;
 	/** Reinstate the brief a Session was given, on the runtime that replaced the
-	 * one it was given to. */
+	 * one it was given to, and hand it the mail its journal still owes. */
 	rearm(record: ActivationRecord): void;
+	/** Deliver what a Session's mail journal still owes it. The settle-triggered
+	 * checkpoint: a fragment steered into the turn that just ended either landed or
+	 * was cleared, so the journal can be verified against the transcript. */
+	drainMailbox(ref: SessionRef): void;
+	/** The registry collected a Session's Activation: drop the control plane's
+	 * dead runtime handle while keeping the record's identity and settlement. */
+	agentCollected(record: ActivationRecord): void;
 }
 
 export function createAgentCoordinator(deps: AgentCoordinatorDeps): AgentCoordinator {
@@ -120,6 +149,10 @@ export function createAgentCoordinator(deps: AgentCoordinatorDeps): AgentCoordin
 		});
 	};
 
+	/** The controlled binding for each runtime, so collection can identify the
+	 * exact handle it is invalidating. */
+	const boundByRuntime = new WeakMap<SessionRuntime, ControlledAgent>();
+
 	/** Every live runtime, for the fragments a tool addresses. The link is by
 	 * `sessionId` rather than by record: a Session's id is minted by its file, so
 	 * it can differ from the one a record captured at registration, and the
@@ -129,9 +162,156 @@ export function createAgentCoordinator(deps: AgentCoordinatorDeps): AgentCoordin
 		return undefined;
 	};
 
+	/** The live runtime an address names, for the mail journal's checkpoint. */
+	const runtimeAt = (ref: SessionRef): SessionRuntime | undefined => {
+		for (const record of deps.registry.live()) {
+			if (record.ref.projectId === ref.projectId && record.ref.stem === ref.stem) return record.runtime;
+		}
+		return undefined;
+	};
+
+	/** Submission ids a runtime already took as a steer that has not reached its
+	 * transcript yet. A queued steer is invisible to `landedIds`, so without this
+	 * the next delivery to the same Session would read the journal, call the
+	 * pending fragment missing, and steer it a second time. Keyed by the runtime:
+	 * a replaced runtime lost the old queue and must replay from the journal. */
+	const outstanding = new WeakMap<SessionRuntime, Set<string>>();
+
+	/** Per-recipient serialization of journal work. Entries for one stem are
+	 * appended, drained, and sent in acceptance order, while another stem's
+	 * delivery never waits behind it. The journal file is one per Project, but
+	 * its reads and rewrites are synchronous: no await separates the read and
+	 * the write, so another recipient's delivery cannot interleave inside one. */
+	const mailChains = new Map<string, Promise<void>>();
+	const serialized = <T>(projectId: string, stem: string, op: () => Promise<T>): Promise<T> => {
+		const key = `${projectId}\0${stem}`;
+		const previous = mailChains.get(key) ?? Promise.resolve();
+		const run = previous.then(op, op);
+		const tail = run.then(
+			() => {},
+			() => {},
+		);
+		mailChains.set(key, tail);
+		void tail.then(() => {
+			if (mailChains.get(key) === tail) mailChains.delete(key);
+		});
+		return run;
+	};
+
+	/** Deliver what the journal still owes a Session, in journal order. Presence is
+	 * read from the recipient's own transcript, which is what makes the replay
+	 * idempotent: a fragment that landed is never sent twice, and one a Stop
+	 * cleared — or one a crash never sent — is sent again. A recipient with no
+	 * runtime keeps its mail for the next registration.
+	 *
+	 * What was just sent stays journaled: whether a steer landed is only knowable
+	 * once the turn it joined has ended, so the clear belongs to the next
+	 * checkpoint, which reads the transcript again. Dropping the entries already
+	 * present keeps the file from growing. */
+	const drainJournal = async (
+		project: ProjectConfig,
+		ref: SessionRef,
+		fresh?: string,
+	): Promise<ContextAdmission | undefined> => {
+		const owed = readMail(project, ref.stem);
+		if (owed.length === 0) return undefined;
+		const runtime = runtimeAt(ref);
+		if (runtime === undefined) {
+			// No runtime yet: a dormant Session keeps its mail for the next
+			// registration, while an address with no file at all — a trashed Session —
+			// can never take it, so the line goes rather than lingering forever.
+			if (!existsSync(resolveStemPath(project, ref.stem))) rewriteMail(project, ref.stem, []);
+			return undefined;
+		}
+		const replay = fresh === undefined;
+		let freshAdmission: ContextAdmission | undefined;
+		// A fragment journaled a moment ago is not in the transcript yet, and it is the
+		// only thing owed: the presence read has nothing to decide, so the delivery
+		// path pays no transcript parse. A replay (no `fresh`) always reads.
+		const onlyFresh = owed.length === 1 && owed[0]?.details.submissionId === fresh;
+		const landed = onlyFresh ? new Set<string>() : landedIds(runtime.sessionFile);
+		// An unreadable transcript is not an empty one: keep the mail rather than
+		// re-deliver fragments whose arrival cannot be checked.
+		if (landed === undefined) return undefined;
+		const keep = owed.filter((mail) => !landed.has(mail.details.submissionId));
+		if (keep.length === 0) {
+			rewriteMail(project, ref.stem, []);
+			return undefined;
+		}
+		const pending = outstanding.get(runtime);
+		for (const mail of keep) {
+			// A steer still queued in pi is not in the transcript yet; it is already
+			// delivered, so another fragment's drain must leave it alone.
+			if (pending?.has(mail.details.submissionId) === true) continue;
+			// The mode is the fragment's, not the caller's: a task starts an idle turn
+			// and steers a running one, a message only joins it. A standalone replay
+			// goes through the control plane so the replayed task's pending turn and
+			// owed answer are tracked; a fresh tool delivery is already tracked by the
+			// caller's own admission.
+			let admission: ContextAdmission | undefined;
+			if (mail.trigger) {
+				const start = (): Promise<ContextAdmission> =>
+					runtime.commands().startWithContextMessage(mail.customType, mail.content, {
+						display: true,
+						details: mail.details,
+					});
+				const bound = boundByRuntime.get(runtime);
+				admission = replay
+					? await control.replayTask(runtime.sessionId, bound, mail.details.kind === "new_task", async () => ({
+							mode: await start(),
+							settlementSeq: bound?.settlementSequence() ?? 0,
+						}))
+					: await start();
+			} else {
+				await runtime.commands().sendContextMessage(mail.customType, mail.content, {
+					display: true,
+					details: mail.details,
+				});
+			}
+			if (mail.details.submissionId === fresh) freshAdmission = admission;
+			let sent = outstanding.get(runtime);
+			if (sent === undefined) {
+				sent = new Set();
+				outstanding.set(runtime, sent);
+			}
+			sent.add(mail.details.submissionId);
+		}
+		rewriteMail(project, ref.stem, keep);
+		return freshAdmission;
+	};
+
+	/** Write one accepted fragment down before it is steered, then drain it in the
+	 * same serialized step. A crash between the two leaves the fragment in the
+	 * journal, which is the whole point: the sender already holds a receipt. */
+	const queueMail = (
+		runtime: SessionRuntime,
+		mail: Omit<JournaledMail, "stem">,
+	): Promise<ContextAdmission | undefined> => {
+		const project = deps.project(runtime.ref.projectId);
+		return serialized(project.id, runtime.ref.stem, async () => {
+			appendMail(project, runtime.ref.stem, mail);
+			return drainJournal(project, runtime.ref, mail.details.submissionId);
+		});
+	};
+
+	/** A task handed to an agent: journaled first, then delivered as pi's
+	 * trigger-turn input, so an idle recipient starts working and a crash replays
+	 * the task as a task rather than as inert context. */
+	const startTask = async (
+		record: ActivationRecord,
+		mail: Omit<JournaledMail, "stem" | "trigger">,
+	): Promise<ContextAdmission> => {
+		const admission = await queueMail(record.runtime, { ...mail, trigger: true });
+		if (admission === undefined) throw new Error("agent task was not admitted");
+		return admission;
+	};
+
 	/** The registry path the controlled-agent adapter's close uses. The registry
 	 * owns disposal and the address bookkeeping, so the adapter only asks. */
-	const agentDeps = { collect: (record: ActivationRecord) => deps.registry.collect(record) };
+	const agentDeps = {
+		collect: (record: ActivationRecord) => deps.registry.collect(record),
+		startTask,
+	};
 
 	const splitModelRef = (value: string): { provider: string; modelId: string } => {
 		const slash = value.indexOf("/");
@@ -292,6 +472,7 @@ export function createAgentCoordinator(deps: AgentCoordinatorDeps): AgentCoordin
 					model: request.model,
 					boundary: forkBoundary,
 				});
+				boundByRuntime.set(record.runtime, agent);
 				// Codex briefs a subagent before its first input: the team contract, which
 				// is what tells the child its final answer leaves to its parent without a
 				// tool call. The envelope alone names only the path. A full fork adds the
@@ -300,10 +481,12 @@ export function createAgentCoordinator(deps: AgentCoordinatorDeps): AgentCoordin
 				const childPolicy = subAgentPolicy(MAX_CONCURRENT_TURNS, forkParent);
 				await runtime.commands().sendContextMessage(POLICY_CUSTOM_TYPE, childPolicy);
 				rearmPolicy(runtime, childPolicy);
-				// The child's first input is Codex's NEW_TASK envelope: it names the
-				// recipient — the child's own canonical path — and the sender, which is
-				// how a subagent learns who and where it is.
-				await agent.prompt(interAgentBody("NEW_TASK", context.path, context.parentPath, request.message));
+				// The child's first input is Codex's NEW_TASK envelope carried as an agent
+				// message: the details name the recipient and sender, so the browser
+				// renders it as a parent message instead of a human prompt. It still
+				// starts the child's first turn through the trigger-turn path.
+				const first = mailEnvelope("NEW_TASK", context.path, context.parentPath, request.message);
+				await agent.startTask(first.content, first.details);
 			} catch (error) {
 				if (agent !== undefined) await agent.close();
 				else if (record !== undefined) await deps.registry.collect(record);
@@ -315,7 +498,20 @@ export function createAgentCoordinator(deps: AgentCoordinatorDeps): AgentCoordin
 		});
 	};
 
-	const control: AgentToolProvider = createAgentControl({
+	/** The public checkpoint: a settlement is where steered mail has either landed
+	 * or been cleared, so the journal is verified against the transcript there.
+	 * The runtime's outstanding set is dropped first: the steer queue is empty at
+	 * that point, so whatever the transcript lacks was really cleared. */
+	const drainMailbox = (ref: SessionRef): void => {
+		if (deps.shuttingDown()) return;
+		void serialized(ref.projectId, ref.stem, () => {
+			const runtime = runtimeAt(ref);
+			if (runtime !== undefined) outstanding.delete(runtime);
+			return drainJournal(deps.project(ref.projectId), ref);
+		}).catch(() => {});
+	};
+
+	const control: AgentControl = createAgentControl({
 		spawn: spawnControlledAgent,
 		// A dormant child is loaded from the address the tree names: the file is the
 		// identity, so a Worker restart or idle collection cannot make a known agent
@@ -334,7 +530,13 @@ export function createAgentCoordinator(deps: AgentCoordinatorDeps): AgentCoordin
 			// than bind a phantom agent that can neither answer nor be spawned again.
 			if (!existsSync(abs) || isEmptyClaim(abs)) return undefined;
 			const record = await deps.registry.open(project, stem, abs);
-			return bindControlledAgent(record, context, agentDeps);
+			const agent = bindControlledAgent(record, context, agentDeps);
+			boundByRuntime.set(record.runtime, agent);
+			// Mail the journal owes this Session may have outlived the runtime that
+			// could not take it. Deliver it before the caller's own fragment, so a
+			// reloaded recipient reads its mail in the order it was accepted.
+			await serialized(project.id, record.ref.stem, () => drainJournal(project, record.ref)).catch(() => {});
+			return agent;
 		},
 		// Every durable address the control plane needs comes from the layout the
 		// Worker owns: a spawner's address for a settlement, the root's for a reply.
@@ -343,22 +545,39 @@ export function createAgentCoordinator(deps: AgentCoordinatorDeps): AgentCoordin
 			stem: stemForAgentPath(session.stem, sessionPath, path),
 		}),
 		// A fragment is Codex's mailbox drain: it lands in the Session's context at
-		// its next request and never starts work on the recipient's behalf.
+		// its next request and never starts work on the recipient's behalf. It is
+		// journaled first and drained, always: whether pi appends it or steers it into
+		// the running turn is pi's decision, and a decision this layer guessed from
+		// the published phase would be one event behind the run it describes.
 		deliver: async (agentId, fragment, address) => {
 			const runtime = runtimeFor(agentId) ?? (address === undefined ? undefined : await loadForDelivery(address));
 			if (runtime === undefined) throw new Error(`agent with id ${agentId} not found`);
-			// Only agent mail is transcript content; the collaboration brief is policy
-			// the model reads and the human does not see.
-			const mail =
-				fragment.kind === "agent_message" ? { display: true, details: fragment.details } : { display: false };
-			await runtime.commands().sendContextMessage(fragment.customType, fragment.content, mail);
-			if (fragment.kind === "policy") rearmPolicy(runtime, fragment.content);
+			if (fragment.kind === "policy") {
+				// Policy is a brief, not mail: the transcript never shows it, it carries no
+				// receipt, and a compaction re-sends it.
+				await runtime.commands().sendContextMessage(fragment.customType, fragment.content, { display: false });
+				rearmPolicy(runtime, fragment.content);
+				return;
+			}
+			await queueMail(runtime, {
+				customType: fragment.customType,
+				content: fragment.content,
+				details: fragment.details,
+				trigger: false,
+			});
 		},
 		// A collected Session has no turn left to steer, so it cannot wake a wait.
 		watchInput: (agentId, listener) => runtimeFor(agentId)?.onInput(listener) ?? (() => {}),
 		// The snapshot a wait compares against after installing its listener: input
 		// admitted in between is still counted, so the wake cannot be lost.
 		inputSequence: (agentId) => runtimeFor(agentId)?.inputSequence() ?? 0,
+		// The root's running turn counts against capacity alongside its children,
+		// and its liveness is the live runtime's phase, read synchronously at claim
+		// time so the claim sees the same truth an agent's `isBusy` reports.
+		isRootRunning: (rootId) => {
+			const runtime = runtimeFor(rootId);
+			return runtime !== undefined && runtime.activity().phase !== "idle";
+		},
 		// The tree root is a Session like any other but holds no control capability,
 		// so its status comes from the runtime and the last execution outcome, not
 		// from a record: a transcript read cannot tell an interrupted root from a
@@ -383,10 +602,15 @@ export function createAgentCoordinator(deps: AgentCoordinatorDeps): AgentCoordin
 			lastOutcomes.set(sessionId, outcome);
 		},
 		// A resumed Session's brief outlives the runtime it was given to, so a new
-		// registration re-arms it here, before the first turn.
+		// registration re-arms it here, before the first turn. A registration is also
+		// the first moment queued mail has somewhere to go — a Session the human
+		// opens receives what its recipient could not take.
 		rearm: (record) => {
 			const briefing = policyBriefings.get(record.ref.sessionId);
 			if (briefing !== undefined) rearmPolicy(record.runtime, briefing);
+			drainMailbox(record.ref);
 		},
+		drainMailbox,
+		agentCollected: (record) => control.agentCollected(record.ref.sessionId, boundByRuntime.get(record.runtime)),
 	};
 }

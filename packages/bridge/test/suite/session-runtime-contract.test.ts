@@ -47,7 +47,7 @@ function stubManager(): Manager & { disposeCount(): number } {
 		setModel: async () => {},
 		setThinkingLevel: async () => {},
 		sendContextMessage: async () => {},
-		startWithContextMessage: async () => {},
+		startWithContextMessage: async () => "started",
 		dispose: async () => {
 			disposed += 1;
 		},

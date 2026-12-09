@@ -9,6 +9,7 @@
 export { DEFAULT_IDLE_GC_MS, DEFAULT_UNFLUSHED_IDLE_GC_MS } from "./actor.ts";
 export type {
 	ActivationAuthorization,
+	ContextAdmission,
 	ContextMail,
 	FieldValue,
 	RuntimeCapability,

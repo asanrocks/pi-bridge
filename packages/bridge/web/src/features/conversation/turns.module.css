@@ -422,6 +422,38 @@
 	word-break: break-word;
 }
 
+/* A parent agent's message borrows the user row's full-bleed geometry but not
+   its blue wash: authorship is stated by the sender/kind header and the
+   collaboration hue, never by shape alone. */
+.agentMailMsg {
+	background: color-mix(in srgb, var(--kind-agent) 10%, var(--color-background));
+	border-top-color: color-mix(in srgb, var(--kind-agent) 35%, transparent);
+	border-bottom-color: color-mix(in srgb, var(--kind-agent) 35%, transparent);
+}
+
+.agentMailHead {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	margin-bottom: 6px;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+}
+
+.agentMailSender {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	color: color-mix(in srgb, var(--kind-agent) 70%, var(--color-foreground));
+}
+
+.agentMailKind {
+	color: var(--color-muted-foreground);
+}
+
+.agentMailTime {
+	margin-left: auto;
+	font-variant-numeric: tabular-nums;
+}
+
 /* The sibling pager reads as one control: two square arrows from the same box
    ladder as the toolbar's other controls, around a count that holds its width
    (tabular figures plus a floor sized for "99 / 99" — 6ch covers four digit

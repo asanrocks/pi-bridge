@@ -277,17 +277,18 @@ windows, so parallel tools count once (the per-batch maximum), not once each.
 An upstream entry type the projection cannot classify becomes an unrecognized
 system turn naming the source type and carrying the raw source entry; an
 extension-owned custom entry becomes an extension turn; a custom message whose
-details carry agent mail (`bridge: "agent_message"`) becomes an agent-message
-turn naming its sender and envelope kind, classified by that data and never by
-parsing the envelope text — except a final answer whose child was spawned on the
-projected path, which is folded onto that spawn's action VM (the join is the
-child's canonical path) and does not get a turn of its own; a named
-non-conversation type (a context edit, a usage record) becomes a hidden
-internal entry. No path entry is dropped, and the entry-kind and turn-kind
-switches are exhaustive, making a new kind a compile error rather than a
-silent omission. A system-role message is a prompt-section diff, not a
-conversation turn: it projects to a system-prompt turn naming the sections it
-changed, with the section text lazy.
+details carry agent mail (`bridge: "agent_message"`) is classified by that data
+and never by parsing the envelope text: mail from an ancestor projects to an
+agent-mail turn at its arrival position, while mail from a sub-agent (or a
+sibling, or a legacy entry without a recipient) becomes a chronological
+agent-message action inside the receiving assistant turn (or a standalone
+system turn with no open assistant turn). Nothing folds into the spawn card
+that created the sender. A named non-conversation type (a context edit, a
+usage record) becomes a hidden internal entry. No path entry is dropped, and
+the entry-kind and turn-kind switches are exhaustive, making a new kind a
+compile error rather than a silent omission. A system-role message is a
+prompt-section diff, not a conversation turn: it projects to a system-prompt
+turn naming the sections it changed, with the section text lazy.
 Consecutive assistant entries merge into one assistant turn. Text does not
 split the turn; the flat
 block sequence preserves text/action order for the renderer.

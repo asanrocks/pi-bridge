@@ -506,6 +506,7 @@ export class AgentSession {
 	private _abortDuringBeforeSettle = false;
 	private _isEmittingAgentSettled = false;
 	private readonly _deferredSettledActions: Array<() => Promise<void>> = [];
+	private readonly _settledEmissionWaiters: Array<() => void> = [];
 
 	private _resourceLoader: ResourceLoader;
 	private _customTools: ToolDefinition[];
@@ -1231,6 +1232,7 @@ export class AgentSession {
 			this._emit({ type: "agent_settled", aborted });
 		} finally {
 			this._isEmittingAgentSettled = false;
+			for (const resolve of this._settledEmissionWaiters.splice(0)) resolve();
 		}
 
 		const deferred = this._deferredSettledActions.splice(0);
@@ -1725,6 +1727,17 @@ export class AgentSession {
 	/** Whether the session is currently processing an agent run or post-run continuation. */
 	get isStreaming(): boolean {
 		return this._isAgentRunActive;
+	}
+
+	/** Whether an agent-settled boundary is being emitted. Sends made during it are deferred. */
+	get isEmittingSettled(): boolean {
+		return this._isEmittingAgentSettled;
+	}
+
+	/** Resolve once the current agent-settled boundary emission has finished. */
+	waitForSettledEmission(): Promise<void> {
+		if (!this._isEmittingAgentSettled) return Promise.resolve();
+		return new Promise((resolve) => this._settledEmissionWaiters.push(resolve));
 	}
 
 	/** Whether the session has no active agent run, compaction, branch summary, retry, or queued continuation. */

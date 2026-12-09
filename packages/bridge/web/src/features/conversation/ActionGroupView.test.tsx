@@ -154,15 +154,17 @@ describe("ActionGroupView — sticky ladder contract", () => {
 		expect(html).toContain("read 2 files");
 	});
 
-	test("a reply is listed in the group, never as its own card", () => {
+	test("a reply is a folded tool-like row in the group, never nested in its spawn card", () => {
 		const collapsed = renderWithReply();
 		expect(collapsed).toContain("read 2 files · 1 reply");
 
 		const expanded = renderWithReply({ groupExpanded: true });
-		// The reply is an attributed block inside the group: short path, kind, payload.
+		// The reply is a tool-shaped row inside the group: short path and kind in
+		// the header, payload folded until asked for.
 		expect(expanded).toContain("scout");
 		expect(expanded).toContain("Final answer");
-		expect(expanded).toContain("found it");
+		expect(expanded).toContain("Expand agent message");
+		expect(expanded).not.toContain("found it");
 	});
 
 	test("a collaboration exchange takes the agent hue on both halves", () => {

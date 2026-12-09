@@ -38,6 +38,11 @@ export const AGENT_MESSAGE_CUSTOM_TYPE = "multi_agent.inter_agent_message";
 /** Which envelope arrived from another agent. */
 export type AgentMessageKind = "message" | "new_task" | "final_answer";
 
+/** Which way an envelope travelled through the tree. Only a message from an
+ * ancestor is an instruction from above; a reply (or a sibling's note) comes
+ * from another agent at or below this Session's own level. */
+export type AgentMessageDirection = "from_parent" | "from_subagent";
+
 /** The settlement an answer reports. `interrupted` is absent: an interrupted
  * turn sends no answer at all. */
 export type AgentSettlementOutcome = "completed" | "errored";
@@ -65,6 +70,18 @@ export interface AgentMessageProvenance {
 	 * its child's canonical path without knowing the Session's own. */
 	readonly recipient?: string;
 	readonly outcome?: AgentSettlementOutcome;
+}
+
+/** Classify a delivered envelope by its canonical paths: a sender whose path is
+ * a segment-boundary prefix of the recipient's is the parent. A legacy entry
+ * without a recipient has no path to compare, so it stays on the sub-agent
+ * (chronological action) side rather than being guessed into the parent turn. */
+export function agentMessageDirection(mail: {
+	readonly sender: string;
+	readonly recipient?: string;
+}): AgentMessageDirection {
+	if (mail.recipient?.startsWith(`${mail.sender}/`)) return "from_parent";
+	return "from_subagent";
 }
 
 /** Read an agent-mail payload. This is the trust boundary for both directions:

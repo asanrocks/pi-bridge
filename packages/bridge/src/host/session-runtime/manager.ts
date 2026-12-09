@@ -196,7 +196,7 @@ export interface Manager {
 	/** Start a turn with the fragment, or steer the running one — Codex's
 	 * `TriggerTurn` delivery. Used for agent messages, which must be visible as
 	 * mail and never as a turn the human supposedly wrote. */
-	startWithContextMessage(customType: string, content: string, mail?: ContextMail): Promise<void>;
+	startWithContextMessage(customType: string, content: string, mail?: ContextMail): Promise<"started" | "steered">;
 	/** Clear all pending steer/follow-up messages from the session queue. */
 	discardSteer(): Promise<void>;
 	/** Compact the context now (pi's manual `compact()`), focusing the summary
@@ -584,9 +584,40 @@ export async function createManager(options: CreateManagerOptions = {}): Promise
 		},
 
 		async startWithContextMessage(customType: string, content: string, mail?: ContextMail) {
-			// `triggerTurn` starts an idle Session and steers a running one, so the
-			// recipient's transcript shows one agent message either way.
-			await session.sendCustomMessage(contextMessage(customType, content, mail), { triggerTurn: true });
+			// A send during pi's agent-settled emission is deferred until that
+			// emission ends. Waiting here keeps the admission below tied to a real
+			// start or steer instead of to the deferred queue's immediate promise.
+			if (session.isEmittingSettled) await session.waitForSettledEmission();
+			const message = contextMessage(customType, content, mail);
+			const steered = session.isStreaming;
+			return new Promise<"started" | "steered">((resolve, reject) => {
+				let settled = false;
+				let stop = (): void => {};
+				const finish = (result?: "started" | "steered", error?: unknown): void => {
+					if (settled) return;
+					settled = true;
+					stop();
+					if (error === undefined) resolve(result ?? (steered ? "steered" : "started"));
+					else reject(error instanceof Error ? error : new Error(String(error)));
+				};
+				stop = session.subscribe((event) => {
+					if (event.type === "agent_start" && !steered) finish("started");
+				});
+				let sending: Promise<void>;
+				try {
+					sending = session.sendCustomMessage(message, { triggerTurn: true });
+				} catch (error) {
+					finish(undefined, error);
+					return;
+				}
+				sending.then(
+					() => {
+						if (steered) finish("steered");
+						else finish("started");
+					},
+					(error) => finish(undefined, error),
+				);
+			});
 		},
 
 		async prompt(text: string, images?: ImageContent[], model?: ModelRef, thinkingLevel?: string) {

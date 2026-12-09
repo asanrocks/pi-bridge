@@ -50,6 +50,10 @@ export type Settlement =
 	| { readonly boundary: "turn" }
 	| { readonly boundary: "execution"; readonly outcome: SessionOutcome };
 
+/** How a trigger-turn delivery was admitted: it started a new execution or
+ * steered the execution already running. */
+export type ContextAdmission = "started" | "steered";
+
 /** Presentation of a context fragment: whether the transcript shows it, and
  * the structured provenance the view projects from. Absent for policy briefs,
  * which the model reads and the human does not see. */
@@ -129,8 +133,9 @@ export interface RuntimeCommands extends SessionCommandSurface {
 	/** Queue a context fragment for the next model request without starting a
 	 * turn; while a turn runs it is steered. Delivered immediately and tracked. */
 	sendContextMessage(customType: string, content: string, mail?: ContextMail): Promise<void>;
-	/** Start a turn with the fragment, or steer the running one. */
-	startWithContextMessage(customType: string, content: string, mail?: ContextMail): Promise<void>;
+	/** Start a turn with the fragment, or steer the running one. Admission-style:
+	 * resolves once the message is accepted, not when a triggered turn settles. */
+	startWithContextMessage(customType: string, content: string, mail?: ContextMail): Promise<ContextAdmission>;
 }
 
 /** One registered observation. Releasing it removes that observer and nothing

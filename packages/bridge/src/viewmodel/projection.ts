@@ -13,11 +13,11 @@
 // are reused so React.memo stays effective across recomputations.
 // ============================================================================
 
-import { parseAgentMessageDetails } from "../core/agent-contract.ts";
+import { agentMessageDirection, parseAgentMessageDetails } from "../core/agent-contract.ts";
 import type { Entry, MessageEntry, ToolResultEntry } from "../core/document/contract.ts";
 import { GIT_STAMP_CUSTOM_TYPE, type GitIdentity, parseGitStampEntry } from "../core/git-stamp.ts";
 import { computeRecoverableTurn } from "../core/recovery.ts";
-import { claimAgentReplies, customMessageText, mailPayload } from "./agent-mail.ts";
+import { customMessageText, mailPayload } from "./agent-mail.ts";
 import type { AssistantBlockVM, InlineGitStamp, TurnRecovery, TurnVM, ViewModel, ViewModelInput } from "./contract.ts";
 import { computeTurnTransitions } from "./git-changes.ts";
 import {
@@ -32,6 +32,7 @@ import { assistantSeals } from "./timing.ts";
 import { resolveLabels } from "./tree.ts";
 import {
 	type BlockRef,
+	buildAgentMailTurn,
 	buildAssistantTurn,
 	buildGitChangeTurn,
 	buildSwitchTurn,
@@ -82,12 +83,6 @@ export function computeViewModel(input: ViewModelInput, previousVM?: ViewModel):
 		input.authoritative !== false && !doc.status.isStreaming && !doc.status.isCompacting
 			? computeRecoverableTurn(doc)
 			: null;
-
-	// A child's final answer belongs to the spawn card that created it; the
-	// answer's own row is skipped. The claim needs the spawn's lazy `arguments`,
-	// so before they land the mail keeps its own row — the fallback is the
-	// previous rendering, never a dropped entry.
-	const { byAction: agentReplies, claimed: claimedAgentMail } = claimAgentReplies(path);
 
 	const { turns: prevTurns, blocks: prevBlocks } = indexPreviousVM(previousVM);
 	// Context usage along the leaf path, one reading per turn: the tracker owns
@@ -174,7 +169,6 @@ export function computeViewModel(input: ViewModelInput, previousVM?: ViewModel):
 			pendingGitStamps,
 			turnRecovery,
 			input.expandedActions,
-			agentReplies,
 		);
 		turns.push(t);
 		pending = [];
@@ -328,16 +322,28 @@ export function computeViewModel(input: ViewModelInput, previousVM?: ViewModel):
 			}
 			case "custom_message": {
 				// Agent mail: an inter-agent envelope the human can audit, classified by
-				// its structured details rather than by parsing the body.
+				// its structured details rather than by parsing the body. Direction picks
+				// the surface: a parent's message is a user-like turn at its arrival
+				// position; mail from a sub-agent (or a sibling, or a legacy entry with no
+				// recipient to compare) stays chronological in the action list.
 				const mail = entry.display ? parseAgentMessageDetails(entry.details) : undefined;
 				if (mail !== undefined) {
-					// A final answer the spawn card owns renders inside that card, so it is
-					// invisible at its path position and does not split the assistant turn.
-					if (claimedAgentMail.has(entry.id)) break;
-					// Other mail joins the turn that received it: the reply belongs to the
-					// action list, not to a turn of its own. Only when no assistant turn is
-					// open — the Session has not answered since the human's last prompt —
-					// is there nothing to fold into, and the row stands alone.
+					const body = mailPayload(customMessageText(entry));
+					if (agentMessageDirection(mail) === "from_parent") {
+						flushSwitchTurn();
+						flushPending();
+						turns.push(
+							buildAgentMailTurn(entry, turns.length, prevTurns, {
+								sender: mail.sender,
+								mailKind: mail.kind,
+								body,
+								...(mail.outcome === undefined ? {} : { outcome: mail.outcome }),
+							}),
+						);
+						break;
+					}
+					// Sub-agent mail joins the turn that received it: it is an action in
+					// the list, never folded into the spawn card that created the child.
 					if (pending.length > 0) {
 						pending.push({ kind: "agent", entry });
 						break;
@@ -347,7 +353,8 @@ export function computeViewModel(input: ViewModelInput, previousVM?: ViewModel):
 						buildSystemTurn(entry, turns.length, "agent_message", undefined, prevTurns, entry, {
 							agentSender: mail.sender,
 							agentKind: mail.kind,
-							agentBody: mailPayload(customMessageText(entry)),
+							agentBody: body,
+							...(mail.outcome === undefined ? {} : { agentOutcome: mail.outcome }),
 						}),
 					);
 					break;

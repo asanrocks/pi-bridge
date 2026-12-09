@@ -1,10 +1,8 @@
-// AgentMessageCard — one folded answer inside the spawn card that owns it.
-// A standalone message renders as `AgentMailBlock`; this row is the answer a
-// child sent the call that created it, so it folds like a tool card: the header
-// names the child and the settlement, and the body — the answer's payload, never
-// the envelope's transport header — stays closed until asked for. Folded because
-// a `FINAL_ANSWER` carries the sender's whole turn, and unfolding it would push
-// the spawn call off screen.
+// AgentMessageCard — one message received from a sub-agent, rendered as a
+// folded tool-like row at its arrival position in the action list. The header
+// names the sender and the envelope kind (or settlement), and the body — the
+// payload, never the envelope's transport header — stays closed until asked for.
+// It is never nested into the spawn card that created the sender.
 
 import { memo, useState } from "react";
 import type { AgentMessageKind } from "../../../../src/core/agent-contract.ts";
@@ -20,9 +18,9 @@ const KIND_LABEL: Record<AgentMessageKind, string> = {
 	final_answer: "Final answer",
 };
 
-/** The folded row's label: the envelope kind, or the settlement a final answer
- * reported. One function so a message row in the action list and a standalone
- * row name the same envelope alike. */
+/** The row's label: the envelope kind, or the settlement a final answer
+ * reported. One function so every sub-agent mail row names the same envelope
+ * alike. */
 export function agentKindLabel(kind: AgentMessageKind | undefined, outcome?: "completed" | "errored"): string {
 	if (kind === undefined) return "Agent message";
 	if (kind === "final_answer" && outcome === "errored") return "Errored";
@@ -48,7 +46,7 @@ export const AgentMessageCard = memo(function AgentMessageCard({
 	const headerLine = [displayAgentPath(sender), label].filter((part) => part !== "").join(" · ");
 	return (
 		<div className={`${actionStyles.action} ${isDimmed ? styles.msgDimmed : ""}`} data-kind="agent">
-			<div className={actionStyles.actionHead}>
+			<div className={actionStyles.actionHead} data-sticky-head>
 				<button
 					type="button"
 					className={actionStyles.actionCollapsed}
