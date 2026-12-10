@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import type { DaemonInfo, Entry, ProjectInfo, SessionInfo } from "../../../../src/model/index.ts";
 import { addressKeyOf } from "./protocol.ts";
 import { createClientStore } from "./store.ts";
-import { type BrowserTarget, lastBrowsedFile, resolveRenderLeafTarget } from "./ui.ts";
+import { type BrowserTarget, browserMemoryOf, resolveRenderLeafTarget } from "./ui.ts";
 
 /** One daemon aggregate frame (a `getDaemonInfo` baseline or a
  * `daemon_info_changed` push): the store applies the whole snapshot. */
@@ -660,7 +660,7 @@ describe("unread completions", () => {
 	});
 });
 
-describe("the browser's last file", () => {
+describe("the browser's memory", () => {
 	function seeded() {
 		const store = createClientStore();
 		store.getState().applyDaemonInfo(
@@ -677,34 +677,53 @@ describe("the browser's last file", () => {
 		store.getState().openBrowser({ state: "worktree", tree: "all", presentation: "file", ...target });
 	}
 
-	it("a file read is remembered under the Project, root included", () => {
+	it("remembers the target under the Project, line anchor dropped", () => {
 		const store = seeded();
 		// A file outside the Project keeps its own directory as the root.
-		browse(store, { root: "/elsewhere", path: "/elsewhere/x.ts" });
-		expect(lastBrowsedFile(store.getState())).toEqual({ root: "/elsewhere", path: "/elsewhere/x.ts" });
+		browse(store, { root: "/elsewhere", path: "/elsewhere/x.ts", line: 12 });
+		expect(browserMemoryOf(store.getState())).toEqual({
+			target: { root: "/elsewhere", path: "/elsewhere/x.ts", state: "worktree", tree: "all", presentation: "file" },
+			expanded: [],
+			collapsed: [],
+		});
 	});
 
-	it("a target with no file keeps the memory instead of erasing it", () => {
+	it("re-points the memory to the latest view, a directory-only one included", () => {
 		const store = seeded();
 		browse(store, { root: "/repo", path: "/repo/src/a.ts" });
 		browse(store, { root: "/repo" });
-		expect(lastBrowsedFile(store.getState())).toEqual({ root: "/repo", path: "/repo/src/a.ts" });
+		expect(browserMemoryOf(store.getState())?.target.path).toBeUndefined();
 	});
 
-	it("each Project resumes its own file", () => {
+	it("each Project keeps its own memory", () => {
 		const store = seeded();
 		browse(store, { root: "/repo", path: "/repo/src/a.ts" });
 		store.getState().setCurrentSession("other", "b");
-		expect(lastBrowsedFile(store.getState())).toBeNull();
+		expect(browserMemoryOf(store.getState())).toBeNull();
 		browse(store, { root: "/other", path: "/other/y.ts" });
 		store.getState().setCurrentSession("proj", "a");
-		expect(lastBrowsedFile(store.getState())).toEqual({ root: "/repo", path: "/repo/src/a.ts" });
+		expect(browserMemoryOf(store.getState())?.target).toEqual({
+			root: "/repo",
+			path: "/repo/src/a.ts",
+			state: "worktree",
+			tree: "all",
+			presentation: "file",
+		});
+	});
+
+	it("keeps the tree expansion across a close and a re-point", () => {
+		const store = seeded();
+		browse(store, { root: "/repo", path: "/repo/src/a.ts" });
+		store.getState().rememberBrowserTree(["/repo/src"], ["/repo"]);
+		store.getState().closeBrowser();
+		browse(store, { root: "/repo", path: "/repo/src/b.ts" });
+		expect(browserMemoryOf(store.getState())).toMatchObject({ expanded: ["/repo/src"], collapsed: ["/repo"] });
 	});
 
 	it("the Launcher has no Project to resume in", () => {
 		const store = seeded();
 		browse(store, { root: "/repo", path: "/repo/src/a.ts" });
 		store.getState().clearCurrentSession();
-		expect(lastBrowsedFile(store.getState())).toBeNull();
+		expect(browserMemoryOf(store.getState())).toBeNull();
 	});
 });

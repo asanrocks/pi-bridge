@@ -406,8 +406,17 @@ export interface GitDiffFileStat {
 	binary: boolean;
 	/** True for an untracked (new, unstaged) file, which git's own diff
 	 * excludes and the host lists separately. The client fetches its content
-	 * through the payload verb like any other path (the old side is absent). */
+	 * through the payload verb like any other path (the old side is absent).
+	 * `additions` is the host's line count of the file (it has no old side) and
+	 * stays 0 when the file was too large to count. */
 	untracked?: boolean;
+}
+
+/** The repository's HEAD as one directive query saw it. `branch` is null for
+ * a detached HEAD, which is a value rather than a failure. */
+export interface GitHead {
+	oid: string;
+	branch: string | null;
 }
 
 // ── Repository browser: directory listing over one state (ADR 14) ────────
@@ -433,10 +442,11 @@ export interface DirectoryListing {
 }
 
 /** Diff two review states under an absolute directory (ADR 14). This is the
- * *directive* query: it returns the file list, statuses, and line counts, and
- * never patch text. Content comes from `readFile` per file, so the renderer
- * diffs whole snapshots rather than parsing git's patch format. Paths are
- * relative to `directory`, which also scopes the result to that subtree. */
+ * *directive* query: it returns the file list, statuses, line counts, and the
+ * repository's HEAD, and never patch text. Content comes from `readFile` per
+ * file, so the renderer diffs whole snapshots rather than parsing git's patch
+ * format. Paths are relative to `directory`, which also scopes the result to
+ * that subtree. */
 export type GitDiffRequest = RpcPayloadFor<"gitDiff">;
 
 export type GitDiffReply = RpcReplyFor<"gitDiff">;

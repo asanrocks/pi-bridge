@@ -937,21 +937,30 @@ control, and the backdrop close it; read-only). Every entry point opens this sam
 different target — a Markdown link or a tool card opens one file with the full
 tree, a turn menu or a git card's `Review` control opens a changed-files
 review, and the two chrome entries (the TopBar repository menu and the Project
-home's `Browse files` link) resume the file the Project last read, else open
-its worktree with
-nothing selected. The browser is not a Session-scoped route: it is ephemeral
-chrome, closed by an address change like the panes — which is why that
-remembered file lives in the store, keyed by Project cwd: it is chrome state,
-and a Project switch and back resumes its own file instead of the last one read
-anywhere. A resume is a suggestion, not a promise: a path that no longer exists
-renders the absent pane. Selecting the tree's root row clears the selection
-(back to "Select a file to read it."), because a directory row only folds and
-the remembered file would otherwise be the only state the tree can show.
+home's `Browse files` link) resume the target the Project last showed, else open
+its worktree with nothing selected. The browser is not a Session-scoped route:
+it is ephemeral chrome, closed by an address change like the panes — which is
+why that memory lives in the store, keyed by Project cwd: it is chrome state,
+and a Project switch and back resumes its own view instead of the last one
+opened anywhere. The memory is the target itself (state pair, tree scope,
+presentation, sort) plus the tree's expansion, so a dismissal and a reopen land
+on the same review rather than folding back to "browse one file"; the line
+anchor is not part of it, because `path:98` belongs to the link that opened it.
+A resume is a suggestion, not a promise: a path or commit that no longer exists
+renders the pane's neutral explanation. The tree's own scroll offset is not
+kept — a pixel position goes stale as soon as a listing changes — so the
+resumed selection is revealed instead, centred in the tree once its ancestors
+have loaded. Selecting the tree's root row clears the selection (back to
+"Select a file to read it."), because a directory row only folds and the
+selection would otherwise be the only state the tree can show.
 
 The header names the task, not the endpoint pair. Four surfaces fall out of
 the target: **Files** (no baseline — one state read in the full tree, with the
 single state selector and the root path as its detail); **Working changes** (a
-worktree content state, described `since <baseline>`); **Commit changes** (a
+worktree content state, described `since <baseline>`, or — when the baseline is
+`HEAD` — by the branch and commit the worktree sits on, `main @ a1b2c3d`, which
+the directive reads with the file list; `HEAD` is resolved at query time, so the
+pair stays symbolic while the header still names the ref); **Commit changes** (a
 pinned commit against its base, led by the commit id and subject); and a
 **recorded transition** (a git-stamp window, titled by its origin — the turn's
 first line or the commit subject — with the pair as metadata). A detail line
@@ -966,10 +975,17 @@ the browser was opened on. A worktree endpoint also refetches when a turn
 settles, so the view tracks the agent without polling. Review-scoped diff
 controls live with the content they act on, in a bar above the sections:
 `Expand files` and `Expand all lines` (the latter replaces the diff's three
-context lines with the complete diff, from contents that are already fetched).
-The `Review` toggle switches between the stacked sections and one selected
-file, and the changed-files tree scope is the tree pane's own label, which
-toggles between the full tree and the changed tree when a baseline exists.
+context lines with the complete diff, from contents that are already fetched),
+the line-wrap toggle (the same `cardWrap` preference the tool cards and the
+file pane share, so a choice made in one surface holds in the others),
+plus the section order: `By path` is git's own order, `By changes` reorders the
+same list by churn with the largest file first, and each section head carries a
+bar of its churn against the list's largest, so the files that moved most are
+visible without opening one. The order is a target field, so it survives a
+re-point and a Project switch. The `Review` toggle switches between the stacked
+sections and one selected file, and the changed-files tree scope is the tree
+pane's own label, which toggles between the full tree and the changed tree when
+a baseline exists.
 
 The tree has two scopes. The full tree lists one directory per expansion
 (`listDirectory`), lazily, so a large repository costs one query per opened
@@ -991,8 +1007,9 @@ the panel edge, and the browser's rows and chrome grow under a coarse pointer
 like every other control in the app.
 
 The wire is split by role, exactly as the old review surface was. `gitDiff` is
-the *directive*: one call supplies the per-file list, statuses, and ± counts
-and no patch text at all. `readFile` is the *payload*: the file pane reads one
+the *directive*: one call supplies the per-file list, statuses, ± counts, and
+the repository's HEAD (branch and commit) for the header, and no patch text at
+all. `readFile` is the *payload*: the file pane reads one
 path at the read state, and each review section fetches that file's content at
 each end of the pair and diffs the two snapshots in the client with the shared
 diff-line spec — so syntax highlighting, word-level inline diffs, the dual
@@ -1004,15 +1021,19 @@ the grammars this client can load (a test pins every mapped id to that set).
 A path the table does not know renders as plain text rather than a guessed
 grammar. There is no unified-patch parser. A fetch that fails, or a snapshot
 the host truncated (which would diff as a phantom tail), says so instead of
-rendering a wrong diff. Untracked files are listed by the directive (without
-counts) and always fetch their content on expand; when the host capped the
+rendering a wrong diff. Untracked files are listed by the directive with the
+lines they add: git's own diff never reports a path it does not track, so the
+host reads the file and counts it, and a file past the read cap (the same cap
+that would refuse its diff) shows `new` instead of a prefix presented as a
+total. They always fetch their content on expand. When the host capped the
 untracked list or the changed-file list, the remainder is stated rather than
 hidden.
 
 A review section shows its path (the rename source struck through), binary
-note, and ± counts in the diff tint colors, and expands to the diff — or, with
-its `file` control, to the whole file at the read state through the shared file
-body. Clicking a changed file in the tree scrolls to and opens its section, so
+note, and ± counts in the diff tint colors — a zero side is omitted rather than
+printed as `−0`, because a count that is absent should not read as one — and
+expands to the diff, or, with its `file` control, to the whole file at the read
+state through the shared file body. Clicking a changed file in the tree scrolls to and opens its section, so
 the tree is navigation over one stacked list rather than a filter; as the list
 scrolls, the highlighted node follows the section being read. Sections are
 collapsed by default, and `Expand files` / `Collapse files` toggles the whole
@@ -1539,6 +1560,13 @@ for new buttons, chips, action rows, and Markdown hosts.
   between two surfaces — a field, a portal, a card, a thumbnail; the one other
   boundary is the control that carries words (see
   [Iconography and control surfaces](#iconography-and-control-surfaces)).
+- **The code plane is its own surface.** Diffs and whole-file views sit on
+  `--color-diff-bg` — white in light, one step below the page in dark — because
+  the row tints composite over it: over a warm page tone every row carries the
+  tint and the ± delta stops reading as one. The diff's collapsed-run band is
+  `--color-muted`, a recess inside the diff, never the brighter raised tier. The
+  row tint strength is `--diff-tint` (11% light, 14% dark), stronger than
+  `--action-tint` because a diff line carries the delta on its fill alone.
 
 ### Row states
 
@@ -2130,7 +2158,7 @@ grouping by the verb alone is how the composer's `Cancel` and a dialog footer's
 | Surface | Control | Why words rather than a glyph |
 | --- | --- | --- |
 | File browser header | `Review`, `File`/`Diff`, `Changed (3)`/`All files`, `Compare…`, `Refresh` | The words name which rendering, which state pair, or which read is being re-run. No glyph distinguishes two renderings of the same object without inventing a vocabulary for it, and a lone circular arrow among four text chips in one header would be the only glyph in the row. |
-| File browser review bar | `Collapse files`/`Expand files` | A second chevron pair in the same bar collides with the lines toggle below it; the words are the only thing carrying the scope. |
+| File browser review bar | `Collapse files`/`Expand files`; the all-lines and wrap glyphs | The bulk fold keeps words: a chevron pair for it would collide with the all-lines toggle beside it, and its scope (every section) is what a glyph cannot carry. The two rendering toggles are glyphs because they reuse the card toolbar's icon vocabulary and act on the diff already on screen. |
 | Tool card | the `Full output` chip, the uncommitted count | Values, not actions. |
 | Sidebar folder, dead-turn error row | `Load failed — retry`, `Send "Continue."`, the recovery bar's `Retry` and `Edit` | The label is the mechanism: it says what will happen (`Retry` re-requests from a clean boundary, `Send "Continue."` adds a turn, `Edit` forks and resends), and that difference is the whole reason the row exists. This is why the recovery row is words even though the turn header draws `Edit` as a pencil. |
 | Dialog footer | `Cancel`, `Done`, `Open link`, `Open comparison` | A footer is a decision surface rather than a tool surface: two verbs of unequal emphasis, where both must be the same kind of thing. The composer's own `Cancel` is the close glyph instead, because that card already draws "abandon what is in here" that way for steers and attachments. |
@@ -2202,8 +2230,8 @@ pre-stylesheet canvas and native widgets on the OS side instead of flashing
 white. Aliases (`--color-card`, `--kind-*`, `--color-think`) appear only in
 `@theme` and resolve through whatever the dark block moved.
 `scripts/check-bridge-styling-tokens.mjs` enforces the pairing: every
-literal-valued `--color-*`, `--shadow-*`, and `--action-tint` in `@theme` needs
-a dark counterpart, every dark declaration must exist in `@theme`, every
+literal-valued `--color-*`, `--shadow-*`, `--action-tint`, and `--diff-tint` in
+`@theme` needs a dark counterpart, every dark declaration must exist in `@theme`, every
 `var(--x)` reference must resolve, and `prefers-color-scheme` may appear only in
 `app/index.css` — a feature module branching on it could disagree with the rest
 of the app.
@@ -2250,8 +2278,8 @@ dark backdrop rather than dimmed from the light one. Accents and status invert
 direction: `--color-on-accent` becomes dark ink, `--color-error-hover`
 brightens rather than darkens, and the status hues move up in lightness so they
 clear AA as text (they are dots in light, but diff lines and error rows here).
-`--action-tint` rises from 6% to 7% because alpha compositing over near-black
-moves luminance less per unit alpha. Every text pair clears 4.5:1, the thinking
+`--action-tint` rises from 6% to 7% — and `--diff-tint` from 11% to 14% — because
+alpha compositing over near-black moves luminance less per unit alpha. Every text pair clears 4.5:1, the thinking
 marks clear 3:1, and the elevation step is preserved.
 
 ## Keyboard and Notifications

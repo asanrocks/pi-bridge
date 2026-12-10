@@ -194,9 +194,11 @@ streaming and pending-steer state, which is the deliberate cross-slice seam.
 The UI slice contains ephemeral view state: `focusedTurnId`, action and detail
 expansion sets, `cardWrap` and `cardMarkdown`, frozen action-group and action
 sets, `pullTick`, the rendered-leaf override, history, the browser target and
-the last file each Project browsed (`lastFile`, keyed by Project cwd — the
-browser is chrome, so the two chrome entry points resume it), and toast
-notifications. Expansion keys use
+each Project's browser memory (`browserMemory`: the last target it showed — minus
+the line anchor — plus the tree's expansion and collapsed sets, keyed by Project
+cwd. The browser is chrome, so the two chrome entry points resume that target,
+and a close would otherwise fold the tree back to its root because the portal
+unmounts), and toast notifications. Expansion keys use
 the first action's entry and block index; action keys use the entry and block
 index. Manual toggles add keys to the corresponding frozen set, preventing
 streaming auto-expansion from overriding user intent. Sealing keeps an entry's

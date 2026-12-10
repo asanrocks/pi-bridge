@@ -29,9 +29,18 @@ export const MAX_DIFF_FILES = 2000;
 /** Cap on untracked files one review directive lists. git's own diff omits
  * untracked paths, so the host enumerates them separately; the count is
  * bounded and the remainder reported as `untrackedOmitted` rather than
- * silently dropped. Untracked entries carry no line counts — content comes
- * from the payload fetch, so no per-file `--no-index` spawn is needed. */
+ * silently dropped. Their `+N` is counted by reading the file (git will not
+ * count a path it does not track), which is why the read is budgeted: a
+ * directive never reads more than this many bytes of untracked content, and a
+ * file past the budget reports no count instead of a prefix presented as a
+ * total. */
 export const MAX_UNTRACKED_FILES = 200;
+
+/** Total bytes one directive spends counting untracked lines. Reads are
+ * synchronous and bounded per file by `MAX_READ_FILE_BYTES` (a file larger
+ * than that cannot render as a diff either), so this is a wall-clock guard for
+ * a pathological untracked set, not a memory one. */
+export const MAX_UNTRACKED_COUNT_BYTES = 8 * 1024 * 1024;
 
 /** Cap on entries one directory listing returns; the remainder is reported
  * through `omitted`. */

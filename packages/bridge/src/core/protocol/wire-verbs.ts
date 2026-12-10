@@ -34,6 +34,7 @@ import {
 	directoryListingProperties,
 	fileSnapshotProperties,
 	GitDiffFileStatSchema,
+	GitHeadSchema,
 	JsonSchema,
 	PrefixCursorSchema,
 	PulledValueSchema,
@@ -454,6 +455,9 @@ export const GitBaseReplySchema = closedObject({ ...okEnvelope, baseline: Type.S
 export const GitDiffReplySchema = closedObject({
 	...okEnvelope,
 	files: Type.Array(GitDiffFileStatSchema),
+	/** The repository's HEAD at query time: the branch and ref the header
+	 * names. Null for an unborn HEAD (no commits yet). */
+	head: Type.Union([GitHeadSchema, Type.Null()]),
 	/** Changed files left out by the host's list cap. Present only when some
 	 * were left out, so the review can report a partial list honestly. */
 	filesOmitted: Type.Optional(Type.Number()),

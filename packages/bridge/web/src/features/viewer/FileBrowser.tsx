@@ -23,15 +23,22 @@
 // ============================================================================
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { DirectoryEntry, GitDiffFileStat, GitDiffFileStatus, SnapshotFile } from "../../../../src/model/index.ts";
+import type {
+	DirectoryEntry,
+	GitDiffFileStat,
+	GitDiffFileStatus,
+	GitHead,
+	SnapshotFile,
+} from "../../../../src/model/index.ts";
 import { baseName, isUnder, parentDirectory } from "../../infra/lib/paths.ts";
 import { formatWhen } from "../../infra/lib/time.ts";
 import { useMediaQuery } from "../../infra/lib/useMediaQuery.ts";
 import { useNow } from "../../infra/lib/useNow.ts";
 import { gitDiffRpc, listDirectoryRpc, readFileRpc } from "../../infra/net/index.ts";
+import { browserMemoryOf } from "../../infra/state/index.ts";
 import { useStore, useViewModel } from "../../infra/state/react.ts";
 import { FileContent } from "../../render/FileContent.tsx";
-import { CaretIcon, ChevronDownIcon, ChevronUpIcon, CloseIcon } from "../../render/icons.tsx";
+import { CaretIcon, ChevronDownIcon, ChevronUpIcon, CloseIcon, WrapIcon } from "../../render/icons.tsx";
 import { highlightLanguageFor } from "../../render/lang.ts";
 import { DiffSections } from "../conversation/tools/DiffSections.tsx";
 import { browserHeading } from "./browserHeading.ts";
@@ -41,6 +48,7 @@ import { CompareMenu } from "./CompareMenu.tsx";
 import { collectDiffStates, isPinnedCommit } from "./diffStates.ts";
 import styles from "./FileBrowser.module.css";
 import { FileTree, type TreeNode } from "./FileTree.tsx";
+import { reviewChurn, reviewScale, sortReviewFiles } from "./reviewOrder.ts";
 import { StatePicker } from "./StatePicker.tsx";
 import viewerStyles from "./Viewer.module.css";
 
@@ -54,6 +62,8 @@ type Directive =
 			filesOmitted: number;
 			untrackedOmitted: number;
 			asOf: string;
+			/** The repository's HEAD at read time, for the header's branch and ref. */
+			head: GitHead | null;
 	  };
 
 /** One section's fetched pair, diffed in the client. */
@@ -97,9 +107,19 @@ function sideText(file: SnapshotFile): string | null {
 	return file.content;
 }
 
+/** One file's ± counts, as the section head shows them, additions first so the
+ * numbers read in the same order as the bar's green-then-red fill. A zero side
+ * is omitted: git reports `0` on every added or deleted file, and `+0 −0` reads
+ * like a count when it is the absence of one. An untracked file has no old
+ * side, so it shows its added lines, or `new` when the host could not count it
+ * (a file past the read cap). */
 function formatCounts(f: GitDiffFileStat): { add: string; del: string } {
 	if (f.binary) return { add: "bin", del: "" };
-	return { add: `+${f.additions}`, del: `−${f.deletions}` };
+	if (f.untracked) return { add: f.additions > 0 ? `+${f.additions}` : "new", del: "" };
+	return {
+		add: f.additions > 0 ? `+${f.additions}` : "",
+		del: f.deletions > 0 ? `−${f.deletions}` : "",
+	};
 }
 
 /** Context lines with "Expand all lines" off; effectively unlimited on. */
@@ -112,7 +132,9 @@ export const FileBrowser = memo(function FileBrowser() {
 	const closeBrowser = useStore((s) => s.closeBrowser);
 	const openBrowser = useStore((s) => s.openBrowser);
 	const adoptBrowserPath = useStore((s) => s.adoptBrowserPath);
+	const rememberBrowserTree = useStore((s) => s.rememberBrowserTree);
 	const cardWrap = useStore((s) => s.cardWrap);
+	const toggleCardWrap = useStore((s) => s.toggleCardWrap);
 	// The settle signal (leafId) and the streaming flag: a worktree-valued target
 	// refetches when a turn settles, never per streamed entry.
 	const leafId = useStore((s) => s.document.status.leafId);
@@ -140,6 +162,24 @@ export const FileBrowser = memo(function FileBrowser() {
 	const presentation = browser?.presentation ?? "file";
 	const selectedPath = browser?.path;
 	const line = browser?.line;
+	const sort = browser?.sort ?? "path";
+	// The tree's expansion belongs to the Project's browser memory, not to this
+	// component: the portal unmounts on close (and the store tears it down on an
+	// address change), so a local set would fold the tree back to its root on
+	// every dismissal. The arrays are what the store holds; the sets are the
+	// render-time view of them.
+	const memory = useStore(browserMemoryOf);
+	const treeExpanded = useMemo(() => new Set(memory?.expanded ?? []), [memory]);
+	// The changed tree's children are prebuilt, so it tracks the inverse: the
+	// directories the user collapsed. One set per scope keeps each semantic
+	// obvious rather than overloading one with two meanings.
+	const collapsedDirs = useMemo(() => new Set(memory?.collapsed ?? []), [memory]);
+	const rememberTree = useCallback(
+		(nextExpanded: Set<string>, nextCollapsed: Set<string>) => {
+			rememberBrowserTree([...nextExpanded], [...nextCollapsed]);
+		},
+		[rememberBrowserTree],
+	);
 
 	const [directive, setDirective] = useState<Directive>({ status: "loading" });
 	const [dirs, setDirs] = useState<Map<string, DirectoryEntry[]>>(new Map());
@@ -147,11 +187,6 @@ export const FileBrowser = memo(function FileBrowser() {
 	// leaves no entry) so the node stays expandable — the next toggle retries —
 	// and the tree can report the failure instead of showing an empty directory.
 	const [dirErrors, setDirErrors] = useState<Set<string>>(new Set());
-	const [treeExpanded, setTreeExpanded] = useState<Set<string>>(new Set());
-	// The changed tree's children are prebuilt, so it tracks the inverse: the
-	// directories the user collapsed. One set per scope keeps each semantic
-	// obvious rather than overloading one with two meanings.
-	const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set());
 	const [filePane, setFilePane] = useState<FilePane>({ status: "loading" });
 	const [fileDiff, setFileDiff] = useState<Payload | null>(null);
 	const [payloads, setPayloads] = useState<Map<string, Payload>>(new Map());
@@ -165,6 +200,7 @@ export const FileBrowser = memo(function FileBrowser() {
 	const [visibleSection, setVisibleSection] = useState<string | null>(null);
 	const requestRef = useRef(0);
 	const contentRef = useRef<HTMLDivElement>(null);
+	const treePaneRef = useRef<HTMLElement>(null);
 	// Section payloads with a fetch in flight, so the approach prefetch and a
 	// click in the same frame cannot request the same pair twice.
 	const inflightSections = useRef<Set<string>>(new Set());
@@ -178,9 +214,9 @@ export const FileBrowser = memo(function FileBrowser() {
 		setTreeOpen(!narrow);
 	}, [narrow]);
 
-	const fetchDirective = useCallback(async (dir: string, base: string, head: string, request: number) => {
+	const fetchDirective = useCallback(async (dir: string, base: string, reviewed: string, request: number) => {
 		const key = sessionKeyRef.current;
-		const reply = await gitDiffRpc(dir, base, head);
+		const reply = await gitDiffRpc(dir, base, reviewed);
 		if (request !== requestRef.current || key !== sessionKeyRef.current) return;
 		if (reply === null) {
 			setDirective({
@@ -197,6 +233,7 @@ export const FileBrowser = memo(function FileBrowser() {
 			files: reply.files ?? [],
 			filesOmitted: reply.filesOmitted ?? 0,
 			untrackedOmitted: reply.untrackedOmitted ?? 0,
+			head: reply.head,
 			asOf: new Date().toISOString(),
 		});
 	}, []);
@@ -314,8 +351,6 @@ export const FileBrowser = memo(function FileBrowser() {
 		const request = ++requestRef.current;
 		setDirs(new Map());
 		setDirErrors(new Set());
-		setTreeExpanded(new Set());
-		setCollapsedDirs(new Set());
 		setPayloads(new Map());
 		setFileViews(new Map());
 		setSectionsOpen(new Set());
@@ -329,6 +364,7 @@ export const FileBrowser = memo(function FileBrowser() {
 				files: [],
 				filesOmitted: 0,
 				untrackedOmitted: 0,
+				head: null,
 				asOf: new Date().toISOString(),
 			});
 		} else {
@@ -441,7 +477,8 @@ export const FileBrowser = memo(function FileBrowser() {
 	}, [isOpen, line, filePane.status]);
 
 	// A file link can point deep into the tree: expand and load its ancestors
-	// so the selection is visible where it lives.
+	// so the selection is visible where it lives. The expansion is the Project's
+	// remembered one, so a directory opened in an earlier visit stays open.
 	useEffect(() => {
 		if (!isOpen || treeMode !== "all" || root === "" || selectedPath === undefined) return;
 		if (!isUnder(root, selectedPath)) return;
@@ -449,14 +486,13 @@ export const FileBrowser = memo(function FileBrowser() {
 		for (let dir = parentDirectory(selectedPath); dir !== root && isUnder(root, dir); dir = parentDirectory(dir)) {
 			ancestors.push(dir);
 		}
-		if (ancestors.length === 0) return;
-		setTreeExpanded((prev) => {
-			const next = new Set(prev);
-			for (const dir of ancestors) next.add(dir);
-			return next;
-		});
-		for (const dir of ancestors) void fetchDirectory(dir, state, requestRef.current);
-	}, [selectedPath, root, treeMode, state, isOpen, fetchDirectory]);
+		const missing = ancestors.filter((dir) => !treeExpanded.has(dir));
+		if (missing.length === 0) return;
+		const next = new Set(treeExpanded);
+		for (const dir of missing) next.add(dir);
+		rememberTree(next, collapsedDirs);
+		for (const dir of missing) void fetchDirectory(dir, state, requestRef.current);
+	}, [selectedPath, root, treeMode, state, isOpen, fetchDirectory, treeExpanded, collapsedDirs, rememberTree]);
 
 	useEffect(() => {
 		if (!isOpen) return;
@@ -530,29 +566,50 @@ export const FileBrowser = memo(function FileBrowser() {
 	// file presentation highlights the selection.
 	const treeSelection = presentation === "review" ? (visibleSection ?? selectedPath) : selectedPath;
 
+	// The tree's own scroll is not part of the memory (a pixel offset goes stale
+	// when the listing changes), so a resumed selection is revealed instead: the
+	// row may only exist after its ancestors have loaded, so this retries across
+	// frames for a bounded window, exactly like the file pane's line anchor.
+	useEffect(() => {
+		if (!isOpen || !treeOpen || selectedPath === undefined) return;
+		const deadline = Date.now() + 2000;
+		let raf = 0;
+		const reveal = () => {
+			const pane = treePaneRef.current;
+			const row = pane?.querySelector<HTMLElement>(`[data-path="${CSS.escape(selectedPath)}"]`);
+			if (pane !== null && row !== undefined && row !== null) {
+				const paneRect = pane.getBoundingClientRect();
+				const rowRect = row.getBoundingClientRect();
+				if (rowRect.top < paneRect.top || rowRect.bottom > paneRect.bottom) {
+					pane.scrollTop += rowRect.top - paneRect.top - (pane.clientHeight - rowRect.height) / 2;
+				}
+				return;
+			}
+			if (Date.now() < deadline) raf = requestAnimationFrame(reveal);
+		};
+		raf = requestAnimationFrame(reveal);
+		return () => cancelAnimationFrame(raf);
+	}, [isOpen, treeOpen, selectedPath]);
+
 	const toggleDirectory = useCallback(
 		(node: TreeNode) => {
 			if (treeMode === "changed") {
-				setCollapsedDirs((prev) => {
-					const next = new Set(prev);
-					if (next.has(node.path)) next.delete(node.path);
-					else next.add(node.path);
-					return next;
-				});
+				const next = new Set(collapsedDirs);
+				if (next.has(node.path)) next.delete(node.path);
+				else next.add(node.path);
+				rememberTree(treeExpanded, next);
 				return;
 			}
-			setTreeExpanded((prev) => {
-				const next = new Set(prev);
-				if (next.has(node.path)) {
-					next.delete(node.path);
-				} else {
-					next.add(node.path);
-					if (!dirs.has(node.path)) void fetchDirectory(node.path, state, requestRef.current);
-				}
-				return next;
-			});
+			const next = new Set(treeExpanded);
+			if (next.has(node.path)) {
+				next.delete(node.path);
+			} else {
+				next.add(node.path);
+				if (!dirs.has(node.path)) void fetchDirectory(node.path, state, requestRef.current);
+			}
+			rememberTree(next, collapsedDirs);
 		},
-		[treeMode, dirs, fetchDirectory, state],
+		[treeMode, treeExpanded, collapsedDirs, dirs, fetchDirectory, state, rememberTree],
 	);
 
 	const selectNode = useCallback(
@@ -643,9 +700,18 @@ export const FileBrowser = memo(function FileBrowser() {
 	const involvesWorktree = state === "worktree" || baseline === "worktree";
 	const newIsCommit = isPinnedCommit(state);
 	const changedCount = files.length;
+	// The sections' order is a view choice, so it lives beside the review rather
+	// than in the directive: the fetch is the same list either way. The histogram
+	// scale is the list's largest churn, so one bar reads against all the others.
+	const orderedFiles = sortReviewFiles(files, sort);
+	const churnScale = reviewScale(orderedFiles);
 	// The header names the task, not the endpoint pair: the pair is metadata in
 	// the detail line, and arbitrary selection lives in `Compare…`.
-	const heading = browserHeading({ state, baseline, label: browser.label, origin: browser.origin }, states);
+	const heading = browserHeading(
+		{ state, baseline, label: browser.label, origin: browser.origin },
+		states,
+		directive.status === "open" ? directive.head : null,
+	);
 	const filesText = `${changedCount} file${changedCount === 1 ? "" : "s"} changed`;
 	const asOfText = involvesWorktree && directive.status === "open" ? `as of ${formatWhen(directive.asOf, now)}` : null;
 	const headingDetail =
@@ -748,7 +814,7 @@ export const FileBrowser = memo(function FileBrowser() {
 						/>
 					)}
 					{treeOpen && (
-						<aside className={styles.treePane}>
+						<aside className={styles.treePane} ref={treePaneRef}>
 							<div className={styles.treeHead}>
 								{baseline !== undefined ? (
 									<button
@@ -817,14 +883,35 @@ export const FileBrowser = memo(function FileBrowser() {
 						{baseline !== undefined && (
 							<div className={styles.reviewBar}>
 								{presentation === "review" && (
-									<button
-										type="button"
-										className={styles.refreshBtn}
-										onClick={toggleAllSections}
-										title={allSectionsOpen ? "Collapse every file section" : "Expand every file section"}
-									>
-										{allSectionsOpen ? "Collapse files" : "Expand files"}
-									</button>
+									<>
+										<button
+											type="button"
+											className={styles.refreshBtn}
+											onClick={toggleAllSections}
+											title={allSectionsOpen ? "Collapse every file section" : "Expand every file section"}
+										>
+											{allSectionsOpen ? "Collapse files" : "Expand files"}
+										</button>
+										{/* Order is a view choice, not a fetch: the directive's list is the
+										    same either way, and the bars below answer "which files moved
+										    most" without leaving the page. */}
+										<button
+											type="button"
+											className={styles.refreshBtn}
+											data-on={sort === "changes" || undefined}
+											aria-pressed={sort === "changes"}
+											onClick={() =>
+												openBrowser({ ...browser, sort: sort === "changes" ? "path" : "changes" })
+											}
+											title={
+												sort === "changes"
+													? "Order the sections by churn — click for git's path order"
+													: "Order the sections by churn (the top files first)"
+											}
+										>
+											{sort === "changes" ? "By changes" : "By path"}
+										</button>
+									</>
 								)}
 								<button
 									type="button"
@@ -836,6 +923,21 @@ export const FileBrowser = memo(function FileBrowser() {
 									title={expandAllLines ? "Back to three context lines" : "Show the complete diff"}
 								>
 									{expandAllLines ? <ChevronUpIcon size={14} /> : <ChevronDownIcon size={14} />}
+								</button>
+								{/* The same `cardWrap` preference the tool cards and the file pane
+								    toggle, so wrapping chosen in one place holds in all of them. The
+								    diff had no control of its own: the file pane's toggle lives inside
+								    `FileContent`, which a diff section is not. */}
+								<button
+									type="button"
+									className={styles.fileIconBtn}
+									data-on={cardWrap || undefined}
+									aria-pressed={cardWrap}
+									onClick={toggleCardWrap}
+									aria-label="Toggle line wrap"
+									title="Toggle line wrap"
+								>
+									<WrapIcon size={14} />
 								</button>
 							</div>
 						)}
@@ -867,13 +969,14 @@ export const FileBrowser = memo(function FileBrowser() {
 								)}
 								{directive.status === "open" && (
 									<div className={styles.sections}>
-										{files.map((file) => {
+										{orderedFiles.map((file) => {
 											const sectionId = sectionKey(root, file.path);
 											return (
 												<FileSection
 													key={sectionId}
 													sectionId={sectionId}
 													file={file}
+													churnScale={churnScale}
 													open={sectionsOpen.has(sectionId)}
 													onToggle={() => toggleSection(file)}
 													payload={payloads.get(sectionId)}
@@ -1009,6 +1112,7 @@ const DiffBody = memo(function DiffBody({
 const FileSection = memo(function FileSection({
 	file,
 	sectionId,
+	churnScale,
 	open,
 	onToggle,
 	payload,
@@ -1021,6 +1125,8 @@ const FileSection = memo(function FileSection({
 	file: GitDiffFileStat;
 	/** Absolute path — the section's identity, shared with its tree node. */
 	sectionId: string;
+	/** The list's largest churn, so this row's bar is comparable to the rest. */
+	churnScale: number;
 	open: boolean;
 	onToggle: () => void;
 	payload: Payload | undefined;
@@ -1031,6 +1137,11 @@ const FileSection = memo(function FileSection({
 	wrap: boolean;
 }) {
 	const counts = formatCounts(file);
+	// Binary files, and untracked files the host could not count, have no share
+	// of the scale: a zero-width bar would read as "changed nothing", so they
+	// get no bar at all.
+	const hasBar = !file.binary && (file.untracked !== true || file.additions > 0);
+	const churn = reviewChurn(file);
 	return (
 		<div className={styles.section} data-section={sectionId}>
 			<div className={styles.sectionHead}>
@@ -1048,9 +1159,26 @@ const FileSection = memo(function FileSection({
 						{file.oldPath && <span className={styles.sectionOldPath}>{file.oldPath}</span>}
 						{file.path}
 					</span>
+					{hasBar && (
+						<span className={styles.sectionHistogram} aria-hidden="true">
+							<span className={styles.sectionHistogramTrack}>
+								<span
+									className={styles.sectionHistogramBar}
+									style={{ width: `${(churn / churnScale) * 100}%` }}
+								>
+									<span
+										className={styles.sectionHistogramAdd}
+										style={{ width: `${(file.additions / Math.max(1, churn)) * 100}%` }}
+									/>
+								</span>
+							</span>
+						</span>
+					)}
 					<span className={styles.sectionCounts}>
-						{!file.binary && <span className={counts.del ? styles.countDel : undefined}>{counts.del}</span>}
-						<span className={counts.add ? styles.countAdd : undefined}>{counts.add}</span>
+						{counts.add && (
+							<span className={counts.add === "new" ? styles.countNew : styles.countAdd}>{counts.add}</span>
+						)}
+						{counts.del && <span className={styles.countDel}>{counts.del}</span>}
 					</span>
 				</button>
 				<button

@@ -30,8 +30,10 @@ export {
 } from "./secureContext.ts";
 export { type ClientStore, getStore } from "./store.ts";
 export {
+	type BrowserMemory,
+	type BrowserTarget,
+	browserMemoryOf,
 	consumeSendAnchor,
-	lastBrowsedFile,
 	lastUserEntryIdOnPath,
 	projectCwdOf,
 	resolveRenderLeafTarget,

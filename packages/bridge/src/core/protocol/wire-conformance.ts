@@ -53,6 +53,7 @@ import type {
 	Failure,
 	FieldValue,
 	GitDiffFileStat,
+	GitHead,
 	ModelInfo,
 	PatchMessage,
 	PinnedModelInfo,
@@ -102,6 +103,7 @@ import type {
 	EntrySchema,
 	FieldValueSchema,
 	GitDiffFileStatSchema,
+	GitHeadSchema,
 	InternalEntrySchema,
 	JsonSchema,
 	LabelEntrySchema,
@@ -167,6 +169,7 @@ type _DaemonInfo = Assert<Exact<Static<typeof DaemonInfoSchema>, DaemonInfo>>;
 type _SnapshotFile = Assert<Exact<Static<typeof SnapshotFileSchema>, SnapshotFile>>;
 type _DirectoryListing = Assert<Exact<Static<typeof DirectoryListingSchema>, DirectoryListing>>;
 type _GitDiffFileStat = Assert<Exact<Static<typeof GitDiffFileStatSchema>, GitDiffFileStat>>;
+type _GitHead = Assert<Exact<Static<typeof GitHeadSchema>, GitHead>>;
 type _AsrCredential = Assert<Exact<Static<typeof AsrCredentialSchema>, AsrCredential>>;
 
 // ============================================================================

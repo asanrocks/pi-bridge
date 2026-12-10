@@ -15,7 +15,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { GitDiffFileStat } from "../../../../src/model/index.ts";
 import { formatWhenFull } from "../../infra/lib/time.ts";
 import { gitDiffRpc } from "../../infra/net/index.ts";
-import { lastBrowsedFile } from "../../infra/state/index.ts";
+import { browserMemoryOf } from "../../infra/state/index.ts";
 import { useStore } from "../../infra/state/react.ts";
 import { AnchoredMenu, type MenuItem } from "../../render/AnchoredMenu.tsx";
 import { FolderIcon } from "../../render/icons.tsx";
@@ -35,9 +35,10 @@ export function RepositoryMenu() {
 	const isStreaming = useStore((s) => s.document.status.isStreaming);
 	const openBrowser = useStore((s) => s.openBrowser);
 	const openDiffView = useStore((s) => s.openDiffView);
-	/** The Project's last read file: the browse row resumes it, and its own root
-	 * (a file outside the Project keeps that file's directory). */
-	const remembered = useStore(lastBrowsedFile);
+	/** The Project's browser memory: the browse row resumes the target it last
+	 * showed (view, tree scope, sort), and its own root when the browser was
+	 * opened outside the Project. */
+	const remembered = useStore(browserMemoryOf);
 	const [sample, setSample] = useState<Sample>({ status: "idle" });
 	const [menuOpen, setMenuOpen] = useState(false);
 	const buttonRef = useRef<HTMLButtonElement>(null);
@@ -94,13 +95,14 @@ export function RepositoryMenu() {
 			: {
 					...row,
 					onSelect: () =>
-						openBrowser({
-							root: remembered?.root ?? projectCwd,
-							path: remembered?.path,
-							state: "worktree",
-							tree: "all",
-							presentation: "file",
-						}),
+						openBrowser(
+							remembered?.target ?? {
+								root: projectCwd,
+								state: "worktree",
+								tree: "all",
+								presentation: "file",
+							},
+						),
 				},
 	);
 

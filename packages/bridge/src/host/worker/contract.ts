@@ -35,6 +35,7 @@ import type {
 	Failure,
 	FieldValue,
 	GitDiffFileStat,
+	GitHead,
 	ImageContent,
 	ModelInfo,
 	ModelRef,
@@ -221,7 +222,7 @@ export interface WorkerRepository {
 		directory: string,
 		oldState: string,
 		newState: string,
-	): Promise<{ files: GitDiffFileStat[]; filesOmitted?: number; untrackedOmitted: number }>;
+	): Promise<{ files: GitDiffFileStat[]; head: GitHead | null; filesOmitted?: number; untrackedOmitted: number }>;
 }
 
 /** The environment a Worker owns and a Daemon serves verbatim: Project

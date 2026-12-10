@@ -27,7 +27,7 @@ import type {
 	RpcReplyOutcomeFor,
 } from "../../../../src/model/index.ts";
 import { findNextModel } from "../../../../src/model/index.ts";
-import { getStore, lastBrowsedFile } from "../../infra/state/index.ts";
+import { browserMemoryOf, getStore } from "../../infra/state/index.ts";
 import { useStore } from "../../infra/state/react.ts";
 import { ComposeCard } from "./ComposeCard.tsx";
 import { DictationToggle } from "./DictationToggle.tsx";
@@ -174,11 +174,11 @@ export const HomeCompose = memo(function HomeCompose({
 	const effectiveLevel = choice?.thinkingLevel ?? fallbackLevel;
 
 	const thinkingLevels = useStore((s) => s.thinkingLevels);
-	// ADR 14 entry point: the Project home browses the worktree from the Project
-	// cwd, resuming the file this Project last read (the browser is chrome, not a
-	// route, so this link is the only way back into it from the home).
+	// ADR 14 entry point: the Project home browses from the Project cwd, resuming
+	// the target this Project last showed (the browser is chrome, not a route, so
+	// this link is the only way back into it from the home).
 	const projectCwd = useStore((s) => s.projects.find((p) => p.id === s.currentProjectId)?.cwd ?? null);
-	const remembered = useStore(lastBrowsedFile);
+	const remembered = useStore(browserMemoryOf);
 	const openBrowser = useStore((s) => s.openBrowser);
 
 	const handleSetModel = useCallback(
@@ -328,13 +328,14 @@ export const HomeCompose = memo(function HomeCompose({
 							type="button"
 							className={styles.browse}
 							onClick={() =>
-								openBrowser({
-									root: remembered?.root ?? projectCwd,
-									path: remembered?.path,
-									state: "worktree",
-									tree: "all",
-									presentation: "file",
-								})
+								openBrowser(
+									remembered?.target ?? {
+										root: projectCwd,
+										state: "worktree",
+										tree: "all",
+										presentation: "file",
+									},
+								)
 							}
 						>
 							Browse files

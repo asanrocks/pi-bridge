@@ -30,6 +30,7 @@ const {
 	FailureSchema,
 	FieldValueSchema,
 	GitDiffFileStatSchema,
+	GitHeadSchema,
 	JsonSchema,
 	messageCarries,
 	PatchOpSchema,
@@ -355,6 +356,7 @@ export const workerResultSchemas = {
 	gitBase: closedObject({ baseline: Type.String() }),
 	gitDiff: closedObject({
 		files: Type.Array(GitDiffFileStatSchema),
+		head: Type.Union([GitHeadSchema, Type.Null()]),
 		filesOmitted: Type.Optional(Type.Number()),
 		untrackedOmitted: Type.Number(),
 	}),

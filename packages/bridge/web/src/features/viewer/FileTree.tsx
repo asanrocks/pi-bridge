@@ -143,6 +143,7 @@ function TreeRow({
 				aria-expanded={node.isDirectory ? node.children !== undefined : undefined}
 				aria-selected={active}
 				className={styles.treeRow}
+				data-path={node.path}
 				data-active={active || undefined}
 				data-on-path={inActivePath || undefined}
 				data-status={letter || undefined}

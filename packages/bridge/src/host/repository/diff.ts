@@ -3,17 +3,19 @@
 // repository states", with git's statuses and line counts, never patch text.
 //
 // Two directives run per query: `--numstat` is the authority for which files
-// are listed, `--raw` supplies the status letters. Content is fetched per file
-// by `readFileAtSnapshot`, so the renderer diffs whole snapshots instead of
-// parsing git's patch format.
+// are listed, `--raw` supplies the status letters. A third query resolves HEAD,
+// which only names the branch and ref the header shows. Content is fetched per
+// file by `readFileAtSnapshot`, so the renderer diffs whole snapshots instead
+// of parsing git's patch format.
 // ============================================================================
 
-import { isAbsolute } from "node:path";
-import { FailureError, failure, type GitDiffFileStat, type GitDiffFileStatus } from "../../core/index.ts";
-import { MAX_DIFF_FILES, MAX_UNTRACKED_FILES } from "./caps.ts";
+import { isAbsolute, resolve } from "node:path";
+import { FailureError, failure, type GitDiffFileStat, type GitDiffFileStatus, type GitHead } from "../../core/index.ts";
+import { MAX_DIFF_FILES, MAX_UNTRACKED_COUNT_BYTES, MAX_UNTRACKED_FILES } from "./caps.ts";
 import type { GitDiffDirective } from "./contract.ts";
 import { execGitCapped } from "./git.ts";
-import { type DiffPair, parseDiffStates } from "./state.ts";
+import { countWorktreeAdditions } from "./snapshot.ts";
+import { type DiffPair, isObjectId, parseDiffStates } from "./state.ts";
 
 /** Byte cap on each diff directive stream. `MAX_DIFF_FILES` bounds the
  * *returned* list, but a byte-truncated numstat cannot supply an exact
@@ -175,24 +177,42 @@ function parseRawStatuses(output: string): Map<string, { status: GitDiffFileStat
 	return statuses;
 }
 
+/** The repository's HEAD as the directive saw it: the branch the worktree is
+ * on (null when detached, which is a value rather than a failure) and the
+ * commit it resolved to. Two spawns, both with the empty-state exit code
+ * allowed, so an unborn HEAD is `null` instead of an error. */
+async function queryHead(cwd: string): Promise<GitHead | null> {
+	const [resolved, symbolic] = await Promise.all([
+		execGitCapped(["rev-parse", "--verify", "--quiet", "HEAD"], cwd, MAX_DIFF_OUTPUT_BYTES, [0, 1]),
+		execGitCapped(["symbolic-ref", "--short", "--quiet", "HEAD"], cwd, MAX_DIFF_OUTPUT_BYTES, [0, 1]),
+	]);
+	const oid = resolved.output.trim();
+	if (!isObjectId(oid)) return null;
+	const branch = symbolic.output.trim();
+	return { oid, branch: branch === "" ? null : branch };
+}
+
 /** The diff *directive*: which files differ between two review states, with
  * git's line counts, statuses, binary flags, and rename pairs — never patch
  * text. Paths are relative to `absDirectory`, so they resolve through
  * `readFileAtSnapshot` like every other path in the protocol. Untracked files
  * belong to a worktree-side diff (git's own diff omits them) and are listed
- * without counts. Throws on invalid states, spawn failures, timeouts, and
- * exit-nonzero (unreachable commits included). */
+ * with a counted `+N` when they fit the read cap, without counts otherwise.
+ * `head` names the branch and ref the header shows. Throws on invalid states,
+ * spawn failures, timeouts, and exit-nonzero (unreachable commits included). */
 export async function runGitDiff(oldState: string, newState: string, absDirectory: string): Promise<GitDiffDirective> {
 	const pair = parseDiffStates(oldState, newState);
 	if (!isAbsolute(absDirectory)) throw new FailureError(failure("invalid", "Invalid directory"));
 	// Two directives, two parsers: numstat is the authority for which files are
 	// listed (one record per file, so the argv is not byte-capped — the list is
 	// exact and only the *returned* slice is capped), and raw supplies the
-	// status letters. The worktree can drift between the spawns; the browser
-	// does not claim they are one atomic observation.
-	const [stat, raw] = await Promise.all([
+	// status letters. HEAD is the third, for the header's branch and ref. The
+	// worktree can drift between the spawns; the browser does not claim they are
+	// one atomic observation.
+	const [stat, raw, head] = await Promise.all([
 		execGitCapped(gitDiffArgv(pair, "numstat"), absDirectory, MAX_DIFF_OUTPUT_BYTES),
 		execGitCapped(gitDiffArgv(pair, "raw"), absDirectory, MAX_DIFF_OUTPUT_BYTES),
+		queryHead(absDirectory),
 	]);
 	// numstat is the file list, so a byte-truncated stream cannot yield an exact
 	// `filesOmitted` (the records past the cut are uncountable) and is refused
@@ -211,10 +231,22 @@ export async function runGitDiff(oldState: string, newState: string, absDirector
 	if (pair.target.kind === "worktree") {
 		const untracked = await listUntracked(absDirectory);
 		untrackedOmitted = Math.max(0, untracked.length - MAX_UNTRACKED_FILES);
+		// One budget across the listing: an untracked set far larger than a
+		// review can show must not turn the directive into an unbounded read.
+		let budget = MAX_UNTRACKED_COUNT_BYTES;
 		for (const path of untracked.slice(0, MAX_UNTRACKED_FILES)) {
-			files.push({ path, status: "added", additions: 0, deletions: 0, binary: false, untracked: true });
+			const counted = countWorktreeAdditions(resolve(absDirectory, path), budget);
+			budget -= counted.bytes;
+			files.push({
+				path,
+				status: "added",
+				additions: counted.additions ?? 0,
+				deletions: 0,
+				binary: counted.binary,
+				untracked: true,
+			});
 		}
 	}
-	if (filesOmitted > 0) return { files, filesOmitted, untrackedOmitted };
-	return { files, untrackedOmitted };
+	if (filesOmitted > 0) return { files, head, filesOmitted, untrackedOmitted };
+	return { files, head, untrackedOmitted };
 }

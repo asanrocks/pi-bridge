@@ -82,6 +82,16 @@
   --color-card-foreground: var(--color-foreground); /* streamdown: card text */
   --color-card-border: var(--color-border);        /* tool card border */
   --color-code-bg: #f2efe9;              /* inline code background (warm tint) */
+  /* The code/diff plane. A diff is a reading surface, not the page: the row
+     tints below are composited over it, and a warm page tone underneath
+     tints every row, leaving the +/- delta almost invisible. One step
+     brighter than the page here, one step below it in dark (the dark block
+     restates both). */
+  --color-diff-bg: #ffffff;
+  /* Diff row tint strength. The action rows' --action-tint (6%) is for a row
+     beside text; a diff line carries the delta on its background alone, so it
+     needs the stronger GitHub-like step. */
+  --diff-tint: 11%;
 
   /* ── Accent ──────────────────────────────────────────────────────────── */
   --color-accent: #4a7bab;               /* active state, focus, primary CTA */
@@ -301,6 +311,8 @@
     --color-border-control: #7a7468;      /* control boundary (3.86:1 page, 3.50:1 raised) */
     --color-secondary: #b5aea1;           /* secondary text (8.1:1 on page) */
     --color-code-bg: #221f1a;             /* inline code background (warm tint) */
+    --color-diff-bg: #12110e;             /* the reading plane, below the page */
+    --diff-tint: 14%;                     /* see the block comment: more alpha moves less on near-black */
 
     /* ── Accent ──────────────────────────────────────────────────────────── */
     --color-accent: #7fa8cf;              /* lightened: 7.2:1 on page, 6.4:1 on chrome */

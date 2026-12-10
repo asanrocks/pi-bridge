@@ -577,6 +577,13 @@ export const GitDiffFileStatSchema = closedObject({
 	untracked: Type.Optional(Type.Boolean()),
 });
 
+/** The repository's HEAD as a directive query saw it. `branch` is nullable
+ * because a detached HEAD is a value, not a failure. */
+export const GitHeadSchema = closedObject({
+	oid: Type.String(),
+	branch: Type.Union([Type.String(), Type.Null()]),
+});
+
 // ============================================================================
 // Credentials
 // ============================================================================
@@ -615,6 +622,7 @@ export const valueSchemas = {
 	snapshotFile: SnapshotFileSchema,
 	directoryListing: DirectoryListingSchema,
 	gitDiffFileStat: GitDiffFileStatSchema,
+	gitHead: GitHeadSchema,
 	asrCredential: AsrCredentialSchema,
 	buildStamp: BuildStampSchema,
 } satisfies Record<string, TSchema>;

@@ -1432,10 +1432,12 @@ request would close it if it ever matters.
 ### Files and repository detail
 
 `listFiles(prefix, projectId)` is attachment-free. It resolves completion
-against the named Project's cwd, returns at most forty matching entries, marks
-directories, sorts directories first, and omits hidden entries unless the
-prefix begins with `.`. This Project-addressed form is what the Project-home
-composer uses before a Session exists.
+against the named Project's cwd, marks directories, sorts directories first,
+omits hidden entries unless the prefix begins with `.`, and returns at most
+two hundred entries — the cap applies to the sorted order, so what it drops is
+the alphabetically last tail rather than an arbitrary slice of the directory.
+This Project-addressed form is what the Project-home composer uses before a
+Session exists.
 
 `readFile` and `listDirectory` are the browser's content and structure
 queries (ADR 14). Both are attachment-free and absolutely addressed: the
@@ -1489,11 +1491,11 @@ unreachable commit is an RPC error; the empty-tree oid is an internal diff
 base, never offered as a picker value.
 
 `gitDiff` is the browser's *directive* query: it returns the file list,
-statuses, and line counts between two states — a pinned object id, `"head"`
-(the repository's current HEAD, resolved at query time), `"index"`, or
-`"worktree"` (valid only as the new state) — and never patch text. It is
-attachment-free and scoped by an absolute directory. Two directives are run
-per query: `git diff --numstat -z` is the authority for which files are
+statuses, line counts, and the repository's HEAD between two states — a pinned
+object id, `"head"` (the repository's current HEAD, resolved at query time),
+`"index"`, or `"worktree"` (valid only as the new state) — and never patch
+text. It is attachment-free and scoped by an absolute directory. Two directives
+are run per query: `git diff --numstat -z` is the authority for which files are
 listed, and `git diff --raw -z` supplies the status letters (added, modified,
 deleted, renamed, copied, typechange, unmerged). Both use fixed flags
 (`--no-color --no-ext-diff --no-textconv -M --relative --literal-pathspecs`)
@@ -1506,8 +1508,22 @@ commit → index diff. A worktree-side diff also lists untracked, non-ignored
 files, which git's own diff never reports: they are enumerated with
 `ls-files --others --exclude-standard` (directory-relative, so the same base),
 capped at `MAX_UNTRACKED_FILES` with the remainder reported as
-`untrackedOmitted`, and carry no line counts. The changed-file list itself is
-capped at `MAX_DIFF_FILES` with the remainder reported as `filesOmitted`.
+`untrackedOmitted`. Their `+N` cannot come from git — it does not diff a path it
+does not track — so the host reads each file once, up to `MAX_READ_FILE_BYTES`
+(the same cap that would refuse its diff) and counts lines with git's rule (a
+trailing partial line is a line); binary detection is the same NUL-in-8-KB
+heuristic `readFile` uses. Those reads spend one directive-wide budget,
+`MAX_UNTRACKED_COUNT_BYTES`, because they are synchronous: a file past the
+budget or past the read cap reports no count (`additions: 0`) rather than a
+prefix presented as a total, and the renderer shows `new`. The changed-file
+list itself is capped at `MAX_DIFF_FILES` with the remainder reported as
+`filesOmitted`. A third, small query resolves HEAD for the header:
+`rev-parse --verify --quiet HEAD` for the commit and `symbolic-ref --short
+--quiet HEAD` for the branch, both with the empty-state exit code allowed, so a
+detached HEAD reports `branch: null` and an unborn HEAD reports `head: null`
+instead of failing the directive. The pair's ends stay symbolic; the header
+names the ref the worktree actually sits on.
+
 Each directive stream is byte-capped as a memory guard (16 MiB — hundreds of
 thousands of `numstat` records, far above a realistic diff). A byte-truncated
 `numstat` cannot supply an exact `filesOmitted`, so it is refused as an RPC

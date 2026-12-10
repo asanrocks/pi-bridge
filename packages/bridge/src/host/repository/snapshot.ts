@@ -86,6 +86,33 @@ function readWorktreeAt(abs: string): SnapshotFile {
 	}
 }
 
+/** Lines one untracked worktree file adds — its whole content, since it has no
+ * old side, and the only way a new file can carry a `+N`: git's own diff never
+ * counts a path it does not track. `additions` is null when the number would be
+ * a prefix rather than the file's total (a file past the read cap, or past the
+ * caller's remaining budget), and the caller reports no count instead of a
+ * wrong one. `bytes` is what the read spent, never more than the read cap, so
+ * one directive can hold a single budget across every untracked file. */
+export function countWorktreeAdditions(
+	abs: string,
+	budget: number,
+): { additions: number | null; binary: boolean; bytes: number } {
+	if (budget <= 0) return { additions: null, binary: false, bytes: 0 };
+	const file = readWorktreeAt(abs);
+	if (file.kind === "absent") return { additions: null, binary: false, bytes: 0 };
+	const bytes = Math.min(file.bytes, MAX_READ_FILE_BYTES);
+	if (file.kind === "binary") return { additions: 0, binary: true, bytes };
+	if (file.truncated || bytes > budget) return { additions: null, binary: false, bytes };
+	return { additions: countLines(file.content), binary: false, bytes };
+}
+
+/** Newline count with git's line rule: a trailing partial line is a line. */
+function countLines(content: string): number {
+	let lines = 0;
+	for (let i = 0; i < content.length; i++) if (content.charCodeAt(i) === 10) lines++;
+	return content !== "" && !content.endsWith("\n") ? lines + 1 : lines;
+}
+
 /** Nearest existing directory at or above an absolute path, so git can be
  * asked about a file (or a path whose file is gone) from a directory that is
  * still there. */

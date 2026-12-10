@@ -162,7 +162,12 @@ const REFERENCE = /var\(\s*(--[a-zA-Z0-9-]+)/g;
 const COLOR_FUNCTION = /(?:^|[^\w-])(?:rgba?|hsla?|hwb|oklch|oklab|lab|lch|color)\(/;
 // Tokens whose value is a design decision per theme (vs geometry/scale).
 function isThemeToken(name) {
-	return name.startsWith("--color-") || name.startsWith("--shadow-") || name === "--action-tint";
+	return (
+		name.startsWith("--color-") ||
+		name.startsWith("--shadow-") ||
+		name === "--action-tint" ||
+		name === "--diff-tint"
+	);
 }
 
 function walk(dir) {

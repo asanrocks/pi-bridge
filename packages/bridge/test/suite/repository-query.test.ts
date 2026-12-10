@@ -1,6 +1,7 @@
 // Repository browser queries (ADR 14) — function-level tests for the
 // absolute-path host layer: `listDirectory`, `readFileAtSnapshot`, and the
-// reworked `runGitDiff` (statuses + the three-tree state matrix).
+// reworked `runGitDiff` (statuses + the three-tree state matrix); plus the
+// bound on the Project-cwd completion `listFiles` (ADR 12).
 //
 // These are the browser's three queries, exercised directly (no wire): live
 // and snapshot directory listings, live and snapshot content reads, and diff
@@ -14,6 +15,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	listDirectory,
+	listFiles,
 	MAX_DIFF_FILES,
 	readFileAtSnapshot,
 	resolveGitBase,
@@ -212,6 +214,24 @@ describe("repository browser queries (ADR 14)", () => {
 				await expect(listDirectory("sub", "worktree")).rejects.toThrow("Invalid path");
 				await expect(listDirectory(bh.tempCwd, "bogus")).rejects.toThrow("Invalid snapshot state");
 			});
+		});
+	});
+
+	describe("listFiles (Project-cwd completion)", () => {
+		// The cap is a module constant, so the test pins its two observable
+		// consequences instead: the reply is bounded, and the bound keeps the head
+		// of the sorted list. The cap used to break out of the walk before the
+		// sort, which kept an arbitrary slice in filesystem order — a directory
+		// with more matches than the cap could drop an alphabetically early file.
+		it("caps in sort order, so the dropped tail is the alphabetically last", () => {
+			const dir = outsideRepo();
+			const names = Array.from({ length: 260 }, (_, i) => `f${String(i).padStart(3, "0")}.txt`);
+			for (const name of names) writeFileSync(join(dir, name), "");
+
+			const paths = listFiles("", dir).map((e) => e.path);
+			expect(paths.length).toBeGreaterThan(40);
+			expect(paths.length).toBeLessThan(names.length);
+			expect(paths).toEqual(names.slice(0, paths.length));
 		});
 	});
 

@@ -453,6 +453,7 @@
 	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 	font-size: var(--fs-sm);
 	line-height: 1.5;
+	background: var(--color-diff-bg);
 }
 
 .editDiffLine {
@@ -467,12 +468,12 @@
 
 .editDiffOld {
 	color: var(--color-error);
-	background: color-mix(in srgb, var(--color-error) 6%, transparent);
+	background: color-mix(in srgb, var(--color-error) var(--diff-tint), transparent);
 }
 
 .editDiffNew {
 	color: var(--color-success);
-	background: color-mix(in srgb, var(--color-success) 6%, transparent);
+	background: color-mix(in srgb, var(--color-success) var(--diff-tint), transparent);
 }
 
 .editDiffInlineChanged {
@@ -504,7 +505,10 @@
 
 .editDiffGap {
 	color: var(--color-muted-foreground);
-	background: var(--color-surface-raised);
+	/* A recessed band, not a raised one: the collapsed run sits *inside* the
+	   diff, so a surface brighter than the code would pull the eye to the lines
+	   that are hidden. */
+	background: var(--color-muted);
 	user-select: none;
 }
 

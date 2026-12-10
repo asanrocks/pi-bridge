@@ -37,6 +37,28 @@ describe("browserHeading", () => {
 		expect(browserHeading({ state: "worktree", baseline: "index" }, states).comparison).toBe("since Index");
 	});
 
+	it("names the branch and ref the worktree sits on when HEAD's identity was read", () => {
+		const head = { oid: A, branch: "main" };
+		expect(browserHeading({ state: "worktree", baseline: "head" }, states, head)).toEqual({
+			surface: "working",
+			title: "Working changes",
+			comparison: `main @ ${A.slice(0, 8)} → working tree`,
+		});
+	});
+
+	it("says detached when HEAD is on no branch", () => {
+		expect(browserHeading({ state: "worktree", baseline: "head" }, states, { oid: A, branch: null }).comparison).toBe(
+			`detached @ ${A.slice(0, 8)} → working tree`,
+		);
+	});
+
+	it("keeps the named baseline when it is not HEAD", () => {
+		const head = { oid: A, branch: "main" };
+		expect(browserHeading({ state: "worktree", baseline: B }, states, head).comparison).toBe(
+			`since ${B.slice(0, 8)}`,
+		);
+	});
+
 	it("names a worktree read since a commit Working changes, not a transition", () => {
 		expect(browserHeading({ state: "worktree", baseline: A, origin: "transition" }, states)).toEqual({
 			surface: "working",

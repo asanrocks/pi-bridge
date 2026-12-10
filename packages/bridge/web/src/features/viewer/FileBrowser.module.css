@@ -455,7 +455,11 @@
 .sections {
 	display: flex;
 	flex-direction: column;
-	gap: 8px;
+	gap: 12px;
+	/* The cards used to sit flush against the review bar and the pane edges,
+	   which read as a table with no outer margin. The inset matches the
+	   review bar's own padding, and the gap is the list's rhythm. */
+	padding: 12px 12px 20px;
 }
 
 .section {
@@ -530,11 +534,47 @@
 	margin-right: 4px;
 }
 
+/* A fixed, right-aligned column: the bars are only comparable when their
+   track starts at the same x on every row, and the numbers are a column, not a
+   decoration inside the bar. Tabular numerals keep the columns steady. */
 .sectionCounts {
-	flex-shrink: 0;
+	flex: 0 0 84px;
+	justify-content: flex-end;
 	font-size: var(--fs-xs);
+	font-variant-numeric: tabular-nums;
 	display: flex;
 	gap: 6px;
+}
+
+/* A review section's churn against the list's largest, so the bars are
+   comparable across rows and the top files are visible without opening one.
+   The track keeps a small file's bar visible (a one-line change next to a
+   500-line one still shows a mark rather than nothing). */
+.sectionHistogram {
+	flex: 0 0 56px;
+	display: flex;
+	align-items: center;
+}
+
+.sectionHistogramTrack {
+	width: 100%;
+	height: 6px;
+	border-radius: var(--radius-xs);
+	background: var(--color-muted);
+	overflow: hidden;
+	display: flex;
+}
+
+/* The churn fill: the deletions share is the bar's own background, the added
+   share is the inline-width child, so one row reads as one bar. */
+.sectionHistogramBar {
+	display: flex;
+	min-width: 2px;
+	background: color-mix(in srgb, var(--color-error) 65%, transparent);
+}
+
+.sectionHistogramAdd {
+	background: color-mix(in srgb, var(--color-success) 65%, transparent);
 }
 
 .countAdd {
@@ -543,6 +583,11 @@
 
 .countDel {
 	color: var(--color-error);
+}
+
+/* An untracked file the host could not count: a word, not a number. */
+.countNew {
+	color: var(--color-muted-foreground);
 }
 
 .sectionBody {

@@ -14,6 +14,7 @@
 // fields and the timeline's states.
 // ============================================================================
 
+import type { GitHead } from "../../../../src/model/index.ts";
 import { type DiffStateOption, isPinnedCommit } from "./diffStates.ts";
 
 /** Which of the four semantic surfaces the header is showing. */
@@ -24,8 +25,9 @@ export interface BrowserHeading {
 	/** Headline: "Files", "Working changes", a commit, or the window's label. */
 	title: string;
 	/**
-	 * Comparison phrase appended to the changed-file count, e.g. `since HEAD`
-	 * or `a1b2c3d → d4e5f6a`. Empty for `files`, whose detail line is the root.
+	 * Comparison phrase appended to the changed-file count: `main @ a1b2c3d →
+	 * working tree` when HEAD's identity was read, `since HEAD`, or `a1b2c3d →
+	 * d4e5f6a`. Empty for `files`, whose detail line is the root.
 	 */
 	comparison: string;
 }
@@ -46,25 +48,37 @@ function firstLine(text: string): string {
 	return text.split("\n")[0]?.trim() ?? "";
 }
 
+/** "main @ a1b2c3d" — the branch the worktree sits on and the commit HEAD
+ * pointed at when the directive was read. A detached HEAD is a value. */
+function headLabel(head: GitHead): string {
+	return `${head.branch ?? "detached"} @ ${head.oid.slice(0, 8)}`;
+}
+
 /**
  * Derive the header from the target's pair and the optional origin label.
  * `label` names the transition's origin (a turn's first line, or a commit
  * subject); it is ignored by the `working` and `files` surfaces, which name
  * themselves, and by `commit`, which prefers the commit's own subject.
+ * `head` is the repository's HEAD as the directive read it: the working
+ * surface substitutes it for the symbolic `HEAD` baseline, so the header names
+ * the branch and commit the worktree actually sits on. It is ignored when the
+ * baseline is a pinned state, whose own label already says what it is.
  */
 export function browserHeading(
 	target: { state: string; baseline?: string; label?: string; origin?: BrowserOrigin },
 	states: readonly DiffStateOption[],
+	head: GitHead | null = null,
 ): BrowserHeading {
 	const { state, baseline, label, origin } = target;
 	if (baseline === undefined) {
 		return { surface: "files", title: "Files", comparison: "" };
 	}
 	if (state === "worktree") {
+		const ref = baseline === "head" && head !== null ? headLabel(head) : null;
 		return {
 			surface: "working",
 			title: "Working changes",
-			comparison: `since ${stateName(baseline, states)}`,
+			comparison: ref === null ? `since ${stateName(baseline, states)}` : `${ref} → working tree`,
 		};
 	}
 	if (origin !== "transition" && isPinnedCommit(state)) {

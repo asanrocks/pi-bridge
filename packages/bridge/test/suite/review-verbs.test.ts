@@ -17,7 +17,12 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { WebSocket } from "ws";
-import { MAX_UNTRACKED_FILES, readFileAtSnapshot, runGitDiff } from "../../src/host/repository/index.ts";
+import {
+	MAX_READ_FILE_BYTES,
+	MAX_UNTRACKED_FILES,
+	readFileAtSnapshot,
+	runGitDiff,
+} from "../../src/host/repository/index.ts";
 import type { DaemonVerbs } from "../../src/host/transport/index.ts";
 import { Connection } from "../../src/host/transport/index.ts";
 import {
@@ -262,7 +267,7 @@ describe("gitDiff / readFile verbs", () => {
 		});
 	});
 
-	it("lists untracked files in a worktree directive, without counts", async () => {
+	it("lists untracked files in a worktree directive with the lines they add", async () => {
 		await withConnection(async (clientWs, frames) => {
 			await seedTwoCommits();
 			const bh = harnesses[0]!;
@@ -273,16 +278,79 @@ describe("gitDiff / readFile verbs", () => {
 			const files = reply.files as Array<{ path: string; additions: number; untracked?: boolean }>;
 			// A tab inside a filename is part of the path, not a field separator.
 			expect(files).toEqual([
-				{ path: "fresh.txt", status: "added", additions: 0, deletions: 0, binary: false, untracked: true },
+				{ path: "fresh.txt", status: "added", additions: 2, deletions: 0, binary: false, untracked: true },
 				{
 					path: "tab\tname.txt",
 					status: "added",
-					additions: 0,
+					additions: 1,
 					deletions: 0,
 					binary: false,
 					untracked: true,
 				},
 			]);
+		});
+	});
+
+	it("counts an untracked file with no trailing newline as its last line too", async () => {
+		await withConnection(async (clientWs, frames) => {
+			await seedTwoCommits();
+			const bh = harnesses[0]!;
+			writeFileSync(join(bh.tempCwd, "one-line.txt"), "no newline");
+			writeFileSync(join(bh.tempCwd, "empty.txt"), "");
+			const reply = await call(clientWs, frames, "r11b", { verb: "gitDiff", old: "head", new: "worktree" });
+			expect(reply.ok).toBe(true);
+			const files = reply.files as Array<{ path: string; additions: number; untracked?: boolean }>;
+			const counts = files.filter((f) => f.untracked).map((f) => [f.path, f.additions]);
+			expect(counts).toEqual([
+				["empty.txt", 0],
+				["one-line.txt", 1],
+			]);
+		});
+	});
+
+	it("flags an untracked binary file instead of counting it", async () => {
+		await withConnection(async (clientWs, frames) => {
+			await seedTwoCommits();
+			const bh = harnesses[0]!;
+			writeFileSync(join(bh.tempCwd, "blob.bin"), Buffer.from([1, 0, 2, 3]));
+			const reply = await call(clientWs, frames, "r11c", { verb: "gitDiff", old: "head", new: "worktree" });
+			expect(reply.ok).toBe(true);
+			const files = reply.files as Array<{ path: string; additions: number; binary: boolean; untracked?: boolean }>;
+			expect(files.filter((f) => f.untracked)).toEqual([
+				{ path: "blob.bin", status: "added", additions: 0, deletions: 0, binary: true, untracked: true },
+			]);
+		});
+	});
+
+	it("reports no count for an untracked file past the read cap", async () => {
+		await withConnection(async (clientWs, frames) => {
+			await seedTwoCommits();
+			const bh = harnesses[0]!;
+			// One byte past the cap: its prefix cannot be presented as a total.
+			writeFileSync(join(bh.tempCwd, "big.txt"), "x\n".repeat(MAX_READ_FILE_BYTES / 2 + 1));
+			writeFileSync(join(bh.tempCwd, "after.txt"), "one\n");
+			const reply = await call(clientWs, frames, "r11d", { verb: "gitDiff", old: "head", new: "worktree" });
+			expect(reply.ok).toBe(true);
+			const files = reply.files as Array<{ path: string; additions: number; untracked?: boolean }>;
+			const counts = files.filter((f) => f.untracked).map((f) => [f.path, f.additions]);
+			expect(counts).toEqual([
+				["after.txt", 1],
+				["big.txt", 0],
+			]);
+		});
+	});
+
+	it("names HEAD's branch and commit, and reports a detached HEAD as a value", async () => {
+		await withConnection(async (clientWs, frames) => {
+			const [c1] = await seedTwoCommits();
+			const attached = await call(clientWs, frames, "rhead1", { verb: "gitDiff", old: c1, new: "worktree" });
+			const branch = await harnesses[0]!.git("symbolic-ref", "--short", "HEAD");
+			const oid = await harnesses[0]!.git("rev-parse", "HEAD");
+			expect(attached.head).toEqual({ oid, branch });
+
+			await harnesses[0]!.git("checkout", "-q", "--detach");
+			const detached = await call(clientWs, frames, "rhead2", { verb: "gitDiff", old: c1, new: "worktree" });
+			expect(detached.head).toEqual({ oid, branch: null });
 		});
 	});
 

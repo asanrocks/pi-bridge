@@ -27,6 +27,7 @@ import type {
 	DirectoryListing,
 	Failure,
 	GitDiffFileStat,
+	GitHead,
 	ImageContent,
 	ModelRef,
 	PinnedModelSelection,
@@ -140,7 +141,7 @@ export interface DaemonRepositoryVerbs {
 		directory: string,
 		oldState: string,
 		newState: string,
-	) => Promise<{ files: GitDiffFileStat[]; filesOmitted?: number; untrackedOmitted: number }>;
+	) => Promise<{ files: GitDiffFileStat[]; head: GitHead | null; filesOmitted?: number; untrackedOmitted: number }>;
 }
 
 /** The daemon-global aggregate and its one mutation. */

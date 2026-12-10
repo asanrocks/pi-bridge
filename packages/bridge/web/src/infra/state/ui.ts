@@ -19,18 +19,66 @@ export function projectCwdOf(s: ClientStore): string | null {
 	return s.projects.find((p) => p.id === s.currentProjectId)?.cwd ?? null;
 }
 
-/** A file the browser read, with the root it was browsed from (a file outside
- * the Project keeps its own directory as the root). */
-export interface BrowsedFile {
-	root: string;
-	path: string;
+/** What one Project's browser resumes: the target it last showed (minus the
+ * line anchor, which belongs to the link that opened it) and the tree's own
+ * expansion. The portal unmounts on close, so without this every dismissal
+ * folds the tree back to its root and forgets which view the Project was in. */
+export interface BrowserMemory {
+	target: BrowserTarget;
+	/** Directories the full tree has open. */
+	expanded: string[];
+	/** Directories the changed tree has closed (its children are prebuilt). */
+	collapsed: string[];
 }
 
-/** The file this Project last read, or null. A resume is a suggestion, never a
- * promise: a path that no longer exists renders the browser's absent pane. */
-export function lastBrowsedFile(s: ClientStore): BrowsedFile | null {
+/** This Project's browser memory, or null when nothing was browsed yet. */
+export function browserMemoryOf(s: ClientStore): BrowserMemory | null {
 	const cwd = projectCwdOf(s);
-	return cwd === null ? null : (s.lastFile[cwd] ?? null);
+	return cwd === null ? null : (s.browserMemory[cwd] ?? null);
+}
+
+/** The memory key of one target: the Project's cwd, or the target's own root
+ * when the browser was opened outside any Project (a `~`-rooted file). */
+function memoryKey(s: ClientStore, target: BrowserTarget): string {
+	return projectCwdOf(s) ?? target.root;
+}
+
+/** One target as memory keeps it: identity, not the transient line anchor. */
+function resumableTarget(target: BrowserTarget): BrowserTarget {
+	return {
+		root: target.root,
+		state: target.state,
+		tree: target.tree,
+		presentation: target.presentation,
+		...(target.path === undefined ? {} : { path: target.path }),
+		...(target.baseline === undefined ? {} : { baseline: target.baseline }),
+		...(target.label === undefined ? {} : { label: target.label }),
+		...(target.origin === undefined ? {} : { origin: target.origin }),
+		...(target.sort === undefined ? {} : { sort: target.sort }),
+	};
+}
+
+/** Record one target, keeping that Project's tree expansion. */
+function rememberBrowser(
+	memory: Record<string, BrowserMemory>,
+	key: string,
+	target: BrowserTarget,
+): Record<string, BrowserMemory> {
+	const previous = memory[key];
+	return {
+		...memory,
+		[key]: {
+			target: resumableTarget(target),
+			expanded: previous?.expanded ?? [],
+			collapsed: previous?.collapsed ?? [],
+		},
+	};
+}
+
+/** Open a target and record it: every writer goes through this, so the memory
+ * cannot go stale behind `openFileViewer` or `openDiffView`. */
+function openedTarget(s: ClientStore, target: BrowserTarget): Partial<ClientStore> {
+	return { browser: target, browserMemory: rememberBrowser(s.browserMemory, memoryKey(s, target), target) };
 }
 
 // ---------------------------------------------------------------------------
@@ -174,6 +222,10 @@ export interface BrowserTarget {
 	/** `all` lists the directory tree lazily; `changed` comes from the diff. */
 	tree: "all" | "changed";
 	presentation: "file" | "review";
+	/** The review list's order: git's path order, or by churn (the top files
+	 * first). Part of the target so a re-point keeps the reader's choice and a
+	 * Project resumes it. */
+	sort?: "path" | "changes";
 	/** Origin label for a recorded transition (a turn's first line, or a
 	 * commit subject), used as the semantic header title. Ignored once the
 	 * pair is re-pointed through `Compare…` — the label describes the window
@@ -269,9 +321,13 @@ export interface UiSlice {
 	/** The file each Project last read, keyed by that Project's cwd: the browser
 	 * is chrome rather than a route, so reopening it from chrome (the TopBar
 	 * repository menu, the Project home's link) resumes where the Project left
-	 * off. Project-scoped, so a switch back resumes its own file. */
-	lastFile: Record<string, BrowsedFile>;
+	 * off — the same target and the same tree expansion. Project-scoped, so a
+	 * switch back resumes its own view. */
+	browserMemory: Record<string, BrowserMemory>;
 	openBrowser: (target: BrowserTarget) => void;
+	/** Record the tree's expansion for the open target, so closing and reopening
+	 * the browser (or switching Project and back) keeps the tree as it was. */
+	rememberBrowserTree: (expanded: string[], collapsed: string[]) => void;
 	closeBrowser: () => void;
 	/** Adopt the host-resolved absolute path of a `~`-rooted target. Only the
 	 * host can expand `~` (it owns HOME), so the first read reply is the one
@@ -323,7 +379,7 @@ export interface UiSlice {
 // Slice factory
 // ---------------------------------------------------------------------------
 
-export const createUiSlice: StateCreator<ClientStore, [], [], UiSlice> = (set, get) => ({
+export const createUiSlice: StateCreator<ClientStore, [], [], UiSlice> = (set) => ({
 	focusedTurnId: null,
 	expandedActionGroups: new Set(),
 	expandedActions: new Set(),
@@ -341,7 +397,7 @@ export const createUiSlice: StateCreator<ClientStore, [], [], UiSlice> = (set, g
 	renderLeafId: null,
 
 	browser: null,
-	lastFile: {},
+	browserMemory: {},
 
 	notifications: [],
 
@@ -384,62 +440,54 @@ export const createUiSlice: StateCreator<ClientStore, [], [], UiSlice> = (set, g
 			return target === undefined ? s : { renderLeafId: target };
 		}),
 
-	openBrowser: (browser) =>
-		set((s) => ({
-			browser,
-			// Recorded here because every target passes through this one writer — a
-			// close handler would miss the backdrop, Escape, and the teardown in
-			// `protocol.ts`. Only a read with a file in it is worth resuming; a
-			// directory-only target has nothing to remember.
-			lastFile:
-				browser.path === undefined
-					? s.lastFile
-					: {
-							...s.lastFile,
-							[projectCwdOf(s) ?? browser.root]: { root: browser.root, path: browser.path },
-						},
-		})),
+	openBrowser: (browser) => set((s) => openedTarget(s, browser)),
+	rememberBrowserTree: (expanded, collapsed) =>
+		set((s) => {
+			const key = s.browser === null ? null : memoryKey(s, s.browser);
+			const previous = key === null ? undefined : s.browserMemory[key];
+			if (key === null || previous === undefined) return s;
+			return { browserMemory: { ...s.browserMemory, [key]: { ...previous, expanded, collapsed } } };
+		}),
 	closeBrowser: () => set({ browser: null }),
 
 	adoptBrowserPath: (requested, resolved) =>
-		set((s) =>
-			s.browser !== null && s.browser.path === requested && requested !== resolved
-				? { browser: { ...s.browser, path: resolved } }
-				: s,
-		),
+		set((s) => {
+			if (s.browser === null || s.browser.path !== requested || requested === resolved) return s;
+			const browser = { ...s.browser, path: resolved };
+			return openedTarget(s, browser);
+		}),
 
-	openFileViewer: (path, line, state) => {
-		const cwd = projectCwdOf(get());
-		// `~` stays as written — the host owns HOME and expands it. Everything
-		// else is made absolute here so the host never resolves a relative path.
-		const absolute = cwd === null || isHomePath(path) ? path : resolveAgainst(cwd, path);
-		// A file inside the Project browses from the Project cwd; one outside it
-		// (or on the `~` path) falls back to its own directory.
-		const root = cwd !== null && isUnder(cwd, absolute) ? cwd : parentDirectory(absolute);
-		set({
-			browser: {
+	openFileViewer: (path, line, state) =>
+		set((s) => {
+			const cwd = projectCwdOf(s);
+			// `~` stays as written — the host owns HOME and expands it. Everything
+			// else is made absolute here so the host never resolves a relative path.
+			const absolute = cwd === null || isHomePath(path) ? path : resolveAgainst(cwd, path);
+			// A file inside the Project browses from the Project cwd; one outside it
+			// (or on the `~` path) falls back to its own directory.
+			const root = cwd !== null && isUnder(cwd, absolute) ? cwd : parentDirectory(absolute);
+			return openedTarget(s, {
 				root,
 				state: state ?? "worktree",
 				path: absolute,
 				...(line === undefined ? {} : { line }),
 				tree: "all",
 				presentation: "file",
-			},
-		});
-	},
+			});
+		}),
 
 	openDiffView: (win, label) =>
-		set({
-			browser: {
-				root: projectCwdOf(get()) ?? "",
+		set((s) =>
+			openedTarget(s, {
+				root: projectCwdOf(s) ?? "",
 				state: win.new,
 				baseline: win.old,
 				tree: "changed",
 				presentation: "review",
 				origin: "transition",
 				...(label === undefined ? {} : { label }),
-			},
-		}),
+			}),
+		),
 
 	setFocusedTurnId: (focusedTurnId) => set({ focusedTurnId }),
 

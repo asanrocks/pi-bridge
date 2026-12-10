@@ -377,28 +377,33 @@ describe("decodeDaemonInfoReply elements", () => {
 describe("decodeGitDiffReply rows", () => {
 	const status = "modified";
 	const file = { path: "a.ts", status, additions: 1, deletions: 2, binary: false };
+	const head = { oid: "a".repeat(40), branch: "main" };
 
 	it("reads the declared row fields, renames and untracked flags included", () => {
 		const decoded = decodeGitDiffReply(
-			reply({ files: [{ ...file, oldPath: "b.ts", untracked: true }], untrackedOmitted: 2 }),
+			reply({ files: [{ ...file, oldPath: "b.ts", untracked: true }], head, untrackedOmitted: 2 }),
 		);
 		expect(decoded.ok && decoded.files[0]).toEqual({ ...file, oldPath: "b.ts", untracked: true });
 		expect(decoded.ok && decoded.untrackedOmitted).toBe(2);
 	});
 
 	it("fails a status outside the review's vocabulary", () => {
-		expect(() => decodeGitDiffReply(reply({ files: [{ ...file, status: "moved" }] }))).toThrow(/files\[0\]\.status/);
+		expect(() => decodeGitDiffReply(reply({ files: [{ ...file, status: "moved" }], head }))).toThrow(
+			/files\[0\]\.status/,
+		);
 	});
 
 	it("fails a rename without a readable old path, or a non-boolean untracked flag", () => {
-		expect(() => decodeGitDiffReply(reply({ files: [{ ...file, oldPath: 7 }] }))).toThrow(/files\[0\]\.oldPath/);
-		expect(() => decodeGitDiffReply(reply({ files: [{ ...file, untracked: "yes" }] }))).toThrow(
+		expect(() => decodeGitDiffReply(reply({ files: [{ ...file, oldPath: 7 }], head }))).toThrow(
+			/files\[0\]\.oldPath/,
+		);
+		expect(() => decodeGitDiffReply(reply({ files: [{ ...file, untracked: "yes" }], head }))).toThrow(
 			/files\[0\]\.untracked/,
 		);
 	});
 
 	it("fails a line count that is not a number", () => {
-		expect(() => decodeGitDiffReply(reply({ files: [{ ...file, deletions: "-" }] }))).toThrow(
+		expect(() => decodeGitDiffReply(reply({ files: [{ ...file, deletions: "-" }], head }))).toThrow(
 			/files\[0\]\.deletions/,
 		);
 	});
@@ -533,13 +538,19 @@ describe("decodeGitShowReply / decodeGitBaseReply / decodeGitDiffReply", () => {
 		expect(decodeGitBaseReply(reply({ baseline: "abc" }))).toMatchObject({ ok: true, baseline: "abc" });
 	});
 
-	it("reads the diff directive and how many files the cap left out", () => {
+	it("reads the diff directive, its HEAD, and how many files the cap left out", () => {
 		const files = [{ path: "a.ts", status: "modified", additions: 1, deletions: 2, binary: false }];
-		expect(decodeGitDiffReply(reply({ files, filesOmitted: 3 }))).toMatchObject({
+		const head = { oid: "a".repeat(40), branch: "main" };
+		expect(decodeGitDiffReply(reply({ files, head, filesOmitted: 3 }))).toMatchObject({
 			ok: true,
 			files,
+			head,
 			filesOmitted: 3,
 		});
+	});
+
+	it("fails a diff directive without HEAD, which the header needs", () => {
+		expect(() => decodeGitDiffReply(reply({ files: [] }))).toThrow(/head/);
 	});
 
 	it("fails a diff file without its line counts", () => {

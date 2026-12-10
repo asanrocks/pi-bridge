@@ -3,7 +3,8 @@
 //
 // `prefix` resolves against the Project cwd, so no Session is needed. Hidden
 // entries appear only when the prefix itself starts with a dot; directories
-// sort first; the result is capped. The walk is one directory, never recursive:
+// sort first; the sorted result is capped, so the entries dropped are always
+// the alphabetically last ones. The walk is one directory, never recursive:
 // completion is a hint, not a file index.
 // ============================================================================
 
@@ -11,12 +12,15 @@ import { readdirSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import type { FileCompletion } from "./contract.ts";
 
-const MAX_COMPLETIONS = 40;
+// A popup list is scrolled, not read top to bottom, and `readdirSync` already
+// holds every name: the cap bounds the reply and the render, nothing else. At
+// 200 a full directory still opens on a prefix the user has not narrowed yet.
+const MAX_COMPLETIONS = 200;
 
 /** Path completion: `prefix` resolves against the Project cwd, so the Project
  * home completes pre-send with no session attached. Directories first, then
  * name; hidden entries only when the prefix itself starts with a dot; at most
- * `MAX_COMPLETIONS` results. */
+ * `MAX_COMPLETIONS` results — the first ones in that order. */
 export function listFiles(prefix: string, cwd: string): FileCompletion[] {
 	let searchDir: string;
 	let fileFilter: string;
@@ -71,7 +75,6 @@ export function listFiles(prefix: string, cwd: string): FileCompletion[] {
 					: prefix.slice(0, prefix.lastIndexOf("/") + 1) + entry.name;
 
 			results.push({ path: entryPath, isDirectory });
-			if (results.length >= MAX_COMPLETIONS) break;
 		}
 
 		results.sort((a, b) => {
@@ -79,7 +82,7 @@ export function listFiles(prefix: string, cwd: string): FileCompletion[] {
 			return a.path.localeCompare(b.path);
 		});
 
-		return results;
+		return results.slice(0, MAX_COMPLETIONS);
 	} catch {
 		return [];
 	}

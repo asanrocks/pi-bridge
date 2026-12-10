@@ -139,6 +139,7 @@ export type {
 	GitDiffReply,
 	GitDiffRequest,
 	GitDiffState,
+	GitHead,
 	GitShowReply,
 	GitShowRequest,
 	InitialSyncFrame,

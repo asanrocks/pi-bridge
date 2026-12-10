@@ -5,7 +5,7 @@
    that nests this body inside a card (the diff section) must not tint it. */
 
 .fileContent {
-	background: var(--color-background);
+	background: var(--color-diff-bg);
 }
 
 .controls {
