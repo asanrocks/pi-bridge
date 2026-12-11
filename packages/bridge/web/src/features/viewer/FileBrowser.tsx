@@ -781,8 +781,10 @@ export const FileBrowser = memo(function FileBrowser() {
 		<>
 			<button
 				type="button"
+				tabIndex={-1}
 				aria-label="Close file browser"
 				className={viewerStyles.viewerOverlay}
+				onPointerDown={closeBrowser}
 				onClick={closeBrowser}
 			/>
 			<div role="dialog" className={viewerStyles.viewerPanel}>
@@ -880,7 +882,9 @@ export const FileBrowser = memo(function FileBrowser() {
 					{treeOpen && narrow && (
 						<button
 							type="button"
+							tabIndex={-1}
 							className={styles.treeScrim}
+							onPointerDown={() => setTreeOpen(false)}
 							onClick={() => setTreeOpen(false)}
 							aria-label="Hide file tree"
 						/>

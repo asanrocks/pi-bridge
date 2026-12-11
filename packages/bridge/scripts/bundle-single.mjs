@@ -5,26 +5,30 @@
 //   1. Read the build stamp (scripts/build-stamp.mjs) and refuse a web bundle
 //      built for development.
 //   2. Read all built web assets (dist/web/) and base64-encode them.
-//   3. Overwrite the compiled dist/host/embedded-assets.js and
-//      dist/version.js with the real data so esbuild inlines them when
-//      bundling.
+//   3. Write the real asset map and build stamp as generated modules under
+//      dist/.bundle/, and redirect the two stub imports to them in esbuild.
+//      The compiled stubs (dist/host/embedded-assets.js, dist/version.js) are
+//      left untouched: a later `npm run dev` must keep serving dist/web, not
+//      a stale copy of this binary's web bundle.
 //   4. Bundle the CLI entrypoint with esbuild — npm deps are inlined so
 //      the .mjs is self-contained: chmod +x and run anywhere node is.
 //   5. Embed the Photon wasm so image reads keep working in the bundle (see
 //      the banner comment in step 4).
 
-import { chmodSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join, relative, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
 import { buildBundleBanner, readPhotonWasmBase64 } from "./bundle-banner.mjs";
-import { readBuildStamp, versionModuleSource } from "./build-stamp.mjs";
+import { generatedModulePlugin, stageGeneratedModules } from "./bundle-generated.mjs";
+import { readBuildStamp } from "./build-stamp.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, "..");
 const webDir = join(root, "dist", "web");
-const embeddedAssetsPath = join(root, "dist", "host", "embedded-assets.js");
-const versionPath = join(root, "dist", "version.js");
+const bundleDataDir = join(root, "dist", ".bundle");
+const versionStubPath = join(root, "dist", "version.js");
+const embeddedAssetsStubPath = join(root, "dist", "host", "embedded-assets.js");
 const outFile = join(root, "dist", "pi-bridge");
 
 // 0. Refuse a web bundle built for development. Its stamp is the marker that
@@ -70,10 +74,7 @@ console.log(
 	`version: ${stamp.version}, commit: ${stamp.commit}, date: ${stamp.date}, pi-core: ${piCoreVersion}`,
 );
 
-// 1. Write the version module with the real build metadata
-writeFileSync(versionPath, versionModuleSource(stamp, piCoreVersion), "utf8");
-
-// 2. Read all web assets and base64-encode them
+// 1. Read all web assets and base64-encode them.
 function collectFiles(dir) {
 	const result = {};
 	if (!existsSync(dir)) {
@@ -95,14 +96,12 @@ function collectFiles(dir) {
 const assets = collectFiles(webDir);
 console.log(`embedded ${Object.keys(assets).length} web assets`);
 
-// 3. Overwrite the compiled embedded-assets.js with the real data
-writeFileSync(
-	embeddedAssetsPath,
-	`const embeddedAssets = ${JSON.stringify(assets)};\nexport default embeddedAssets;\n`,
-	"utf8",
-);
+// 2. Stage the generated modules under dist/.bundle/. The redirect plugin
+//    makes esbuild read these instead of the compiled stubs, so the checkout's
+//    dist keeps the stubs a plain build emits.
+const generated = stageGeneratedModules({ dir: bundleDataDir, stamp, piCore: piCoreVersion, assets });
 
-// 4. Bundle the CLI entrypoint with esbuild — inline all npm deps so the
+// 3. Bundle the CLI entrypoint with esbuild — inline all npm deps so the
 //    .mjs is self-contained. The banner (see bundle-banner.mjs) sets up a
 //    global `require` for packages that use dynamic require() of node builtins
 //    (cross-spawn) and installs the in-memory Photon wasm read.
@@ -113,6 +112,12 @@ await esbuild.build({
 	format: "esm",
 	outfile: outFile,
 	external: ["node:*"],
+	plugins: [
+		generatedModulePlugin({
+			generated,
+			stubs: { versionPath: versionStubPath, embeddedAssetsPath: embeddedAssetsStubPath },
+		}),
+	],
 	minify: true,
 	banner: {
 		js: buildBundleBanner(readPhotonWasmBase64()),
@@ -123,4 +128,5 @@ await esbuild.build({
 });
 
 chmodSync(outFile, 0o755);
+rmSync(bundleDataDir, { recursive: true, force: true });
 console.log("bundled ->", outFile);

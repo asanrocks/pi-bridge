@@ -50,7 +50,9 @@ The web source is divided by responsibility:
   (`shiki.ts` plus `lang.ts`, whose path-to-language table is generated from
   GitHub Linguist and filtered to the grammars the bundle can load),
   icons, the centered `Dialog` portal surface, the anchored `Popover` panel that
-  every popover, picker, and menu composes, shared resize/result helpers, and the
+  every popover, picker, and menu composes together with the panel layer that
+  counts the open ones (`panelLayer.ts`, what a pointer-driven surface such as
+  the hover peek holds itself for), shared resize/result helpers, and the
   side-pane shell (`PaneShell` +
   `usePaneMode`/`usePeekDrawer`/`useEdgeReveal`) that both docked panes
   (Sidebar, the right pane's two views) render into.
@@ -494,9 +496,15 @@ ordered array derived from those frames, using the comparator shared with the
 host, so a delta can never disagree with the order the server published. A
 delta whose revision is not exactly one ahead is a lost frame: the pipeline
 reports it to its owner (`PipelineOwner.onResyncNeeded`), which replaces the
-socket instead of applying a delta to an untrusted base. Invalidated Project
-pages are dropped from `sessionPages`, so the next unfold refetches them from
-the first page; history replies and pagination never write the queue.
+socket instead of applying a delta to an untrusted base. An invalidated
+Project's cached listing is marked **due**, not dropped: its rows stay on screen
+and the folder refetches in place, because dropping them blanked the tree for
+one round trip on every publication window (a Project whose agents step
+invalidates its history once per turn boundary). A page with no rows to keep —
+a first load still in flight, or a failure — is dropped so the reveal loads it
+again from the first page, and pagination is refused while the page is due or
+refreshing, because the cursor describes the ordering the refetch replaces;
+history replies and pagination never write the queue.
 A `daemon_info_changed` push does not touch the Document: it replaces the
 store's Projects, catalogue, and pinned scope in one write, drops the cached
 pages and queue rows of a Project that left it, and lets the Session component
@@ -946,8 +954,9 @@ what the rail shows.
 Spawned rows come from the directory hint instead: an unfolded folder asks for
 the attached Session's spawner (`parentStemOf`) and the attached Session itself,
 so it can draw the reader's own row and the children under it. Those replies are
-stored by `(projectId, spawner stem)` in `agentRows` and dropped whenever the
-queue delta invalidates the Project's history; `sessionRows.ts` merges them with
+stored by `(projectId, spawner stem)` in `agentRows` and marked due when the
+queue delta invalidates the Project's history, then refetched in place — the
+rows keep drawing until the reply lands; `sessionRows.ts` merges them with
 the page and the queue's live rows, deduped queue-first and ordered newest first.
 No other directory is ever requested, because no other spawned row is drawn.
 

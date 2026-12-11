@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { createServer, type Server as HttpServer, type ServerResponse } from "node:http";
 import { type AddressInfo, createServer as createNetServer } from "node:net";
 import { extname, join } from "node:path";
@@ -172,6 +173,19 @@ export class Daemon {
 			(!options.webRoot && Object.keys(embeddedAssets).length > 0
 				? (embeddedAssets as Record<string, string>)
 				: null);
+		if (embedded !== null && !options.webRoot) {
+			// A source checkout normally has the empty stub here, so this means a
+			// previous single-file build left its payload behind and it is now
+			// shadowing the disk build. Name the escape hatches instead of serving
+			// an old web bundle silently.
+			const diskRoot = join(import.meta.dirname, "../../dist/web");
+			if (existsSync(join(diskRoot, "index.html"))) {
+				console.warn(
+					`pi-bridge: serving embedded web assets; ${diskRoot} is present but shadowed. ` +
+						"Pass --web-root to serve the disk build (npm run dev does), or run npm run clean.",
+				);
+			}
+		}
 		this.assetSource = embedded
 			? createEmbeddedAssetSource(embedded)
 			: createDiskAssetSource(this.webRoot ?? join(import.meta.dirname, "../../dist/web"));

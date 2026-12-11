@@ -277,22 +277,29 @@ export function useRpc() {
 		[openSession],
 	);
 
-	/** Fetch a sidebar folder's first session page (lazy, on expand). Also the
-	 * retry path: an existing error page is re-fetched, a ready/loading one is
-	 * left alone. A missing client (offline expand) lands in the error state
-	 * without a toast — the folder shows Retry and heals on reconnect. */
+	/** Fetch a sidebar folder's first session page (lazy, on expand), and refetch it
+	 * when a queue delta marked it due. Also the retry path: an error page is
+	 * re-fetched. A ready page keeps its rows while the refetch is in flight, so
+	 * invalidation never blanks the rail; a missing client (offline expand) lands
+	 * in the error state without a toast — the folder shows Retry and heals on
+	 * reconnect. */
 	const loadFolderSessions = useCallback(async (projectId: string) => {
 		const store = getStore();
 		const existing = store.getState().sessionPages[projectId];
-		if (existing && existing.kind !== "error") return;
-		store.getState().beginSessionPage(projectId);
+		// A first load in flight owns the key, and a page that is current or already
+		// being refreshed needs nothing.
+		if (existing?.kind === "loading") return;
+		if (existing?.kind === "ready" && existing.freshness !== "due") return;
+		if (existing?.kind === "ready") store.getState().refreshSessionPage(projectId);
+		else store.getState().beginSessionPage(projectId);
+		const pending = store.getState().sessionPages[projectId];
 		const reply = await rpc(
 			() => getSessionClient()?.listSessions(projectId, SESSION_PAGE_SIZE),
 			"load sessions failed",
 		);
-		// Superseded (reconnect reset or a concurrent retry re-began the load):
+		// Superseded (a reconnect reset, or another invalidation marked it due again):
 		// leave the newer state alone.
-		if (store.getState().sessionPages[projectId]?.kind !== "loading") return;
+		if (store.getState().sessionPages[projectId] !== pending) return;
 		const page = projectPageFromReply(reply);
 		if (page) {
 			store.getState().setSessionPage(projectId, page.sessions, page.hasMore, page.nextCursor);
@@ -301,10 +308,12 @@ export function useRpc() {
 		}
 	}, []);
 
-	/** Load the next page of a sidebar folder's history. */
+	/** Load the next page of a sidebar folder's history. Only a current page can
+	 * paginate: a refetch starts again from the first page and resets the cursor,
+	 * so a deeper append built on the previous ordering would corrupt it. */
 	const loadMoreFolderSessions = useCallback(async (projectId: string) => {
 		const page = getStore().getState().sessionPages[projectId];
-		if (!page || page.kind !== "ready") return;
+		if (!page || page.kind !== "ready" || page.freshness !== "fresh") return;
 		const reply = await rpc(
 			() => getSessionClient()?.listSessions(projectId, SESSION_PAGE_SIZE, page.nextCursor),
 			"load more sessions failed",
@@ -319,20 +328,26 @@ export function useRpc() {
 
 	/** Fetch one agent directory: the spawned children of `parentStem`, which
 	 * history never lists (architecture.md §2). Whole and unpaged, so the reply
-	 * installs as-is; an absent entry is the only thing that triggers a request,
-	 * so a failed one waits for the next history notice rather than looping. */
+	 * installs as-is; the request is made for an absent entry or one a history
+	 * notice marked due, so a failed one waits for the next notice rather than
+	 * looping, and an invalidated one keeps drawing its rows until the reply
+	 * lands. */
 	const loadAgentRows = useCallback(async (projectId: string, parentStem: string) => {
 		const store = getStore();
 		const key = agentRowsKey(projectId, parentStem);
-		if (store.getState().agentRows[key] !== undefined) return;
-		store.getState().beginAgentRows(key);
+		const existing = store.getState().agentRows[key];
+		if (existing?.kind === "loading") return;
+		if (existing?.kind === "ready" && existing.freshness !== "due") return;
+		if (existing?.kind === "ready") store.getState().refreshAgentRows(key);
+		else store.getState().beginAgentRows(key);
+		const pending = store.getState().agentRows[key];
 		const reply = await rpc(
 			() => getSessionClient()?.listSessions(projectId, undefined, null, parentStem),
 			"load agent rows failed",
 		);
-		// Superseded (reconnect reset or a history notice dropped the key): leave
-		// the newer state alone.
-		if (getStore().getState().agentRows[key]?.kind !== "loading") return;
+		// Superseded (a reconnect reset, or another invalidation marked it due again):
+		// leave the newer state alone.
+		if (getStore().getState().agentRows[key] !== pending) return;
 		const page = projectPageFromReply(reply);
 		if (page) getStore().getState().setAgentRows(key, page.sessions);
 		else getStore().getState().setAgentRowsError(key);

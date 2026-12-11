@@ -383,7 +383,14 @@ export function ModelPickerPortal({
 
 	return (
 		<>
-			<button type="button" aria-label="Close model picker" className={styles.portalOverlay} onClick={onClose} />
+			<button
+				type="button"
+				tabIndex={-1}
+				aria-label="Close model picker"
+				className={styles.portalOverlay}
+				onPointerDown={onClose}
+				onClick={onClose}
+			/>
 			<div
 				role="dialog"
 				className={styles.portal}

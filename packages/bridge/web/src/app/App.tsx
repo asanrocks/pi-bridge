@@ -34,6 +34,7 @@ import { waitingBadgeCount, waitingNewCount as waitingNewCountOf } from "../feat
 import { FileBrowser } from "../features/viewer/FileBrowser.tsx";
 import { useBranchSelect, useConnection, useRpc, useServiceWorkerSessionOpen } from "../infra/net/index.ts";
 import { StoreProvider, useStore, useViewModel } from "../infra/state/react.ts";
+import { PanelLayerProvider } from "../render/panelLayer.tsx";
 import styles from "./App.module.css";
 import { useAppKeybindings } from "./keybindings.ts";
 import { SecureContextHint } from "./SecureContextHint.tsx";
@@ -51,7 +52,11 @@ import { useStatusNotifications } from "./useStatusNotifications.ts";
 export function App() {
 	return (
 		<StoreProvider>
-			<AppInner />
+			{/* The anchored panels are overlays, so the surfaces underneath keep
+			    running; this is the one count they can read. */}
+			<PanelLayerProvider>
+				<AppInner />
+			</PanelLayerProvider>
 		</StoreProvider>
 	);
 }

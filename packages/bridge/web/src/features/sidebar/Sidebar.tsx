@@ -142,13 +142,14 @@ export const Sidebar = memo(function Sidebar({
 		[onTrashSession],
 	);
 
-	// All-projects leaves the current Project: detach, and the fullscreen
-	// overlay backs off (desktop → rail; mobile has nothing to dismiss from
-	// hidden mode).
+	// All-projects leaves the current Project: detach, and close the fullscreen
+	// overlay. Viewport-independent: the overlay is the only mode that covers
+	// the launcher, and the rail and the peek drawer stay as the reader left
+	// them.
 	const handleShowLauncher = useCallback(() => {
 		onShowLauncher();
-		if (!isWide || mode === "fullscreen") dismissOverlay();
-	}, [onShowLauncher, isWide, mode, dismissOverlay]);
+		if (mode === "fullscreen") dismissOverlay();
+	}, [onShowLauncher, mode, dismissOverlay]);
 
 	return (
 		<PaneShell

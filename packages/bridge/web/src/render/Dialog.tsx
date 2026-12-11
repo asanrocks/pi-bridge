@@ -4,7 +4,10 @@
 // elevation, and dismissal so dialogs do not restyle them apiece.
 //
 // Escape is handled in the bubble phase, matching the external-link confirm
-// that used to own this markup.
+// that used to own this markup. The backdrop dismisses on the gesture's start
+// and stays out of the tab ring, for the reasons render/Popover.tsx gives: a
+// click never arrives for a pinch or a drag, and a full-viewport button in the
+// tab order is a stop that is not a control.
 // ============================================================================
 
 import { type ReactNode, useEffect } from "react";
@@ -22,7 +25,14 @@ export function Dialog({ label, onClose, children }: { label: string; onClose: (
 
 	const chrome = (
 		<>
-			<button type="button" aria-label="Close dialog" className={styles.overlay} onClick={onClose} />
+			<button
+				type="button"
+				tabIndex={-1}
+				aria-label="Close dialog"
+				className={styles.overlay}
+				onPointerDown={onClose}
+				onClick={onClose}
+			/>
 			<div role="dialog" aria-modal="true" aria-label={label} className={styles.panel}>
 				{children}
 			</div>

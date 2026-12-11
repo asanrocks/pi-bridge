@@ -157,10 +157,15 @@ Renaming a section therefore means updating its citations in the same change.
 
 ## Verification
 
-After code changes, run `npm run check` from the repository root as required
-by the root guide. Bridge changes use the bridge suite; broaden to the root
-`./test.sh` only for shared-package changes or failures outside bridge.
-Builds and `npm test` require user authorization under the root guide.
+After code changes confined to `packages/bridge/`, run `npm run check` from
+`packages/bridge/` and do not run the root check or test other packages. Changes
+outside `packages/bridge/` (including shared-package changes) run `npm run check`
+from the repository root. The pre-commit hook runs a bridge-scoped subset when
+every staged path is under `packages/bridge/` (`.husky/pre-commit`); anything
+outside that directory still gets the full check. Bridge changes use the bridge
+suite; do not run the root `./test.sh` unless a shared package changed or a
+failure points outside bridge. Builds and `npm test` require user authorization
+under the root guide.
 
 From `packages/bridge/`:
 

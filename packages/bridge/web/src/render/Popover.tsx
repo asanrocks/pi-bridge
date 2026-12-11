@@ -10,7 +10,17 @@
 //
 // Escape is handled in the capture phase, before any host handler (the browser
 // portal, the composer), so one press closes the innermost surface only. The
-// full-viewport backdrop stays: it is the click target that dismisses.
+// full-viewport backdrop stays: it is the hit area that dismisses.
+//
+// Dismissal is the *start* of a gesture that begins outside the panel (a
+// pointerdown), not a click on a target. A click never arrives for a pinch, a
+// drag, or a scroll — the browser suppresses it once the pointer moved or a
+// second finger landed — so a click-only backdrop leaves a touch panel open
+// exactly while the user is trying to shove it away. The backdrop is also not a
+// control: it is kept out of the tab ring (`tabIndex={-1}`), because a
+// full-viewport dismiss target between the panel's items and the rest of the
+// page is a keyboard trap made of one invisible button. Its click handler
+// remains for assistive activation, which does not synthesize pointer events.
 //
 // `className` carries what the shared chrome cannot know — item geometry,
 // padding via `--popover-pad`, or a card surface via `--popover-bg`.
@@ -29,6 +39,7 @@
 import { type ReactNode, useEffect } from "react";
 import { createPortal } from "react-dom";
 import styles from "./Popover.module.css";
+import { useRegisterPanel } from "./panelLayer.tsx";
 import { useAnchorName } from "./useAnchorName.ts";
 
 /** The anchor name the trigger carries while a panel is open. One anchored
@@ -70,6 +81,10 @@ export function Popover({
 	dismissOnEscape?: boolean;
 }) {
 	useAnchorName(anchor, ANCHOR_NAME);
+	// The overlay's existence is the fact the surfaces underneath need: a
+	// pointer-driven one (the hover-peek drawer) must not take its hover for a
+	// leave while the pointer is on this panel. See panelLayer.
+	useRegisterPanel();
 
 	useEffect(() => {
 		if (!dismissOnEscape) return;
@@ -89,7 +104,15 @@ export function Popover({
 
 	const chrome = (
 		<>
-			<button type="button" aria-label="Close" className={styles.backdrop} data-layer={layer} onClick={onClose} />
+			<button
+				type="button"
+				tabIndex={-1}
+				aria-label="Close"
+				className={styles.backdrop}
+				data-layer={layer}
+				onPointerDown={onClose}
+				onClick={onClose}
+			/>
 			<div
 				{...named}
 				className={className ? `${styles.panel} ${className}` : styles.panel}

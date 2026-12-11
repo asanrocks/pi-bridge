@@ -33,7 +33,7 @@
 		"build": "tsc -b tsconfig.build.json",
 		"build:web": "vite build --config web/vite.config.ts web",
 		"build:web:dev": "NODE_ENV=development vite build --mode development --config web/vite.config.ts web",
-		"dev": "npm run build && npm run build:web:dev && node ./dist/cli.js --port 33339",
+		"dev": "npm run build && npm run build:web:dev && node ./dist/cli.js --port 33339 --web-root dist/web",
 		"build:binary": "npm run build && npm run build:web && node scripts/bundle-single.mjs",
 		"test": "vitest --run",
 		"test:shuffle": "vitest --run --sequence.shuffle.files --project=shared",

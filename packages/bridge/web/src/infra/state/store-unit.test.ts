@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { DaemonInfo, Entry, ProjectInfo, SessionInfo } from "../../../../src/model/index.ts";
-import { addressKeyOf } from "./protocol.ts";
+import { addressKeyOf, agentRowsKey } from "./protocol.ts";
 import { createClientStore } from "./store.ts";
 import { type BrowserTarget, browserMemoryOf, resolveRenderLeafTarget } from "./ui.ts";
 
@@ -350,7 +350,31 @@ describe("sidebar folder pages", () => {
 			sessions: [session("a")],
 			hasMore: true,
 			nextCursor: { sortTimeMs: 10, stem: "a" },
+			freshness: "fresh",
 		});
+	});
+
+	it("refreshSessionPage keeps a ready page's rows and marks it refreshing", () => {
+		const store = createClientStore();
+		store.getState().setSessionPage("proj", [session("a")], true, { sortTimeMs: 10, stem: "a" });
+
+		store.getState().refreshSessionPage("proj");
+
+		// The rows stay drawn while the refetch runs, so the folder never blanks.
+		expect(store.getState().sessionPages.proj).toEqual({
+			kind: "ready",
+			sessions: [session("a")],
+			hasMore: true,
+			nextCursor: { sortTimeMs: 10, stem: "a" },
+			freshness: "refreshing",
+		});
+	});
+
+	it("refreshSessionPage is a no-op without a ready page", () => {
+		const store = createClientStore();
+		store.getState().beginSessionPage("proj");
+		store.getState().refreshSessionPage("proj");
+		expect(store.getState().sessionPages.proj).toEqual({ kind: "loading" });
 	});
 
 	it("appendSessionPage upserts by sessionId and keeps the cursor when omitted", () => {
@@ -560,15 +584,64 @@ describe("queue deltas (host/runtime.md §Queue publication)", () => {
 		expect(store.getState().queue.map((entry) => entry.stem)).toEqual(["second", "first"]);
 	});
 
-	it("invalidation drops the cached history pages it names", () => {
+	it("invalidation keeps a ready page's rows on screen and marks it due", () => {
 		const store = createClientStore();
 		store.getState().setSessionPage("proj", [row("a", "archive")], false, null);
 		store.getState().setSessionPage("other", [row("b", "archive")], false, null);
 
 		store.getState().applyQueueDelta([], [], ["proj"], 1);
 
+		// Dropping the page blanked the folder for one round trip on every
+		// publication window, which reads as the rail flashing.
+		expect(store.getState().sessionPages.proj).toMatchObject({
+			kind: "ready",
+			freshness: "due",
+			sessions: [row("a", "archive")],
+		});
+		expect(store.getState().sessionPages.other).toMatchObject({ kind: "ready", freshness: "fresh" });
+	});
+
+	it("invalidation drops a page with no rows to keep, so the reveal reloads it", () => {
+		const store = createClientStore();
+		store.getState().beginSessionPage("proj");
+		store.getState().setSessionPageError("failed");
+
+		store.getState().applyQueueDelta([], [], ["proj", "failed"], 1);
+
+		// A first load in flight predates the invalidation, and a failure has
+		// nothing to show: both are fetched again rather than kept.
 		expect(store.getState().sessionPages.proj).toBeUndefined();
-		expect(store.getState().sessionPages.other).toBeDefined();
+		expect(store.getState().sessionPages.failed).toBeUndefined();
+	});
+
+	it("invalidation marks the Project's agent directories due, keeping their rows", () => {
+		const store = createClientStore();
+		const due = agentRowsKey("proj", "parent");
+		const kept = agentRowsKey("other", "parent");
+		store.getState().setAgentRows(due, [row("child", "archive")]);
+		store.getState().setAgentRows(kept, [row("kept", "archive")]);
+
+		store.getState().applyQueueDelta([], [], ["proj"], 1);
+
+		expect(store.getState().agentRows[due]).toMatchObject({
+			kind: "ready",
+			freshness: "due",
+			sessions: [row("child", "archive")],
+		});
+		expect(store.getState().agentRows[kept]).toMatchObject({ kind: "ready", freshness: "fresh" });
+	});
+
+	it("invalidation drops a failed or first-load agent directory so it is fetched again", () => {
+		const store = createClientStore();
+		const failed = agentRowsKey("proj", "parent");
+		const loading = agentRowsKey("proj", "spawner");
+		store.getState().setAgentRowsError(failed);
+		store.getState().beginAgentRows(loading);
+
+		store.getState().applyQueueDelta([], [], ["proj"], 1);
+
+		expect(store.getState().agentRows[failed]).toBeUndefined();
+		expect(store.getState().agentRows[loading]).toBeUndefined();
 	});
 
 	it("files settle notices in sequence order for the notification hook", () => {

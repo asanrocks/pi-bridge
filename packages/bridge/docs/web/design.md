@@ -535,10 +535,10 @@ maximum previews and enters the overlay. While hidden, hovering the topbar
 hamburger opens a temporary peek drawer; clicking the drawer pins the rail.
 The pane carries a corner toggle at the TopBar hamburger's exact position in
 every open mode (peek: hamburger pins the rail; fullscreen and rail: a close
-control that dismisses or hides), so the same screen corner toggles the sidebar
+control that hides the pane), so the same screen corner toggles the sidebar
 throughout. A 12px left-edge drag zone can reveal and size the rail. Any
 pick that navigates — opening a Session or a Project home — dismisses a peek
-or mobile overlay.
+or closes the overlay.
 
 On mobile the Sidebar has only hidden and full-screen overlay modes. The
 overlay covers the shell, closes from its corner button or Escape, and uses
@@ -554,9 +554,19 @@ drag-past-min/past-max snapping whose live preview uses the release
 predicate, an edge-reveal drag zone on the pane's own screen edge, a
 hover-peek drawer fed by the pane's TopBar toggle, and Escape dismissal of
 the fullscreen overlay. Each pane supplies its bounds, its header chrome
-(the toggle affordance per mode), and its content; the content's navigation
-picks dismiss transient surfaces (fullscreen backs off to the rail on
-desktop, closes on mobile; the peek hides).
+(the toggle affordance per mode), and its content. The fullscreen overlay is
+a window, not a rail state that outlives it: its close control, Escape, and a
+navigation pick all hide the pane on every viewport, so a maximized rail does
+not come back open behind the dismissed window — the pane's toggle is the way
+back to the rail. A peek dismisses by hiding the drawer.
+
+The peek yields to an anchored panel instead of dying under it. While a panel
+anchored in the pane's content is open (`panelLayer.ts` counts them) the grace
+timer stands down: that panel is a child of the drawer, so hiding the drawer
+would unmount the menu being read. When the last one closes the drawer decides
+once under the pointer's own hit test, because the browser refreshes `:hover`
+only on a pointer transition — a point that has left the drawer closes the peek
+together with the panel, and one still over it keeps the drawer up.
 
 The right edge is one dock with two views: the conversation graph and
 repository history. They share the pane shell, the width preference, and the
@@ -854,8 +864,8 @@ resizable rail that publishes `--history-w` (the TopBar and conversation
 clear the same gutter), with drag-past-bounds snapping, a right-edge reveal
 zone, and a hover-peek drawer off the TopBar clock; on mobile only hidden
 and a full-screen overlay with safe-area insets. Rail visibility is
-persisted, and any row pick dismisses a peek or backs a fullscreen overlay
-off to the rail so the picked conversation surface is visible.
+persisted, and any row pick dismisses a peek or closes a fullscreen overlay
+so the picked conversation surface is visible.
 
 The header is a quiet uppercase `History` label. This view renders the
 conversation's branch graph. Repository evolution has its own places: the
@@ -1957,10 +1967,15 @@ header is the registry (role, glyph, one sentence each), exports are named
   a fixed `--shadow-2` panel declared outside the named exceptions, for the same
   reason. Escape belongs to the innermost panel (`dismissOnEscape={false}` stands
   an outer one down), because two capture-phase document listeners cannot be
-  ordered by nesting. A panel with the `shell` layer mounts on the document
-  body; only the viewer's `local` panels stay in place. A docked pane is a
-  stacking context at `--z-pane`, so a fixed panel rendered inside the sidebar
-  rail competed at the rail's tier: the rail's resize handle (`--z-dock`) drew
+  ordered by nesting. The backdrop dismisses on the pointer-down that starts
+  outside the panel, not on a click: a pinch, a drag, or a scroll never becomes
+  a click, so a click-only backdrop leaves a touch panel up during exactly the
+  gesture that means "away". It is also out of the tab ring — a full-viewport
+  dismiss target is a hit area, not a control, and the keyboard has Escape.
+  A panel with the `shell` layer mounts on the document body; only the viewer's
+  `local` panels stay in place. A docked pane is a stacking context at
+  `--z-pane`, so a fixed panel rendered inside the sidebar rail competed at the
+  rail's tier: the rail's resize handle (`--z-dock`) drew
   over the row menu and took the pointer along its 12px strip. The name lives on
   the trigger and resolves document-wide, so leaving the pane costs the anchor
   nothing. Two surfaces still take rects: `PathCompletion` anchors to

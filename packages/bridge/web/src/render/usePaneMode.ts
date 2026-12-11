@@ -18,6 +18,14 @@ import { useEffect, useState } from "react";
  *  mobile offers just hidden / fullscreen. */
 export type PaneMode = "hidden" | "rail" | "fullscreen";
 
+/** The mode after the fullscreen overlay is closed. The overlay is a window,
+ *  not a rail state that outlives it: closing it closes the pane on every
+ *  viewport, so a rail the reader maximized does not come back open behind the
+ *  dismissed window. The pane's toggle is the way back to the rail. */
+export function modeAfterDismiss(mode: PaneMode): PaneMode {
+	return mode === "fullscreen" ? "hidden" : mode;
+}
+
 export function usePaneMode({
 	isWide,
 	persistenceKey,
@@ -37,8 +45,9 @@ export function usePaneMode({
 }): {
 	mode: PaneMode;
 	setMode: React.Dispatch<React.SetStateAction<PaneMode>>;
-	/** Fullscreen dismissal (close button / post-selection): returns to the
-	 *  prior mode — rail on desktop, hidden on mobile. */
+	/** Fullscreen dismissal (close button / post-selection): closes the pane on
+	 *  every viewport — the overlay is a window, so the rail it was maximized
+	 *  from does not come back open behind it. */
 	dismissOverlay: () => void;
 } {
 	const [mode, setMode] = useState<PaneMode>(() => {
@@ -73,8 +82,9 @@ export function usePaneMode({
 	useEffect(() => {
 		toggleRef.current = () => {
 			setMode((m) => {
-				// Desktop: hidden ↔ rail; fullscreen backs off to the rail (the
-				// toggle dismisses the overlay). Mobile: hidden ↔ fullscreen.
+				// Desktop: hidden ↔ rail; fullscreen returns to the rail (the
+				// toggle is a rail request, while the overlay's own close hides the
+				// pane). Mobile: hidden ↔ fullscreen.
 				if (isWide) return m === "hidden" ? "rail" : m === "rail" ? "hidden" : "rail";
 				return m === "hidden" ? "fullscreen" : "hidden";
 			});
@@ -93,7 +103,7 @@ export function usePaneMode({
 
 	// Fullscreen dismissal via Esc lives with the surfaces (PaneShell); the
 	// programmatic form is exported here for pane-level policy.
-	const dismissOverlay = () => setMode((m) => (m === "fullscreen" ? (isWide ? "rail" : "hidden") : m));
+	const dismissOverlay = () => setMode(modeAfterDismiss);
 
 	return { mode, setMode, dismissOverlay };
 }

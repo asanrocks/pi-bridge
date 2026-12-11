@@ -56,10 +56,23 @@ export type ConnectionState =
 // on first expand.
 // ---------------------------------------------------------------------------
 
+/** How current a cached listing is. `due` = a queue delta invalidated it and no
+ * refetch has started; `refreshing` = the refetch is in flight over the rows
+ * still on screen; `fresh` = the reply describes the listing as it is now. The
+ * rows stay visible through invalidation, because blanking the rail for one
+ * round trip reads as a flash (architecture.md §2). */
+export type ListingFreshness = "fresh" | "due" | "refreshing";
+
 export type SessionFolderPage =
 	| { kind: "loading" }
 	| { kind: "error" }
-	| { kind: "ready"; sessions: SessionInfo[]; hasMore: boolean; nextCursor: SessionListCursor | null };
+	| {
+			kind: "ready";
+			sessions: SessionInfo[];
+			hasMore: boolean;
+			nextCursor: SessionListCursor | null;
+			freshness: ListingFreshness;
+	  };
 
 // ---------------------------------------------------------------------------
 // Agent directories — the spawned rows a folder asks for by name. History is
@@ -70,7 +83,10 @@ export type SessionFolderPage =
 // whole directory and there is no cursor.
 // ---------------------------------------------------------------------------
 
-export type AgentRows = { kind: "loading" } | { kind: "error" } | { kind: "ready"; sessions: SessionInfo[] };
+export type AgentRows =
+	| { kind: "loading" }
+	| { kind: "error" }
+	| { kind: "ready"; sessions: SessionInfo[]; freshness: ListingFreshness };
 
 /** The cache key of one agent directory. NUL cannot appear in a stem, so the
  * pair cannot collide with another. */
@@ -169,8 +185,9 @@ export interface ProtocolSlice {
 	 * expanded (fetch on expand); reset on reconnect. */
 	sessionPages: Record<string, SessionFolderPage>;
 	/** Spawned rows fetched by directory hint, keyed by `agentRowsKey`. Absent =
-	 * never asked (a folder asks when it draws the spawner); reset on reconnect
-	 * and dropped when the Project's history is invalidated. */
+	 * never asked (a folder asks when it draws the spawner); reset on reconnect,
+	 * and marked due — never dropped with rows — when the Project's history is
+	 * invalidated. */
 	agentRows: Record<string, AgentRows>;
 	/** The daemon's Project list (architecture.md §2): static configuration in the sense that
 	 * no gesture edits it, but a live set — a Worker registration joining or
@@ -276,11 +293,18 @@ export interface ProtocolSlice {
 	clearCurrentSession: (projectId?: string | null) => void;
 	/** Mark a sidebar folder page as fetching (expand / retry). */
 	beginSessionPage: (projectId: string) => void;
+	/** Start a refetch of a ready page without dropping its rows: the rows stay
+	 * on screen until `setSessionPage` installs the reply. A no-op unless the
+	 * page is ready. */
+	refreshSessionPage: (projectId: string) => void;
 	/** Install the queue baseline (the Connection's first `queue_changed`
 	 * frame) and its revision. */
 	applyQueueSnapshot: (sessions: SessionInfo[], revision: number) => void;
 	/** Apply one queue delta: complete changed rows, removed addresses, and the
-	 * Projects whose cached history is now stale. */
+	 * Projects whose cached history is now stale. A cached page or agent
+	 * directory keeps its rows and is marked due, so the refetch can run over
+	 * what is on screen; only a page with no rows to keep (first load in flight,
+	 * failed) is dropped. */
 	applyQueueDelta: (
 		upsert: SessionInfo[],
 		remove: SessionAddress[],
@@ -307,6 +331,9 @@ export interface ProtocolSlice {
 	) => void;
 	/** Mark one agent directory as fetching. */
 	beginAgentRows: (key: string) => void;
+	/** Start a refetch of a ready agent directory without dropping its rows. A
+	 * no-op unless the directory is ready. */
+	refreshAgentRows: (key: string) => void;
 	/** Install one agent directory's rows. */
 	setAgentRows: (key: string, sessions: SessionInfo[]) => void;
 	/** Mark one agent directory's fetch as failed (a folder draws nothing; the
@@ -365,9 +392,8 @@ function queueKey(row: { projectId: string; stem: string }): string {
 	return `${row.projectId}\u0000${row.stem}`;
 }
 
-/** Drop the cached pages of the Projects a delta invalidated: the next unfold
- * refetches them from the first page (their cursors may no longer describe the
- * refreshed ordering). */
+/** Drop the cached pages of Projects that left the aggregate: their Sessions
+ * have nowhere to be, so nothing is kept for a refetch. */
 function withoutPages(
 	pages: Record<string, SessionFolderPage>,
 	projectIds: readonly string[],
@@ -377,13 +403,46 @@ function withoutPages(
 	return next;
 }
 
-/** Drop the agent directories of the Projects a delta invalidated, for the same
- * reason as their pages: a settled or mutated child may have appeared, changed,
- * or left the directory. */
+/** Drop the agent directories of Projects that left the aggregate, for the same
+ * reason as their pages. */
 function withoutAgentRows(rows: Record<string, AgentRows>, projectIds: readonly string[]): Record<string, AgentRows> {
 	const next = { ...rows };
 	for (const key of Object.keys(next)) {
 		if (projectIds.some((projectId) => key.startsWith(`${projectId}\u0000`))) delete next[key];
+	}
+	return next;
+}
+
+/** Mark the cached pages of the Projects a delta invalidated: a ready page keeps
+ * its rows and becomes due, so the reveal refetches it in place instead of
+ * blanking the rail for one round trip. A page with no rows to keep is dropped:
+ * its reply may predate the invalidation, so it is fetched again from the first
+ * page (its cursor may no longer describe the refreshed ordering anyway). */
+function stalePages(
+	pages: Record<string, SessionFolderPage>,
+	projectIds: readonly string[],
+): Record<string, SessionFolderPage> {
+	const next = { ...pages };
+	for (const projectId of projectIds) {
+		const page = next[projectId];
+		if (page === undefined) continue;
+		if (page.kind === "ready") next[projectId] = { ...page, freshness: "due" };
+		else delete next[projectId];
+	}
+	return next;
+}
+
+/** Mark the agent directories of the Projects a delta invalidated, for the same
+ * reason as their pages: a settled or mutated child may have appeared, changed,
+ * or left the directory, and the rows stay drawn until the refetch lands. */
+function staleAgentRows(rows: Record<string, AgentRows>, projectIds: readonly string[]): Record<string, AgentRows> {
+	const next = { ...rows };
+	for (const key of Object.keys(next)) {
+		if (!projectIds.some((projectId) => key.startsWith(`${projectId}\u0000`))) continue;
+		const entry = next[key];
+		if (entry === undefined) continue;
+		if (entry.kind === "ready") next[key] = { ...entry, freshness: "due" };
+		else delete next[key];
 	}
 	return next;
 }
@@ -534,8 +593,8 @@ export const createProtocolSlice: StateCreator<ClientStore, [], [], ProtocolSlic
 		set((s) => ({
 			queue: mergeQueueRows(s.queue, upsert, remove),
 			queueRevision: revision,
-			sessionPages: invalidateHistory.length > 0 ? withoutPages(s.sessionPages, invalidateHistory) : s.sessionPages,
-			agentRows: invalidateHistory.length > 0 ? withoutAgentRows(s.agentRows, invalidateHistory) : s.agentRows,
+			sessionPages: invalidateHistory.length > 0 ? stalePages(s.sessionPages, invalidateHistory) : s.sessionPages,
+			agentRows: invalidateHistory.length > 0 ? staleAgentRows(s.agentRows, invalidateHistory) : s.agentRows,
 		})),
 
 	noteSettlement: (notice) =>
@@ -637,9 +696,21 @@ export const createProtocolSlice: StateCreator<ClientStore, [], [], ProtocolSlic
 	beginSessionPage: (projectId) =>
 		set((s) => ({ sessionPages: { ...s.sessionPages, [projectId]: { kind: "loading" } } })),
 
+	refreshSessionPage: (projectId) =>
+		set((s) => {
+			const page = s.sessionPages[projectId];
+			// A loading or failed page has no rows to keep: the caller's begin is the
+			// right write, and this is the no-op the caller already guarded against.
+			if (page?.kind !== "ready") return s;
+			return { sessionPages: { ...s.sessionPages, [projectId]: { ...page, freshness: "refreshing" } } };
+		}),
+
 	setSessionPage: (projectId, sessions, hasMore, nextCursor) =>
 		set((s) => ({
-			sessionPages: { ...s.sessionPages, [projectId]: { kind: "ready", sessions, hasMore, nextCursor } },
+			sessionPages: {
+				...s.sessionPages,
+				[projectId]: { kind: "ready", sessions, hasMore, nextCursor, freshness: "fresh" },
+			},
 		})),
 
 	setSessionPageError: (projectId) =>
@@ -666,14 +737,28 @@ export const createProtocolSlice: StateCreator<ClientStore, [], [], ProtocolSlic
 			return {
 				sessionPages: {
 					...s.sessionPages,
-					[projectId]: { kind: "ready", sessions: merged, hasMore, nextCursor: nextCursor ?? page.nextCursor },
+					[projectId]: {
+						kind: "ready",
+						sessions: merged,
+						hasMore,
+						nextCursor: nextCursor ?? page.nextCursor,
+						freshness: "fresh",
+					},
 				},
 			};
 		}),
 
 	beginAgentRows: (key) => set((s) => ({ agentRows: { ...s.agentRows, [key]: { kind: "loading" } } })),
 
-	setAgentRows: (key, sessions) => set((s) => ({ agentRows: { ...s.agentRows, [key]: { kind: "ready", sessions } } })),
+	refreshAgentRows: (key) =>
+		set((s) => {
+			const rows = s.agentRows[key];
+			if (rows?.kind !== "ready") return s;
+			return { agentRows: { ...s.agentRows, [key]: { ...rows, freshness: "refreshing" } } };
+		}),
+
+	setAgentRows: (key, sessions) =>
+		set((s) => ({ agentRows: { ...s.agentRows, [key]: { kind: "ready", sessions, freshness: "fresh" } } })),
 
 	setAgentRowsError: (key) => set((s) => ({ agentRows: { ...s.agentRows, [key]: { kind: "error" } } })),
 

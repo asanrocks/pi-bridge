@@ -18,8 +18,7 @@
 // header is a render prop (the pane's own chrome, e.g. the sidebar's
 // TopBar-aligned corner toggle), and the content is a children render
 // function whose `dismissAfterPick` closes transient surfaces after a
-// navigation pick — mobile fullscreen closes, desktop fullscreen backs off
-// to the rail, the peek drawer hides now.
+// navigation pick — the fullscreen overlay closes, the peek drawer hides now.
 //
 // Mount invariants (previously prose in the sidebar, now structure):
 // the desktop fragment renders all five surfaces through one return path —
@@ -33,7 +32,7 @@ import { memo, useCallback, useEffect, useState } from "react";
 import styles from "./PaneShell.module.css";
 import { ResizeHandle, usePaneResize } from "./ResizeHandle.tsx";
 import { useEdgeReveal } from "./useEdgeReveal.ts";
-import type { PaneMode } from "./usePaneMode.ts";
+import { modeAfterDismiss, type PaneMode } from "./usePaneMode.ts";
 import { usePeekDrawer } from "./usePeekDrawer.ts";
 
 /** Which screen edge the pane docks to. */
@@ -48,14 +47,14 @@ export interface PaneShellHeaderActions {
 	/** Pin the rail open → rail (peek headers — the escape hatch from
 	 *  hover-only access). */
 	pin: () => void;
-	/** Dismiss the fullscreen overlay → rail on desktop, hidden on mobile. */
+	/** Dismiss the fullscreen overlay → hidden on every viewport: the overlay is
+	 *  a window, not a rail state that outlives it. */
 	dismiss: () => void;
 }
 
 export interface PaneShellContentApi {
-	/** Post-pick dismissal: mobile fullscreen closes, desktop fullscreen
-	 *  backs off to the rail (the picked surface is behind the overlay),
-	 *  the peek drawer hides immediately. A no-op in rail mode. */
+	/** Post-pick dismissal: the fullscreen overlay closes, the peek drawer
+	 *  hides immediately. A no-op in rail mode. */
 	dismissAfterPick: () => void;
 }
 
@@ -144,32 +143,33 @@ export const PaneShell = memo(function PaneShell({
 	const reveal = useEdgeReveal({ side, resize, setMode, setDragPreview });
 
 	// Fullscreen dismissal via Esc (the close button and post-pick dismissal
-	// live with the header actions / content api). Desktop returns to the
-	// rail (the mode it was dragged from); mobile returns to hidden (its
-	// only other mode).
+	// live with the header actions / content api). The overlay is a window:
+	// closing it closes the pane, so a maximized rail is not left open behind
+	// the dismissed window — the pane's toggle (TopBar button, keyboard ring)
+	// is the way back to the rail.
+	const dismiss = useCallback(() => setMode(modeAfterDismiss), [setMode]);
+
 	useEffect(() => {
 		if (mode !== "fullscreen") return;
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key === "Escape") setMode((m) => (m === "fullscreen" ? (isWide ? "rail" : "hidden") : m));
+			if (e.key === "Escape") dismiss();
 		};
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
-	}, [mode, isWide, setMode]);
+	}, [mode, dismiss]);
 
 	const headerActions: PaneShellHeaderActions = {
 		hide: () => setMode("hidden"),
 		pin: () => setMode("rail"),
-		dismiss: () => setMode((m) => (m === "fullscreen" ? (isWide ? "rail" : "hidden") : m)),
+		dismiss,
 	};
 
-	// A navigation pick inside the content (session row, graph node):
-	// mobile fullscreen closes outright; desktop fullscreen backs off to the
-	// rail so the picked surface is visible; the peek drawer closes now.
+	// A navigation pick inside the content (session row, graph node) closes the
+	// overlay like its own close control does; the peek drawer closes now.
 	const dismissAfterPick = useCallback(() => {
-		if (!isWide) setMode("hidden");
-		else if (mode === "fullscreen") setMode("rail");
+		if (mode === "fullscreen") setMode(modeAfterDismiss);
 		else peek.hideNow();
-	}, [isWide, mode, setMode, peek.hideNow]);
+	}, [mode, setMode, peek.hideNow]);
 
 	const content = children({ dismissAfterPick });
 

@@ -1697,9 +1697,16 @@ have attached. The worker side of the same triggers is described under
 ### Assets
 
 The Daemon serves the built web assets and the SPA shell from one
-`AssetSource` — the disk web root in development, the base64 map inlined at
-bundle time in the single-file binary. The HTTP routing is identical for both;
-only the I/O differs. A request whose first path segment is a top-level entry
+`AssetSource`. Selection is explicit: `--web-root` names a disk directory;
+with no flag, a non-empty embedded map (the single-file binary) wins; with
+neither, the compiled daemon's `dist/web` sibling is served. The embedded map
+is generated into `dist/.bundle/` at bundle time and the bundle redirects the
+`version.ts` and `embedded-assets.ts` imports to it, so `build:binary` never
+overwrites the compiled stubs: a later `npm run dev` keeps serving its fresh
+`dist/web` rather than a stale copy of the binary's bundle. `npm run dev`
+passes `--web-root dist/web` explicitly, and the daemon warns at startup when
+embedded assets shadow a disk build. The HTTP routing is identical for both
+sources; only the I/O differs. A request whose first path segment is a top-level entry
 of the asset surface (a build output name, plus vite's `assets/`) is a
 resource: a miss is a 404, and a traversal under the root is rejected by the
 source's containment check before any read. Every other path is a client

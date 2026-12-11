@@ -135,19 +135,27 @@ export const ProjectFolder = memo(function ProjectFolder({
 	 * disappears once history is exhausted. */
 	const canPaginate = page?.kind === "ready" && page.hasMore === true;
 
-	// Lazy first page: fetch on reaching the cap when no page is cached.
-	// Re-fires after a reconnect reset (sessionPages cleared → undefined again).
+	// Lazy first page: fetch on reaching the cap when no page is cached, and refetch
+	// in place when a queue delta marked the cached one due — the rows stay drawn
+	// until the reply lands. Re-fires after a reconnect reset (sessionPages cleared
+	// → undefined again).
 	useEffect(() => {
-		if (showArchived && page === undefined) onLoad(project.id);
+		if (showArchived && (page === undefined || (page.kind === "ready" && page.freshness === "due"))) {
+			onLoad(project.id);
+		}
 	}, [showArchived, page, project.id, onLoad]);
 
 	// The directory hint, lazily: a folded folder draws no row, so it asks for
 	// none. A failed fetch leaves its entry in place, so this does not retry
-	// until a history notice drops it.
+	// until a history notice drops it; an invalidated one is refetched here while
+	// its rows keep drawing.
 	useEffect(() => {
 		if (!showChildren) return;
 		for (const parentStem of demandedStems) {
-			if (agentRows[agentRowsKey(project.id, parentStem)] === undefined) onLoadAgentRows(project.id, parentStem);
+			const entry = agentRows[agentRowsKey(project.id, parentStem)];
+			if (entry === undefined || (entry.kind === "ready" && entry.freshness === "due")) {
+				onLoadAgentRows(project.id, parentStem);
+			}
 		}
 	}, [showChildren, demandedStems, agentRows, project.id, onLoadAgentRows]);
 

@@ -153,8 +153,7 @@ const HistoryPaneBody = memo(function HistoryPaneBody({
 	 *  scroll-to-active-row effect on open. */
 	open: boolean;
 	/** Dismiss transient surfaces after a row pick (PaneShell's
-	 *  dismissAfterPick: mobile fullscreen closes, desktop fullscreen backs
-	 *  off to the rail, the peek drawer hides). */
+	 *  dismissAfterPick: the fullscreen overlay closes, the peek drawer hides). */
 	onPick: () => void;
 }) {
 	const document = useStore((s) => s.document);
