@@ -678,7 +678,12 @@ const MONO_SITES = [
 	["features/viewer/FileBrowser.module.css", ".stateChip", "a comparison endpoint (HEAD, Index, an oid)"],
 	["features/viewer/FileBrowser.module.css", ".pickerOptionLabel", "a comparison endpoint in the picker"],
 	["features/viewer/FileBrowser.module.css", ".comparePresetNote", "a preset's HEAD → Working tree range"],
+	["features/viewer/FileBrowser.module.css", ".detailsOid", "a commit's full object id"],
+	["features/viewer/FileBrowser.module.css", ".detailsParents", "the abbreviated object ids a commit descends from"],
 	["features/viewer/Viewer.module.css", ".viewerPath", "the viewed file's path"],
+	["features/git/GitPane.module.css", ".headValue", "the worktree's branch and commit oid"],
+	["features/git/GitPane.module.css", ".refTag", "a branch or tag name annotating a commit"],
+	["features/git/GitPane.module.css", ".oid", "a commit's abbreviated object id"],
 	["dev/glyphs.module.css", ".name", "the dev glyph browser's export name (never built)"],
 ];
 

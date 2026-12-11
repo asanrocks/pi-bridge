@@ -285,7 +285,7 @@ export interface UiSlice {
 
 	/** Entry id to scroll the conversation to after navigation (set by history
 	 * pane selection; cleared once the scroll lands). The history pane's
-	 *  open/mode state is NOT here — it lives with useHistoryPaneShell
+	 *  open/mode state is NOT here — it lives with useRightPaneShell
 	 *  (usePaneMode), like the sidebar's. */
 	scrollToEntryId: string | null;
 	setScrollToEntryId: (id: string | null) => void;

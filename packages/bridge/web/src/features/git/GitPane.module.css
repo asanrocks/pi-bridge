@@ -1,0 +1,423 @@
+/* GitPane — the repository pane's own styles. The container surfaces (rail /
+   fullscreen overlay / peek drawer / edge reveal) live in
+   render/PaneShell.module.css; the graph geometry and row anatomy mirror the
+   History pane so the two right-pane views read as one surface. */
+
+/* ── Header ────────────────────────────────────────────────────────────── */
+
+.header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin-top: 12px;
+	padding: 4px var(--action-col) 4px 13px;
+	flex-shrink: 0;
+}
+
+.title {
+	font-size: var(--fs-xs);
+	font-weight: 600;
+	color: var(--color-muted-foreground);
+	text-transform: uppercase;
+	letter-spacing: var(--tracking-caps);
+}
+
+.closeBtn {
+	composes: ghost from "../../render/buttons.module.css";
+	width: var(--control-box-sm);
+	height: var(--control-box-sm);
+}
+
+/* ── Body ──────────────────────────────────────────────────────────────── */
+
+.body {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-height: 0;
+}
+
+/* The worktree's identity on the left, the re-read action and (once stale) its
+   last-read time on the right; no scope switch, because the graph always walks
+   every local branch and tag. */
+.toolbar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 6px 8px;
+	padding: 4px 12px 8px;
+	flex-shrink: 0;
+}
+
+.headLine {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	min-width: 0;
+}
+
+.headValue {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: var(--fs-sm);
+	color: var(--color-foreground);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.toolbarActions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-shrink: 0;
+}
+
+.readAt {
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+	white-space: nowrap;
+}
+
+.refreshBtn {
+	composes: ghost from "../../render/buttons.module.css";
+	flex-shrink: 0;
+	width: var(--control-box-sm);
+	height: var(--control-box-sm);
+}
+
+.scroll {
+	flex: 1;
+	overflow-y: auto;
+	overflow-x: auto;
+	/* Breathing room lives here, not on .content: padding on a positioned
+	   container would offset its absolutely-positioned rows from the SVG. */
+	padding: 8px 0 12px;
+}
+
+.note {
+	margin: 0;
+	padding: 8px 13px;
+	font-size: var(--fs-sm);
+	color: var(--color-muted-foreground);
+	line-height: 1.5;
+}
+
+/* ── Graph canvas ──────────────────────────────────────────────────────── */
+
+/* SVG + absolutely-positioned rows share one coordinate space. The width is
+   at least the pane and at least the computed canvas (oid column + graph gutter
+   + time column + a readable subject slice), so a wide lane graph overflows
+   .scroll and scrolls horizontally instead of squeezing the subject
+   off-canvas. The SVG starts where the lanes start: after the oid column the
+   rows open with. */
+.content {
+	position: relative;
+	width: max(100%, var(--canvas-w, 100%));
+}
+
+.graph {
+	position: absolute;
+	left: var(--oid-width, 0px);
+	top: 0;
+	pointer-events: none;
+}
+
+.line {
+	stroke: var(--color-border);
+	stroke-width: 1.5;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+/* ── Rows ──────────────────────────────────────────────────────────────── */
+
+.commitRow {
+	position: absolute;
+	left: 0;
+	right: 0;
+	overflow: hidden;
+}
+
+/* The main row is its own control so the menu button can be a sibling (a
+   nested button is invalid markup and one click would both toggle and open a
+   menu). */
+.commitButton {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: var(--col-gap, 8px);
+	width: 100%;
+	padding: 0 var(--row-right-pad, 12px) 0 0;
+	overflow: hidden;
+	background: none;
+	border: none;
+	text-align: left;
+	cursor: pointer;
+	font: inherit;
+	color: var(--color-foreground);
+	user-select: none;
+}
+
+/* Position, not identity: a commit row carries no meaning fill, so the hover
+   is the row-state table's warm neutral rather than the History graph's wash
+   (whose rows already spend the fill channel on path membership). */
+.commitButton:hover {
+	background: var(--color-muted);
+}
+
+/* Row menu — the same slot the History and Sidebar rows hand their timestamp
+   on hover, so the two actions never stack. */
+.menuBtn {
+	composes: ghost from "../../render/buttons.module.css";
+	position: absolute;
+	right: var(--action-gap);
+	transform: translateY(-50%);
+	width: var(--control-box-xs);
+	height: var(--control-box-xs);
+	opacity: 0;
+	pointer-events: none;
+}
+
+.commitRow:hover .menuBtn,
+.menuBtn:focus-visible {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+/* Touch has no hover and a tap never triggers :focus-visible: show the menu
+   and reserve its slot in the main row so the time never sits underneath. */
+@media (hover: none) {
+	.menuBtn {
+		opacity: 1;
+		pointer-events: auto;
+	}
+
+	.commitButton {
+		padding-right: var(--control-box-sm);
+	}
+}
+
+/* Dot cell — positioned in the graph gutter at the node's lane. */
+.dotCell {
+	position: absolute;
+	top: 50%;
+	transform: translateY(-50%);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	height: 100%;
+	pointer-events: none;
+}
+
+.dot {
+	width: 10px;
+	height: 10px;
+	border-radius: 50%;
+	background: var(--color-background);
+	border: 2px solid var(--color-muted-foreground);
+	box-sizing: border-box;
+}
+
+/* The commit HEAD resolves to: the row the worktree is sitting on. */
+.dot[data-head] {
+	background: var(--color-accent);
+	border-color: var(--color-accent);
+}
+
+/* Transparent spacer reserving the graph width so the message and time columns
+   start after the SVG. Click-through, so a gutter click still opens the row.
+   The node dot lives in it, so a lane and its dot share the SVG's origin. */
+.graphGutter {
+	position: relative;
+	flex: 0 0 auto;
+	width: var(--gutter-width, 0px);
+	height: 100%;
+	pointer-events: none;
+}
+
+/* The relative instant is metadata: one right-aligned line, no fixed column,
+   so the subject and its refs own the row's width. */
+.when {
+	flex: 0 0 auto;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+	transition: opacity var(--dur-fast) ease;
+}
+
+/* One thing at a time in the trailing slot: the timestamp at rest, the menu
+   on hover or focus. The time keeps its space (only opacity changes), so the
+   row never reflows. */
+@media (hover: hover) {
+	.commitRow:hover .when,
+	.commitRow:focus-within .when {
+		opacity: 0;
+		pointer-events: none;
+	}
+}
+
+/* Ref names annotate the node after the subject, like git's decorations: plain
+   names, no boxes, so a row with no ref stays quiet. Neutral by default; the
+   checked-out branch carries the accent. The full ref and its checkout are the
+   hover. */
+.annotations {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: 0 1 auto;
+	max-width: 55%;
+	min-width: 0;
+	overflow: hidden;
+}
+
+/* The History pane's label-tag chrome, in the machine face: the tag marks the
+   node but its content is a git ref, not prose like a user bookmark. */
+.refTag {
+	flex: 0 1 auto;
+	min-width: 0;
+	max-width: 120px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: var(--fs-xs);
+	font-weight: 500;
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	color: var(--color-accent);
+	background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+	border: 1px solid color-mix(in srgb, var(--color-accent) 35%, transparent);
+	border-radius: var(--radius-xs);
+	padding: 0 6px;
+	line-height: 16px;
+	margin-right: 6px;
+}
+
+/* A filled chip is the worktree's current checkout: the branch HEAD is
+   attached to, or `HEAD` itself when the checkout is detached. Every other
+   ref keeps the accent tint, so the current one is the only filled chip. */
+.refTag[data-checkout] {
+	color: var(--color-on-accent);
+	background: var(--color-accent);
+	border-color: var(--color-accent);
+}
+
+.moreRefs {
+	flex: 0 0 auto;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+}
+
+/* The commit's abbreviated object id opens the row, before the lanes: git's
+   own `sha graph refs subject` order, which reads as a locator first and then a
+   graph. The column is wide enough for the 8 characters in the machine face at
+   --fs-xs, plus the graph's left pad and the gap before the lanes; the id
+   right-aligns in it, so the residual pad shrinks with the display scale
+   instead of clipping the id at 60%. */
+.oid {
+	flex: 0 0 auto;
+	width: calc(var(--oid-width, 0px) - var(--col-gap, 8px));
+	text-align: right;
+	font-size: var(--fs-xs);
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	color: var(--color-muted-foreground);
+}
+
+.message {
+	display: flex;
+	align-items: center;
+	gap: var(--col-gap, 8px);
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.subject {
+	/* Basis 0, not auto: the oid and ref chips keep their width and the subject
+	   takes what is left. With an auto basis the long subject overflows the
+	   line and the flex shrink distributes the deficit onto the chips. */
+	flex: 1 1 0;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: var(--fs-sm);
+	color: var(--color-foreground);
+}
+
+/* ── Expanded message ──────────────────────────────────────────────────── */
+
+/* The detail is a reading surface, not a card: one hairline above it, the
+   pane surface behind it, and a scroll region for a long message. It starts
+   after the oid column and the graph gutter so the lane stays visible beside
+   it. */
+.commitDetail {
+	padding: 6px var(--row-right-pad, 12px) 10px
+		calc(var(--oid-width, 0px) + var(--gutter-width, 0px) + var(--col-gap, 8px));
+	border-top: 1px solid var(--color-border);
+	max-height: 240px;
+	overflow-y: auto;
+	user-select: text;
+	cursor: auto;
+}
+
+.detailMeta {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	margin-bottom: 4px;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+	white-space: nowrap;
+	overflow: hidden;
+}
+
+.detailAuthor {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.detailMeta time {
+	flex: 0 0 auto;
+}
+
+.detailMessage {
+	font-size: var(--fs-md);
+	line-height: 1.6;
+	color: var(--color-foreground);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.detailNote {
+	margin: 0;
+	font-size: var(--fs-sm);
+	color: var(--color-muted-foreground);
+}
+
+/* ── Paging ────────────────────────────────────────────────────────────── */
+
+.moreRow {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 10px 13px;
+}
+
+.moreBtn {
+	composes: outlined from "../../render/buttons.module.css";
+	height: var(--control-box-sm);
+	padding: 0 8px;
+	font-size: var(--fs-xs);
+}
+
+.moreError {
+	font-size: var(--fs-xs);
+	color: var(--color-error);
+}
+
+/* The end-of-walk statement shares the paging row, so it takes the row's inset
+   rather than .note's block padding. */
+.endNote {
+	font-size: var(--fs-sm);
+	color: var(--color-muted-foreground);
+}

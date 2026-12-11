@@ -18,7 +18,7 @@
 // ============================================================================
 
 import { type Static, type TSchema, Type } from "typebox";
-import { wireSchema } from "../../core/index.ts";
+import { MAX_GIT_HISTORY_OFFSET, MAX_GIT_HISTORY_PAGE, wireSchema } from "../../core/index.ts";
 import type { WorkerProbeReply, WorkerPush, WorkerReply, WorkerRequest } from "./worker-protocol.ts";
 
 const {
@@ -29,8 +29,12 @@ const {
 	DocumentSchema,
 	FailureSchema,
 	FieldValueSchema,
+	GitCommitSchema,
 	GitDiffFileStatSchema,
 	GitHeadSchema,
+	GitHistoryScopeSchema,
+	GitRefSchema,
+	GitWorktreeSchema,
 	JsonSchema,
 	messageCarries,
 	PatchOpSchema,
@@ -251,6 +255,21 @@ export const workerRequestSchemas = {
 		oldState: Type.String(),
 		newState: Type.String(),
 	}),
+	gitHistory: closedObject({
+		...requestId,
+		kind: Type.Literal("gitHistory"),
+		directory: Type.String(),
+		scope: Type.Optional(GitHistoryScopeSchema),
+		ref: Type.Optional(Type.String({ minLength: 1, maxLength: 1024 })),
+		max: Type.Optional(Type.Number({ minimum: 1, maximum: MAX_GIT_HISTORY_PAGE })),
+		skip: Type.Optional(Type.Number({ minimum: 0, maximum: MAX_GIT_HISTORY_OFFSET })),
+		withMessage: Type.Optional(Type.Boolean()),
+	}),
+	gitRefs: closedObject({
+		...requestId,
+		kind: Type.Literal("gitRefs"),
+		directory: Type.String(),
+	}),
 	shutdown: closedObject({ ...requestId, kind: Type.Literal("shutdown") }),
 } satisfies Record<WorkerRequest["kind"], TSchema>;
 
@@ -359,6 +378,15 @@ export const workerResultSchemas = {
 		head: Type.Union([GitHeadSchema, Type.Null()]),
 		filesOmitted: Type.Optional(Type.Number()),
 		untrackedOmitted: Type.Number(),
+	}),
+	gitHistory: closedObject({
+		commits: Type.Array(GitCommitSchema),
+		hasMore: Type.Boolean(),
+	}),
+	gitRefs: closedObject({
+		refs: Type.Array(GitRefSchema),
+		worktrees: Type.Array(GitWorktreeSchema),
+		head: Type.Union([GitHeadSchema, Type.Null()]),
 	}),
 	shutdown: Type.Null(),
 } satisfies Record<WorkerRequest["kind"], TSchema>;

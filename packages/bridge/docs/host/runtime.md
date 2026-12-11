@@ -25,7 +25,7 @@ behind a socket without the Daemon branching on locality.
 Sessions, and it is composed of two named capabilities: `WorkerSettings`
 (`info()` — Projects, model catalogue, pinned and visible scopes, thinking
 levels — and `setPinnedModels`) and `WorkerRepository` (`listFiles`, `readFile`,
-`listDirectory`, `gitShow`, `gitBase`, `gitDiff`). The Daemon keeps no second
+`listDirectory`, `gitShow`, `gitBase`, `gitDiff`, `gitHistory`, `gitRefs`). The Daemon keeps no second
 model runtime and reads no Project file, because a remote Worker's filesystem
 is not the Daemon's; it forwards these calls and serves the replies verbatim.
 
@@ -982,9 +982,10 @@ before it disposes Session execution.
 `trashSession` and `setSessionLocation` change Activation or listing state, not
 this Connection's attachment, and are not serialized against it. Query verbs are `listSessions`, `listQueue`,
 `getDaemonInfo`, `listFiles`, `readFile`, `listDirectory`, `gitShow`,
-`gitBase`, and `gitDiff`. `listFiles` is Project-addressed; `readFile`,
-`listDirectory`, `gitBase`, and `gitDiff` are absolutely addressed (ADR 14),
-so their base travels in the request and they need no attachment. `gitShow`
+`gitBase`, `gitDiff`, `gitHistory`, and `gitRefs`. `listFiles` is
+Project-addressed; `readFile`, `listDirectory`, `gitBase`, `gitDiff`,
+`gitHistory`, and `gitRefs` are absolutely addressed (ADR 14), so their base
+travels in the request and they need no attachment. `gitShow`
 alone remains attachment-bound: it reads the attached Session's Project cwd.
 `pull` is Connection-local: it reads the attached observation's lazy values
 and registers the live (unsealed) paths as that observation's demand, so later
@@ -1531,6 +1532,46 @@ error rather than presented as a partial list; a truncated `raw` stream is not
 fatal, and the status letters past the cut fall back to `unknown`. State values
 are validated before any spawn: only the exact sentinels and lowercase hex
 oids are accepted, and `"worktree"` is invalid as the old state.
+
+`gitHistory` and `gitRefs` back the repository pane. Both are attachment-free
+and scoped by an absolute directory, like `gitDiff`, and both live in the
+repository-reads component (`src/host/repository/`).
+
+`gitHistory` runs one bounded `git log` per page with fixed flags
+(`--no-color --no-show-signature --no-decorate --topo-order --encoding=UTF-8 -z`) so user config
+cannot inject decoration text, signature blocks, or colors, and `-z` makes NUL
+the only record separator: five NUL-terminated fields per commit (`oid`,
+space-separated parents, strict ISO-8601 author time, author, subject), so a
+newline in a field can never split a record. A `withMessage` query appends a
+sixth field, `%B` (the full message, subject and body), and is meant for one
+commit (`ref` = an oid, `max: 1`): the pane reads a message when a row opens
+instead of carrying every body in the list. The walk root is a ref or commit
+oid the caller names — resolved first with `rev-parse --verify --quiet <ref>^{commit}`,
+so an arbitrary spelling never reaches git's argv and an unknown ref is a
+refusal — or, with no ref, HEAD's ancestry (`scope: "branch"`) or every local
+branch and tag plus a detached tip and every worktree checkout's commit
+(`scope: "all"`, expressed as `--branches --tags <oid>…`; a linked checkout may
+be detached, and then only that root keeps its commit in the graph.
+`refs/stash`, `refs/notes`, and remote-tracking namespaces are not walked). `-n max+1 --skip skip` supplies the page and
+`hasMore` in one spawn: a record past the page means the walk continues. The
+stream is capped at `MAX_GIT_HISTORY_BYTES`; a truncated stream cannot yield a
+complete page, so it is refused rather than returned short. The same byte cap
+bounds a full message; an oversized one refuses the read rather than showing a
+truncated body. An unborn HEAD has no root and yields an empty page, not a
+failure.
+
+`gitRefs` reads three things in one reply. `for-each-ref` over `refs/heads` and
+`refs/tags` supplies `{ kind, name, ref, oid }`, with an annotated tag's peeled
+commit (`%(*objectname)`) as its `oid`, so a ref joins a commit row by object
+id; the branch `symbolic-ref --short HEAD` names is marked `current`. Remote-
+tracking refs are deliberately absent: the pane's object is what can be checked
+out here, and a mirror-sized remote namespace is noise. `worktree list
+--porcelain -z` supplies every checkout with its path, HEAD oid, branch (absent
+when detached), and bare flag; the checkout containing the queried directory is
+found from `rev-parse --show-toplevel` and compared through `realpath`, so a
+symlinked path still marks the right row `current`. Each read has its own byte
+cap (`MAX_GIT_REFS_BYTES`, `MAX_GIT_WORKTREE_BYTES`) and refuses a truncated
+list instead of presenting it as the repository's whole ref set.
 
 The content half of the browser is `readFile` (above): each file section
 fetches both ends of the pair and diffs them in the client. There is no patch

@@ -234,6 +234,12 @@ function makeBundle(): Bundle {
 		gitDiff: () => {
 			throw new Error("unused");
 		},
+		gitHistory: () => {
+			throw new Error("unused");
+		},
+		gitRefs: () => {
+			throw new Error("unused");
+		},
 	};
 
 	return { worker, project, managers, verbs, sessionsChanged };

@@ -44,6 +44,8 @@ import {
 	readFileAtSnapshot,
 	resolveGitBase,
 	runGitDiff,
+	runGitHistory,
+	runGitRefs,
 	runGitShow,
 } from "../repository/index.ts";
 import { readBridgeSettings } from "../settings.ts";
@@ -228,6 +230,11 @@ export function createLocalEnvironment(options: LocalEnvironmentOptions): LocalW
 			gitBase: async (directory: string, commit: string) => resolveGitBase(directory, commit),
 			gitDiff: async (directory: string, oldState: string, newState: string) =>
 				runGitDiff(oldState, newState, directory),
+			gitHistory: async (
+				directory: string,
+				options: { scope?: "branch" | "all"; ref?: string; max?: number; skip?: number; withMessage?: boolean },
+			) => runGitHistory(directory, options),
+			gitRefs: async (directory: string) => runGitRefs(directory),
 		},
 		requestedThinkingLevel,
 		close: () => settingsMutations.close(),

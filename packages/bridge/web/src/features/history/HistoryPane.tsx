@@ -3,7 +3,8 @@
 // side pane. Container is the shared PaneShell (hidden / docked rail /
 // fullscreen overlay, drag-overshoot, edge-reveal, hover-peek — the Sidebar's
 // UX, mirrored); this module supplies the pane's bounds, its header chrome,
-// and the graph body. Mode lives with useHistoryPaneShell.
+// and the graph body. Mode lives with the app's useRightPaneShell, which owns
+// the shared right dock.
 // ============================================================================
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";

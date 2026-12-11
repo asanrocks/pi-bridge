@@ -203,7 +203,7 @@ export function createComponents(packageRoot) {
 			publicEntries: new Set(["index.ts", "contract.ts"]),
 			// The entry wraps the read verbs and their limits. The state parser, the
 			// path translation, and the spawn runner are private.
-			exportedModules: new Set(["caps", "completion", "contract", "diff", "git", "snapshot"]),
+			exportedModules: new Set(["caps", "completion", "contract", "diff", "git", "history", "snapshot"]),
 			testDoors: new Set(),
 			// The read surface behind the attachment-free verbs: the pure wire
 			// model, Node's filesystem and process APIs, and nothing that owns a

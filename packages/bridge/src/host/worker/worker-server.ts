@@ -302,6 +302,21 @@ export async function serveWorkerConnection(
 					(await service.gitDiff(request.directory, request.oldState, request.newState)) as unknown as JsonValue,
 				);
 				return;
+			case "gitHistory":
+				replyOk(
+					request.id,
+					(await service.gitHistory(request.directory, {
+						scope: request.scope,
+						ref: request.ref,
+						max: request.max,
+						skip: request.skip,
+						withMessage: request.withMessage,
+					})) as unknown as JsonValue,
+				);
+				return;
+			case "gitRefs":
+				replyOk(request.id, (await service.gitRefs(request.directory)) as unknown as JsonValue);
+				return;
 			default: {
 				// Every kind the decoder admits is dispatched above, so this arm is
 				// unreachable by type. It stays so a command added to the shared

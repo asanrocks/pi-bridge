@@ -195,6 +195,22 @@ const daemonVerbs = {
 		const result = await ctx.repository.gitDiff(msg.directory, msg.old, msg.new);
 		ctx.send({ id: msg.id, ok: true, ...result });
 	},
+	// Attachment-free: the absolute directory scopes the log page.
+	gitHistory: async (ctx, msg) => {
+		const result = await ctx.repository.gitHistory(msg.directory, {
+			scope: msg.scope,
+			ref: msg.ref,
+			max: msg.max,
+			skip: msg.skip,
+			withMessage: msg.withMessage,
+		});
+		ctx.send({ id: msg.id, ok: true, ...result });
+	},
+	// Attachment-free: the absolute directory scopes the ref read.
+	gitRefs: async (ctx, msg) => {
+		const result = await ctx.repository.gitRefs(msg.directory);
+		ctx.send({ id: msg.id, ok: true, ...result });
+	},
 	// Dev-mode console relay.
 	console: async (ctx, msg) => {
 		if (!ctx.devMode) throw new Error("console verb requires --dev mode");
@@ -271,6 +287,10 @@ export async function dispatchVerb(ctx: VerbContext, msg: HandlerMessage): Promi
 			return verbTable.gitBase(ctx, msg);
 		case "gitDiff":
 			return verbTable.gitDiff(ctx, msg);
+		case "gitHistory":
+			return verbTable.gitHistory(ctx, msg);
+		case "gitRefs":
+			return verbTable.gitRefs(ctx, msg);
 		case "console":
 			return verbTable.console(ctx, msg);
 		default: {

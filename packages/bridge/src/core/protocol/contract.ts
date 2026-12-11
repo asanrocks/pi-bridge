@@ -419,6 +419,70 @@ export interface GitHead {
 	branch: string | null;
 }
 
+// ── Repository history: the commit log and the refs that name it ─────────
+
+/** One walk scope for a history query. */
+export type GitHistoryScope = "branch" | "all";
+
+/** One commit in the repository's history. `parents` is empty for a root
+ * commit; `authoredAt` and `committedAt` are git's strict ISO-8601 times. The
+ * committer differs from the author after a rebase or a cherry-pick, so both
+ * cross the wire and the client shows each rather than assuming one. */
+export interface GitCommit {
+	oid: string;
+	parents: string[];
+	subject: string;
+	author: string;
+	authoredAt: string;
+	committer: string;
+	committedAt: string;
+	/** The full commit message (subject and body). Present only when the query
+	 * asked for it with `withMessage`; a list page leaves it unset. */
+	message?: string;
+}
+
+export type GitRefKind = "branch" | "tag";
+
+/** One branch or tag, joined to the commit it names (an annotated tag's peeled
+ * commit, so a ref and a commit row share one `oid`). `current` marks the
+ * branch this worktree's HEAD is attached to. */
+export interface GitRef {
+	kind: GitRefKind;
+	/** Short display name (`main`, `v1.0.0`). */
+	name: string;
+	/** Full ref (`refs/heads/main`), the value a ref-scoped query names. */
+	ref: string;
+	oid: string;
+	current: boolean;
+}
+
+/** One checkout of this repository. `branch` is null for a detached checkout,
+ * `oid` for an unborn one; `current` marks the worktree containing the queried
+ * directory. */
+export interface GitWorktree {
+	path: string;
+	oid: string | null;
+	branch: string | null;
+	bare: boolean;
+	current: boolean;
+}
+
+/** One page of the commit log, without its RPC envelope: the value the
+ * repository and Worker seams return. `hasMore` says whether the walk
+ * continues past this page. */
+export interface GitHistoryPage {
+	commits: GitCommit[];
+	hasMore: boolean;
+}
+
+/** The refs and worktree checkouts of one repository, without the RPC
+ * envelope. `head` is null for an unborn HEAD. */
+export interface GitRefsSnapshot {
+	refs: GitRef[];
+	worktrees: GitWorktree[];
+	head: GitHead | null;
+}
+
 // ── Repository browser: directory listing over one state (ADR 14) ────────
 
 /** One entry of a directory listing. `path` is absolute, so it can be fed
@@ -450,6 +514,25 @@ export interface DirectoryListing {
 export type GitDiffRequest = RpcPayloadFor<"gitDiff">;
 
 export type GitDiffReply = RpcReplyFor<"gitDiff">;
+
+/** One page of the repository's commit log under an absolute directory. A
+ * `ref` (a full ref name or a commit oid) takes precedence over `scope`;
+ * omission walks HEAD's ancestry. `withMessage` adds each commit's full
+ * message, intended for a one-commit query. Attachment-free, like the browser
+ * reads: a history page needs no Session. */
+export type GitHistoryRequest = RpcPayloadFor<"gitHistory">;
+
+/** The caller-varying part of a history request: the directory is the
+ * verb's own argument, the page and the walk are the query. */
+export type GitHistoryQuery = Omit<GitHistoryRequest, "verb" | "directory">;
+
+export type GitHistoryReply = RpcReplyFor<"gitHistory">;
+
+/** The branches, tags, and worktree checkouts of the repository under an
+ * absolute directory. Attachment-free like `gitHistory`. */
+export type GitRefsRequest = RpcPayloadFor<"gitRefs">;
+
+export type GitRefsReply = RpcReplyFor<"gitRefs">;
 
 // ── Project / session address shapes (architecture.md §2) ────────────────────────
 

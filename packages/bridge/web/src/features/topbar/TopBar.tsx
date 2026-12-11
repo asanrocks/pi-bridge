@@ -6,7 +6,9 @@
 // Right edge: history clock (toggles right HistoryPane) — symmetric with the
 // hamburger so each side pane has its toggle on its own side, including the
 // hover peek and the hide-when-open rule (each pane's own surface carries
-// its close affordance). Hidden on the launcher, where there is no history. Between them:
+// its close affordance). The right pane's other view, repository history,
+// opens from the file menu rather than a second TopBar control. Hidden on the
+// launcher, where there is no Project to describe. Between them:
 // the rendered object's name — an inline-editable Session name, or the Project
 // id on its home as plain text — and the connection icon (down states only) — an
 // icon-only broken-link control on the ghost spec: motion = trying, stillness
@@ -40,6 +42,7 @@ export const TopBar = memo(function TopBar({
 	showHistoryToggle,
 	onHistory,
 	onHistoryHover,
+	onRepositoryHistory,
 	canRename,
 	onRename,
 	onRetry,
@@ -76,6 +79,9 @@ export const TopBar = memo(function TopBar({
 	/** Hover signal for the history peek drawer, symmetric with
 	 *  onSidebarHover. */
 	onHistoryHover?: (inside: boolean) => void;
+	/** The file menu's Repository history row: opens the right pane on the
+	 *  repository view. */
+	onRepositoryHistory: () => void;
 	/** A Session is rendered, so `name` is a Session name and the slot is its
 	 *  rename control. False on the Project home and the Launcher: the slot is
 	 *  text, because the object it names (a Project id, or the app) is not
@@ -194,7 +200,7 @@ export const TopBar = memo(function TopBar({
 					<BrokenLinkIcon size={20} />
 				</button>
 			)}
-			<RepositoryMenu />
+			<RepositoryMenu onShowRepository={onRepositoryHistory} />
 			{showHistoryToggle && (
 				<button
 					type="button"

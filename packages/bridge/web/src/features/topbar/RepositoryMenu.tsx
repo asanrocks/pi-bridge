@@ -1,15 +1,16 @@
 // RepositoryMenu — the TopBar's project-files control: one menu for the rendered
 // Project's worktree, present whenever a Project is (session or Project home).
-// It is the chrome entry to the file browser, and it cannot be gated on git
-// state: a clean worktree or a Project that is not a git repository would then
-// have no way in. Only the review row and the count chip depend on the read —
-// files differing from HEAD, sampled on address change and when a turn settles
-// (never per streamed entry), shown only while non-zero.
+// It is the chrome entry to the file browser and to the repository history
+// pane, and it cannot be gated on git state: a clean worktree or a Project that
+// is not a git repository would then have no way in. Only the review row and
+// the count chip depend on the read — files differing from HEAD, sampled on
+// address change and when a turn settles (never per streamed entry), shown only
+// while non-zero.
 //
 // The control is turn-agnostic by design: dirt from several trailing turns is
 // indistinguishable now, so attributing it to any one turn would be a lie. The
-// folder mark, not the branch mark, because the menu's object is the Project's
-// files; the count carries the git fact.
+// folder mark, because the menu's object is the Project's files; the count
+// carries the git fact.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GitDiffFileStat } from "../../../../src/model/index.ts";
@@ -29,7 +30,7 @@ type Sample =
 	| { status: "ok"; cwd: string; count: number; omitted: number; asOf: string }
 	| { status: "unavailable"; cwd: string };
 
-export function RepositoryMenu() {
+export function RepositoryMenu({ onShowRepository }: { onShowRepository: () => void }) {
 	const projectCwd = useStore((s) => s.projects.find((p) => p.id === s.currentProjectId)?.cwd ?? null);
 	const leafId = useStore((s) => s.document.status.leafId);
 	const isStreaming = useStore((s) => s.document.status.isStreaming);
@@ -86,25 +87,29 @@ export function RepositoryMenu() {
 	// absent when the worktree cannot be read — never a `0`.
 	const count = changed > 0 ? changed : null;
 	const rows = repositoryMenuRows(dirt === null ? null : { count: dirt.count, omitted: dirt.omitted });
-	const items: MenuItem[] = rows.map((row) =>
-		row.key === "review"
-			? {
-					...row,
-					onSelect: () => openDiffView({ old: "head", new: "worktree" }, "Uncommitted changes"),
-				}
-			: {
-					...row,
-					onSelect: () =>
-						openBrowser(
-							remembered?.target ?? {
-								root: projectCwd,
-								state: "worktree",
-								tree: "all",
-								presentation: "file",
-							},
-						),
-				},
-	);
+	const items: MenuItem[] = rows.map((row) => {
+		if (row.key === "review") {
+			return {
+				...row,
+				onSelect: () => openDiffView({ old: "head", new: "worktree" }, "Uncommitted changes"),
+			};
+		}
+		if (row.key === "history") {
+			return { ...row, onSelect: onShowRepository };
+		}
+		return {
+			...row,
+			onSelect: () =>
+				openBrowser(
+					remembered?.target ?? {
+						root: projectCwd,
+						state: "worktree",
+						tree: "all",
+						presentation: "file",
+					},
+				),
+		};
+	});
 
 	const files = count === null ? "" : ` ${count} uncommitted file${count === 1 ? "" : "s"}`;
 	const title =

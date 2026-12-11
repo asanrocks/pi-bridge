@@ -34,8 +34,12 @@ import type {
 	Document,
 	Failure,
 	FieldValue,
+	GitCommit,
 	GitDiffFileStat,
 	GitHead,
+	GitHistoryScope,
+	GitRef,
+	GitWorktree,
 	ImageContent,
 	ModelInfo,
 	ModelRef,
@@ -223,6 +227,14 @@ export interface WorkerRepository {
 		oldState: string,
 		newState: string,
 	): Promise<{ files: GitDiffFileStat[]; head: GitHead | null; filesOmitted?: number; untrackedOmitted: number }>;
+	/** One page of the repository's commit log (see GitHistoryRequest). */
+	gitHistory(
+		directory: string,
+		options: { scope?: GitHistoryScope; ref?: string; max?: number; skip?: number; withMessage?: boolean },
+	): Promise<{ commits: GitCommit[]; hasMore: boolean }>;
+	/** The branches, tags, and worktree checkouts of one repository (see
+	 * GitRefsRequest). */
+	gitRefs(directory: string): Promise<{ refs: GitRef[]; worktrees: GitWorktree[]; head: GitHead | null }>;
 }
 
 /** The environment a Worker owns and a Daemon serves verbatim: Project

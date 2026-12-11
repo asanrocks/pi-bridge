@@ -9,8 +9,9 @@
 //
 //   1. One glyph set. render/icons.tsx is the only file that may contain an
 //      inline `<svg>`. Feature code imports a named `<Role>Icon`. (The
-//      HistoryPane graph draws its own SVG; it is a data plot, not a glyph, and
-//      is exempted by path below.)
+//      History pane's conversation graph and the repository pane's commit
+//      graph draw their own SVG; they are data plots, not glyphs, and are
+//      exempted by path below.)
 //
 //   2. Nothing in the document is a font glyph. No emoji and no geometric
 //      character standing in for an icon: an emoji is a colour bitmap that
@@ -75,7 +76,11 @@ const ICON_SET = join(ROOT, "render", "icons.tsx");
 //   - HistoryPane's graph is a data plot (geometry the icon set cannot express).
 //   - The tab-title activity marker is the one legal emoji: a `document.title`
 //     is OS chrome no SVG can reach.
-const SVG_EXEMPT = new Set([join(ROOT, "render", "icons.tsx"), join(ROOT, "features", "history", "HistoryPane.tsx")]);
+const SVG_EXEMPT = new Set([
+	join(ROOT, "render", "icons.tsx"),
+	join(ROOT, "features", "history", "HistoryPane.tsx"),
+	join(ROOT, "features", "git", "GitPane.tsx"),
+]);
 const GLYPH_EXEMPT = new Set([join(ROOT, "app", "useStatusNotifications.ts"), join(ROOT, "app", "App.tsx")]);
 
 // Families from docs/web/design.md. Slots are the legal sizes at every call
@@ -126,11 +131,11 @@ const OUTLINE = [
 	"MenuIcon",
 	"GridIcon",
 	"PlusIcon",
-	"BranchIcon",
 	"ClockIcon",
 	"BrokenLinkIcon",
 	"WarningIcon",
 	"PinIcon",
+	"RefreshIcon",
 ];
 
 const GEOMETRIC_GLYPHS = ["▾", "▸", "▶", "◀", "▴", "▵", "▿", "△", "▲", "◁", "▷", "◄", "►", "■", "□", "▪", "▫", "●", "○", "◆", "◇", "✕", "✖", "✗", "✘", "➤", "➢", "⌃", "⌄", "⏵", "⏹", "⏺"];
@@ -302,6 +307,7 @@ const CONTROL_ROLES = new Map(
 		toast: "the toast is dismissed by clicking it",
 		composerBar: "the collapsed composer bar is one wide control",
 		rowMain: "launcher row (navigates)",
+		commitButton: "commit row (expands the commit message)",
 		// List rows and menu items: a fill plus hover, not a boxed control.
 		item: "menu row",
 		sidebarItem: "session row",
@@ -319,6 +325,7 @@ const CONTROL_ROLES = new Map(
 		actionCollapsed: "fold header",
 		actionGroupHeader: "action group header (sticky fold)",
 		sectionToggle: "file section fold header",
+		headingButton: "commit details fold header (the header's title zone)",
 		editDiffSectionTitle: "diff section fold header",
 		// Chips: a label or a value with its own geometry.
 		msgLabel: "label chip (a value)",

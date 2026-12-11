@@ -15,6 +15,9 @@ import type {
 	Failure,
 	GitDiffReply,
 	GitDiffState,
+	GitHistoryQuery,
+	GitHistoryReply,
+	GitRefsReply,
 	ImageContent,
 	ModelRef,
 	PinnedModelSelection,
@@ -505,6 +508,35 @@ export async function gitDiffRpc(
 	if (!client) return null;
 	try {
 		const reply = await client.gitDiff(directory, oldState, newState);
+		if (!reply.ok) return null;
+		return reply;
+	} catch {
+		return null;
+	}
+}
+
+/** One page of the commit log under an absolute directory (see
+ * GitHistoryRequest). Returns null on any failure — the same graceful-failure
+ * contract as gitDiffRpc; the pane says the read is unavailable. */
+export async function gitHistoryRpc(directory: string, query: GitHistoryQuery = {}): Promise<GitHistoryReply | null> {
+	const client = getSessionClient();
+	if (!client) return null;
+	try {
+		const reply = await client.gitHistory(directory, query);
+		if (!reply.ok) return null;
+		return reply;
+	} catch {
+		return null;
+	}
+}
+
+/** The branches, tags, and worktree checkouts of one repository (see
+ * GitRefsRequest). Returns null on any failure. */
+export async function gitRefsRpc(directory: string): Promise<GitRefsReply | null> {
+	const client = getSessionClient();
+	if (!client) return null;
+	try {
+		const reply = await client.gitRefs(directory);
 		if (!reply.ok) return null;
 		return reply;
 	} catch {

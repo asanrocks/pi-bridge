@@ -584,6 +584,54 @@ export const GitHeadSchema = closedObject({
 	branch: Type.Union([Type.String(), Type.Null()]),
 });
 
+/** One commit in the repository's history. `parents` is empty for a root
+ * commit; `authoredAt` and `committedAt` are git's strict ISO-8601 times, so
+ * the client decides how to phrase each instant. */
+export const GitCommitSchema = closedObject({
+	oid: Type.String(),
+	parents: Type.Array(Type.String()),
+	subject: Type.String(),
+	author: Type.String(),
+	authoredAt: Type.String(),
+	committer: Type.String(),
+	committedAt: Type.String(),
+	/** Full message; only a query with `withMessage` carries it. */
+	message: Type.Optional(Type.String()),
+});
+
+/** The ref kinds the repository pane lists. Remote-tracking refs are excluded:
+ * a mirror-sized remote namespace is noise in a local reading surface, and the
+ * pane's object is what the worktree can check out. */
+export const GitRefKindSchema = Type.Union([Type.Literal("branch"), Type.Literal("tag")]);
+
+/** One branch or tag, with the commit it names. An annotated tag reports its
+ * peeled commit, so a ref and a commit row join on `oid`.
+ * `current` marks the branch this worktree's HEAD is attached to. */
+export const GitRefSchema = closedObject({
+	kind: GitRefKindSchema,
+	/** Short display name (`main`, `v1.0.0`). */
+	name: Type.String(),
+	/** Full ref (`refs/heads/main`); what a ref-scoped history query names. */
+	ref: Type.String(),
+	oid: Type.String(),
+	current: Type.Boolean(),
+});
+
+/** One checkout of this repository: the main worktree or a linked one.
+ * `branch` is null when the checkout is detached; `oid` is null for an unborn
+ * checkout. `current` marks the worktree that contains the queried directory. */
+export const GitWorktreeSchema = closedObject({
+	path: Type.String(),
+	oid: Type.Union([Type.String(), Type.Null()]),
+	branch: Type.Union([Type.String(), Type.Null()]),
+	bare: Type.Boolean(),
+	current: Type.Boolean(),
+});
+
+/** The worktree scopes a history query can name. `branch` walks HEAD's
+ * ancestry; `all` walks local branches and tags and HEAD's detached tip. */
+export const GitHistoryScopeSchema = Type.Union([Type.Literal("branch"), Type.Literal("all")]);
+
 // ============================================================================
 // Credentials
 // ============================================================================
@@ -623,6 +671,10 @@ export const valueSchemas = {
 	directoryListing: DirectoryListingSchema,
 	gitDiffFileStat: GitDiffFileStatSchema,
 	gitHead: GitHeadSchema,
+	gitCommit: GitCommitSchema,
+	gitRef: GitRefSchema,
+	gitWorktree: GitWorktreeSchema,
+	gitHistoryScope: GitHistoryScopeSchema,
 	asrCredential: AsrCredentialSchema,
 	buildStamp: BuildStampSchema,
 } satisfies Record<string, TSchema>;

@@ -589,6 +589,8 @@ export class Daemon {
 		gitBase: (directory, commit) => this.routing.forPath(directory).service.gitBase(directory, commit),
 		gitDiff: (directory, oldState, newState) =>
 			this.routing.forPath(directory).service.gitDiff(directory, oldState, newState),
+		gitHistory: (directory, options) => this.routing.forPath(directory).service.gitHistory(directory, options),
+		gitRefs: (directory) => this.routing.forPath(directory).service.gitRefs(directory),
 
 		getDaemonInfo: async () => ({
 			...(await this.info.read()),

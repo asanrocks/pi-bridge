@@ -11,6 +11,8 @@ import {
 	decodeDaemonInfoReply,
 	decodeGitBaseReply,
 	decodeGitDiffReply,
+	decodeGitHistoryReply,
+	decodeGitRefsReply,
 	decodeGitShowReply,
 	decodeListDirectoryReply,
 	decodeListFilesReply,
@@ -561,6 +563,56 @@ describe("decodeGitShowReply / decodeGitBaseReply / decodeGitDiffReply", () => {
 
 	it("fails a stat without its output", () => {
 		expect(() => decodeGitShowReply(reply({}))).toThrow(/no output/);
+	});
+});
+
+describe("decodeGitHistoryReply / decodeGitRefsReply", () => {
+	const commit = {
+		oid: "a".repeat(40),
+		parents: ["b".repeat(40)],
+		subject: "a subject",
+		author: "Ada",
+		authoredAt: "2026-01-02T03:04:05+00:00",
+		committer: "Grace",
+		committedAt: "2026-01-02T04:05:06+00:00",
+	};
+
+	it("reads a log page and the refs that name its commits", () => {
+		expect(decodeGitHistoryReply(reply({ commits: [commit], hasMore: true }))).toMatchObject({
+			ok: true,
+			commits: [commit],
+			hasMore: true,
+		});
+		const refs = [
+			{ kind: "branch", name: "main", ref: "refs/heads/main", oid: commit.oid, current: true },
+			{ kind: "tag", name: "v1", ref: "refs/tags/v1", oid: commit.oid, current: false },
+		];
+		const worktrees = [
+			{ path: "/repo", oid: commit.oid, branch: "main", bare: false, current: true },
+			{ path: "/repo-side", oid: null, branch: null, bare: false, current: false },
+		];
+		expect(decodeGitRefsReply(reply({ refs, worktrees, head: { oid: commit.oid, branch: "main" } }))).toMatchObject({
+			ok: true,
+			refs,
+			worktrees,
+			head: { oid: commit.oid, branch: "main" },
+		});
+	});
+
+	it("fails a page that omits whether the walk continues", () => {
+		expect(() => decodeGitHistoryReply(reply({ commits: [commit] }))).toThrow(/hasMore/);
+	});
+
+	it("fails a ref without the commit it names", () => {
+		expect(() =>
+			decodeGitRefsReply(
+				reply({
+					refs: [{ kind: "branch", name: "main", ref: "refs/heads/main", current: true }],
+					worktrees: [],
+					head: null,
+				}),
+			),
+		).toThrow(/refs\[0\]\.oid/);
 	});
 });
 

@@ -117,6 +117,12 @@ type _GitBaseResult = Assert<
 type _GitDiffResult = Assert<
 	Exact<Static<(typeof workerResultSchemas)["gitDiff"]>, Awaited<ReturnType<WorkerRepository["gitDiff"]>>>
 >;
+type _GitHistoryResult = Assert<
+	Exact<Static<(typeof workerResultSchemas)["gitHistory"]>, Awaited<ReturnType<WorkerRepository["gitHistory"]>>>
+>;
+type _GitRefsResult = Assert<
+	Exact<Static<(typeof workerResultSchemas)["gitRefs"]>, Awaited<ReturnType<WorkerRepository["gitRefs"]>>>
+>;
 type _CompactResult = Assert<
 	Exact<Static<(typeof workerResultSchemas)["compact"]>, Awaited<ReturnType<WorkerSessionCommands["compact"]>>>
 >;

@@ -42,6 +42,7 @@ export interface AppKeyHandlers {
 	onNewSession: () => void;
 	onToggleSidebar: () => void;
 	onToggleHistory: () => void;
+	onToggleRepository: () => void;
 }
 
 function isTextInput(el: EventTarget | null): boolean {
@@ -96,6 +97,15 @@ export function useAppKeybindings(handlers: AppKeyHandlers): void {
 					h.onToggleHistory();
 					return;
 				}
+			}
+
+			// ── Ctrl/Cmd+Shift+H — toggle the repository-history view ──────────
+			// The right pane's two views share one dock, so the shifted form is
+			// the repository half of the same H=history convention.
+			if ((e.ctrlKey || e.metaKey) && !e.altKey && e.shiftKey && (e.key === "h" || e.key === "H")) {
+				e.preventDefault();
+				h.onToggleRepository();
+				return;
 			}
 
 			// ── Alt combos — global, work while typing ─────────────────────

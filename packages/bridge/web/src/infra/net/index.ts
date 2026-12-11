@@ -12,6 +12,8 @@ export {
 	asrCredentialsRpc,
 	gitBaseRpc,
 	gitDiffRpc,
+	gitHistoryRpc,
+	gitRefsRpc,
 	gitShowRpc,
 	listDirectoryRpc,
 	listFilesRpc,

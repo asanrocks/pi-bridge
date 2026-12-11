@@ -45,3 +45,17 @@ export const MAX_UNTRACKED_COUNT_BYTES = 8 * 1024 * 1024;
 /** Cap on entries one directory listing returns; the remainder is reported
  * through `omitted`. */
 export const MAX_DIRECTORY_ENTRIES = 2000;
+
+/** Byte cap on one history page's `git log` stream. `MAX_GIT_HISTORY_PAGE`
+ * bounds the records; this bounds a pathological subject or author field. A
+ * truncated stream cannot yield a complete page, so it is refused rather than
+ * returned short. */
+export const MAX_GIT_HISTORY_BYTES = 4 * 1024 * 1024;
+
+/** Byte cap on the ref read. A repository with enough refs to exceed it is
+ * refused rather than presented as a partial ref list. */
+export const MAX_GIT_REFS_BYTES = 4 * 1024 * 1024;
+
+/** Byte cap on `git worktree list` output. Worktrees are few; the cap only
+ * bounds a malformed list. */
+export const MAX_GIT_WORKTREE_BYTES = 1024 * 1024;

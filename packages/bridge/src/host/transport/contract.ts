@@ -26,8 +26,12 @@ import type {
 	DaemonInfo,
 	DirectoryListing,
 	Failure,
+	GitCommit,
 	GitDiffFileStat,
 	GitHead,
+	GitHistoryScope,
+	GitRef,
+	GitWorktree,
 	ImageContent,
 	ModelRef,
 	PinnedModelSelection,
@@ -142,6 +146,14 @@ export interface DaemonRepositoryVerbs {
 		oldState: string,
 		newState: string,
 	) => Promise<{ files: GitDiffFileStat[]; head: GitHead | null; filesOmitted?: number; untrackedOmitted: number }>;
+	/** One page of the repository's commit log (see GitHistoryRequest). */
+	gitHistory: (
+		directory: string,
+		options: { scope?: GitHistoryScope; ref?: string; max?: number; skip?: number; withMessage?: boolean },
+	) => Promise<{ commits: GitCommit[]; hasMore: boolean }>;
+	/** The branches, tags, and worktree checkouts of the repository under an
+	 * absolute directory (see GitRefsRequest). */
+	gitRefs: (directory: string) => Promise<{ refs: GitRef[]; worktrees: GitWorktree[]; head: GitHead | null }>;
 }
 
 /** The daemon-global aggregate and its one mutation. */

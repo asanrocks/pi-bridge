@@ -21,6 +21,7 @@ function render(overrides: Partial<Props> = {}): string {
 			waitingNewCount: 0,
 			showHistoryToggle: true,
 			onHistory: () => {},
+			onRepositoryHistory: () => {},
 			canRename: true,
 			onRename: async () => {},
 			onRetry: () => {},

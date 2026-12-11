@@ -385,32 +385,23 @@ export const PlusIcon = memo(function PlusIcon(props: IconProps) {
 	);
 });
 
-/** Branch — the git mark, and the only one: the branch a turn was sent on, and
- * the badge counting files that differ from HEAD. The fork joins the trunk above
- * the trunk's own node, the way a branch actually leaves a line, so the two
- * nodes stay separate marks instead of the curve ending in a lump. Nodes are
- * filled dots: a 1.25px stroke is too thin to close its own hole at the 12px
- * slot, and a dot only slightly wider than the stroke reads as a fat line end
- * rather than a node, so they are deliberately twice the stroke's width. The art
- * fills the 12x12 live area (2..14), because a mark drawn smaller reads as a
- * size bug beside text even when nothing is clipped. */
-export const BranchIcon = memo(function BranchIcon(props: IconProps) {
-	return (
-		<OutlineIcon {...props}>
-			<path d="M4.1 3.2v7.7" />
-			<path d="M11.9 5.8C11.9 7.9 8.7 9.6 4.1 9.6" />
-			<circle cx="4.1" cy="12.3" r="1.7" fill="currentColor" stroke="none" />
-			<circle cx="11.9" cy="3.8" r="1.7" fill="currentColor" stroke="none" />
-		</OutlineIcon>
-	);
-});
-
 /** Clock — History, the pane's own glyph in the TopBar and its header. */
 export const ClockIcon = memo(function ClockIcon(props: IconProps) {
 	return (
 		<OutlineIcon {...props}>
 			<circle cx="8" cy="8" r="5.25" />
 			<path d="M8 4.75V8l2.5 1.5" />
+		</OutlineIcon>
+	);
+});
+
+/** Refresh — "read this surface again": a circular arrow, the repository
+ * pane body's one action. */
+export const RefreshIcon = memo(function RefreshIcon(props: IconProps) {
+	return (
+		<OutlineIcon {...props}>
+			<path d="M14 8a6 6 0 1 1-6-6c1.68 0 3.29.67 4.49 1.83L14 5.33" />
+			<path d="M14 2v3.33h-3.33" />
 		</OutlineIcon>
 	);
 });

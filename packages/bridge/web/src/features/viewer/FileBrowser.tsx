@@ -17,6 +17,10 @@
 //     payload pair per section, diffed in the client by the conversation's
 //     shared `DiffSections` renderer.
 //
+// A commit target's title zone is a disclosure: folded it is the summary the
+// header always showed, expanded it is the commit's identity, its author and
+// committer, and its full message — read on that click, never on mount.
+//
 // The target is a selector, not a snapshot: every open and every state change
 // refetches. Worktree-derived results carry an "as of" time and a Refresh
 // control; commit-addressed content is immutable and needs neither.
@@ -25,16 +29,18 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
 	DirectoryEntry,
+	GitCommit,
 	GitDiffFileStat,
 	GitDiffFileStatus,
 	GitHead,
 	SnapshotFile,
 } from "../../../../src/model/index.ts";
+import { copyToClipboard } from "../../infra/lib/clipboard.ts";
 import { baseName, isUnder, parentDirectory } from "../../infra/lib/paths.ts";
-import { formatWhen } from "../../infra/lib/time.ts";
+import { formatWhen, formatWhenFull } from "../../infra/lib/time.ts";
 import { useMediaQuery } from "../../infra/lib/useMediaQuery.ts";
 import { useNow } from "../../infra/lib/useNow.ts";
-import { gitDiffRpc, listDirectoryRpc, readFileRpc } from "../../infra/net/index.ts";
+import { gitDiffRpc, gitHistoryRpc, listDirectoryRpc, readFileRpc } from "../../infra/net/index.ts";
 import { browserMemoryOf } from "../../infra/state/index.ts";
 import { useStore, useViewModel } from "../../infra/state/react.ts";
 import { FileContent } from "../../render/FileContent.tsx";
@@ -82,6 +88,13 @@ type FilePane =
 	| { status: "binary"; label: string; bytes: number }
 	| { status: "open"; content: string; truncated: boolean; path: string; label: string };
 
+/** The expanded title zone's one read: a commit's identity and full message,
+ * fetched on the click that expands it. */
+type CommitDetails = { status: "loading" } | { status: "error" } | { status: "ready"; commit: GitCommit };
+
+/** The disclosure's `aria-controls` target, and the panel's id. */
+const COMMIT_DETAILS_ID = "browser-commit-details";
+
 /** A section's whole-file view (the `state` end of the pair). */
 type FileView =
 	| { status: "loading" }
@@ -126,6 +139,12 @@ function formatCounts(f: GitDiffFileStat): { add: string; del: string } {
 const CONTEXT_LINES = 3;
 /** The "expanded" sentinel for DiffSections' contextLines prop. */
 const ALL_LINES = 1_000_000;
+
+/** `3856ac71` for one parent, a comma list for a merge, "root commit" for
+ * none. The details panel states ancestry; the graph states the shape. */
+function parentsLabel(parents: readonly string[]): string {
+	return parents.length === 0 ? "root commit" : parents.map((parent) => parent.slice(0, 8)).join(", ");
+}
 
 export const FileBrowser = memo(function FileBrowser() {
 	const browser = useStore((s) => s.browser);
@@ -198,6 +217,13 @@ export const FileBrowser = memo(function FileBrowser() {
 	// The section the viewport is reading (review presentation): the tree
 	// highlight follows it. Kept local — it is a scroll position, not a target.
 	const [visibleSection, setVisibleSection] = useState<string | null>(null);
+	// The title zone's disclosure. Local like the sections' open set: a fold is a
+	// reading position, and the target's effect below resets it.
+	const [detailsOpen, setDetailsOpen] = useState(false);
+	const [details, setDetails] = useState<CommitDetails | null>(null);
+	// The oid the cached details belong to. A commit's content is immutable, so
+	// folding and re-expanding the same target never refetches.
+	const detailsOidRef = useRef<string | null>(null);
 	const requestRef = useRef(0);
 	const contentRef = useRef<HTMLDivElement>(null);
 	const treePaneRef = useRef<HTMLElement>(null);
@@ -358,6 +384,9 @@ export const FileBrowser = memo(function FileBrowser() {
 		setExpandAllLines(false);
 		setDiffMode(false);
 		setFileDiff(null);
+		setDetailsOpen(false);
+		setDetails(null);
+		detailsOidRef.current = null;
 		if (baseline === undefined) {
 			setDirective({
 				status: "open",
@@ -497,11 +526,18 @@ export const FileBrowser = memo(function FileBrowser() {
 	useEffect(() => {
 		if (!isOpen) return;
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key === "Escape") closeBrowser();
+			if (e.key !== "Escape") return;
+			// Innermost surface first: the details panel is a disclosure inside this
+			// dialog, so Escape folds it before it closes the browser.
+			if (detailsOpen) {
+				setDetailsOpen(false);
+				return;
+			}
+			closeBrowser();
 		};
 		document.addEventListener("keydown", onKey);
 		return () => document.removeEventListener("keydown", onKey);
-	}, [isOpen, closeBrowser]);
+	}, [isOpen, closeBrowser, detailsOpen]);
 
 	// Review: clicking a tree file scrolls to and opens its section. Section and
 	// node share the absolute key, so `selectedPath` addresses the section.
@@ -642,6 +678,29 @@ export const FileBrowser = memo(function FileBrowser() {
 		[baseline, payloads, root, sectionsOpen, state, fetchSectionPayload],
 	);
 
+	// The title zone's disclosure. Only a commit target has one, and opening it is
+	// the read's demand signal: one commit with its full message, keyed by the
+	// immutable oid, so folding and re-expanding never refetches. The same
+	// request/session guards as every other reply keep a stale one from landing
+	// under a target it does not describe.
+	const toggleDetails = useCallback(() => {
+		if (detailsOpen) {
+			setDetailsOpen(false);
+			return;
+		}
+		setDetailsOpen(true);
+		if (detailsOidRef.current === state) return;
+		detailsOidRef.current = state;
+		const request = requestRef.current;
+		const key = sessionKeyRef.current;
+		setDetails({ status: "loading" });
+		void gitHistoryRpc(root, { ref: state, max: 1, withMessage: true }).then((reply) => {
+			if (request !== requestRef.current || key !== sessionKeyRef.current) return;
+			const commit = reply?.commits.find((entry) => entry.oid === state);
+			setDetails(commit === undefined ? { status: "error" } : { status: "ready", commit });
+		});
+	}, [detailsOpen, root, state]);
+
 	const allSectionsOpen = files.length > 0 && files.every((file) => sectionsOpen.has(sectionKey(root, file.path)));
 
 	// The one-shot alternative to clicking every section: open them all and let
@@ -739,13 +798,22 @@ export const FileBrowser = memo(function FileBrowser() {
 							</button>
 						)}
 						<div className={styles.headingText}>
-							<span className={styles.headingTitle} title={heading.title}>
-								{heading.title}
-							</span>
-							{headingDetail && (
-								<span className={styles.headingDetail} title={headingDetail}>
-									{headingDetail}
-								</span>
+							{heading.surface === "commit" ? (
+								<button
+									type="button"
+									className={styles.headingButton}
+									aria-expanded={detailsOpen}
+									aria-controls={COMMIT_DETAILS_ID}
+									onClick={toggleDetails}
+									title={detailsOpen ? "Hide the commit details" : "Show the commit details"}
+								>
+									<span className={styles.headingCaret}>
+										<CaretIcon size={12} direction={detailsOpen ? "down" : "right"} />
+									</span>
+									<HeadingLabel title={heading.title} detail={headingDetail} />
+								</button>
+							) : (
+								<HeadingLabel title={heading.title} detail={headingDetail} />
 							)}
 						</div>
 					</div>
@@ -804,6 +872,9 @@ export const FileBrowser = memo(function FileBrowser() {
 						<CloseIcon size={16} />
 					</button>
 				</div>
+				{heading.surface === "commit" && detailsOpen && (
+					<CommitDetailsPanel id={COMMIT_DETAILS_ID} details={details} />
+				)}
 				<div className={styles.browserBody}>
 					{treeOpen && narrow && (
 						<button
@@ -995,6 +1066,84 @@ export const FileBrowser = memo(function FileBrowser() {
 					</main>
 				</div>
 			</div>
+		</>
+	);
+});
+
+/** The header's title and detail line. Folded and expanded render the same
+ * pair: the disclosure must not change what the summary says. */
+const HeadingLabel = memo(function HeadingLabel({ title, detail }: { title: string; detail: string }) {
+	return (
+		<>
+			<span className={styles.headingTitle} title={title}>
+				{title}
+			</span>
+			{detail !== "" && (
+				<span className={styles.headingDetail} title={detail}>
+					{detail}
+				</span>
+			)}
+		</>
+	);
+});
+
+/** The commit target's expanded title zone: the commit's identity, the two
+ * identities that wrote it, its ancestry, and its full message. */
+const CommitDetailsPanel = memo(function CommitDetailsPanel({
+	id,
+	details,
+}: {
+	id: string;
+	details: CommitDetails | null;
+}) {
+	return (
+		<div className={styles.commitDetails} id={id}>
+			{details === null || details.status === "loading" ? (
+				<p className={styles.detailsNote}>Reading the commit…</p>
+			) : details.status === "error" ? (
+				<p className={styles.detailsNote}>The commit&rsquo;s details could not be read.</p>
+			) : (
+				<CommitFacts commit={details.commit} />
+			)}
+		</div>
+	);
+});
+
+const CommitFacts = memo(function CommitFacts({ commit }: { commit: GitCommit }) {
+	const authored = formatWhenFull(commit.authoredAt);
+	const committed = formatWhenFull(commit.committedAt);
+	return (
+		<>
+			<div className={styles.detailsId}>
+				<span className={styles.detailsOid}>{commit.oid}</span>
+				<button
+					type="button"
+					className={styles.refreshBtn}
+					onClick={() => void copyToClipboard(commit.oid)}
+					title="Copy the full object id"
+				>
+					Copy {commit.oid.length === 64 ? "SHA256" : "SHA-1"}
+				</button>
+			</div>
+			<dl className={styles.detailsGrid}>
+				<dt>Author</dt>
+				<dd>
+					{commit.author}
+					<time dateTime={commit.authoredAt} title={authored}>
+						{authored}
+					</time>
+				</dd>
+				<dt>Committer</dt>
+				<dd>
+					{commit.committer}
+					<time dateTime={commit.committedAt} title={committed}>
+						{committed}
+					</time>
+				</dd>
+				<dt>Parents</dt>
+				<dd className={styles.detailsParents}>{parentsLabel(commit.parents)}</dd>
+			</dl>
+			<div className={styles.detailsMessage}>{commit.message?.trimEnd() ?? commit.subject}</div>
 		</>
 	);
 });

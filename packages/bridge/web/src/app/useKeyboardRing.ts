@@ -41,6 +41,9 @@ export interface KeyboardRingDeps {
 	/** Toggle the history pane (Ctrl/Cmd+H) — its shell hook's imperative
 	 *  handle, same pattern as sidebarToggle. */
 	historyToggle: () => void;
+	/** Toggle the repository-history view (Ctrl/Cmd+Shift+H), the right pane's
+	 *  other view. */
+	repositoryToggle: () => void;
 }
 
 export function useKeyboardRing(deps: KeyboardRingDeps): AppKeyHandlers {
@@ -54,6 +57,7 @@ export function useKeyboardRing(deps: KeyboardRingDeps): AppKeyHandlers {
 		sidebarToggle,
 		newSession,
 		historyToggle,
+		repositoryToggle,
 	} = deps;
 
 	const onExpandComposer = useCallback(() => {
@@ -191,6 +195,7 @@ export function useKeyboardRing(deps: KeyboardRingDeps): AppKeyHandlers {
 
 	const onToggleSidebar = useCallback(() => sidebarToggle(), [sidebarToggle]);
 	const onToggleHistory = useCallback(() => historyToggle(), [historyToggle]);
+	const onToggleRepository = useCallback(() => repositoryToggle(), [repositoryToggle]);
 
 	return {
 		onCycleModel,
@@ -205,6 +210,7 @@ export function useKeyboardRing(deps: KeyboardRingDeps): AppKeyHandlers {
 		onNewSession,
 		onToggleSidebar,
 		onToggleHistory,
+		onToggleRepository,
 	};
 }
 

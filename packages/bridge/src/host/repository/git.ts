@@ -10,6 +10,7 @@
 import { Buffer } from "node:buffer";
 import { execFile, spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
+import type { GitHead } from "../../core/index.ts";
 import { MAX_GIT_SHOW_BYTES } from "./caps.ts";
 import type { GitShowResult } from "./contract.ts";
 import { isObjectId } from "./state.ts";
@@ -124,6 +125,21 @@ export function execGitCapped(
 			else finish(() => resolve({ output, truncated: false }));
 		});
 	});
+}
+
+/** Read HEAD as the repository sees it: the commit it resolves to and the
+ * branch it is attached to (null when detached). Null for an unborn HEAD,
+ * which is a value rather than a failure. Two bounded spawns, so the pair is
+ * not an atomic snapshot; only a HEAD that moves between them can disagree. */
+export async function readGitHead(directory: string): Promise<GitHead | null> {
+	const [resolved, symbolic] = await Promise.all([
+		execGitCapped(["rev-parse", "--verify", "--quiet", "HEAD"], directory, MAX_GIT_SHOW_BYTES, [0, 1]),
+		execGitCapped(["symbolic-ref", "--short", "--quiet", "HEAD"], directory, MAX_GIT_SHOW_BYTES, [0, 1]),
+	]);
+	const oid = resolved.output.trim();
+	if (!isObjectId(oid)) return null;
+	const branch = symbolic.output.trim();
+	return { oid, branch: branch === "" ? null : branch };
 }
 
 /** Resolve the comparison base for reviewing one commit (ADR 14): the first

@@ -20,6 +20,8 @@
 import { type TSchema, Type } from "typebox";
 import {
 	MAX_COMPACT_INSTRUCTIONS,
+	MAX_GIT_HISTORY_OFFSET,
+	MAX_GIT_HISTORY_PAGE,
 	MAX_IMAGE_BASE64_LENGTH,
 	MAX_IMAGES_PER_MESSAGE,
 	MAX_PINNED_MODELS,
@@ -33,8 +35,12 @@ import {
 	daemonInfoProperties,
 	directoryListingProperties,
 	fileSnapshotProperties,
+	GitCommitSchema,
 	GitDiffFileStatSchema,
 	GitHeadSchema,
+	GitHistoryScopeSchema,
+	GitRefSchema,
+	GitWorktreeSchema,
 	JsonSchema,
 	PrefixCursorSchema,
 	PulledValueSchema,
@@ -269,6 +275,30 @@ export const GitDiffRequestSchema = closedObject({
 	new: Type.String(),
 });
 
+export const GitHistoryRequestSchema = closedObject({
+	verb: Type.Literal("gitHistory"),
+	/** Absolute directory inside the repository whose log is read. */
+	directory: addressPart(),
+	/** `branch` walks HEAD's ancestry; `all` walks local branches and tags. */
+	scope: Type.Optional(GitHistoryScopeSchema),
+	/** A full ref (`refs/heads/main`) whose ancestry is the log. Takes
+	 * precedence over `scope`. */
+	ref: Type.Optional(Type.String({ minLength: 1, maxLength: 1024 })),
+	/** Page size; absent asks the host's default. */
+	max: Type.Optional(Type.Number({ minimum: 1, maximum: MAX_GIT_HISTORY_PAGE })),
+	/** Commits already read; the page starts after them. */
+	skip: Type.Optional(Type.Number({ minimum: 0, maximum: MAX_GIT_HISTORY_OFFSET })),
+	/** Include each commit's full message. A list page omits it; a
+	 * one-commit query (ref = oid, max = 1) reads one message on demand. */
+	withMessage: Type.Optional(Type.Boolean()),
+});
+
+export const GitRefsRequestSchema = closedObject({
+	verb: Type.Literal("gitRefs"),
+	/** Absolute directory inside the repository whose refs are read. */
+	directory: addressPart(),
+});
+
 export const ConsoleRequestSchema = closedObject({
 	verb: Type.Literal("console"),
 	level: Type.Union([Type.Literal("log"), Type.Literal("warn"), Type.Literal("error")]),
@@ -288,6 +318,8 @@ export const requestSchemas = {
 	getDaemonInfo: GetDaemonInfoRequestSchema,
 	gitBase: GitBaseRequestSchema,
 	gitDiff: GitDiffRequestSchema,
+	gitHistory: GitHistoryRequestSchema,
+	gitRefs: GitRefsRequestSchema,
 	gitShow: GitShowRequestSchema,
 	listDirectory: ListDirectoryRequestSchema,
 	listFiles: ListFilesRequestSchema,
@@ -466,6 +498,23 @@ export const GitDiffReplySchema = closedObject({
 	untrackedOmitted: Type.Optional(Type.Number()),
 });
 
+/** One page of the commit log. `hasMore` says whether the walk continues past
+ * this page, so a client never infers the end from a short page. */
+export const GitHistoryReplySchema = closedObject({
+	...okEnvelope,
+	commits: Type.Array(GitCommitSchema),
+	hasMore: Type.Boolean(),
+});
+
+/** The refs one repository serves: branches, tags, and every worktree
+ * checkout. `head` is null for an unborn HEAD. */
+export const GitRefsReplySchema = closedObject({
+	...okEnvelope,
+	refs: Type.Array(GitRefSchema),
+	worktrees: Type.Array(GitWorktreeSchema),
+	head: Type.Union([GitHeadSchema, Type.Null()]),
+});
+
 export const GetDaemonInfoReplySchema = closedObject({
 	...okEnvelope,
 	...daemonInfoProperties,
@@ -489,6 +538,8 @@ export const replySchemas = {
 	getDaemonInfo: GetDaemonInfoReplySchema,
 	gitBase: GitBaseReplySchema,
 	gitDiff: GitDiffReplySchema,
+	gitHistory: GitHistoryReplySchema,
+	gitRefs: GitRefsReplySchema,
 	gitShow: GitShowReplySchema,
 	listDirectory: ListDirectoryReplySchema,
 	listFiles: ListFilesReplySchema,

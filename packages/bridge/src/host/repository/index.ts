@@ -12,5 +12,6 @@
 export { MAX_DIFF_FILES, MAX_READ_FILE_BYTES, MAX_UNTRACKED_FILES } from "./caps.ts";
 export { listFiles } from "./completion.ts";
 export { runGitDiff } from "./diff.ts";
-export { resolveGitBase, runGitShow } from "./git.ts";
+export { readGitHead, resolveGitBase, runGitShow } from "./git.ts";
+export { runGitHistory, runGitRefs } from "./history.ts";
 export { listDirectory, readFileAtSnapshot } from "./snapshot.ts";

@@ -10,12 +10,12 @@
 // ============================================================================
 
 import { isAbsolute, resolve } from "node:path";
-import { FailureError, failure, type GitDiffFileStat, type GitDiffFileStatus, type GitHead } from "../../core/index.ts";
+import { FailureError, failure, type GitDiffFileStat, type GitDiffFileStatus } from "../../core/index.ts";
 import { MAX_DIFF_FILES, MAX_UNTRACKED_COUNT_BYTES, MAX_UNTRACKED_FILES } from "./caps.ts";
 import type { GitDiffDirective } from "./contract.ts";
-import { execGitCapped } from "./git.ts";
+import { execGitCapped, readGitHead } from "./git.ts";
 import { countWorktreeAdditions } from "./snapshot.ts";
-import { type DiffPair, isObjectId, parseDiffStates } from "./state.ts";
+import { type DiffPair, parseDiffStates } from "./state.ts";
 
 /** Byte cap on each diff directive stream. `MAX_DIFF_FILES` bounds the
  * *returned* list, but a byte-truncated numstat cannot supply an exact
@@ -177,21 +177,6 @@ function parseRawStatuses(output: string): Map<string, { status: GitDiffFileStat
 	return statuses;
 }
 
-/** The repository's HEAD as the directive saw it: the branch the worktree is
- * on (null when detached, which is a value rather than a failure) and the
- * commit it resolved to. Two spawns, both with the empty-state exit code
- * allowed, so an unborn HEAD is `null` instead of an error. */
-async function queryHead(cwd: string): Promise<GitHead | null> {
-	const [resolved, symbolic] = await Promise.all([
-		execGitCapped(["rev-parse", "--verify", "--quiet", "HEAD"], cwd, MAX_DIFF_OUTPUT_BYTES, [0, 1]),
-		execGitCapped(["symbolic-ref", "--short", "--quiet", "HEAD"], cwd, MAX_DIFF_OUTPUT_BYTES, [0, 1]),
-	]);
-	const oid = resolved.output.trim();
-	if (!isObjectId(oid)) return null;
-	const branch = symbolic.output.trim();
-	return { oid, branch: branch === "" ? null : branch };
-}
-
 /** The diff *directive*: which files differ between two review states, with
  * git's line counts, statuses, binary flags, and rename pairs — never patch
  * text. Paths are relative to `absDirectory`, so they resolve through
@@ -212,7 +197,7 @@ export async function runGitDiff(oldState: string, newState: string, absDirector
 	const [stat, raw, head] = await Promise.all([
 		execGitCapped(gitDiffArgv(pair, "numstat"), absDirectory, MAX_DIFF_OUTPUT_BYTES),
 		execGitCapped(gitDiffArgv(pair, "raw"), absDirectory, MAX_DIFF_OUTPUT_BYTES),
-		queryHead(absDirectory),
+		readGitHead(absDirectory),
 	]);
 	// numstat is the file list, so a byte-truncated stream cannot yield an exact
 	// `filesOmitted` (the records past the cut are uncountable) and is refused

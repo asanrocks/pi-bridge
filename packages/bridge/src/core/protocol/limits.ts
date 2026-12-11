@@ -22,6 +22,16 @@ export const MAX_PINNED_MODELS = 64;
  * request. */
 export const MAX_COMPACT_INSTRUCTIONS = 8_000;
 
+/** Max commits one history page may ask for (wire limit, enforced host-side).
+ * The pane pages with a smaller number; the cap bounds a malformed request and
+ * the spawn's work. */
+export const MAX_GIT_HISTORY_PAGE = 500;
+
+/** Max `skip` a history request may name. Paging walks git's log by offset, so
+ * the bound keeps a request from asking for an arbitrarily deep walk; a user
+ * who reaches it has read more history than a reading surface can show. */
+export const MAX_GIT_HISTORY_OFFSET = 1_000_000;
+
 /** The thinking levels the protocol accepts, in ascending effort order — the
  * set `getDaemonInfo` reports and the set a send's `thinkingLevel` carry must
  * name. pi clamps a level to the model's supported subset; a name outside

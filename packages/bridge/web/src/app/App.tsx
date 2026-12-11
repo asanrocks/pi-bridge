@@ -4,7 +4,8 @@
 // per-area wiring lives with its area:
 //   - useSidebarShell (sidebar)  — Sidebar props + the chrome handles
 //                                  (mode, hamburger toggle, Alt+N)
-//   - useHistoryPaneShell        — same pattern for the history pane
+//   - useRightPaneShell          — the right dock's two views (history,
+//                                  repository) and their chrome handles
 //                                  (mode, clock toggle, hover signal)
 //   - ComposeDock / Launcher      — self-sufficient (store + useRpc); the
 //                                  dock's one prop is the commit callback,
@@ -25,7 +26,6 @@ import { ComposeDock } from "../features/composer/ComposeDock.tsx";
 import { useComposerCommit } from "../features/composer/useComposerCommit.ts";
 import { useModelCycling } from "../features/composer/useModelCycling.ts";
 import { ConversationArea } from "../features/conversation/ConversationArea.tsx";
-import { useHistoryPaneShell } from "../features/history/useHistoryPaneShell.tsx";
 import { Launcher } from "../features/launcher/Launcher.tsx";
 import { useSidebarShell } from "../features/sidebar/useSidebarShell.tsx";
 import { TopBar } from "../features/topbar/TopBar.tsx";
@@ -41,6 +41,7 @@ import { ToastBar } from "./ToastBar.tsx";
 import { useAttentionNotifications } from "./useAttentionNotifications.ts";
 import { useDraftGuard } from "./useDraftGuard.ts";
 import { useKeyboardRing } from "./useKeyboardRing.ts";
+import { useRightPaneShell } from "./useRightPaneShell.tsx";
 import { useStatusNotifications } from "./useStatusNotifications.ts";
 
 // ---------------------------------------------------------------------------
@@ -71,7 +72,7 @@ function AppInner() {
 	const { commit, beginEdit } = useComposerCommit(rpc);
 	const cycleModel = useModelCycling();
 	const sidebar = useSidebarShell();
-	const history = useHistoryPaneShell();
+	const rightPane = useRightPaneShell();
 
 	// Status the shell renders directly (TopBar title, busy guard,
 	// notifications). Models, registry lists, and composer status are
@@ -105,6 +106,10 @@ function AppInner() {
 	useAttentionNotifications();
 	useServiceWorkerSessionOpen(rpc.openSession);
 
+	// A Project is the pane's object: the repository view is reachable on the
+	// Project home too, where no Session (and so no conversation history) exists.
+	const hasProject = useStore((s) => s.projects.some((project) => project.id === s.currentProjectId));
+
 	// ── Keyboard ring (document-level, via useAppKeybindings) ────────────
 	useAppKeybindings(
 		useKeyboardRing({
@@ -116,7 +121,8 @@ function AppInner() {
 			navigate: handleBranchSelect,
 			sidebarToggle: sidebar.toggle,
 			newSession: sidebar.newSession,
-			historyToggle: history.toggle,
+			historyToggle: rightPane.toggleConversation,
+			repositoryToggle: rightPane.toggleRepository,
 		}),
 	);
 
@@ -145,9 +151,10 @@ function AppInner() {
 				waitingCount={waitingCount}
 				waitingNewCount={waitingNewCount}
 				onSidebarHover={sidebar.setHamburgerHover}
-				showHistoryToggle={hasOpenSession && history.mode === "hidden"}
-				onHistory={history.toggle}
-				onHistoryHover={history.setHistoryHover}
+				showHistoryToggle={hasOpenSession && !(rightPane.mode !== "hidden" && rightPane.view === "conversation")}
+				onHistory={rightPane.toggleConversation}
+				onHistoryHover={rightPane.setConversationHover}
+				onRepositoryHistory={rightPane.showRepository}
 				canRename={hasOpenSession}
 				onRename={handleRename}
 				onRetry={retry}
@@ -181,10 +188,9 @@ function AppInner() {
 					)}
 				</div>
 			</div>
-			{/* HistoryPane — the shared PaneShell on the right (mode owned by
-			    useHistoryPaneShell, so it survives the pane's unmount when no
-			    session is open) */}
-			{hasOpenSession && history.pane}
+			{/* The right pane's active view: the conversation graph or repository
+			    history, one dock shared by both (useRightPaneShell). */}
+			{hasProject && (hasOpenSession || rightPane.view === "repository") && rightPane.pane}
 			<FileBrowser />
 		</div>
 	);

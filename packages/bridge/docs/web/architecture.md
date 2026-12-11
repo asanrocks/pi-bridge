@@ -50,21 +50,34 @@ The web source is divided by responsibility:
   every popover, picker, and menu composes, shared resize/result helpers, and the
   side-pane shell (`PaneShell` +
   `usePaneMode`/`usePeekDrawer`/`useEdgeReveal`) that both docked panes
-  (Sidebar, HistoryPane) render into.
+  (Sidebar, the right pane's two views) render into.
 - `features/<area>/` owns an area and its wiring: launcher, topbar, sidebar,
-  conversation, composer, history, and viewer. Components and area hooks stay
+  conversation, composer, history, git, and viewer. Components and area hooks stay
   together, so RPC and store composition belongs with the area that uses it.
+  `features/git/` owns the repository pane: `GitPane` is the docked view
+  (the commit graph with refs annotated on the commits they name and the
+  worktree checkout named on hover), `commitGraph.ts` places its lanes, and
+  `gitRefs.ts` holds the annotation join and label rules. Its data is RPC
+  state, never Document or ViewModel state.
   `features/viewer/` owns the repository browser (ADR 14): `FileBrowser` is the
   container (target state, tree loading, content panes), `FileTree` is
   presentational over normalized nodes, and `browserTree.ts` builds those nodes
   from either a lazy directory listing or the diff directive's changed paths.
+  `browserHeading.ts` derives the header's surface and title from the target
+  pair; a commit target's title expands into the commit's details, one
+  `gitHistory` read with its full message issued by that expansion, never on
+  mount.
 
 `App` is chrome composition only. It installs the connection and draft guard,
 creates the ViewModel, composes the TopBar, Sidebar, conversation or Launcher,
-history pane, repository browser, and toast surface, and supplies the callbacks that
+the right pane, repository browser, and toast surface, and supplies the callbacks that
 are genuinely shared by the keyboard ring and a feature. `useSidebarShell`
-and `useHistoryPaneShell` keep their pane's composition and chrome handles
-(mode ownership, TopBar toggle, hover signal) in its own area.
+keeps the left pane's composition and chrome handles in its own area;
+`useRightPaneShell` (app) owns the right pane's dock and its two views — the
+conversation graph (`features/history/`) and repository history
+(`features/git/`) — because the two views share one `PaneShell`, one width
+preference, and one `--history-w` gutter: the right edge holds one pane at a
+time.
 `ComposeDock` and `Launcher` acquire their own store and RPC dependencies.
 
 The web application imports the shared model door (`src/model/index.ts`) with

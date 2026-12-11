@@ -73,6 +73,8 @@ const VALID = {
 	listDirectory: { verb: "listDirectory", path: "/a" },
 	gitBase: { verb: "gitBase", directory: "/a", commit: "a".repeat(40) },
 	gitDiff: { verb: "gitDiff", directory: "/a", old: "head", new: "worktree" },
+	gitHistory: { verb: "gitHistory", directory: "/a" },
+	gitRefs: { verb: "gitRefs", directory: "/a" },
 	console: { verb: "console", level: "log", args: ["hi"] },
 } satisfies Record<RpcVerb, Record<string, unknown>>;
 

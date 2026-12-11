@@ -24,6 +24,8 @@ import type {
 	GetDaemonInfoReply,
 	GitBaseReply,
 	GitDiffReply,
+	GitHistoryReply,
+	GitRefsReply,
 	GitShowReply,
 	ListDirectoryReply,
 	ListFilesReply,
@@ -203,6 +205,17 @@ export function decodeGitBaseReply(reply: RpcReply): GitBaseReply | RpcFailureRe
  * file with `readFile`. */
 export function decodeGitDiffReply(reply: RpcReply): GitDiffReply | RpcFailureReply {
 	return refusalOf(reply) ?? payload<GitDiffReply>("gitDiff", reply);
+}
+
+/** Decode one page of the commit log. `hasMore` is required, so a client never
+ * infers the end of history from a short page. */
+export function decodeGitHistoryReply(reply: RpcReply): GitHistoryReply | RpcFailureReply {
+	return refusalOf(reply) ?? payload<GitHistoryReply>("gitHistory", reply);
+}
+
+/** Decode the refs and worktree checkouts of one repository. */
+export function decodeGitRefsReply(reply: RpcReply): GitRefsReply | RpcFailureReply {
+	return refusalOf(reply) ?? payload<GitRefsReply>("gitRefs", reply);
 }
 
 // ---------------------------------------------------------------------------

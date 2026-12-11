@@ -228,7 +228,8 @@ are kept for retry.
 The shell uses the viewport as the document scroller. The fixed TopBar and
 side surfaces do not scroll with the conversation. On desktop the usual
 composition is a left Sidebar, a middle conversation column, and an optional
-right History pane. The conversation column clears the side-surface gutters
+right pane showing either the conversation graph (History) or repository
+history (Repository). The conversation column clears the side-surface gutters
 and reserves the live composer footprint at its bottom.
 
 ### Display scale
@@ -546,8 +547,8 @@ safe-area insets. The selection model and folder contents are unchanged.
 #### Side-pane model
 
 The Sidebar's pane behavior lives in a shared shell (`render/PaneShell` +
-`usePaneMode`), so the History pane is the same machinery mirrored to the
-right edge: a tri-mode state machine (hidden / rail / fullscreen, rail
+`usePaneMode`), so the right pane is the same machinery mirrored to the right
+edge: a tri-mode state machine (hidden / rail / fullscreen, rail
 desktop-only, rail visibility persisted), a resizable rail with
 drag-past-min/past-max snapping whose live preview uses the release
 predicate, an edge-reveal drag zone on the pane's own screen edge, a
@@ -556,6 +557,13 @@ the fullscreen overlay. Each pane supplies its bounds, its header chrome
 (the toggle affordance per mode), and its content; the content's navigation
 picks dismiss transient surfaces (fullscreen backs off to the rail on
 desktop, closes on mobile; the peek hides).
+
+The right edge is one dock with two views: the conversation graph and
+repository history. They share the pane shell, the width preference, and the
+`--history-w` gutter, and exactly one is mounted at a time, so two rails can
+never compete for the column. The TopBar's clock toggles the conversation
+view; the file menu's `Repository history` row opens the repository view (or
+switches to it) without closing an open pane (`app/useRightPaneShell`).
 
 The peek drawer covers the TopBar, including the toggle that opened it, so the
 drawer's own header action takes over that toggle's box — 6px from the top, 12px
@@ -593,9 +601,13 @@ paint the flex-wide strip rather than the name — and the editable form answers
 the pointer with
 an underline on the name itself, the same signal an inline link carries. Its right control
 is the History clock, symmetric with the hamburger: shown when a session is
-open and the History pane is hidden, hidden when the pane has a surface of
-its own, and hover-peeks the pane while it is hidden. It is not shown on the
-launcher, where there is no history. A down-state connection icon sits beside
+open and the pane is not already showing the conversation graph, hidden when
+that view has a surface of its own, and hover-peeks the pane while it is
+hidden. The right pane's repository view has no second TopBar control: it opens
+from the file menu's `Repository history` row, which is present whenever a
+Project is rendered — a Session or the Project home — because the repository
+exists before the first prompt. The clock is not shown on the launcher, where
+there is no Project to describe. A down-state connection icon sits beside
 the name and runs the one action its state offers: an icon-only
 broken-chain-link control on the TopBar's ghost spec, with no text — the state
 phrase lives in the tooltip and `aria-label`. Clicking retries, except when the
@@ -834,9 +846,10 @@ branch.
 
 ### History pane
 
-History is a persistent spatial reference, not a modal workflow. The TopBar
-clock control and Ctrl/Cmd+H toggle it. The pane uses the shared side-pane
-model (see Sidebar) mirrored to the right edge: on desktop a docked,
+History is a persistent spatial reference, not a modal workflow. It is one of
+the right pane's two views (the other is repository history, below); the
+TopBar clock control and Ctrl/Cmd+H select it. The pane uses the shared
+side-pane model (see Sidebar) mirrored to the right edge: on desktop a docked,
 resizable rail that publishes `--history-w` (the TopBar and conversation
 clear the same gutter), with drag-past-bounds snapping, a right-edge reveal
 zone, and a hover-peek drawer off the TopBar clock; on mobile only hidden
@@ -844,10 +857,10 @@ and a full-screen overlay with safe-area insets. Rail visibility is
 persisted, and any row pick dismisses a peek or backs a fullscreen overlay
 off to the rail so the picked conversation surface is visible.
 
-The header is a quiet uppercase `History` label. The pane renders the
-conversation's branch graph; the repository's evolution lives in the
-transcript's git affordances and the TopBar repository menu (see Git
-   affordances).
+The header is a quiet uppercase `History` label. This view renders the
+conversation's branch graph. Repository evolution has its own places: the
+right pane's repository view, the transcript's git affordances, and the TopBar
+repository menu (see Git affordances).
 
 The graph renders a git-log-style graph of user-message branches. SVG
 vertical lineage and cubic fork curves sit beneath fixed-height DOM rows
@@ -879,11 +892,76 @@ Selection is state-dependent, and every row is clickable in every state:
 The rendered path gets a neutral row highlight alongside the live path's
 accent so both are legible where they share ancestors.
 
+### Repository history pane
+
+The right pane's second view is the repository's commit log, opened by the file
+menu's `Repository history` row or Ctrl/Cmd+Shift+H. It answers a different question from
+the transcript's git affordances: those name what this Session observed, while
+the pane lists what the repository contains — commits the Session never saw,
+the branches and tags that name them, and every worktree checkout of the same
+repository. It is still chrome rather than a route, and its data is RPC state
+(`gitHistory`, `gitRefs`), never part of the Document or the visible timeline.
+
+The header is a quiet uppercase `Repository` label. The body's detail line puts
+the worktree's identity (`main @ a1b2c3d`, `detached @ a1b2c3d`, or `no commits
+yet`) on the left and the refresh glyph on the right; once the read is a minute
+old, its last-read time appears beside the glyph (`Read 2 min ago`), with the
+exact instant in the glyph's tooltip. The graph always walks every local
+branch and tag plus a detached tip and every worktree checkout's commit (a
+detached linked checkout's commit has no ref to reach it otherwise): a ref
+annotates the commit it names rather than sitting in a second list, and no ref
+scopes or filters the log. Remote-tracking branches are not read: what can be
+checked out here is the pane's object.
+
+The log renders as the History pane's graph — lanes, dots, and the same
+label-tag chrome with a ref's machine face — so a branch or a merge reads as a
+line rather than a badge: the mainline keeps one lane, a merge's later parents
+fork right, and a shared parent joins its children on the leftmost lane. A
+commit node carries a short object id and one ref name — the checked-out branch
+first — with the remainder folded behind a count; hovering a name gives the
+full ref and the worktree that holds it, and a checkout with no ref names its
+commit in the row's tooltip. The commit HEAD resolves to fills its dot, and the
+worktree's current checkout is the row that carries a filled ref chip: the
+checked-out branch's name, or `HEAD` on a detached checkout, so the branch the
+worktree is on is legible without the tooltip. The row reads oid, dot, refs,
+subject, date — git's own `sha graph refs subject` order, so a commit is a
+locator first and a graph second: the short id opens the row in a fixed column,
+the lanes follow it, and the ref tag and subject share the message column. The
+relative instant closes the row; the author, full oid, full instant, all refs,
+and any checkout live in the tooltip. A row menu (the overflow dots) sits in
+the timestamp's slot, revealed on hover or keyboard focus and always visible on
+touch; the timestamp yields to it rather than stacking. Lanes past the pane's
+width scroll horizontally rather than compressing the subject.
+
+Clicking a row expands the commit's full message beneath it; the message is
+read on demand (`gitHistory` with `withMessage` for that oid) and long messages
+scroll inside the detail, so the list does not grow without bound. The detail
+carries the author and exact instant above the message; the rows below and the
+graph links move by its measured height, so a lane never cuts through a
+message. The expansion is a reading surface (a hairline and the pane surface),
+not a card. The row's menu carries `Copy SHA256` (or `Copy SHA-1` for a
+SHA-1 repository; the full object id) and `Review changes`, which opens the
+repository browser's Changes review
+against the first parent, resolved host-side; the menu is where the browser
+entry lives now, so a click on the row never navigates away. The list pages with
+`Load older commits`; the end of the walk says so, and a failed page leaves the
+commits already read in place. An unborn or non-git Project is a stated
+empty/unavailable state, never an error toast.
+
+Freshness follows the browser's rule: a page is re-read on mount, on a Project
+change, when the pane opens after sitting hidden, and when a turn settles —
+never per streamed entry — and the toolbar's refresh glyph is explicit, with
+the last-read time appearing beside it once the read is stale. Commit-addressed
+content the pane opens is immutable; the log itself is a live
+read of the repository.
+
 ### Git affordances
 
-Repository evolution has three discovery surfaces, one per question the user
-asks, and no separate timeline pane. Each opens the browser on an explicit
-endpoint pair; none infers a turn-scoped window git cannot know.
+What this Session observed of the repository has three discovery surfaces,
+one per question the user asks, and no separate timeline pane of its own. The
+repository pane lists the repository, not the Session's observations. Each of
+these opens the browser on an explicit endpoint pair; none infers a
+turn-scoped window git cannot know.
 
 - **The turn menu** carries the review windows for a user turn: the commits
   observed during the turn (`UserTurn.gitTransitions`). Each row is a verb and
@@ -909,13 +987,16 @@ endpoint pair; none infers a turn-scoped window git cannot know.
   resolved host-side. It is the card's only review meaning; the turn's
   transition windows belong to the turn menu, so there is no second `diff`
   affordance to disambiguate.
-- **The TopBar repository menu** is the one turn-agnostic surface, and the only
-  entry to the browser that does not come from content: a tool card, a link, or
-  a commit stamp can be absent (a fresh Session, prose-only work, a clean tree,
-  a Project that is not a git repository), and then nothing else in chrome
-  reaches the files. So the control is present whenever a Project is rendered —
+- **The TopBar repository menu** is the one entry to the browser that needs
+  neither a Session nor a successful repository read: a tool card, a link, a
+  commit stamp, or a commit row can be absent (a Session with no such content,
+  or a Project that is not a readable git repository), and then nothing else in
+  chrome reaches the files. So the control is present whenever a Project is rendered —
   attached Session or Project home — and its menu always offers `Browse files`
-  on that Project's worktree. Only the review row and the count chip are
+  on that Project's worktree and `Repository history`, the chrome entry to the
+  repository view. The history row is a menu row rather than a TopBar control,
+  so the bar keeps one toggle per pane and the file menu owns both of its
+  repository destinations. Only the review row and the count chip are
   git-dependent: the count of files differing from `HEAD`, sampled on address
   change and when a turn settles (never per streamed entry), shown only while
   non-zero, and absent when the worktree cannot be read — a `0` is never
@@ -986,6 +1067,27 @@ re-point and a Project switch. The `Review` toggle switches between the stacked
 sections and one selected file, and the changed-files tree scope is the tree
 pane's own label, which toggles between the full tree and the changed tree when
 a baseline exists.
+
+A commit target's title zone is also its disclosure, and only a commit target
+has one. Folded, the zone is the summary every surface shares: the short id and
+subject, and the detail line with the file count and the comparison — folding
+must never cost the reader the answer to "what am I diffing against". Expanded,
+the caret beside the title (the same caret family as a file section, whose
+universal meaning is "more of this, below") opens a panel above the body: the
+full object id with a `Copy SHA-1`/`Copy SHA256` control, the author and the
+committer each with its instant, the parents' short ids, and the full message.
+The author and the committer are both shown even when they match, because a
+rebase or a cherry-pick is exactly when a reader needs to see that they
+stopped matching. The read is one `gitHistory` query with `withMessage`,
+issued by the first expansion and cached by the immutable oid, so folding and
+re-expanding never refetches; the panel scrolls on its own so a long message
+cannot take the viewport, and it sits above the body rather than over it,
+because a popover would cover the tree the reader is about to use. Openness is
+not remembered across targets — it is a reading position like an open section
+— and Escape folds the panel before it closes the browser, innermost surface
+first. A worktree or transition target shows no disclosure: there is no commit
+of its own to identify, and an affordance that expands to nothing is worse
+than none.
 
 The tree has two scopes. The full tree lists one directory per expansion
 (`listDirectory`), lazily, so a large repository costs one query per opened
@@ -1842,8 +1944,7 @@ header is the registry (role, glyph, one sentence each), exports are named
   *is* the open/closed state — `sidebarSectionToggle`, the folder row, a tool
   card's fold, expand-all-lines, the output cap, load-more — and a glyph that
   carries the **value's own meaning** where the text cannot: the unknown
-  instant's clock, and the branch mark that names what the uncommitted count
-  counts. A chip or readout that states a value and decorates it with a chevron
+  instant's clock. A chip or readout that states a value and decorates it with a chevron
   says the value twice, and the cheaper half never carried information.
   `check-bridge-icon-contract.mjs` holds the line: a recorded text control
   (`TEXT_CONTROLS`) may not render an `<…Icon>` unless its glyph is one of the
@@ -2158,6 +2259,7 @@ grouping by the verb alone is how the composer's `Cancel` and a dialog footer's
 | Surface | Control | Why words rather than a glyph |
 | --- | --- | --- |
 | File browser header | `Review`, `File`/`Diff`, `Changed (3)`/`All files`, `Compare…`, `Refresh` | The words name which rendering, which state pair, or which read is being re-run. No glyph distinguishes two renderings of the same object without inventing a vocabulary for it, and a lone circular arrow among four text chips in one header would be the only glyph in the row. |
+| File browser header, commit target | the title's caret | A disclosure's meaning is universal — "more of the same, below" — so it is the legal glyph in a words surface. The summary text is the target and the action cluster stays outside the control, so one click never means two things; the title keeps its subject and comparison while folded. |
 | File browser review bar | `Collapse files`/`Expand files`; the all-lines and wrap glyphs | The bulk fold keeps words: a chevron pair for it would collide with the all-lines toggle beside it, and its scope (every section) is what a glyph cannot carry. The two rendering toggles are glyphs because they reuse the card toolbar's icon vocabulary and act on the diff already on screen. |
 | Tool card | the `Full output` chip, the uncommitted count | Values, not actions. |
 | Sidebar folder, dead-turn error row | `Load failed — retry`, `Send "Continue."`, the recovery bar's `Retry` and `Edit` | The label is the mechanism: it says what will happen (`Retry` re-requests from a clean boundary, `Send "Continue."` adds a turn, `Edit` forks and resends), and that difference is the whole reason the row exists. This is why the recovery row is words even though the turn header draws `Edit` as a pencil. |
@@ -2296,7 +2398,8 @@ Modifier commands remain global where they represent shell intent.
   starts editing a focused user turn; `y` copies focused user or assistant
   text; `h` and `l` move between user siblings.
 - Ctrl/Cmd+B toggles the Sidebar and Ctrl/Cmd+H toggles History, including
-  while typing. Ctrl/Cmd+P cycles models in the composer; the textarea owns
+  while typing. Ctrl/Cmd+Shift+H toggles the right pane's repository-history
+  view. Ctrl/Cmd+P cycles models in the composer; the textarea owns
   that shortcut to avoid a duplicate cycle.
 - Alt+Up and Alt+Down cycle the Inbox Sessions in queue order (most recently
   placed first), skipping the parked Later group. Alt+N opens the only Project's
@@ -2344,8 +2447,8 @@ The principal breakpoint is 768px for docked panes. Below it:
 
 - The Sidebar becomes a full-screen overlay with safe-area padding; it has no
   resizable rail or peek drawer.
-- History becomes a right drawer with backdrop; `--history-w` remains zero so
-  conversation and TopBar occupy the full width.
+- The right pane becomes a drawer with backdrop, whichever view it shows;
+  `--history-w` remains zero so conversation and TopBar occupy the full width.
 - The conversation loses its desktop horizontal gutter so user-row tinting
   can run full-bleed. The composer restores its own 8px side gutter so its
   raised radius and shadow remain visible.

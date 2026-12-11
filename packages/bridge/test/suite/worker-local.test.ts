@@ -188,6 +188,12 @@ const stubVerbs: DaemonVerbs = {
 	gitDiff: () => {
 		throw new Error("unused");
 	},
+	gitHistory: () => {
+		throw new Error("unused");
+	},
+	gitRefs: () => {
+		throw new Error("unused");
+	},
 };
 
 function writeSession(bundle: StubBundle, stem: string): string {

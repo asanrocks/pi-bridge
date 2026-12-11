@@ -21,6 +21,7 @@
 import type { BuildStamp } from "../../core/build-identity.ts";
 import type {
 	Failure,
+	GitHistoryScope,
 	JsonValue,
 	PinnedModelSelection,
 	PrefixCursor,
@@ -164,6 +165,17 @@ export type WorkerRequest =
 			readonly oldState: string;
 			readonly newState: string;
 	  }
+	| {
+			readonly id: string;
+			readonly kind: "gitHistory";
+			readonly directory: string;
+			readonly scope?: GitHistoryScope;
+			readonly ref?: string;
+			readonly max?: number;
+			readonly skip?: number;
+			readonly withMessage?: boolean;
+	  }
+	| { readonly id: string; readonly kind: "gitRefs"; readonly directory: string }
 	/** Stop serving: drain, dispose, then close the socket. */
 	| { readonly id: string; readonly kind: "shutdown" };
 

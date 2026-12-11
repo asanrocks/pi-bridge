@@ -337,6 +337,18 @@ and [web design](web/design.md).
     Pinning is explicit — the picker writes the one global list, and bridge
     never reads a project override.
 
+17. A **commit log** *(bound)* is the repository pane's page of commits,
+    read from an absolute directory across every local branch and tag, a
+    detached tip, and every worktree checkout's commit (or a named ref).
+    `hasMore` says whether the walk continues past the page; the log is a live
+    repository read, not Document state.
+18. A **ref** *(bound)* is a branch or tag that names a commit, annotated on
+    that commit's node, with an annotated tag joined by its peeled commit. A
+    **worktree checkout** *(bound)* is one checkout of the repository — the
+    main worktree or a linked one — reported with its path, its branch or
+    detached commit, and whether it contains the directory being read; the
+    pane names it on hover and it is not a ref.
+
 ## The seams
 
 Two components legitimately span domains; they are sanctioned exceptions,

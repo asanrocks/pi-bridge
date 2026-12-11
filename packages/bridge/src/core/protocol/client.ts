@@ -14,6 +14,7 @@ import { DocumentMirror } from "../replication/index.ts";
 import { CompactCodec } from "./compact-codec.ts";
 import type {
 	GitDiffState,
+	GitHistoryQuery,
 	NewSessionReply,
 	OpenSessionReply,
 	PinnedModelSelection,
@@ -36,6 +37,8 @@ import {
 	decodeDaemonInfoReply,
 	decodeGitBaseReply,
 	decodeGitDiffReply,
+	decodeGitHistoryReply,
+	decodeGitRefsReply,
 	decodeGitShowReply,
 	decodeListDirectoryReply,
 	decodeListFilesReply,
@@ -338,6 +341,19 @@ export class BridgeClient {
 	 * GitDiffRequest). Content is fetched per file with `readFile`. */
 	gitDiff(directory: string, oldState: GitDiffState, newState: GitDiffState): Promise<RpcReplyOutcomeFor<"gitDiff">> {
 		return this.call({ verb: "gitDiff", directory, old: oldState, new: newState }).then(decodeGitDiffReply);
+	}
+
+	/** One page of the commit log under an absolute directory (see
+	 * GitHistoryRequest). A ref-scoped query names a full ref; otherwise the
+	 * scope walks HEAD's ancestry or every local branch and tag. */
+	gitHistory(directory: string, query: GitHistoryQuery = {}): Promise<RpcReplyOutcomeFor<"gitHistory">> {
+		return this.call({ verb: "gitHistory", directory, ...query }).then(decodeGitHistoryReply);
+	}
+
+	/** The branches, tags, and worktree checkouts of the repository under an
+	 * absolute directory (see GitRefsRequest). */
+	gitRefs(directory: string): Promise<RpcReplyOutcomeFor<"gitRefs">> {
+		return this.call({ verb: "gitRefs", directory }).then(decodeGitRefsReply);
 	}
 
 	console(level: "log" | "warn" | "error", args: JsonValue[]): Promise<RpcReplyOutcomeFor<"console">> {

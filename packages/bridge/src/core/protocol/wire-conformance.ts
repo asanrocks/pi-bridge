@@ -52,8 +52,12 @@ import type {
 	DirectoryListing,
 	Failure,
 	FieldValue,
+	GitCommit,
 	GitDiffFileStat,
 	GitHead,
+	GitHistoryScope,
+	GitRef,
+	GitWorktree,
 	ModelInfo,
 	PatchMessage,
 	PinnedModelInfo,
@@ -102,8 +106,12 @@ import type {
 	DocumentSchema,
 	EntrySchema,
 	FieldValueSchema,
+	GitCommitSchema,
 	GitDiffFileStatSchema,
 	GitHeadSchema,
+	GitHistoryScopeSchema,
+	GitRefSchema,
+	GitWorktreeSchema,
 	InternalEntrySchema,
 	JsonSchema,
 	LabelEntrySchema,
@@ -170,6 +178,10 @@ type _SnapshotFile = Assert<Exact<Static<typeof SnapshotFileSchema>, SnapshotFil
 type _DirectoryListing = Assert<Exact<Static<typeof DirectoryListingSchema>, DirectoryListing>>;
 type _GitDiffFileStat = Assert<Exact<Static<typeof GitDiffFileStatSchema>, GitDiffFileStat>>;
 type _GitHead = Assert<Exact<Static<typeof GitHeadSchema>, GitHead>>;
+type _GitCommit = Assert<Exact<Static<typeof GitCommitSchema>, GitCommit>>;
+type _GitRef = Assert<Exact<Static<typeof GitRefSchema>, GitRef>>;
+type _GitWorktree = Assert<Exact<Static<typeof GitWorktreeSchema>, GitWorktree>>;
+type _GitHistoryScope = Assert<Exact<Static<typeof GitHistoryScopeSchema>, GitHistoryScope>>;
 type _AsrCredential = Assert<Exact<Static<typeof AsrCredentialSchema>, AsrCredential>>;
 
 // ============================================================================
