@@ -27,12 +27,13 @@ import { gitBaseRpc, gitHistoryRpc, gitRefsRpc } from "../../infra/net/index.ts"
 import { projectCwdOf } from "../../infra/state/index.ts";
 import { useStore } from "../../infra/state/react.ts";
 import { AnchoredMenu, type MenuItem } from "../../render/AnchoredMenu.tsx";
-import { CloseIcon, MoreIcon, RefreshIcon } from "../../render/icons.tsx";
+import { CloseIcon, MoreIcon, RefreshIcon, UndoIcon } from "../../render/icons.tsx";
 import { PaneShell } from "../../render/PaneShell.tsx";
 import type { PaneMode } from "../../render/usePaneMode.ts";
 import { type CommitGraph, computeCommitGraph, type GitGraphLink } from "./commitGraph.ts";
 import styles from "./GitPane.module.css";
 import { annotateCommits, type CommitAnnotations, foldRefs, headLabel } from "./gitRefs.ts";
+import { type ResetChoice, ResetDialog } from "./ResetDialog.tsx";
 
 /** One page of the commit log. The host accepts more; a pane shows a
  * screenful and appends on demand. */
@@ -170,6 +171,8 @@ const GitPaneBody = memo(function GitPaneBody({
 	const cwd = useStore(projectCwdOf);
 	const leafId = useStore((s) => s.document.status.leafId);
 	const isStreaming = useStore((s) => s.document.status.isStreaming);
+	const isCompacting = useStore((s) => s.document.status.isCompacting);
+	const repositoryChanged = useStore((s) => s.repositoryChanged);
 	const openBrowser = useStore((s) => s.openBrowser);
 	const now = useNow();
 	const zoomScale = useZoomScale();
@@ -183,6 +186,10 @@ const GitPaneBody = memo(function GitPaneBody({
 	const [loadingMore, setLoadingMore] = useState(false);
 	const [moreFailed, setMoreFailed] = useState(false);
 	const [asOf, setAsOf] = useState<string | null>(null);
+	// The reset confirmation, and the destination its entry point already named
+	// (the commit row's menu); the toolbar opens it with no destination so the
+	// dialog's picker decides.
+	const [reset, setReset] = useState<{ initial: ResetChoice | null } | null>(null);
 
 	// Last write wins: a reply for an older directory is dropped instead of
 	// landing under the current header. The in-flight flag is a ref so a double
@@ -386,6 +393,16 @@ const GitPaneBody = memo(function GitPaneBody({
 					)}
 					<button
 						type="button"
+						className={styles.resetBtn}
+						onClick={() => setReset({ initial: null })}
+						disabled={snapshot === null}
+						aria-label="Reset the worktree"
+						title="Reset the worktree to another commit"
+					>
+						<UndoIcon size={16} />
+					</button>
+					<button
+						type="button"
 						className={styles.refreshBtn}
 						onClick={() => void loadFirst()}
 						disabled={cwd === null}
@@ -435,6 +452,9 @@ const GitPaneBody = memo(function GitPaneBody({
 								messages={messages}
 								onToggle={toggleMessage}
 								onReview={reviewCommit}
+								onReset={(commit) =>
+									setReset({ initial: { oid: commit.oid, label: commit.subject || "commit" } })
+								}
 							/>
 						)}
 						{log === "ready" && commits.length > 0 && (
@@ -457,6 +477,26 @@ const GitPaneBody = memo(function GitPaneBody({
 					</>
 				)}
 			</div>
+			{reset !== null && cwd !== null && (
+				<ResetDialog
+					cwd={cwd}
+					head={snapshot?.head ?? null}
+					refs={snapshot?.refs ?? []}
+					worktrees={snapshot?.worktrees ?? []}
+					initialChoice={reset.initial}
+					blockedReason={
+						isStreaming || isCompacting
+							? "A turn is running in this Project; a reset now would race the agent's next write."
+							: null
+					}
+					onClose={() => setReset(null)}
+					onDone={() => {
+						setReset(null);
+						repositoryChanged();
+						void loadFirst();
+					}}
+				/>
+			)}
 		</div>
 	);
 });
@@ -480,6 +520,7 @@ const CommitList = memo(function CommitList({
 	messages,
 	onToggle,
 	onReview,
+	onReset,
 }: {
 	commits: GitCommit[];
 	annotations: Map<string, CommitAnnotations> | null;
@@ -500,6 +541,8 @@ const CommitList = memo(function CommitList({
 	messages: ReadonlyMap<string, MessageState>;
 	onToggle: (oid: string) => void;
 	onReview: (commit: GitCommit) => void;
+	/** Open the reset confirmation with this commit as the destination. */
+	onReset: (commit: GitCommit) => void;
 }) {
 	const graph: CommitGraph = useMemo(() => computeCommitGraph(commits), [commits]);
 	// An expanded row's measured height. Rows are absolutely positioned, so
@@ -565,6 +608,7 @@ const CommitList = memo(function CommitList({
 					message={messages.get(commit.oid)}
 					onToggle={onToggle}
 					onReview={onReview}
+					onReset={onReset}
 					onMeasure={measure}
 				/>
 			))}
@@ -586,6 +630,7 @@ const CommitRow = memo(function CommitRow({
 	message,
 	onToggle,
 	onReview,
+	onReset,
 	onMeasure,
 }: {
 	commit: GitCommit;
@@ -601,6 +646,7 @@ const CommitRow = memo(function CommitRow({
 	message: MessageState | undefined;
 	onToggle: (oid: string) => void;
 	onReview: (commit: GitCommit) => void;
+	onReset: (commit: GitCommit) => void;
 	onMeasure: (oid: string, height: number) => void;
 }) {
 	const subject = commit.subject === "" ? "(no subject)" : commit.subject;
@@ -639,6 +685,7 @@ const CommitRow = memo(function CommitRow({
 	const menuItems: MenuItem[] = [
 		{ key: "copy", label: copyLabel, onSelect: () => void copyToClipboard(commit.oid) },
 		{ key: "review", label: "Review changes", onSelect: () => onReview(commit) },
+		{ key: "reset", label: `Reset the worktree to ${short}`, separator: true, onSelect: () => onReset(commit) },
 	];
 	const [menuOpen, setMenuOpen] = useState(false);
 	const menuBtnRef = useRef<HTMLButtonElement>(null);

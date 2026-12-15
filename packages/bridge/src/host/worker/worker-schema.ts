@@ -270,6 +270,20 @@ export const workerRequestSchemas = {
 		kind: Type.Literal("gitRefs"),
 		directory: Type.String(),
 	}),
+	gitResetPreview: closedObject({
+		...requestId,
+		kind: Type.Literal("gitResetPreview"),
+		directory: Type.String(),
+		target: Type.String(),
+	}),
+	gitReset: closedObject({
+		...requestId,
+		kind: Type.Literal("gitReset"),
+		directory: Type.String(),
+		target: Type.String(),
+		clean: Type.Boolean(),
+		expectedHead: Type.String(),
+	}),
 	shutdown: closedObject({ ...requestId, kind: Type.Literal("shutdown") }),
 } satisfies Record<WorkerRequest["kind"], TSchema>;
 
@@ -387,6 +401,31 @@ export const workerResultSchemas = {
 		refs: Type.Array(GitRefSchema),
 		worktrees: Type.Array(GitWorktreeSchema),
 		head: Type.Union([GitHeadSchema, Type.Null()]),
+	}),
+	gitResetPreview: closedObject({
+		head: Type.Union([GitHeadSchema, Type.Null()]),
+		target: closedObject({ oid: Type.String(), subject: Type.String() }),
+		commits: closedObject({
+			leaving: Type.Number(),
+			unreachable: Type.Number(),
+			subjects: Type.Array(Type.String()),
+		}),
+		files: closedObject({
+			paths: Type.Array(Type.String()),
+			changing: Type.Number(),
+			updated: Type.Number(),
+			removed: Type.Number(),
+			restored: Type.Number(),
+		}),
+		uncommitted: closedObject({
+			staged: closedObject({ paths: Type.Array(Type.String()), count: Type.Number() }),
+			unstaged: closedObject({ paths: Type.Array(Type.String()), count: Type.Number() }),
+			untracked: closedObject({ paths: Type.Array(Type.String()), count: Type.Number() }),
+		}),
+	}),
+	gitReset: closedObject({
+		head: Type.Union([GitHeadSchema, Type.Null()]),
+		cleaned: Type.Number(),
 	}),
 	shutdown: Type.Null(),
 } satisfies Record<WorkerRequest["kind"], TSchema>;

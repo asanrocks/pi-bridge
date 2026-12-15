@@ -25,7 +25,8 @@ behind a socket without the Daemon branching on locality.
 Sessions, and it is composed of two named capabilities: `WorkerSettings`
 (`info()` — Projects, model catalogue, pinned and visible scopes, thinking
 levels — and `setPinnedModels`) and `WorkerRepository` (`listFiles`, `readFile`,
-`listDirectory`, `gitShow`, `gitBase`, `gitDiff`, `gitHistory`, `gitRefs`). The Daemon keeps no second
+`listDirectory`, `gitShow`, `gitBase`, `gitDiff`, `gitHistory`, `gitRefs`,
+`gitResetPreview`, `gitReset`). The Daemon keeps no second
 model runtime and reads no Project file, because a remote Worker's filesystem
 is not the Daemon's; it forwards these calls and serves the replies verbatim.
 
@@ -982,10 +983,11 @@ before it disposes Session execution.
 `trashSession` and `setSessionLocation` change Activation or listing state, not
 this Connection's attachment, and are not serialized against it. Query verbs are `listSessions`, `listQueue`,
 `getDaemonInfo`, `listFiles`, `readFile`, `listDirectory`, `gitShow`,
-`gitBase`, `gitDiff`, `gitHistory`, and `gitRefs`. `listFiles` is
-Project-addressed; `readFile`, `listDirectory`, `gitBase`, `gitDiff`,
-`gitHistory`, and `gitRefs` are absolutely addressed (ADR 14), so their base
-travels in the request and they need no attachment. `gitShow`
+`gitBase`, `gitDiff`, `gitHistory`, `gitRefs`, `gitResetPreview`, and
+`gitReset`. `listFiles` is Project-addressed; `readFile`, `listDirectory`,
+`gitBase`, `gitDiff`, `gitHistory`, `gitRefs`, `gitResetPreview`, and
+`gitReset` are absolutely addressed (ADR 14), so their base travels in the
+request and they need no attachment. `gitReset` is the one write among them. `gitShow`
 alone remains attachment-bound: it reads the attached Session's Project cwd.
 `pull` is Connection-local: it reads the attached observation's lazy values
 and registers the live (unsealed) paths as that observation's demand, so later
@@ -1577,8 +1579,34 @@ The content half of the browser is `readFile` (above): each file section
 fetches both ends of the pair and diffs them in the client. There is no patch
 parser and no patch byte cap; a truncated snapshot is refused for diffing
 rather than rendered as a phantom tail. Like `gitShow`, failures and timeouts
-are RPC errors; the browser is read-only — no verb here mutates the repository
-or the index.
+are RPC errors. Every verb here is a read except one: `gitReset` (and its
+preview) mutate the worktree by decision, and are the only two that spawn a
+write.
+
+`gitResetPreview` and `gitReset` are `src/host/repository/reset.ts`. The object
+is the worktree, so both resolve `rev-parse --show-toplevel` first and every
+spawn runs there: a Project cwd inside a checkout resets the whole checkout,
+and the counts are whole-tree rather than scoped to the cwd like `gitDiff`'s.
+The preview runs `status --porcelain=v1 -z` for the three uncommitted
+populations (a path can be both staged and unstaged; an unmerged path counts
+once, on the worktree side; rename records consume their second NUL token),
+`diff --name-status -z --no-relative <target>` for the tracked paths the hard
+reset changes, split by status (`A` is a path the reset removes because only
+the worktree has it, `D` one it writes back because only the target has it,
+everything else a path it rewrites; rename records consume source and
+destination and count once), `rev-list --count <target>..HEAD` for the commits the branch
+loses, and `log --format=%s -n 10` for their subjects. `unreachable` is a
+second `rev-list --not` over every ref except the branch being moved plus every
+other checkout's HEAD, so a commit another ref or checkout still names is not
+reported as leaving the repository; an annotated tag contributes its peeled
+commit. The root list is capped (`MAX_RESET_ROOTS`) and over the cap the
+preview reports `unreachable: 0` rather than an overstated loss, because that
+number is what the dialog uses to say a commit is lost. Every list read is
+byte-capped and a truncated one is refused, so no count is a partial count.
+`gitReset` re-resolves the target, reads HEAD, and refuses when it differs from
+`expectedHead`; only then does it run `git reset --hard` and, if asked, `git
+clean -fd` (never `-x`) — both with the long write lifetime (20s) rather than
+the five-second read lifetime.
 
 ### Bridge settings and model visibility
 

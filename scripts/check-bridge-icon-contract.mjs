@@ -316,6 +316,7 @@ const CONTROL_ROLES = new Map(
 		sidebarFolderRow: "folder row (the fold target)",
 		treeRow: "file tree row",
 		pickerOption: "list row",
+		switch: "a dialog's boolean row (role=switch)",
 		comparePreset: "list row",
 		completionItem: "list row",
 		portalItemSelect: "list row",

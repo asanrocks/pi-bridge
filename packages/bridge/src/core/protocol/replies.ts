@@ -26,6 +26,8 @@ import type {
 	GitDiffReply,
 	GitHistoryReply,
 	GitRefsReply,
+	GitResetPreviewReply,
+	GitResetReply,
 	GitShowReply,
 	ListDirectoryReply,
 	ListFilesReply,
@@ -216,6 +218,17 @@ export function decodeGitHistoryReply(reply: RpcReply): GitHistoryReply | RpcFai
 /** Decode the refs and worktree checkouts of one repository. */
 export function decodeGitRefsReply(reply: RpcReply): GitRefsReply | RpcFailureReply {
 	return refusalOf(reply) ?? payload<GitRefsReply>("gitRefs", reply);
+}
+
+/** Decode the reset preview: what a reset would drop, and the HEAD the write
+ * must still find. */
+export function decodeGitResetPreviewReply(reply: RpcReply): GitResetPreviewReply | RpcFailureReply {
+	return refusalOf(reply) ?? payload<GitResetPreviewReply>("gitResetPreview", reply);
+}
+
+/** Decode a completed reset: the new HEAD and the untracked paths removed. */
+export function decodeGitResetReply(reply: RpcReply): GitResetReply | RpcFailureReply {
+	return refusalOf(reply) ?? payload<GitResetReply>("gitReset", reply);
 }
 
 // ---------------------------------------------------------------------------

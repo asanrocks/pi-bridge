@@ -75,6 +75,8 @@ const VALID = {
 	gitDiff: { verb: "gitDiff", directory: "/a", old: "head", new: "worktree" },
 	gitHistory: { verb: "gitHistory", directory: "/a" },
 	gitRefs: { verb: "gitRefs", directory: "/a" },
+	gitResetPreview: { verb: "gitResetPreview", directory: "/a", target: "a".repeat(40) },
+	gitReset: { verb: "gitReset", directory: "/a", target: "a".repeat(40), clean: true, expectedHead: "a".repeat(40) },
 	console: { verb: "console", level: "log", args: ["hi"] },
 } satisfies Record<RpcVerb, Record<string, unknown>>;
 

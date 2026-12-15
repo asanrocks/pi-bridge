@@ -18,6 +18,8 @@ import type {
 	GitHistoryQuery,
 	GitHistoryReply,
 	GitRefsReply,
+	GitResetPreviewReply,
+	GitResetReply,
 	ImageContent,
 	ModelRef,
 	PinnedModelSelection,
@@ -537,6 +539,40 @@ export async function gitRefsRpc(directory: string): Promise<GitRefsReply | null
 	if (!client) return null;
 	try {
 		const reply = await client.gitRefs(directory);
+		if (!reply.ok) return null;
+		return reply;
+	} catch {
+		return null;
+	}
+}
+
+/** What resetting one worktree to `target` would drop (see
+ * GitResetPreviewRequest). Returns null on any failure; the dialog then states
+ * that the brief is unavailable instead of drawing a reset it cannot describe. */
+export async function gitResetPreviewRpc(directory: string, target: string): Promise<GitResetPreviewReply | null> {
+	const client = getSessionClient();
+	if (!client) return null;
+	try {
+		const reply = await client.gitResetPreview(directory, target);
+		if (!reply.ok) return null;
+		return reply;
+	} catch {
+		return null;
+	}
+}
+
+/** Reset a worktree to `target` (see GitResetRequest). Returns null on any
+ * failure, including the host refusing a worktree that moved since the preview;
+ * the dialog reports it and keeps itself open. */
+export async function gitResetRpc(
+	directory: string,
+	target: string,
+	options: { clean: boolean; expectedHead: string },
+): Promise<GitResetReply | null> {
+	const client = getSessionClient();
+	if (!client) return null;
+	try {
+		const reply = await client.gitReset(directory, target, options);
 		if (!reply.ok) return null;
 		return reply;
 	} catch {

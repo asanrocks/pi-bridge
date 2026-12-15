@@ -240,6 +240,12 @@ function makeBundle(): Bundle {
 		gitRefs: () => {
 			throw new Error("unused");
 		},
+		gitResetPreview: () => {
+			throw new Error("unused");
+		},
+		gitReset: () => {
+			throw new Error("unused");
+		},
 	};
 
 	return { worker, project, managers, verbs, sessionsChanged };

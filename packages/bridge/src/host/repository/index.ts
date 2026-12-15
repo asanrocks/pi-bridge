@@ -14,4 +14,5 @@ export { listFiles } from "./completion.ts";
 export { runGitDiff } from "./diff.ts";
 export { readGitHead, resolveGitBase, runGitShow } from "./git.ts";
 export { runGitHistory, runGitRefs } from "./history.ts";
+export { runGitReset, runGitResetPreview } from "./reset.ts";
 export { listDirectory, readFileAtSnapshot } from "./snapshot.ts";

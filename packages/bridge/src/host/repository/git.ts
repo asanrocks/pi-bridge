@@ -60,6 +60,9 @@ export function execGitCapped(
 	cwd: string,
 	cap = MAX_GIT_SHOW_BYTES,
 	allowExitCodes: readonly number[] = [0],
+	/** Per-call lifetime: a read streams one directive, while a write (the hard
+	 *  reset) rewrites every file that differs, and a slow disk is not a hang. */
+	timeoutMs = GIT_SPAWN_TIMEOUT_MS,
 ): Promise<{ output: string; truncated: boolean }> {
 	return new Promise((resolve, reject) => {
 		const child = spawn("git", argv, { cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
@@ -80,7 +83,7 @@ export function execGitCapped(
 		const timer = setTimeout(() => {
 			failure = new Error("git timed out");
 			killHard();
-		}, GIT_SPAWN_TIMEOUT_MS);
+		}, timeoutMs);
 		const finish = (fn: () => void) => {
 			if (settled) return;
 			settled = true;

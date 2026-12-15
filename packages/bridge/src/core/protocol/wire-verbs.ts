@@ -299,6 +299,30 @@ export const GitRefsRequestSchema = closedObject({
 	directory: addressPart(),
 });
 
+export const GitResetPreviewRequestSchema = closedObject({
+	verb: Type.Literal("gitResetPreview"),
+	/** Absolute directory inside the worktree the reset would rewrite. */
+	directory: addressPart(),
+	/** The destination commit: an object id, as `gitRefs` and the log print
+	 * it. A ref name would leave the host guessing which commit a moving ref
+	 * named between the preview and the write. */
+	target: addressPart(),
+});
+
+export const GitResetRequestSchema = closedObject({
+	verb: Type.Literal("gitReset"),
+	/** Absolute directory inside the worktree to reset. */
+	directory: addressPart(),
+	/** The destination commit, exactly as previewed. */
+	target: addressPart(),
+	/** Also remove untracked files (`git clean -fd`); ignored files stay. */
+	clean: Type.Boolean(),
+	/** The HEAD `gitResetPreview` reported. The host refuses a worktree that
+	 * moved since, because there is no backup: the guard is the only thing
+	 * between a stale confirmation and silently discarded work. */
+	expectedHead: addressPart(),
+});
+
 export const ConsoleRequestSchema = closedObject({
 	verb: Type.Literal("console"),
 	level: Type.Union([Type.Literal("log"), Type.Literal("warn"), Type.Literal("error")]),
@@ -320,6 +344,8 @@ export const requestSchemas = {
 	gitDiff: GitDiffRequestSchema,
 	gitHistory: GitHistoryRequestSchema,
 	gitRefs: GitRefsRequestSchema,
+	gitReset: GitResetRequestSchema,
+	gitResetPreview: GitResetPreviewRequestSchema,
 	gitShow: GitShowRequestSchema,
 	listDirectory: ListDirectoryRequestSchema,
 	listFiles: ListFilesRequestSchema,
@@ -515,6 +541,57 @@ export const GitRefsReplySchema = closedObject({
 	head: Type.Union([GitHeadSchema, Type.Null()]),
 });
 
+/** One bounded path sample: what the dialog names, and the exact count it was
+ * sampled from, so a long list cannot read as a short one. */
+const ResetPathSampleSchema = closedObject({
+	paths: Type.Array(Type.String()),
+	count: Type.Number(),
+});
+
+/** What a reset would change, read before the confirmation dialog: the worktree
+ * it moves, the commit it moves to, the commits the branch loses (and how many
+ * of those no other ref reaches), the tracked files it rewrites, and the
+ * uncommitted paths it discards. */
+export const GitResetPreviewReplySchema = closedObject({
+	...okEnvelope,
+	/** HEAD at read time; null for an unborn HEAD. The write is held to this. */
+	head: Type.Union([GitHeadSchema, Type.Null()]),
+	target: closedObject({ oid: Type.String(), subject: Type.String() }),
+	commits: closedObject({
+		/** Commits `target..HEAD`: what the branch loses. */
+		leaving: Type.Number(),
+		/** Of those, the commits no other ref or worktree checkout reaches. */
+		unreachable: Type.Number(),
+		/** Newest-first subjects, bounded. */
+		subjects: Type.Array(Type.String()),
+	}),
+	files: closedObject({
+		/** Tracked paths the reset changes on disk, bounded. */
+		paths: Type.Array(Type.String()),
+		/** The exact count: updated + removed + restored. */
+		changing: Type.Number(),
+		/** Paths whose content is replaced. */
+		updated: Type.Number(),
+		/** Paths only the worktree has: the reset deletes them. */
+		removed: Type.Number(),
+		/** Paths only the target has: the reset writes them back. */
+		restored: Type.Number(),
+	}),
+	uncommitted: closedObject({
+		staged: ResetPathSampleSchema,
+		unstaged: ResetPathSampleSchema,
+		untracked: ResetPathSampleSchema,
+	}),
+});
+
+/** A completed reset: the new HEAD and how many untracked paths the clean
+ * removed. */
+export const GitResetReplySchema = closedObject({
+	...okEnvelope,
+	head: Type.Union([GitHeadSchema, Type.Null()]),
+	cleaned: Type.Number(),
+});
+
 export const GetDaemonInfoReplySchema = closedObject({
 	...okEnvelope,
 	...daemonInfoProperties,
@@ -540,6 +617,8 @@ export const replySchemas = {
 	gitDiff: GitDiffReplySchema,
 	gitHistory: GitHistoryReplySchema,
 	gitRefs: GitRefsReplySchema,
+	gitReset: GitResetReplySchema,
+	gitResetPreview: GitResetPreviewReplySchema,
 	gitShow: GitShowReplySchema,
 	listDirectory: ListDirectoryReplySchema,
 	listFiles: ListFilesReplySchema,

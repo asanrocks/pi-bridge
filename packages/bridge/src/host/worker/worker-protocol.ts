@@ -176,6 +176,15 @@ export type WorkerRequest =
 			readonly withMessage?: boolean;
 	  }
 	| { readonly id: string; readonly kind: "gitRefs"; readonly directory: string }
+	| { readonly id: string; readonly kind: "gitResetPreview"; readonly directory: string; readonly target: string }
+	| {
+			readonly id: string;
+			readonly kind: "gitReset";
+			readonly directory: string;
+			readonly target: string;
+			readonly clean: boolean;
+			readonly expectedHead: string;
+	  }
 	/** Stop serving: drain, dispose, then close the socket. */
 	| { readonly id: string; readonly kind: "shutdown" };
 

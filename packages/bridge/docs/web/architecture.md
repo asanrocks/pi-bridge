@@ -56,9 +56,11 @@ The web source is divided by responsibility:
   together, so RPC and store composition belongs with the area that uses it.
   `features/git/` owns the repository pane: `GitPane` is the docked view
   (the commit graph with refs annotated on the commits they name and the
-  worktree checkout named on hover), `commitGraph.ts` places its lanes, and
-  `gitRefs.ts` holds the annotation join and label rules. Its data is RPC
-  state, never Document or ViewModel state.
+  worktree checkout named on hover), `commitGraph.ts` places its lanes,
+  `gitRefs.ts` holds the annotation join and label rules, and `ResetDialog`
+  with `resetTargets.ts` is the pane's one write: the reset confirmation and
+  its destination rows. Its data is RPC state, never Document or ViewModel
+  state.
   `features/viewer/` owns the repository browser (ADR 14): `FileBrowser` is the
   container (target state, tree loading, content panes), `FileTree` is
   presentational over normalized nodes, and `browserTree.ts` builds those nodes

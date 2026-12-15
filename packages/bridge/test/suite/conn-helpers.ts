@@ -215,6 +215,12 @@ export const mockDaemonVerbs: DaemonVerbs = {
 	gitRefs: () => {
 		throw new Error("gitRefs not wired in mock");
 	},
+	gitResetPreview: () => {
+		throw new Error("gitResetPreview not wired in mock");
+	},
+	gitReset: () => {
+		throw new Error("gitReset not wired in mock");
+	},
 };
 
 /** The words a refusal states. Every verb answers a failure through the same

@@ -39,6 +39,8 @@ import {
 	decodeGitDiffReply,
 	decodeGitHistoryReply,
 	decodeGitRefsReply,
+	decodeGitResetPreviewReply,
+	decodeGitResetReply,
 	decodeGitShowReply,
 	decodeListDirectoryReply,
 	decodeListFilesReply,
@@ -354,6 +356,23 @@ export class BridgeClient {
 	 * absolute directory (see GitRefsRequest). */
 	gitRefs(directory: string): Promise<RpcReplyOutcomeFor<"gitRefs">> {
 		return this.call({ verb: "gitRefs", directory }).then(decodeGitRefsReply);
+	}
+
+	/** What resetting a worktree to `target` would drop (see
+	 * GitResetPreviewRequest). A read, so the confirmation dialog can state the
+	 * loss before anything moves. */
+	gitResetPreview(directory: string, target: string): Promise<RpcReplyOutcomeFor<"gitResetPreview">> {
+		return this.call({ verb: "gitResetPreview", directory, target }).then(decodeGitResetPreviewReply);
+	}
+
+	/** Reset a worktree to `target` (see GitResetRequest). `expectedHead` is the
+	 * preview's `head`; a worktree that moved since is refused. */
+	gitReset(
+		directory: string,
+		target: string,
+		options: { clean: boolean; expectedHead: string },
+	): Promise<RpcReplyOutcomeFor<"gitReset">> {
+		return this.call({ verb: "gitReset", directory, target, ...options }).then(decodeGitResetReply);
 	}
 
 	console(level: "log" | "warn" | "error", args: JsonValue[]): Promise<RpcReplyOutcomeFor<"console">> {

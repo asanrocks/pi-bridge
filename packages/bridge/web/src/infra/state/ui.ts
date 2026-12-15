@@ -311,6 +311,15 @@ export interface UiSlice {
 	armSendAnchor: () => void;
 	clearSendAnchor: () => void;
 
+	/** Bumped by a write the client made to the Project's working tree (a
+	 *  worktree reset). Readers that sample the worktree — the repository pane
+	 *  and the TopBar's dirty count — key their re-reads on it, so a write is
+	 *  visible without waiting for a turn to settle. It is a trigger, not a
+	 *  cache key: a reader re-reads, it does not memoize by it. */
+	repositoryEpoch: number;
+	/** Announce that the working tree changed under its readers. */
+	repositoryChanged: () => void;
+
 	// Repository browser (ADR 14)
 	/** The open browser target, or null when closed. One target for every
 	 * entry point: a file link or tool card opens `presentation: "file"`, a
@@ -389,6 +398,9 @@ export const createUiSlice: StateCreator<ClientStore, [], [], UiSlice> = (set) =
 	frozenActionGroups: new Set(),
 	frozenActions: new Set(),
 	pullTick: 0,
+
+	repositoryEpoch: 0,
+	repositoryChanged: () => set((s) => ({ repositoryEpoch: s.repositoryEpoch + 1 })),
 
 	scrollToEntryId: null,
 

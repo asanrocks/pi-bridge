@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { WebSocket } from "ws";
-import { runGitHistory, runGitRefs } from "../../src/host/repository/index.ts";
+import { runGitHistory, runGitRefs, runGitReset, runGitResetPreview } from "../../src/host/repository/index.ts";
 import type { DaemonVerbs } from "../../src/host/transport/index.ts";
 import { Connection } from "../../src/host/transport/index.ts";
 import {
@@ -34,6 +34,8 @@ const historyVerbs: DaemonVerbs = {
 	...mockDaemonVerbs,
 	gitHistory: (directory, options) => runGitHistory(directory, options),
 	gitRefs: (directory) => runGitRefs(directory),
+	gitResetPreview: (directory, target) => runGitResetPreview(directory, target),
+	gitReset: (directory, target, options) => runGitReset(directory, target, options),
 };
 
 describe("gitHistory / gitRefs verbs", () => {

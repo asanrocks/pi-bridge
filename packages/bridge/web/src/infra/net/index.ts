@@ -14,6 +14,8 @@ export {
 	gitDiffRpc,
 	gitHistoryRpc,
 	gitRefsRpc,
+	gitResetPreviewRpc,
+	gitResetRpc,
 	gitShowRpc,
 	listDirectoryRpc,
 	listFilesRpc,

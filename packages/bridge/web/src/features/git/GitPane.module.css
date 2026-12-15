@@ -86,6 +86,15 @@
 	height: var(--control-box-sm);
 }
 
+/* Resetting the worktree is a write, so it sits beside the read that refreshes
+   the same state rather than in the header. */
+.resetBtn {
+	composes: ghost from "../../render/buttons.module.css";
+	flex-shrink: 0;
+	width: var(--control-box-sm);
+	height: var(--control-box-sm);
+}
+
 .scroll {
 	flex: 1;
 	overflow-y: auto;

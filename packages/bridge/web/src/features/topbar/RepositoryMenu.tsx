@@ -34,6 +34,9 @@ export function RepositoryMenu({ onShowRepository }: { onShowRepository: () => v
 	const projectCwd = useStore((s) => s.projects.find((p) => p.id === s.currentProjectId)?.cwd ?? null);
 	const leafId = useStore((s) => s.document.status.leafId);
 	const isStreaming = useStore((s) => s.document.status.isStreaming);
+	/** Bumped by a client write to the working tree (the repository pane's
+	 *  reset), so the count follows the write instead of a later settle. */
+	const repositoryEpoch = useStore((s) => s.repositoryEpoch);
 	const openBrowser = useStore((s) => s.openBrowser);
 	const openDiffView = useStore((s) => s.openDiffView);
 	/** The Project's browser memory: the browse row resumes the target it last
@@ -70,12 +73,15 @@ export function RepositoryMenu({ onShowRepository }: { onShowRepository: () => v
 		[projectCwd],
 	);
 
-	// Mount, Project change (`fetchCount` identity), and turn settle. A streaming
-	// turn is not a sample point — its entries are still moving.
+	// Mount, Project change (`fetchCount` identity), turn settle, and a client
+	// write to the worktree. A streaming turn is not a sample point — its
+	// entries are still moving.
 	useEffect(() => {
 		if (isStreaming) return;
-		void fetchCount(leafId);
-	}, [fetchCount, leafId, isStreaming]);
+		// The trigger is only an identity: the epoch makes a client write a new
+		// one without changing what the read asks for.
+		void fetchCount(`${leafId}:${repositoryEpoch}`);
+	}, [fetchCount, leafId, isStreaming, repositoryEpoch]);
 
 	// No Project is rendered (the Launcher): there is nothing to browse, and the
 	// History clock hides there for the same reason.

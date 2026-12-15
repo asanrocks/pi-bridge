@@ -1,0 +1,317 @@
+/* ResetDialog — the reset confirmation's content: the object, the one option,
+   the three emphasized facts, and the lists behind them. The box, the title,
+   and the footer verbs come from render/Dialog.module.css; this file adds the
+   brief.
+
+   The vertical order is decided, not incidental: the option row sits above the
+   fixed-height facts region, so the switch's position never depends on the
+   preview arriving, and the footer never moves under the pointer. */
+
+.body {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 10px 16px 2px;
+}
+
+.line {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	margin: 0;
+	min-width: 0;
+}
+
+.label {
+	flex: 0 0 68px;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+}
+
+.value {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	min-width: 0;
+	font-size: var(--fs-sm);
+	color: var(--color-foreground);
+	overflow-wrap: anywhere;
+}
+
+/* The worktree path is machine text: one line, clipped, with the tooltip
+   carrying the whole of it. */
+.path {
+	margin: 0 0 6px 76px;
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.hint {
+	margin: 0;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+}
+
+/* A word control beside a value: the boundary says it is actionable. */
+.choose {
+	composes: outlined from "../../render/buttons.module.css";
+	flex: 0 0 auto;
+	font-size: var(--fs-xs);
+	padding: 1px 8px;
+}
+
+/* One boolean row, placed above the facts so its position is fixed. */
+.switchRow {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 2px 0;
+	/* Two lines are reserved: the hint changes from "read with the brief" to a
+	   count without moving the switch beside it. */
+	min-height: 34px;
+}
+
+.switchLabel {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	font-size: var(--fs-sm);
+	color: var(--color-foreground);
+}
+
+.switchHint {
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+}
+
+/* The switch is a state control, not a tiered one: the track carries the
+   boundary and the thumb its position. */
+.switch {
+	position: relative;
+	flex: 0 0 auto;
+	width: 34px;
+	height: 20px;
+	padding: 0;
+	border: none;
+	background: none;
+	cursor: pointer;
+}
+
+.switch:disabled {
+	cursor: default;
+	opacity: 0.5;
+}
+
+.switchTrack {
+	position: absolute;
+	inset: 1px 0;
+	border-radius: 999px;
+	background: var(--color-muted);
+	border: 1px solid var(--color-border-control);
+	transition: background var(--dur-fast) ease;
+}
+
+.switchTrack::after {
+	content: "";
+	position: absolute;
+	top: 2px;
+	left: 2px;
+	width: 14px;
+	height: 14px;
+	border-radius: 50%;
+	background: var(--color-muted-foreground);
+	transition: transform var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+
+.switch[aria-checked="true"] .switchTrack {
+	background: var(--color-accent);
+	border-color: var(--color-accent);
+}
+
+.switch[aria-checked="true"] .switchTrack::after {
+	transform: translateX(14px);
+	background: var(--color-on-accent);
+}
+
+/* The facts region: one box for both states (the picker, or the brief and its
+   lists), sized from the viewport so a normal brief fits without scrolling and
+   the height still does not depend on what has loaded. The content scrolls
+   inside it only when it is genuinely long. */
+.facts {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	height: clamp(232px, 46vh, 400px);
+	padding: 8px 10px;
+	overflow-y: auto;
+	border: 1px solid var(--color-border);
+	border-radius: var(--radius-sm);
+}
+
+/* ── Destination picker ───────────────────────────────────────────────── */
+
+.picker {
+	display: flex;
+	flex-direction: column;
+}
+
+.pickerOption {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	width: 100%;
+	padding: 4px 8px;
+	background: none;
+	border: none;
+	border-radius: var(--radius-sm);
+	text-align: left;
+	cursor: pointer;
+	color: var(--color-foreground);
+}
+
+.pickerOption:hover,
+.pickerOption:focus-visible {
+	background: var(--color-muted);
+}
+
+.pickerLabel {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: var(--fs-sm);
+}
+
+.pickerOid {
+	flex: 0 0 auto;
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+}
+
+.pickerKind {
+	flex: 0 0 auto;
+	margin-left: auto;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+}
+
+/* ── The brief ────────────────────────────────────────────────────────── */
+
+.summary {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin: 0;
+}
+
+/* One fact per line, label in the same column as the dialog's other labels and
+   the value inline: three rows fit where six would not, and the count still
+   leads the sentence a reader scans for. */
+.fact {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	flex: 0 0 auto;
+}
+
+.factLabel {
+	flex: 0 0 68px;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+}
+
+.factValue {
+	display: flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin: 0;
+	min-width: 0;
+	font-size: var(--fs-sm);
+	line-height: 1.5;
+	color: var(--color-foreground);
+}
+
+.count {
+	font-size: var(--fs-sm);
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+
+.factValue .factText {
+	color: inherit;
+}
+
+/* The error hue marks a number whose content exists nowhere else — the
+   uncommitted count and the commits on no other ref. Never a label, never a
+   zero: red means something is gone, not that the row exists. */
+.danger {
+	color: var(--color-error);
+}
+
+/* The supporting lists: in-panel hairline, and their own bounds. */
+.lists {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding-top: 6px;
+	border-top: 1px solid var(--color-border);
+	flex: 0 0 auto;
+}
+
+.list {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	flex: 0 0 auto;
+}
+
+.listLabel {
+	font-size: var(--fs-xs);
+	line-height: 1.5;
+	color: var(--color-muted-foreground);
+}
+
+/* No scroll box of its own: `.facts` is the one scroll container, so a long
+   list never nests a second scrollbar and each row keeps its line height. */
+.subjects {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.subject {
+	font-size: var(--fs-xs);
+	line-height: 1.5;
+	color: var(--color-muted-foreground);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* Paths the reset rewrites or removes: machine text, and the names are the
+   point. */
+.dropPaths {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: var(--fs-xs);
+	line-height: 1.5;
+	color: var(--color-muted-foreground);
+	overflow-wrap: anywhere;
+}
+
+/* A refusal stated in place: the turn in flight, or the host's own answer. */
+.blocked {
+	margin: 0;
+	font-size: var(--fs-xs);
+	color: var(--color-error);
+}

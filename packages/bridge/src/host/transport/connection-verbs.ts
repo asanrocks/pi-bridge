@@ -211,6 +211,21 @@ const daemonVerbs = {
 		const result = await ctx.repository.gitRefs(msg.directory);
 		ctx.send({ id: msg.id, ok: true, ...result });
 	},
+	// Attachment-free, and a read: the brief the reset dialog states before
+	// anything moves. The directory is the worktree the write will rewrite.
+	gitResetPreview: async (ctx, msg) => {
+		const result = await ctx.repository.gitResetPreview(msg.directory, msg.target);
+		ctx.send({ id: msg.id, ok: true, ...result });
+	},
+	// Attachment-free, and the one write on this surface: every file the target
+	// differs in is rewritten, so the preview's HEAD is the caller's guard.
+	gitReset: async (ctx, msg) => {
+		const result = await ctx.repository.gitReset(msg.directory, msg.target, {
+			clean: msg.clean,
+			expectedHead: msg.expectedHead,
+		});
+		ctx.send({ id: msg.id, ok: true, ...result });
+	},
 	// Dev-mode console relay.
 	console: async (ctx, msg) => {
 		if (!ctx.devMode) throw new Error("console verb requires --dev mode");
@@ -291,6 +306,10 @@ export async function dispatchVerb(ctx: VerbContext, msg: HandlerMessage): Promi
 			return verbTable.gitHistory(ctx, msg);
 		case "gitRefs":
 			return verbTable.gitRefs(ctx, msg);
+		case "gitResetPreview":
+			return verbTable.gitResetPreview(ctx, msg);
+		case "gitReset":
+			return verbTable.gitReset(ctx, msg);
 		case "console":
 			return verbTable.console(ctx, msg);
 		default: {

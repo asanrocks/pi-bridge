@@ -139,6 +139,8 @@ function fakeWorker(): FakeWorker {
 		gitDiff: notImplemented,
 		gitHistory: notImplemented,
 		gitRefs: notImplemented,
+		gitResetPreview: notImplemented,
+		gitReset: notImplemented,
 		onEvent: (listener) => {
 			listeners.add(listener);
 			return () => listeners.delete(listener);

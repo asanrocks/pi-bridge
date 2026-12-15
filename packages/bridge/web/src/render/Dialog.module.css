@@ -77,3 +77,25 @@
 .primary {
 	composes: filled from "./buttons.module.css";
 }
+
+/* A destructive confirm is still the surface's one primary; it wears the
+   command's hue instead of the accent, the same recipe as the composer's Stop.
+   The closed `filled` family does not grow a member. */
+.primaryDanger {
+	composes: primary;
+	background: var(--color-error);
+}
+
+@media (hover: hover) {
+	.primaryDanger:hover {
+		background: var(--color-error-hover);
+		border-color: var(--color-error-hover);
+	}
+}
+
+@media (hover: hover) {
+	.primaryDanger:disabled:hover {
+		background: var(--color-error);
+		border-color: transparent;
+	}
+}

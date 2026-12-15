@@ -154,6 +154,35 @@ export interface DaemonRepositoryVerbs {
 	/** The branches, tags, and worktree checkouts of the repository under an
 	 * absolute directory (see GitRefsRequest). */
 	gitRefs: (directory: string) => Promise<{ refs: GitRef[]; worktrees: GitWorktree[]; head: GitHead | null }>;
+	/** What resetting one worktree to one commit would drop, read before the
+	 * confirmation dialog (see GitResetPreviewRequest). */
+	gitResetPreview: (
+		directory: string,
+		target: string,
+	) => Promise<{
+		head: GitHead | null;
+		target: { oid: string; subject: string };
+		commits: { leaving: number; unreachable: number; subjects: string[] };
+		files: {
+			paths: string[];
+			changing: number;
+			updated: number;
+			removed: number;
+			restored: number;
+		};
+		uncommitted: {
+			staged: { paths: string[]; count: number };
+			unstaged: { paths: string[]; count: number };
+			untracked: { paths: string[]; count: number };
+		};
+	}>;
+	/** Move a worktree to a commit (see GitResetRequest). `expectedHead` is the
+	 * preview's `head`; a worktree that moved since is refused. */
+	gitReset: (
+		directory: string,
+		target: string,
+		options: { clean: boolean; expectedHead: string },
+	) => Promise<{ head: GitHead | null; cleaned: number }>;
 }
 
 /** The daemon-global aggregate and its one mutation. */

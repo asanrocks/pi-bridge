@@ -235,6 +235,34 @@ export interface WorkerRepository {
 	/** The branches, tags, and worktree checkouts of one repository (see
 	 * GitRefsRequest). */
 	gitRefs(directory: string): Promise<{ refs: GitRef[]; worktrees: GitWorktree[]; head: GitHead | null }>;
+	/** What resetting one worktree to one commit would drop (see
+	 * GitResetPreviewRequest). */
+	gitResetPreview(
+		directory: string,
+		target: string,
+	): Promise<{
+		head: GitHead | null;
+		target: { oid: string; subject: string };
+		commits: { leaving: number; unreachable: number; subjects: string[] };
+		files: {
+			paths: string[];
+			changing: number;
+			updated: number;
+			removed: number;
+			restored: number;
+		};
+		uncommitted: {
+			staged: { paths: string[]; count: number };
+			unstaged: { paths: string[]; count: number };
+			untracked: { paths: string[]; count: number };
+		};
+	}>;
+	/** Move one worktree to a commit (see GitResetRequest). */
+	gitReset(
+		directory: string,
+		target: string,
+		options: { clean: boolean; expectedHead: string },
+	): Promise<{ head: GitHead | null; cleaned: number }>;
 }
 
 /** The environment a Worker owns and a Daemon serves verbatim: Project

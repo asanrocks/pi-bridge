@@ -123,6 +123,15 @@ type _GitHistoryResult = Assert<
 type _GitRefsResult = Assert<
 	Exact<Static<(typeof workerResultSchemas)["gitRefs"]>, Awaited<ReturnType<WorkerRepository["gitRefs"]>>>
 >;
+type _GitResetPreviewResult = Assert<
+	Exact<
+		Static<(typeof workerResultSchemas)["gitResetPreview"]>,
+		Awaited<ReturnType<WorkerRepository["gitResetPreview"]>>
+	>
+>;
+type _GitResetResult = Assert<
+	Exact<Static<(typeof workerResultSchemas)["gitReset"]>, Awaited<ReturnType<WorkerRepository["gitReset"]>>>
+>;
 type _CompactResult = Assert<
 	Exact<Static<(typeof workerResultSchemas)["compact"]>, Awaited<ReturnType<WorkerSessionCommands["compact"]>>>
 >;

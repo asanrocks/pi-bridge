@@ -900,13 +900,16 @@ the transcript's git affordances: those name what this Session observed, while
 the pane lists what the repository contains — commits the Session never saw,
 the branches and tags that name them, and every worktree checkout of the same
 repository. It is still chrome rather than a route, and its data is RPC state
-(`gitHistory`, `gitRefs`), never part of the Document or the visible timeline.
+(`gitHistory`, `gitRefs`, and the reset preview), never part of the Document or
+the visible timeline.
 
 The header is a quiet uppercase `Repository` label. The body's detail line puts
 the worktree's identity (`main @ a1b2c3d`, `detached @ a1b2c3d`, or `no commits
-yet`) on the left and the refresh glyph on the right; once the read is a minute
-old, its last-read time appears beside the glyph (`Read 2 min ago`), with the
-exact instant in the glyph's tooltip. The graph always walks every local
+yet`) on the left, and the reset glyph beside the refresh glyph on the right;
+once the read is a minute old, its last-read time appears beside them (`Read 2
+min ago`), with the exact instant in the tooltip. The two glyphs are the pane's
+one read and its one write of that state: refresh repeats the read, reset opens
+the confirmation below. The graph always walks every local
 branch and tag plus a detached tip and every worktree checkout's commit (a
 detached linked checkout's commit has no ref to reach it otherwise): a ref
 annotates the commit it names rather than sitting in a second list, and no ref
@@ -940,10 +943,13 @@ carries the author and exact instant above the message; the rows below and the
 graph links move by its measured height, so a lane never cuts through a
 message. The expansion is a reading surface (a hairline and the pane surface),
 not a card. The row's menu carries `Copy SHA256` (or `Copy SHA-1` for a
-SHA-1 repository; the full object id) and `Review changes`, which opens the
+SHA-1 repository; the full object id), `Review changes`, which opens the
 repository browser's Changes review
-against the first parent, resolved host-side; the menu is where the browser
-entry lives now, so a click on the row never navigates away. The list pages with
+against the first parent, resolved host-side, and — separated, because it ends
+work — `Reset the worktree to <oid>`, the same confirmation with the destination
+already named. The row is not hued: the menu stays a text surface, and the
+danger belongs to the confirmation's primary, which runs the command. The menu is where the browser entry lives
+now, so a click on the row never navigates away. The list pages with
 `Load older commits`; the end of the walk says so, and a failed page leaves the
 commits already read in place. An unborn or non-git Project is a stated
 empty/unavailable state, never an error toast.
@@ -954,6 +960,57 @@ never per streamed entry — and the toolbar's refresh glyph is explicit, with
 the last-read time appearing beside it once the read is stale. Commit-addressed
 content the pane opens is immutable; the log itself is a live
 read of the repository.
+
+#### Resetting a worktree
+
+The repository pane's one write moves the Project's worktree to a commit,
+always dropping the index and the uncommitted worktree (`git reset --hard`),
+and removing untracked files only when the reader asks. Two entry points open
+the same dialog: the toolbar's reset glyph, with no destination yet (the dialog
+opens on its picker: branches, tags, and the commits other checkouts sit on,
+deduped by commit), and a commit row's `Reset the worktree to <oid>`, with the
+destination fixed. The object is always the Project's own worktree — never
+another one — and the host acts on `rev-parse --show-toplevel`, so a Project
+whose cwd is a subdirectory still resets the whole checkout.
+
+The dialog reads as summary → option → detail, the order a destructive
+confirmation needs. `Worktree` names the branch and short oid with the path
+beneath it and `Reset to` names the destination (or the picker); the
+`role="switch"` row for untracked removal sits directly under the destination,
+above the fixed-height facts region, so its position never changes while the
+preview loads and a double click lands on the switch it was aimed at.
+
+The brief is three facts on one axis, recoverability, one short sentence each:
+`Commits` (`2 leave dev-bridge`, with the unreachable count as a short red
+qualifier) and `Files` (`12 tracked files change`) are recoverable and stay
+neutral, while `Uncommitted` (`5 files' edits lost`) is the only true loss and
+the only leading red number. A zero is an outcome rather than a count — `branch
+stays`, `no tracked file changes`, `nothing lost` — so a row never reads as a
+measurement of nothing. What would make a sentence long lives in the row's
+tooltip: the updated/removed/restored split and where the text goes, the
+staged/unstaged/untracked split, and the reflog caveat behind `unreachable`.
+The count is the anchor (semibold, tabular numerals, foreground ink) and the
+label is quiet. The error hue marks a number whose content exists nowhere else,
+never a label and never a zero, so red means something is gone rather than that
+the row exists.
+
+The supporting lists — the newest subjects, a few changed paths, the lost paths
+by kind — sit behind one in-panel hairline inside the same region, which also
+holds the picker; its height follows the viewport (`clamp`), not the content,
+so a normal brief fits without scrolling and the footer never moves. Ignored
+files are never touched (`clean -fd`, never `-x`) and the row says so. The
+footer is the dialog's usual `Cancel` and one primary, `Reset worktree`, which
+wears the error hue: the destructive command's own hue on the filled tier, not
+a second tier.
+
+Two refusals are stated before the press. A turn in flight in the Project
+disables the primary with its reason, because a reset would race the agent's
+next write; and the host refuses a checkout whose HEAD is not the one the brief
+read ("The worktree moved since this preview") — there is no backup ref by
+decision, recovery belongs to the ref surface, so that comparison is the only
+protection between a stale confirmation and discarded work. A completed reset
+re-reads the pane and re-samples the TopBar's dirty count immediately, rather
+than waiting for a turn to settle.
 
 ### Git affordances
 

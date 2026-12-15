@@ -534,6 +534,21 @@ export type GitRefsRequest = RpcPayloadFor<"gitRefs">;
 
 export type GitRefsReply = RpcReplyFor<"gitRefs">;
 
+/** What a reset of one worktree to one commit would change. A read: it names
+ * the commits the branch loses (and how many of those leave every ref), the
+ * tracked files the hard reset rewrites, and the uncommitted paths it discards.
+ * The write (`gitReset`) is held to the `head` this reply reports. */
+export type GitResetPreviewRequest = RpcPayloadFor<"gitResetPreview">;
+
+export type GitResetPreviewReply = RpcReplyFor<"gitResetPreview">;
+
+/** Move a worktree to a commit, dropping the index and (optionally) untracked
+ * files. `expectedHead` is the preview's `head`: a worktree that moved since is
+ * refused, because a reset keeps no backup. */
+export type GitResetRequest = RpcPayloadFor<"gitReset">;
+
+export type GitResetReply = RpcReplyFor<"gitReset">;
+
 // ── Project / session address shapes (architecture.md §2) ────────────────────────
 
 /** Client cache prefix cursor (core/sync.md). Identifies the committed entry

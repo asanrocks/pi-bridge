@@ -194,6 +194,12 @@ const stubVerbs: DaemonVerbs = {
 	gitRefs: () => {
 		throw new Error("unused");
 	},
+	gitResetPreview: () => {
+		throw new Error("unused");
+	},
+	gitReset: () => {
+		throw new Error("unused");
+	},
 };
 
 function writeSession(bundle: StubBundle, stem: string): string {

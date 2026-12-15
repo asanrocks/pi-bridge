@@ -8,6 +8,7 @@
 // ============================================================================
 
 import { type ReactNode, useEffect } from "react";
+import { createPortal } from "react-dom";
 import styles from "./Dialog.module.css";
 
 export function Dialog({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
@@ -19,7 +20,7 @@ export function Dialog({ label, onClose, children }: { label: string; onClose: (
 		return () => document.removeEventListener("keydown", onKey);
 	}, [onClose]);
 
-	return (
+	const chrome = (
 		<>
 			<button type="button" aria-label="Close dialog" className={styles.overlay} onClick={onClose} />
 			<div role="dialog" aria-modal="true" aria-label={label} className={styles.panel}>
@@ -27,4 +28,10 @@ export function Dialog({ label, onClose, children }: { label: string; onClose: (
 			</div>
 		</>
 	);
+	// The document is the boundary: a dialog opened from a docked pane must not
+	// inherit that pane's stacking context, or the fixed TopBar and the resize
+	// handle (siblings of the pane) paint above its overlay. The markup tests
+	// render this tree with the server renderer, which has no portals.
+	if (typeof document === "undefined") return chrome;
+	return createPortal(chrome, document.body);
 }

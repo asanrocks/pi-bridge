@@ -491,6 +491,9 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 			gitDiff: (directory, oldState, newState) => request({ kind: "gitDiff", directory, oldState, newState }),
 			gitHistory: (directory, options) => request({ kind: "gitHistory", directory, ...options }),
 			gitRefs: (directory) => request({ kind: "gitRefs", directory }),
+			gitResetPreview: (directory, target) => request({ kind: "gitResetPreview", directory, target }),
+			gitReset: (directory, target, options) =>
+				request({ kind: "gitReset", directory, target, clean: options.clean, expectedHead: options.expectedHead }),
 
 			onEvent: (listener) => {
 				eventListeners.add(listener);
