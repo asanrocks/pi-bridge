@@ -177,7 +177,7 @@ const daemonVerbs = {
 	// Attachment-free (ADR 14): the path is absolute, so no Session is needed
 	// to resolve it. An omitted state reads the live filesystem.
 	readFile: async (ctx, msg) => {
-		const result = await ctx.repository.readFile(msg.path, msg.state);
+		const result = await ctx.repository.readFile(msg.path, msg.state, msg.encoding);
 		ctx.send({ id: msg.id, ok: true, ...result });
 	},
 	// Attachment-free, like readFile.

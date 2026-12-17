@@ -597,6 +597,25 @@ export async function readFileRpc(path: string, state?: SnapshotState): Promise<
 	}
 }
 
+/** Read a bounded image at one repository state as a data URL for Markdown
+ * prose. Returns null when transport fails, the file is not a bounded image,
+ * or the host returned no base64 payload. */
+export async function readImageRpc(
+	path: string,
+	state?: SnapshotState,
+): Promise<{ mimeType: string; dataUrl: string } | null> {
+	const client = getSessionClient();
+	if (!client) return null;
+	try {
+		const reply = await client.readFile(path, state, "base64");
+		if (!reply.ok || reply.kind !== "binary" || reply.content === undefined || reply.mimeType === undefined)
+			return null;
+		return { mimeType: reply.mimeType, dataUrl: `data:${reply.mimeType};base64,${reply.content}` };
+	} catch {
+		return null;
+	}
+}
+
 /** List one absolute directory's immediate children at one repository state
  * (see ListDirectoryRequest). Returns null on transport failure; a missing
  * directory comes back as an `absent` listing, not a failure. */

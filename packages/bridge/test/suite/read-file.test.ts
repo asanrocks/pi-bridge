@@ -33,7 +33,7 @@ const FIXTURE_URL = new URL("../../../coding-agent/test/fixtures/before-compacti
 /** daemonVerbs with the real readFileAtSnapshot implementation (mirrors Daemon wiring). */
 const readFileVerbs: DaemonVerbs = {
 	...mockDaemonVerbs,
-	readFile: (path, state) => readFileAtSnapshot(path, state ?? "worktree"),
+	readFile: (path, state, encoding) => readFileAtSnapshot(path, state ?? "worktree", encoding),
 };
 
 describe("readFile verb", () => {
@@ -79,9 +79,16 @@ describe("readFile verb", () => {
 		id: string,
 		path: string,
 		state?: string,
+		encoding?: "base64",
 	): Promise<Record<string, unknown>> {
 		clientWs.send(
-			JSON.stringify(state === undefined ? { id, verb: "readFile", path } : { id, verb: "readFile", path, state }),
+			JSON.stringify({
+				id,
+				verb: "readFile",
+				path,
+				...(state === undefined ? {} : { state }),
+				...(encoding === undefined ? {} : { encoding }),
+			}),
 		);
 		const reply = await waitForFrame(frames, (f) => {
 			const r = f as Record<string, unknown>;
@@ -135,6 +142,18 @@ describe("readFile verb", () => {
 			expect(reply.ok).toBe(true);
 			expect(reply.kind).toBe("binary");
 			expect(reply.bytes).toBe(4);
+		});
+	});
+
+	it("returns a bounded image payload when encoding is base64", async () => {
+		await withConnection(async (clientWs, frames, managerCwd) => {
+			const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+			writeFileSync(join(managerCwd, "pixel.png"), bytes);
+			const reply = await readViaRpc(clientWs, frames, "1", join(managerCwd, "pixel.png"), "worktree", "base64");
+			expect(reply.ok).toBe(true);
+			expect(reply.kind).toBe("binary");
+			expect(reply.mimeType).toBe("image/png");
+			expect(reply.content).toBe(bytes.toString("base64"));
 		});
 	});
 

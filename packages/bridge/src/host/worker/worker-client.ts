@@ -484,7 +484,7 @@ export function adoptWorkerConnection(ws: WebSocket, options: AdoptWorkerOptions
 			info: () => request({ kind: "info" }),
 			setPinnedModels: (models) => command({ kind: "setPinnedModels", models }),
 			listFiles: (prefix, projectId) => request({ kind: "listFiles", prefix, projectId }),
-			readFile: (path, state) => request({ kind: "readFile", path, state }),
+			readFile: (path, state, encoding) => request({ kind: "readFile", path, state, encoding }),
 			listDirectory: (path, state) => request({ kind: "listDirectory", path, state }),
 			gitShow: (commit, cwd) => request({ kind: "gitShow", commit, cwd }),
 			gitBase: (directory, commit) => request({ kind: "gitBase", directory, commit }),

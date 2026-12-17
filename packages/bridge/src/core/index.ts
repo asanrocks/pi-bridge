@@ -186,6 +186,7 @@ export type {
 	QueueChangedMessage,
 	QueueDeltaMessage,
 	QueueSnapshotMessage,
+	ReadFileEncoding,
 	ReadFileReply,
 	ReadFileRequest,
 	RecoverTurnReply,

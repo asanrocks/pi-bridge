@@ -1456,16 +1456,21 @@ view and is `absent`.
 
 `readFile` returns one path's content at one state. `"worktree"` reads the
 filesystem fresh; a pinned oid or `"head"` reads the commit's tree, and
-`"index"` reads the staged blob. All states cap content at 256 KiB and report
-the path, original byte count, and truncation flag. A missing path is a value,
-not an error: the reply is `absent` for a deleted file, a path not in a
+`"index"` reads the staged blob. All states cap text content at 256 KiB and
+report the path, original byte count, and truncation flag. A missing path is a
+value, not an error: the reply is `absent` for a deleted file, a path not in a
 commit's tree, a directory (`cat-file blob` rejects a tree), or an unmerged
 index entry. Binary content (a NUL byte in the first 8 KB) is reported as
-`binary` rather than decoded. A state that does not resolve is an error, not
-an absent path: a failed blob read is only called `absent` after the state
-itself is verified (`rev-parse <rev>^{tree}` for a commit, `ls-files` for the
-index), so an unreachable recorded commit or an unreadable index stays a
-failure.
+`binary` rather than decoded. `encoding: "base64"` asks for a known image
+extension to come back as a bounded base64 payload (`content` plus `mimeType`)
+on that binary variant: the image cap is 2 MiB and the bytes stay binary until
+encoding, including from git's object store; an over-cap image or a
+non-image path returns no payload, so the Markdown renderer can show its
+unavailable fallback. Text reads and ordinary binary reads omit the encoding
+and keep the old shape. A state that does not resolve is an error, not an
+absent path: a failed blob read is only called `absent` after the state itself
+is verified (`rev-parse <rev>^{tree}` for a commit, `ls-files` for the index),
+so an unreachable recorded commit or an unreadable index stays a failure.
 
 `listDirectory` returns one directory's immediate children. Live listings read
 the filesystem; `"head"`/commit listings use non-recursive `git ls-tree`, and

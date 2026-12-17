@@ -1,0 +1,16 @@
+/* MarkdownImage — image and unavailable fallback inside Markdown prose. */
+
+.image {
+	display: block;
+	max-width: 100%;
+	height: auto;
+	margin: 1rem 0;
+	border-radius: var(--radius-sm);
+}
+
+.fallback {
+	display: inline-block;
+	margin: 1rem 0;
+	font-size: var(--fs-xs);
+	color: var(--color-muted-foreground);
+}

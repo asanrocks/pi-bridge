@@ -1209,11 +1209,28 @@ surface, one gutter, one truncation notice, the shared wrap/markdown toggles)
 and the conversation's `DiffSections` for diffs. Opening a file in a review is
 therefore indistinguishable from browsing it in the tree. A Markdown file
 renders as prose, other files as highlighted code; the server's 256 KB
-truncation is reported. A trailing line anchor on a file link — `path.ts:98`,
-`path.ts:98:12`, or the GitHub-style `#L98` — opens the browser, scrolls to
-that line, and tints it; the anchor is stripped before the path resolves, and
-Markdown files skip the gutter and anchors. Links whose scheme and trailing port look like a
-line anchor (`http://host:8080`) stay URLs.
+truncation is reported. Markdown rendering is app-wide: equations render via
+KaTeX, images render directly for remote/data URLs, and relative links and
+images inside a rendered file resolve against that file's directory at the same
+snapshot state (the file pane and review whole-file views pass their state into
+`render/FileContent`). The Markdown pipeline keeps Streamdown's raw-HTML
+sanitizer but uses a path-aware URL policy instead of `rehype-harden`: relative
+repository paths are left verbatim for the app's link and image components,
+and only dangerous link/image schemes are stripped. A POSIX `/...` link or image is repository-relative, not
+filesystem-root-relative: it is tried from the browser root down to the
+containing file's directory, taking the topmost existing file. A relative image
+is read through `readFile` with `encoding: "base64"` under the host's bounded
+image cap; a missing, unsupported, or oversized image falls back to its alt
+text rather than a broken glyph. Markdown links to another file open that file
+in the browser at the same state,
+and a heading fragment — `file.md#section` or a fragment-only `#section` — scrolls
+the rendered headings to the matching GitHub-style slug (duplicate headings get
+the usual `-1`, `-2` suffixes). A trailing line anchor on a file link —
+`path.ts:98`, `path.ts:98:12`, or the GitHub-style `#L98` — opens the browser,
+scrolls to that line, and tints it; the anchor is stripped before the path
+resolves, and Markdown files skip the line gutter and line anchors (heading
+fragments scroll the prose preview instead). Links whose scheme and trailing
+port look like a line anchor (`http://host:8080`) stay URLs.
 
 Entry-point paths are absolute-ized client-side against the current Project
 cwd (ADR 14): the browser's queries carry absolute paths, and `~`-rooted
@@ -1247,7 +1264,9 @@ expands into a metadata strip, and it falls back to a second line rather than
 clipping a value when the essential fields cannot fit one line.
 
 - **User turns** show the header (date, the `#`-prefixed label when the message
-  has one, then the controls) and the message's Markdown and images. The tinted
+  has one, then the controls) and the message's Markdown and images. Markdown
+  prose app-wide renders equations through KaTeX and routes file links,
+  heading fragments, and relative images through the same viewer policy. The tinted
   row carries the role, so no `You` verb is rendered; the row is a named
   `article` (`User message`) so assistive tech keeps the distinction. A
   user-defined label is a bookmark set from pi's tree selector or in-app: the

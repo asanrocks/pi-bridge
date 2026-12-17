@@ -218,7 +218,7 @@ export interface WorkerSettings {
 export interface WorkerRepository {
 	/** Project-cwd path completion. */
 	listFiles(prefix: string, projectId: string): Promise<Array<{ path: string; isDirectory: boolean }>>;
-	readFile(path: string, state?: string): Promise<SnapshotFile>;
+	readFile(path: string, state?: string, encoding?: "base64"): Promise<SnapshotFile>;
 	listDirectory(path: string, state?: string): Promise<DirectoryListing>;
 	gitShow(commit: string, cwd: string): Promise<{ output: string; truncated: boolean }>;
 	gitBase(directory: string, commit: string): Promise<{ baseline: string }>;

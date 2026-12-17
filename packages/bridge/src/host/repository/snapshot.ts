@@ -14,9 +14,9 @@ import { Buffer } from "node:buffer";
 import type { Dirent } from "node:fs";
 import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
-import type { DirectoryEntry, DirectoryListing, SnapshotFile } from "../../core/index.ts";
-import { MAX_DIRECTORY_ENTRIES, MAX_READ_FILE_BYTES } from "./caps.ts";
-import { execGitCapped } from "./git.ts";
+import type { DirectoryEntry, DirectoryListing, ReadFileEncoding, SnapshotFile } from "../../core/index.ts";
+import { MAX_DIRECTORY_ENTRIES, MAX_READ_FILE_BYTES, MAX_READ_IMAGE_BYTES } from "./caps.ts";
+import { execGitBufferCapped, execGitCapped } from "./git.ts";
 import { absolutePathOf } from "./paths.ts";
 import { type CommitState, parseRepositoryState } from "./state.ts";
 
@@ -58,20 +58,66 @@ async function indexResolves(root: string, rel: string): Promise<boolean> {
 	}
 }
 
+/** Media types a markdown image reference may resolve to. Other extensions
+ * stay ordinary snapshot reads (binary or text) without a base64 payload. */
+const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
+	".png": "image/png",
+	".jpg": "image/jpeg",
+	".jpeg": "image/jpeg",
+	".gif": "image/gif",
+	".webp": "image/webp",
+	".svg": "image/svg+xml",
+	".bmp": "image/bmp",
+	".ico": "image/x-icon",
+	".avif": "image/avif",
+};
+
+function imageMimeTypeOf(path: string): string | null {
+	const dot = path.lastIndexOf(".");
+	return dot < 0 ? null : (IMAGE_MIME_BY_EXTENSION[path.slice(dot).toLowerCase()] ?? null);
+}
+
+/** Read up to `len` bytes from a regular file; a short read is kept as what
+ * actually arrived rather than padded with zeros. */
+function readFilePrefix(abs: string, len: number): Buffer {
+	const buf = Buffer.alloc(len);
+	const fd = openSync(abs, "r");
+	try {
+		let offset = 0;
+		while (offset < len) {
+			const read = readSync(fd, buf, offset, len - offset, offset);
+			if (read <= 0) break;
+			offset += read;
+		}
+		return buf.subarray(0, offset);
+	} finally {
+		closeSync(fd);
+	}
+}
+
 /** The worktree half of the snapshot read: a direct, capped filesystem read.
  * Missing, non-file, or unreadable paths are `absent`. */
-function readWorktreeAt(abs: string): SnapshotFile {
+function readWorktreeAt(abs: string, encoding?: ReadFileEncoding): SnapshotFile {
 	try {
 		const st = statSync(abs);
 		if (!st.isFile()) return { kind: "absent", state: "worktree", path: abs };
-		const len = Math.min(st.size, MAX_READ_FILE_BYTES);
-		const buf = Buffer.alloc(len);
-		const fd = openSync(abs, "r");
-		try {
-			readSync(fd, buf, 0, len, 0);
-		} finally {
-			closeSync(fd);
+		const mimeType = encoding === "base64" ? imageMimeTypeOf(abs) : null;
+		if (mimeType !== null) {
+			if (st.size > MAX_READ_IMAGE_BYTES) {
+				return { kind: "binary", state: "worktree", path: abs, bytes: st.size };
+			}
+			const buf = readFilePrefix(abs, st.size);
+			return {
+				kind: "binary",
+				state: "worktree",
+				path: abs,
+				bytes: buf.length,
+				content: buf.toString("base64"),
+				mimeType,
+			};
 		}
+		const len = Math.min(st.size, MAX_READ_FILE_BYTES);
+		const buf = readFilePrefix(abs, len);
 		if (looksBinary(buf)) return { kind: "binary", state: "worktree", path: abs, bytes: st.size };
 		return {
 			kind: "file",
@@ -152,20 +198,64 @@ function repoRelativePath(root: string, absPath: string): string | null {
 	return rel === "." ? "" : rel;
 }
 
+/** One git blob's full byte size, used only when a cap-clipped image read
+ * needs to report the real size rather than the prefix it collected. */
+async function gitBlobBytes(rev: string, root: string): Promise<number | null> {
+	try {
+		const { output } = await execGitCapped(["cat-file", "-s", rev], root);
+		const size = Number(output.trim());
+		return Number.isFinite(size) ? size : null;
+	} catch {
+		return null;
+	}
+}
+
 /** Read one path at one repository state (ADR 14). Worktree reads hit the
  * filesystem; head/index/commit reads translate the path to a
  * repository-relative one and read git's tree or index. A path outside a
  * repository has no snapshot view: it is `absent`, not an error. Throws on an
- * invalid state, a relative path, or a spawn/timeout failure. */
-export async function readFileAtSnapshot(path: string, state: string): Promise<SnapshotFile> {
+ * invalid state, a relative path, or a spawn/timeout failure. When
+ * `encoding: "base64"` is requested and the path carries an image extension,
+ * the binary reply carries the image's base64 bytes and media type up to the
+ * image cap; an oversized image keeps the binary value without the payload. */
+export async function readFileAtSnapshot(
+	path: string,
+	state: string,
+	encoding?: ReadFileEncoding,
+): Promise<SnapshotFile> {
 	const absPath = absolutePathOf(path);
 	const parsed = parseRepositoryState(state);
-	if (parsed.kind === "worktree") return readWorktreeAt(absPath);
+	if (parsed.kind === "worktree") return readWorktreeAt(absPath, encoding);
 	const root = await repoRootFor(absPath);
 	const rel = root === null ? null : repoRelativePath(root, absPath);
 	if (root === null || rel === null) return { kind: "absent", state: parsed.label, path: absPath };
 	// `<rev>:<path>` resolves from the repository root; `:<path>` reads the index.
 	const rev = parsed.kind === "index" ? `:${rel}` : `${parsed.rev}:${rel}`;
+	const mimeType = encoding === "base64" ? imageMimeTypeOf(absPath) : null;
+	if (mimeType !== null) {
+		let output: Buffer;
+		let truncated: boolean;
+		try {
+			({ output, truncated } = await execGitBufferCapped(["cat-file", "blob", rev], root, MAX_READ_IMAGE_BYTES));
+		} catch (err) {
+			const stateResolves =
+				parsed.kind === "index" ? await indexResolves(root, rel) : await treeResolves(parsed.rev, root);
+			if (stateResolves) return { kind: "absent", state: parsed.label, path: absPath };
+			throw err;
+		}
+		if (truncated) {
+			const bytes = (await gitBlobBytes(rev, root)) ?? output.length;
+			return { kind: "binary", state: parsed.label, path: absPath, bytes };
+		}
+		return {
+			kind: "binary",
+			state: parsed.label,
+			path: absPath,
+			bytes: output.length,
+			content: output.toString("base64"),
+			mimeType,
+		};
+	}
 	let output: string;
 	let truncated: boolean;
 	try {

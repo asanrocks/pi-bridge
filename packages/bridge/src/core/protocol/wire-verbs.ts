@@ -245,6 +245,9 @@ export const ReadFileRequestSchema = closedObject({
 	path: addressPart(),
 	/** A repository state to read at; absent reads the working tree. */
 	state: Type.Optional(Type.String({ minLength: 1 })),
+	/** Ask the host to return a bounded known image as base64 bytes with a
+	 * media type. Text reads and ordinary binary/file reads omit it. */
+	encoding: Type.Optional(Type.Literal("base64")),
 });
 
 export const ListDirectoryRequestSchema = closedObject({

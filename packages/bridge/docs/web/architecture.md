@@ -43,7 +43,10 @@ The web source is divided by responsibility:
   (`userNotification.ts`). It is a declared shared leaf, not a component: its
   modules are independent, so the UI imports the file it needs and the directory
   grows no barrel that would become a grab bag.
-- `render/` contains shared rendering primitives, Markdown, code highlighting
+- `render/` contains shared rendering primitives, Markdown (with a path-aware
+  URL policy in `rehypeUrls.ts` replacing Streamdown's URL-origin harden pass
+  so repository-relative paths stay verbatim while dangerous schemes are
+  stripped), code highlighting
   (`shiki.ts` plus `lang.ts`, whose path-to-language table is generated from
   GitHub Linguist and filtered to the grammars the bundle can load),
   icons, the centered `Dialog` portal surface, the anchored `Popover` panel that
@@ -210,8 +213,8 @@ The UI slice contains ephemeral view state: `focusedTurnId`, action and detail
 expansion sets, `cardWrap` and `cardMarkdown`, frozen action-group and action
 sets, `pullTick`, the rendered-leaf override, history, the browser target and
 each Project's browser memory (`browserMemory`: the last target it showed — minus
-the line anchor — plus the tree's expansion and collapsed sets, keyed by Project
-cwd. The browser is chrome, so the two chrome entry points resume that target,
+the line and heading anchors — plus the tree's expansion and collapsed sets,
+keyed by Project cwd. The browser is chrome, so the two chrome entry points resume that target,
 and a close would otherwise fold the tree back to its root because the portal
 unmounts), and toast notifications. Expansion keys use
 the first action's entry and block index; action keys use the entry and block
@@ -1139,6 +1142,11 @@ Other `infra/lib` modules have narrow boundaries:
   pinch/double-tap handlers installed from `main.tsx`. Geometry that is
   px-measured and text-coupled (the History row pitch and time column) reads it
   through `useZoomScale`.
+- `markdown.ts` owns the pure Markdown helpers shared by the renderer and the
+  file browser: GitHub-style heading slugs (with duplicate suffixes), image
+  source classification (remote/data URLs versus paths resolved against the
+  containing Markdown file), and root-relative `/...` candidates from the
+  browser root down to the containing directory (topmost first).
 - `time.ts` is the one place a time is written: `formatWhen` (the label
   ladder), `formatWhenFull` (the hover/accessible instant), and
   `formatDuration`. `useNow.ts` is the clock behind them — one module-level

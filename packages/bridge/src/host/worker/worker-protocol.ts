@@ -154,7 +154,13 @@ export type WorkerRequest =
 			readonly models: PinnedModelSelection[];
 	  }
 	| { readonly id: string; readonly kind: "listFiles"; readonly prefix: string; readonly projectId: string }
-	| { readonly id: string; readonly kind: "readFile"; readonly path: string; readonly state?: string }
+	| {
+			readonly id: string;
+			readonly kind: "readFile";
+			readonly path: string;
+			readonly state?: string;
+			readonly encoding?: "base64";
+	  }
 	| { readonly id: string; readonly kind: "listDirectory"; readonly path: string; readonly state?: string }
 	| { readonly id: string; readonly kind: "gitShow"; readonly commit: string; readonly cwd: string }
 	| { readonly id: string; readonly kind: "gitBase"; readonly directory: string; readonly commit: string }

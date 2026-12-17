@@ -285,7 +285,10 @@ export async function serveWorkerConnection(
 				replyOk(request.id, (await service.listFiles(request.prefix, request.projectId)) as unknown as JsonValue);
 				return;
 			case "readFile":
-				replyOk(request.id, (await service.readFile(request.path, request.state)) as unknown as JsonValue);
+				replyOk(
+					request.id,
+					(await service.readFile(request.path, request.state, request.encoding)) as unknown as JsonValue,
+				);
 				return;
 			case "listDirectory":
 				replyOk(request.id, (await service.listDirectory(request.path, request.state)) as unknown as JsonValue);

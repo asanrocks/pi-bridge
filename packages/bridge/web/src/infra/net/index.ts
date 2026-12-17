@@ -20,6 +20,7 @@ export {
 	listDirectoryRpc,
 	listFilesRpc,
 	readFileRpc,
+	readImageRpc,
 	textPolishRpc,
 	useBranchSelect,
 	useRpc,

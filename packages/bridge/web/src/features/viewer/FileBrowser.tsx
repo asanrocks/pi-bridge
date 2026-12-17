@@ -34,6 +34,7 @@ import type {
 	GitDiffFileStatus,
 	GitHead,
 	SnapshotFile,
+	SnapshotState,
 } from "../../../../src/model/index.ts";
 import { copyToClipboard } from "../../infra/lib/clipboard.ts";
 import { baseName, isUnder, parentDirectory } from "../../infra/lib/paths.ts";
@@ -655,9 +656,9 @@ export const FileBrowser = memo(function FileBrowser() {
 			// The drawer covers the content it was opened over, so choosing a file
 			// dismisses it; a wide viewport keeps the tree in place.
 			if (narrow) setTreeOpen(false);
-			// A new file drops the previous target's line anchor: `path:98` belongs
-			// to the file it was parsed from.
-			openBrowser({ ...browser, path: node.path, line: undefined });
+			// A new file drops the previous target's anchors: `path:98` and
+			// `#section` belong to the file they were parsed from.
+			openBrowser({ ...browser, path: node.path, line: undefined, heading: undefined });
 		},
 		[browser, openBrowser, narrow],
 	);
@@ -945,7 +946,9 @@ export const FileBrowser = memo(function FileBrowser() {
 								// only folds, and the browser remembers the last file it read, so
 								// there would otherwise be no deselect target at all.
 								onSelectRoot={() => {
-									if (browser !== null) openBrowser({ ...browser, path: undefined, line: undefined });
+									if (browser !== null) {
+										openBrowser({ ...browser, path: undefined, line: undefined, heading: undefined });
+									}
 								}}
 							/>
 						</aside>
@@ -1016,7 +1019,10 @@ export const FileBrowser = memo(function FileBrowser() {
 							<FilePaneView
 								pane={filePane}
 								path={selectedPath}
+								state={state}
+								root={root}
 								line={line}
+								heading={browser.heading}
 								diff={baseline !== undefined ? fileDiff : null}
 								diffMode={diffMode}
 								onToggleDiff={() => setDiffMode((v) => !v)}
@@ -1054,6 +1060,8 @@ export const FileBrowser = memo(function FileBrowser() {
 													fileView={fileViews.get(sectionId)}
 													onToggleFile={() => void toggleFullFile(file)}
 													newLabel={stateLabel(state)}
+													state={state}
+													root={root}
 													expandAllLines={expandAllLines}
 													wrap={cardWrap}
 												/>
@@ -1152,7 +1160,10 @@ const CommitFacts = memo(function CommitFacts({ commit }: { commit: GitCommit })
 function FilePaneView({
 	pane,
 	path,
+	state,
+	root,
 	line,
+	heading,
 	diff,
 	diffMode,
 	onToggleDiff,
@@ -1163,7 +1174,10 @@ function FilePaneView({
 }: {
 	pane: FilePane;
 	path: string | undefined;
+	state: SnapshotState;
+	root: string;
 	line: number | undefined;
+	heading: string | undefined;
 	diff: Payload | null;
 	diffMode: boolean;
 	onToggleDiff: () => void;
@@ -1215,10 +1229,13 @@ function FilePaneView({
 							<FileContent
 								path={pane.path}
 								content={pane.content}
+								state={state}
+								root={root}
 								language={highlightLanguageFor(pane.path)}
 								truncated={pane.truncated}
 								lineNumbers
 								{...(line === undefined ? {} : { highlightLine: line })}
+								{...(heading === undefined ? {} : { heading })}
 							/>
 						</div>
 					)}
@@ -1268,6 +1285,8 @@ const FileSection = memo(function FileSection({
 	fileView,
 	onToggleFile,
 	newLabel,
+	state,
+	root,
 	expandAllLines,
 	wrap,
 }: {
@@ -1282,6 +1301,8 @@ const FileSection = memo(function FileSection({
 	fileView: FileView | undefined;
 	onToggleFile: () => void;
 	newLabel: string;
+	state: SnapshotState;
+	root: string;
 	expandAllLines: boolean;
 	wrap: boolean;
 }) {
@@ -1345,7 +1366,7 @@ const FileSection = memo(function FileSection({
 			{open && (
 				<div className={styles.sectionBody}>
 					{fileView ? (
-						<FullFile fileView={fileView} />
+						<FullFile fileView={fileView} state={state} root={root} />
 					) : (
 						<DiffBody
 							payload={payload ?? null}
@@ -1361,7 +1382,15 @@ const FileSection = memo(function FileSection({
 });
 
 /** A section's whole-file view at one end of the pair. */
-const FullFile = memo(function FullFile({ fileView }: { fileView: FileView }) {
+const FullFile = memo(function FullFile({
+	fileView,
+	state,
+	root,
+}: {
+	fileView: FileView;
+	state: SnapshotState;
+	root: string;
+}) {
 	if (fileView.status === "loading") return <div className={styles.note}>Loading…</div>;
 	if (fileView.status === "error") return <div className={styles.note}>Could not load this file.</div>;
 	if (fileView.status === "absent") return <div className={styles.note}>Not present at {fileView.label}.</div>;
@@ -1374,6 +1403,8 @@ const FullFile = memo(function FullFile({ fileView }: { fileView: FileView }) {
 			<FileContent
 				path={fileView.path}
 				content={fileView.content}
+				state={state}
+				root={root}
 				language={highlightLanguageFor(fileView.path)}
 				truncated={fileView.truncated}
 				lineNumbers

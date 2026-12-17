@@ -17,6 +17,7 @@ import {
 	listDirectory,
 	listFiles,
 	MAX_DIFF_FILES,
+	MAX_READ_IMAGE_BYTES,
 	readFileAtSnapshot,
 	resolveGitBase,
 	runGitDiff,
@@ -140,6 +141,55 @@ describe("repository browser queries (ADR 14)", () => {
 			await withRepo(async (bh) => {
 				await expect(readFileAtSnapshot("hello.md", "worktree")).rejects.toThrow("Invalid path");
 				await expect(readFileAtSnapshot(join(bh.tempCwd, "x"), "bogus")).rejects.toThrow("Invalid snapshot state");
+			});
+		});
+
+		it("returns a bounded image payload when base64 encoding is requested", async () => {
+			await withRepo(async (bh) => {
+				const { sub } = await seedCommits(bh);
+				const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01, 0x02]);
+				const image = join(sub, "diagram.png");
+				writeFileSync(image, bytes);
+
+				const worktree = await readFileAtSnapshot(image, "worktree", "base64");
+				expect(worktree).toMatchObject({
+					kind: "binary",
+					state: "worktree",
+					path: image,
+					bytes: bytes.length,
+					mimeType: "image/png",
+					content: bytes.toString("base64"),
+				});
+				// Without the encoding option the read keeps its old shape: binary, no payload.
+				const plain = await readFileAtSnapshot(image, "worktree");
+				expect(plain).toMatchObject({ kind: "binary", bytes: bytes.length });
+				expect(plain.kind === "binary" && plain.content).toBeFalsy();
+
+				await bh.git("add", "sub/diagram.png");
+				await bh.git("commit", "-q", "-m", "add diagram");
+				const head = await readFileAtSnapshot(image, "head", "base64");
+				expect(head).toMatchObject({
+					kind: "binary",
+					mimeType: "image/png",
+					content: bytes.toString("base64"),
+				});
+				const index = await readFileAtSnapshot(image, "index", "base64");
+				expect(index).toMatchObject({ kind: "binary", mimeType: "image/png", content: bytes.toString("base64") });
+			});
+		});
+
+		it("omits the payload for oversized or non-image files even when base64 is requested", async () => {
+			await withRepo(async (bh) => {
+				const big = join(bh.tempCwd, "big.png");
+				writeFileSync(big, Buffer.alloc(MAX_READ_IMAGE_BYTES + 1, 1));
+				const oversized = await readFileAtSnapshot(big, "worktree", "base64");
+				expect(oversized).toMatchObject({ kind: "binary", bytes: MAX_READ_IMAGE_BYTES + 1 });
+				expect(oversized.kind === "binary" && oversized.content).toBeUndefined();
+
+				const text = join(bh.tempCwd, "notes.txt");
+				writeFileSync(text, "plain\n");
+				const nonImage = await readFileAtSnapshot(text, "worktree", "base64");
+				expect(nonImage.kind).toBe("file");
 			});
 		});
 	});

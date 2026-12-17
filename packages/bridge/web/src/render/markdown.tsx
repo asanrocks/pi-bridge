@@ -9,10 +9,12 @@
 //   "static"     — for sealed, committed blocks
 // ============================================================================
 
-import { useEffect, useMemo, useState } from "react";
+import { createMathPlugin } from "@streamdown/math";
+import { type ComponentProps, useEffect, useMemo, useState } from "react";
 import type { CodeHighlighterPlugin, Components, ControlsConfig, IconMap, ThemeInput } from "streamdown";
-import { parseMarkdownIntoBlocks, Streamdown } from "streamdown";
+import { defaultRehypePlugins, parseMarkdownIntoBlocks, Streamdown } from "streamdown";
 import { CheckIcon, CopyIcon } from "./icons.tsx";
+import { rehypeUrlPolicy } from "./rehypeUrls.ts";
 import { createShikiPlugin } from "./shiki.ts";
 
 // ---------------------------------------------------------------------------
@@ -24,6 +26,15 @@ const SHIKI_THEME: [ThemeInput, ThemeInput] = ["github-light", "github-dark"];
 // code: copy only — the PRD specifies copy buttons; download adds a second
 // icon to the actions region and isn't useful for in-conversation snippets.
 const CONTROLS: ControlsConfig = { code: { copy: true, download: false }, table: false, mermaid: false };
+// Inline `$…$` as well as display `$$…$$`: READMEs use both for equations.
+const MATH = createMathPlugin({ singleDollarTextMath: true });
+// Keep Streamdown's raw-HTML handling and sanitizer, but replace its
+// URL-origin harden pass with the path-aware policy (see rehypeUrls.ts).
+const REHYPE_PLUGINS: ComponentProps<typeof Streamdown>["rehypePlugins"] = [
+	defaultRehypePlugins.raw!,
+	defaultRehypePlugins.sanitize!,
+	rehypeUrlPolicy,
+];
 
 // The code-block copy chip renders this set's object marks, not Streamdown's
 // bundled pair, so both Copy chips are one glyph at one fit — the same path
@@ -82,7 +93,7 @@ export function Markdown({ text, mode = "static", components, className }: Markd
 	const [ready, setReady] = useState(!!shikiPlugin?.getSupportedLanguages);
 	// One object for the plugin's lifetime: a fresh literal per render would
 	// defeat Streamdown's memo, which compares `plugins` by reference.
-	const plugins = useMemo(() => (ready ? { code: shikiPlugin! } : undefined), [ready]);
+	const plugins = useMemo(() => (ready ? { code: shikiPlugin!, math: MATH } : undefined), [ready]);
 
 	useEffect(() => {
 		if (ready) return;
@@ -96,6 +107,7 @@ export function Markdown({ text, mode = "static", components, className }: Markd
 			controls={CONTROLS}
 			icons={ICONS}
 			components={components}
+			rehypePlugins={REHYPE_PLUGINS}
 			className={className}
 			parseIncompleteMarkdown={true}
 			parseMarkdownIntoBlocksFn={parseMarkdownIntoBlocks}

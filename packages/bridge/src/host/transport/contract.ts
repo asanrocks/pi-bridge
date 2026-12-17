@@ -127,8 +127,8 @@ export interface DaemonRepositoryVerbs {
 	/** Read one absolute path at one repository state. A missing path is an
 	 * `absent` value, not a throw; an invalid state/path or a spawn failure
 	 * throws (converted to an ok:false reply). An omitted state reads the live
-	 * filesystem. */
-	readFile: (path: string, state?: string) => Promise<SnapshotFile>;
+	 * filesystem. `encoding: "base64"` returns a bounded image payload. */
+	readFile: (path: string, state?: string, encoding?: "base64") => Promise<SnapshotFile>;
 	/** List one absolute directory's immediate children at one repository
 	 * state. A missing directory is an `absent` value, not a throw. */
 	listDirectory: (path: string, state?: string) => Promise<DirectoryListing>;

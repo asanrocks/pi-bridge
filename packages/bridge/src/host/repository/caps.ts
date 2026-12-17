@@ -17,6 +17,12 @@
  * rendering a phantom tail. */
 export const MAX_READ_FILE_BYTES = 256 * 1024;
 
+/** Byte cap for an image read requested with `encoding: "base64"`. Images are
+ * loaded by the Markdown renderer as data URLs, where a bounded reply keeps
+ * one illustration from stalling the connection; a larger file renders as the
+ * unavailable fallback rather than crossing the wire truncated. */
+export const MAX_READ_IMAGE_BYTES = 2 * 1024 * 1024;
+
 /** Byte cap for `git show` output. Same rationale as MAX_READ_FILE_BYTES:
  * a human reading surface, not a data channel. */
 export const MAX_GIT_SHOW_BYTES = 128 * 1024;

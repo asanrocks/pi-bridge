@@ -826,6 +826,11 @@ export type ListFilesReply = RpcReplyFor<"listFiles">;
  * entry. `binary` is detected host-side from a NUL byte, so the client never
  * renders mojibake. `path` is the resolved absolute path for a worktree read
  * and the repo-relative path for a commit or index read. */
+/** An explicit encoding a read may ask for. `"base64"` returns a bounded image
+ * payload (`content` + `mimeType`) on the binary variant; an image that is too
+ * large or an unsupported binary comes back without the payload. */
+export type ReadFileEncoding = "base64";
+
 export type SnapshotFile =
 	| {
 			kind: "file";
@@ -839,7 +844,17 @@ export type SnapshotFile =
 			bytes: number;
 	  }
 	| { kind: "absent"; state: SnapshotState; path: string }
-	| { kind: "binary"; state: SnapshotState; path: string; bytes: number };
+	| {
+			kind: "binary";
+			state: SnapshotState;
+			path: string;
+			bytes: number;
+			/** Base64 bytes when the request asked for `encoding: "base64"` and the
+			 * file is a bounded image; otherwise absent. */
+			content?: string;
+			/** Media type paired with `content`. */
+			mimeType?: string;
+	  };
 
 /** The RPC reply is the payload plus the envelope. The host-side DaemonVerbs
  * seam returns the bare `SnapshotFile`. */

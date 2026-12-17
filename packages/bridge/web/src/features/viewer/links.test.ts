@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyHref } from "./links.ts";
+import { classifyHref, resolveMarkdownPath, resolveMarkdownPaths } from "./links.ts";
 
 describe("classifyHref", () => {
 	it("classifies URL schemes as urls", () => {
@@ -41,15 +41,41 @@ describe("classifyHref", () => {
 		expect(classifyHref("http://host:8080")).toEqual({ kind: "url", url: "http://host:8080" });
 	});
 
-	it("strips markdown fragments from file paths", () => {
-		expect(classifyHref("README.md#section")).toEqual({ kind: "file", path: "README.md" });
-		expect(classifyHref("docs/a.md#heading")).toEqual({ kind: "file", path: "docs/a.md" });
+	it("keeps markdown heading fragments on file links", () => {
+		expect(classifyHref("README.md#section")).toEqual({ kind: "file", path: "README.md", heading: "section" });
+		expect(classifyHref("docs/a.md#my%20heading")).toEqual({
+			kind: "file",
+			path: "docs/a.md",
+			heading: "my heading",
+		});
 	});
 
-	it("returns null for empty, fragment-only, and streaming-incomplete hrefs", () => {
+	it("classifies fragment-only links as heading jumps", () => {
+		expect(classifyHref("#section")).toEqual({ kind: "heading", heading: "section" });
+		expect(classifyHref("#My-Heading")).toEqual({ kind: "heading", heading: "My-Heading" });
+	});
+
+	it("resolves relative markdown links against the containing file", () => {
+		expect(resolveMarkdownPath("/repo/docs/README.md", "../src/a.ts")).toBe("/repo/src/a.ts");
+		expect(resolveMarkdownPath("/repo/docs/README.md", "guide.md")).toBe("/repo/docs/guide.md");
+		expect(resolveMarkdownPath("/repo/docs/README.md", "/abs/a.md")).toBe("/abs/a.md");
+		expect(resolveMarkdownPath("/repo/docs/README.md", "~/a.md")).toBe("~/a.md");
+	});
+
+	it("treats /-rooted links as relative to the browser root, topmost first", () => {
+		const source = "/repo/packages/bridge/docs/README.md";
+		expect(resolveMarkdownPaths(source, "/AGENTS.md", "/repo")).toEqual([
+			"/repo/AGENTS.md",
+			"/repo/packages/AGENTS.md",
+			"/repo/packages/bridge/AGENTS.md",
+			"/repo/packages/bridge/docs/AGENTS.md",
+		]);
+		expect(resolveMarkdownPath(source, "/AGENTS.md", "/repo")).toBe("/repo/AGENTS.md");
+	});
+
+	it("returns null for empty and streaming-incomplete hrefs", () => {
 		expect(classifyHref("")).toBeNull();
 		expect(classifyHref("   ")).toBeNull();
-		expect(classifyHref("#section")).toBeNull();
 		expect(classifyHref("streamdown:incomplete-link")).toBeNull();
 	});
 });

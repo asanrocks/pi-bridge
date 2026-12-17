@@ -16,6 +16,7 @@
 
 @import "tailwindcss";
 @import "streamdown/styles.css";
+@import "katex/dist/katex.min.css";
 
 /* ==========================================================================
    Design tokens — single source of truth.

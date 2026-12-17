@@ -219,6 +219,10 @@ export interface BrowserTarget {
 	path?: string;
 	/** Scroll anchor (`path:98` / `#L98`), applied after load. */
 	line?: number;
+	/** Heading fragment (`file.md#section`), scrolled to after the Markdown
+	 * preview renders. Like `line`, it belongs to the link that opened it and
+	 * is not kept in browser memory. */
+	heading?: string;
 	/** `all` lists the directory tree lazily; `changed` comes from the diff. */
 	tree: "all" | "changed";
 	presentation: "file" | "review";
@@ -346,8 +350,9 @@ export interface UiSlice {
 	 * arrives after the user moved on is ignored. */
 	adoptBrowserPath: (requested: string, resolved: string) => void;
 	/** Open one file (link / tool card): absolute-ized against the current
-	 * Project cwd, tree scope `all`, `state` defaulting to the worktree. */
-	openFileViewer: (path: string, line?: number, state?: SnapshotState) => void;
+	 * Project cwd, tree scope `all`, `state` defaulting to the worktree. A
+	 * heading fragment scrolls the Markdown preview once it renders. */
+	openFileViewer: (path: string, line?: number, state?: SnapshotState, heading?: string) => void;
 	/** Open a git-stamp window for review: the window's old state as the
 	 * baseline, its new state as the read state, tree scope `changed`. `label`
 	 * names the origin (turn text or commit subject) for the header. */
@@ -469,7 +474,7 @@ export const createUiSlice: StateCreator<ClientStore, [], [], UiSlice> = (set) =
 			return openedTarget(s, browser);
 		}),
 
-	openFileViewer: (path, line, state) =>
+	openFileViewer: (path, line, state, heading) =>
 		set((s) => {
 			const cwd = projectCwdOf(s);
 			// `~` stays as written — the host owns HOME and expands it. Everything
@@ -483,6 +488,7 @@ export const createUiSlice: StateCreator<ClientStore, [], [], UiSlice> = (set) =
 				state: state ?? "worktree",
 				path: absolute,
 				...(line === undefined ? {} : { line }),
+				...(heading === undefined ? {} : { heading }),
 				tree: "all",
 				presentation: "file",
 			});

@@ -226,7 +226,8 @@ export function createLocalEnvironment(options: LocalEnvironmentOptions): LocalW
 				}),
 
 			listFiles: async (prefix: string, projectId: string) => listFiles(prefix, options.project(projectId).cwd),
-			readFile: async (path: string, state?: string) => readFileAtSnapshot(path, state ?? "worktree"),
+			readFile: async (path: string, state?: string, encoding?: "base64") =>
+				readFileAtSnapshot(path, state ?? "worktree", encoding),
 			listDirectory: async (path: string, state?: string) => listDirectory(path, state ?? "worktree"),
 			gitShow: async (commit: string, cwd: string) => runGitShow(commit, cwd),
 			gitBase: async (directory: string, commit: string) => resolveGitBase(directory, commit),

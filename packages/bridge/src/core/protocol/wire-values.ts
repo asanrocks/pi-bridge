@@ -548,6 +548,10 @@ export const binarySnapshotProperties = {
 	state: SnapshotStateSchema,
 	path: Type.String(),
 	bytes: Type.Number(),
+	/** Base64 bytes for a bounded image when the request asked for
+	 * `encoding: "base64"`; absent otherwise (including over-cap/unsupported). */
+	content: Type.Optional(Type.String()),
+	mimeType: Type.Optional(Type.String()),
 };
 
 export const SnapshotFileSchema = Type.Union([

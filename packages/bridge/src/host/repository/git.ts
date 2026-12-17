@@ -60,10 +60,26 @@ export function execGitCapped(
 	cwd: string,
 	cap = MAX_GIT_SHOW_BYTES,
 	allowExitCodes: readonly number[] = [0],
+	timeoutMs = GIT_SPAWN_TIMEOUT_MS,
+): Promise<{ output: string; truncated: boolean }> {
+	return execGitBufferCapped(argv, cwd, cap, allowExitCodes, timeoutMs).then(({ output, truncated }) => ({
+		output: output.toString("utf8"),
+		truncated,
+	}));
+}
+
+/** The byte-valued sibling of `execGitCapped`, used when a image payload must
+ * stay binary until base64 encoding (decoding stdout as UTF-8 would corrupt
+ * it). It keeps the same bounded streaming and timeout rules. */
+export function execGitBufferCapped(
+	argv: string[],
+	cwd: string,
+	cap = MAX_GIT_SHOW_BYTES,
+	allowExitCodes: readonly number[] = [0],
 	/** Per-call lifetime: a read streams one directive, while a write (the hard
 	 *  reset) rewrites every file that differs, and a slow disk is not a hang. */
 	timeoutMs = GIT_SPAWN_TIMEOUT_MS,
-): Promise<{ output: string; truncated: boolean }> {
+): Promise<{ output: Buffer; truncated: boolean }> {
 	return new Promise((resolve, reject) => {
 		const child = spawn("git", argv, { cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
 		const chunks: Buffer[] = [];
@@ -101,6 +117,7 @@ export function execGitCapped(
 			}
 			if (total + chunk.length > cap) {
 				chunks.push(chunk.subarray(0, cap - total));
+				total = cap;
 				truncated = true;
 				killHard();
 				return;
@@ -121,7 +138,7 @@ export function execGitCapped(
 				finish(() => reject(failure!));
 				return;
 			}
-			const output = Buffer.concat(chunks).toString("utf8");
+			const output = Buffer.concat(chunks);
 			if (truncated) finish(() => resolve({ output, truncated: true }));
 			else if (exitCode === null || !allowExitCodes.includes(exitCode))
 				finish(() => reject(new Error(stderrTail.trim() || `git exited ${exitCode}`)));

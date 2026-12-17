@@ -234,6 +234,7 @@ export const workerRequestSchemas = {
 		kind: Type.Literal("readFile"),
 		path: Type.String(),
 		state: Type.Optional(Type.String()),
+		encoding: Type.Optional(Type.Literal("base64")),
 	}),
 	listDirectory: closedObject({
 		...requestId,

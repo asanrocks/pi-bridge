@@ -312,11 +312,16 @@ export class BridgeClient {
 
 	/** Read one absolute path's content at a repository state (see
 	 * ReadFileRequest): omitted or "worktree" from the filesystem, a pinned
-	 * object id / "head" / "index" from git. */
-	readFile(path: string, state?: SnapshotState): Promise<RpcReplyOutcomeFor<"readFile">> {
-		return this.call(state === undefined ? { verb: "readFile", path } : { verb: "readFile", path, state }).then(
-			decodeReadFileReply,
-		);
+	 * object id / "head" / "index" from git. `encoding: "base64"` returns a
+	 * bounded image payload on the binary variant. */
+	readFile(path: string, state?: SnapshotState, encoding?: "base64"): Promise<RpcReplyOutcomeFor<"readFile">> {
+		const request = {
+			verb: "readFile" as const,
+			path,
+			...(state === undefined ? {} : { state }),
+			...(encoding === undefined ? {} : { encoding }),
+		};
+		return this.call(request).then(decodeReadFileReply);
 	}
 
 	/** List one absolute directory's immediate children at a repository state

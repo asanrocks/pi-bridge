@@ -9,7 +9,7 @@
 // enforces the door.
 // ============================================================================
 
-export { MAX_DIFF_FILES, MAX_READ_FILE_BYTES, MAX_UNTRACKED_FILES } from "./caps.ts";
+export { MAX_DIFF_FILES, MAX_READ_FILE_BYTES, MAX_READ_IMAGE_BYTES, MAX_UNTRACKED_FILES } from "./caps.ts";
 export { listFiles } from "./completion.ts";
 export { runGitDiff } from "./diff.ts";
 export { readGitHead, resolveGitBase, runGitShow } from "./git.ts";

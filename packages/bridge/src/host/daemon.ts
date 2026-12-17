@@ -582,7 +582,7 @@ export class Daemon {
 		// and the reply unchanged, because a remote Worker's filesystem is not
 		// reachable from here.
 		listFiles: (prefix, projectId) => this.routing.require(projectId).service.listFiles(prefix, projectId),
-		readFile: (path, state) => this.routing.forPath(path).service.readFile(path, state),
+		readFile: (path, state, encoding) => this.routing.forPath(path).service.readFile(path, state, encoding),
 		listDirectory: (path, state) => this.routing.forPath(path).service.listDirectory(path, state),
 		gitShow: (commit, cwd) =>
 			this.routing.forPath(cwd ?? process.cwd()).service.gitShow(commit, cwd ?? process.cwd()),
