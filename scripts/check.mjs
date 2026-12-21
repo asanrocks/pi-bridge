@@ -32,7 +32,7 @@ const STEPS = [
 	["asr types", ROOT, [TSC, "-p", "packages/asr/tsconfig.json", ...incremental("asr")]],
 	["asr assets", ROOT, ["scripts/check-asr-assets.mjs"]],
 	["coding-agent install lock", ROOT, ["scripts/generate-coding-agent-install-lock.mjs", "--check"]],
-	["bridge check", join(ROOT, "packages", "bridge"), NPM, ["run", "check"]],
+	["bridge check", join(ROOT, "packages", "bridge"), ["run", "check"], NPM],
 	["tsc", ROOT, [TSC, "--noEmit", ...incremental("root")]],
 	[
 		"tsc coding-agent examples",
