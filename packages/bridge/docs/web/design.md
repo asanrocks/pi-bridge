@@ -1013,14 +1013,12 @@ footer is the dialog's usual `Cancel` and one primary, `Reset worktree`, which
 wears the error hue: the destructive command's own hue on the filled tier, not
 a second tier.
 
-Two refusals are stated before the press. A turn in flight in the Project
-disables the primary with its reason, because a reset would race the agent's
-next write; and the host refuses a checkout whose HEAD is not the one the brief
-read ("The worktree moved since this preview") — there is no backup ref by
-decision, recovery belongs to the ref surface, so that comparison is the only
-protection between a stale confirmation and discarded work. A completed reset
-re-reads the pane and re-samples the TopBar's dirty count immediately, rather
-than waiting for a turn to settle.
+The host refuses a checkout whose HEAD is not the one the brief read ("The
+worktree moved since this preview") — there is no backup ref by decision,
+recovery belongs to the ref surface, so that comparison is the only protection
+between a stale confirmation and discarded work. A completed reset re-reads the
+pane and re-samples the TopBar's dirty count immediately, rather than waiting
+for a turn to settle.
 
 ### Git affordances
 

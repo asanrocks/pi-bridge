@@ -171,7 +171,6 @@ const GitPaneBody = memo(function GitPaneBody({
 	const cwd = useStore(projectCwdOf);
 	const leafId = useStore((s) => s.document.status.leafId);
 	const isStreaming = useStore((s) => s.document.status.isStreaming);
-	const isCompacting = useStore((s) => s.document.status.isCompacting);
 	const repositoryChanged = useStore((s) => s.repositoryChanged);
 	const openBrowser = useStore((s) => s.openBrowser);
 	const now = useNow();
@@ -484,11 +483,6 @@ const GitPaneBody = memo(function GitPaneBody({
 					refs={snapshot?.refs ?? []}
 					worktrees={snapshot?.worktrees ?? []}
 					initialChoice={reset.initial}
-					blockedReason={
-						isStreaming || isCompacting
-							? "A turn is running in this Project; a reset now would race the agent's next write."
-							: null
-					}
 					onClose={() => setReset(null)}
 					onDone={() => {
 						setReset(null);

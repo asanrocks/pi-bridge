@@ -11,9 +11,8 @@
 // comes from `gitResetPreview`; this file only reads the reply, so the dialog
 // cannot claim a loss the write will not make.
 //
-// Two refusals are stated before the press rather than after it: a running turn
-// (the reset would race the agent's next write) and an unborn HEAD (there is no
-// HEAD to hold the write to, and the host refuses a preview it cannot guard).
+// One refusal is stated before the press: an unborn HEAD (there is no HEAD to
+// hold the write to, and the host refuses a preview it cannot guard).
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GitHead, GitRef, GitResetPreviewReply, GitWorktree } from "../../../../src/model/index.ts";
@@ -58,7 +57,6 @@ export function ResetDialog({
 	refs,
 	worktrees,
 	initialChoice,
-	blockedReason,
 	onClose,
 	onDone,
 }: {
@@ -70,8 +68,6 @@ export function ResetDialog({
 	worktrees: readonly GitWorktree[];
 	/** A destination the entry point already named (the commit row's menu). */
 	initialChoice: ResetChoice | null;
-	/** Why the reset cannot run now (a turn in flight), or null. */
-	blockedReason: string | null;
 	onClose: () => void;
 	onDone: () => void;
 }) {
@@ -117,7 +113,7 @@ export function ResetDialog({
 
 	const ready = preview.status === "ready" ? preview.preview : null;
 	const untracked = ready?.uncommitted.untracked.count ?? 0;
-	const canReset = ready !== null && ready.head !== null && blockedReason === null && !busy;
+	const canReset = ready !== null && ready.head !== null && !busy;
 
 	return (
 		<Dialog label="Reset worktree" onClose={onClose}>
@@ -212,7 +208,6 @@ export function ResetDialog({
 						This worktree has no commits yet, so there is no HEAD to hold the preview to.
 					</p>
 				)}
-				{blockedReason !== null && <p className={styles.blocked}>{blockedReason}</p>}
 				{writeError !== null && <p className={styles.blocked}>{writeError}</p>}
 			</div>
 			<div className={dialogStyles.actions}>
