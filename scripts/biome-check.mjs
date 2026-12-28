@@ -10,16 +10,17 @@ import { createRequire } from "node:module";
 import { matchesGlob } from "node:path";
 import { MemoryFileSystem, main, Workspace } from "@biomejs/wasm-nodejs";
 
-// Past this many changed files one run over everything is as cheap, and the command line stays short.
-const MAX_CHANGED = 500;
+// A changed-file run is still much cheaper than the whole repository, but the
+// command line has a platform limit (32 KiB on Windows), so split the list
+// into batches rather than falling back to a full scan.
+const MAX_ARGS_BYTES = 24_000;
 const write = process.argv.includes("--write");
 const changed = process.argv.includes("--changed") ? changedFiles() : undefined;
 if (changed?.length === 0) process.exit(0);
 
 /**
  * The files changed against origin/main under the current directory, relative to it; undefined (check everything)
- * without an origin/main or past MAX_CHANGED files, where one run over everything is as cheap and the command line
- * stays short.
+ * without an origin/main.
  */
 function changedFiles() {
 	const git = (...args) => {
@@ -32,7 +33,7 @@ function changedFiles() {
 		...(git("diff", "--name-only", "--relative", "--diff-filter=d", base) ?? []),
 		...(git("ls-files", "--others", "--exclude-standard") ?? []),
 	]);
-	return files.size > MAX_CHANGED ? undefined : [...files];
+	return [...files];
 }
 
 // Same platform table as @biomejs/biome/bin/biome.
@@ -40,11 +41,38 @@ const hasNativeBinary = ["win32", "darwin", "linux"].includes(process.platform) 
 
 if (hasNativeBinary) {
 	const biomeBin = createRequire(import.meta.url).resolve("@biomejs/biome/bin/biome");
-	const paths = changed === undefined ? ["."] : ["--no-errors-on-unmatched", "--files-ignore-unknown=true", ...changed];
-	const args = ["check", "--error-on-warnings", ...(write ? ["--write"] : []), ...paths];
-	const result = spawnSync(process.execPath, [biomeBin, ...args], { stdio: "inherit" });
-	if (result.error) throw result.error;
-	process.exit(result.status ?? 1);
+	const baseArgs = ["check", "--error-on-warnings", ...(write ? ["--write"] : [])];
+	let status = 0;
+	for (const paths of changed === undefined ? [["."]] : chunks(changed)) {
+		const args = [
+			...baseArgs,
+			...(changed === undefined ? [] : ["--no-errors-on-unmatched", "--files-ignore-unknown=true"]),
+			...paths,
+		];
+		const result = spawnSync(process.execPath, [biomeBin, ...args], { stdio: "inherit" });
+		if (result.error) throw result.error;
+		if (status === 0) status = result.status ?? 1;
+	}
+	process.exit(status);
+}
+
+/** Splits changed paths into batches under MAX_ARGS_BYTES so the spawn command line stays short. */
+function chunks(paths) {
+	const batches = [];
+	let batch = [];
+	let bytes = 0;
+	for (const path of paths) {
+		const size = Buffer.byteLength(path) + 1;
+		if (batch.length > 0 && bytes + size > MAX_ARGS_BYTES) {
+			batches.push(batch);
+			batch = [];
+			bytes = 0;
+		}
+		batch.push(path);
+		bytes += size;
+	}
+	if (batch.length > 0) batches.push(batch);
+	return batches;
 }
 
 // The WASM API has no CLI file scanner. Git supplies tracked and untracked

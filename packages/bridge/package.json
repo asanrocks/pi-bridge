@@ -38,7 +38,7 @@
 		"test": "vitest --run",
 		"test:shuffle": "vitest --run --sequence.shuffle.files --project=shared",
 		"prepublishOnly": "npm run clean && npm run build",
-		"check": "node --test scripts/*.test.mjs && node scripts/check-bridge-boundaries.mjs && node scripts/check-bridge-doors.mjs && node scripts/check-bridge-layers.mjs && node scripts/check-bridge-doc-refs.mjs && tsc -b tsconfig.model.json && tsc --noEmit -p web/tsconfig.json"
+		"check": "node scripts/run-checks.mjs"
 	},
 	"dependencies": {
 		"@earendil-works/pi-ai": "1.10.0",

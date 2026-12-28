@@ -13,7 +13,6 @@ const require = createRequire(import.meta.url);
 const TSC = join(dirname(require.resolve("typescript/package.json")), "bin", "tsc");
 const ROOT = process.cwd();
 const P4 = join(ROOT, "apps", "p4");
-const NPM = process.platform === "win32" ? "npm.cmd" : "npm";
 
 // tsc keeps what it checked in a build info file and rechecks only what an edit affects (5-6 s down to 1-2 s). The
 // files live in the worktree's own node_modules/.cache (gitignored, one per worktree), so they never travel in git.
@@ -32,7 +31,7 @@ const STEPS = [
 	["asr types", ROOT, [TSC, "-p", "packages/asr/tsconfig.json", ...incremental("asr")]],
 	["asr assets", ROOT, ["scripts/check-asr-assets.mjs"]],
 	["coding-agent install lock", ROOT, ["scripts/generate-coding-agent-install-lock.mjs", "--check"]],
-	["bridge check", join(ROOT, "packages", "bridge"), ["run", "check"], NPM],
+	["bridge check", join(ROOT, "packages", "bridge"), ["scripts/run-checks.mjs"]],
 	["tsc", ROOT, [TSC, "--noEmit", ...incremental("root")]],
 	[
 		"tsc coding-agent examples",
