@@ -1573,12 +1573,14 @@ commit (`%(*objectname)`) as its `oid`, so a ref joins a commit row by object
 id; the branch `symbolic-ref --short HEAD` names is marked `current`. Remote-
 tracking refs are deliberately absent: the pane's object is what can be checked
 out here, and a mirror-sized remote namespace is noise. `worktree list
---porcelain -z` supplies every checkout with its path, HEAD oid, branch (absent
-when detached), and bare flag; the checkout containing the queried directory is
-found from `rev-parse --show-toplevel` and compared through `realpath`, so a
-symlinked path still marks the right row `current`. Each read has its own byte
-cap (`MAX_GIT_REFS_BYTES`, `MAX_GIT_WORKTREE_BYTES`) and refuses a truncated
-list instead of presenting it as the repository's whole ref set.
+--porcelain` supplies every checkout with its path, HEAD oid, branch (absent
+when detached), and bare flag; `-z` is used when git supports it, with the
+line-based porcelain output as the fallback for older git. The checkout
+containing the queried directory is found from `rev-parse --show-toplevel` and
+compared through `realpath`, so a symlinked path still marks the right row
+`current`. Each read has its own byte cap (`MAX_GIT_REFS_BYTES`,
+`MAX_GIT_WORKTREE_BYTES`) and refuses a truncated list instead of presenting it
+as the repository's whole ref set.
 
 The content half of the browser is `readFile` (above): each file section
 fetches both ends of the pair and diffs them in the client. There is no patch

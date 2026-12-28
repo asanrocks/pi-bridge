@@ -9,10 +9,11 @@
 // a detached HEAD, an unborn repository, annotated-tag peeling, and the
 // worktree list with its current marker.
 
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { runGitHistory, runGitRefs, runGitReset, runGitResetPreview } from "../../src/host/repository/index.ts";
 import type { DaemonVerbs } from "../../src/host/transport/index.ts";
@@ -43,6 +44,7 @@ describe("gitHistory / gitRefs verbs", () => {
 	const scratch: string[] = [];
 
 	afterEach(() => {
+		vi.unstubAllEnvs();
 		while (harnesses.length) harnesses.pop()?.cleanup();
 		while (scratch.length) rmSync(scratch.pop()!, { recursive: true, force: true });
 	});
@@ -286,6 +288,54 @@ describe("gitHistory / gitRefs verbs", () => {
 			expect(oids).toContain(detached);
 		});
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"falls back to line-based worktree porcelain on git without -z",
+		async () => {
+			const bh = await createBridgeHarness({ fixturePath: FIXTURE_URL.pathname, initGitRepo: true });
+			harnesses.push(bh);
+			await bh.git("checkout", "-q", "--detach", "HEAD");
+			writeFileSync(join(bh.tempCwd, "detached.txt"), "detached\n");
+			await bh.git("add", ".");
+			await bh.git("commit", "-q", "-m", "detached only");
+			const detached = await bh.git("rev-parse", "HEAD");
+			const linked = mkdtempSync(join(tmpdir(), "pi-bridge-wt-"));
+			scratch.push(linked);
+			const linkedPath = join(linked, "detached\ncheckout");
+			await bh.git("worktree", "add", "-q", "--detach", linkedPath, detached);
+			await bh.git("checkout", "-q", "main");
+
+			const bin = mkdtempSync(join(tmpdir(), "pi-bridge-git-"));
+			scratch.push(bin);
+			const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+			writeFileSync(
+				join(bin, "git"),
+				`#!/bin/sh
+if [ "$1" = "worktree" ] && [ "$2" = "list" ]; then
+  for arg in "$@"; do
+    if [ "$arg" = "-z" ]; then
+      echo "error: unknown switch z" >&2
+      exit 129
+    fi
+  done
+fi
+exec "$PI_TEST_REAL_GIT" "$@"
+`,
+				{ mode: 0o755 },
+			);
+			vi.stubEnv("PI_TEST_REAL_GIT", realGit);
+			vi.stubEnv("PATH", `${bin}:${process.env.PATH ?? ""}`);
+
+			const refs = await runGitRefs(bh.tempCwd);
+			expect(refs.worktrees.find((worktree) => worktree.path === linkedPath)).toMatchObject({
+				oid: detached,
+				branch: null,
+				current: false,
+			});
+			const log = await runGitHistory(bh.tempCwd, { scope: "all" });
+			expect(log.commits.map((commit) => commit.oid)).toContain(detached);
+		},
+	);
 
 	it("names a detached HEAD and keeps an unborn repository an empty value", async () => {
 		await withConnection(async (clientWs, frames) => {

@@ -115,9 +115,8 @@ async function historyRoots(directory: string, scope: GitHistoryScope, ref: stri
 	const roots = ["--branches", "--tags"];
 	// A detached HEAD is neither a branch nor a tag, so it needs its own root.
 	if (head !== null) roots.push(head.oid);
-	const worktrees = await execGitCapped(["worktree", "list", "--porcelain", "-z"], directory, MAX_GIT_WORKTREE_BYTES);
-	if (worktrees.truncated) throw new Error("Too many worktrees to list");
-	for (const worktree of parseWorktrees(worktrees.output, null)) {
+	const worktrees = await readWorktreeOutput(directory);
+	for (const worktree of parseWorktrees(worktrees.output, null, worktrees.separator)) {
 		if (worktree.oid !== null) roots.push(worktree.oid);
 	}
 	return roots;
@@ -195,16 +194,46 @@ function currentWorktreePath(directory: string): string {
 	}
 }
 
-/** Parse `git worktree list --porcelain -z`: NUL-terminated lines, one blank
- * line between records. `HEAD` is absent only for a malformed record; a
+/** Git versions without `worktree list -z` reject the switch with an
+ * unknown-switch error and print the worktree usage. Other failures (not a
+ * repository, timeout) must not trigger a second spawn. */
+function isUnknownSwitch(error: unknown): boolean {
+	return error instanceof Error && /unknown (?:switch|option)|usage: git worktree/i.test(error.message);
+}
+
+/** Run `git worktree list --porcelain`, preferring NUL-separated records where
+ * git supports `-z` and falling back to the line-based porcelain output on
+ * older git. */
+async function readWorktreeOutput(directory: string): Promise<{ output: string; separator: "\0" | "\n" }> {
+	const withNul = await execGitCapped(["worktree", "list", "--porcelain", "-z"], directory, MAX_GIT_WORKTREE_BYTES)
+		.then((result) => ({ result, separator: "\0" as const }))
+		.catch((error: unknown) => {
+			if (!isUnknownSwitch(error)) throw error;
+			return null;
+		});
+	const { result, separator } = withNul ?? {
+		result: await execGitCapped(["worktree", "list", "--porcelain"], directory, MAX_GIT_WORKTREE_BYTES),
+		separator: "\n" as const,
+	};
+	if (result.truncated) throw new Error("Too many worktrees to list");
+	return { output: result.output, separator };
+}
+
+/** Parse `git worktree list --porcelain` output: NUL-terminated lines when
+ * `-z` is available, otherwise newline-terminated lines with a blank line
+ * between records. Only the `worktree` path can contain a newline, so in the
+ * line-based form an unrecognized line before the record's first field is a
+ * continuation of the path. `HEAD` is absent only for a malformed record; a
  * detached checkout states `detached` instead of a branch, and a bare
  * repository states `bare`. */
-function parseWorktrees(output: string, currentPath: string | null): GitWorktree[] {
+function parseWorktrees(output: string, currentPath: string | null, separator: "\0" | "\n"): GitWorktree[] {
 	const worktrees: GitWorktree[] = [];
 	let record: { path?: string; oid?: string; branch?: string | null; bare?: boolean } = {};
+	let pathOpen = false;
 	const flush = () => {
 		if (record.path === undefined) {
 			record = {};
+			pathOpen = false;
 			return;
 		}
 		let path = record.path;
@@ -221,17 +250,49 @@ function parseWorktrees(output: string, currentPath: string | null): GitWorktree
 			current: currentPath !== null && path === currentPath,
 		});
 		record = {};
+		pathOpen = false;
 	};
-	for (const line of output.split("\0")) {
+	for (const line of output.split(separator)) {
 		if (line === "") {
+			if (separator === "\n" && pathOpen) {
+				record.path = `${record.path!}\n`;
+				continue;
+			}
 			flush();
 			continue;
 		}
-		if (line.startsWith("worktree ")) record.path = line.slice("worktree ".length);
-		else if (line.startsWith("HEAD ")) record.oid = line.slice("HEAD ".length);
-		else if (line.startsWith("branch ")) record.branch = line.slice("branch ".length).replace(/^refs\/heads\//, "");
-		else if (line === "detached") record.branch = null;
-		else if (line === "bare") record.bare = true;
+		if (line.startsWith("worktree ")) {
+			if (separator === "\n" && pathOpen) {
+				record.path = `${record.path!}\n${line}`;
+				continue;
+			}
+			if (record.path !== undefined) flush();
+			record.path = line.slice("worktree ".length);
+			pathOpen = true;
+			continue;
+		}
+		if (line.startsWith("HEAD ")) {
+			record.oid = line.slice("HEAD ".length);
+			pathOpen = false;
+		} else if (line.startsWith("branch ")) {
+			record.branch = line.slice("branch ".length).replace(/^refs\/heads\//, "");
+			pathOpen = false;
+		} else if (line === "detached") {
+			record.branch = null;
+			pathOpen = false;
+		} else if (line === "bare") {
+			record.bare = true;
+			pathOpen = false;
+		} else if (
+			line === "locked" ||
+			line.startsWith("locked ") ||
+			line === "prunable" ||
+			line.startsWith("prunable ")
+		) {
+			pathOpen = false;
+		} else if (separator === "\n" && pathOpen) {
+			record.path = `${record.path!}\n${line}`;
+		}
 	}
 	flush();
 	return worktrees;
@@ -255,10 +316,9 @@ export async function runGitRefs(directory: string): Promise<GitRefsSnapshot> {
 			directory,
 			MAX_GIT_REFS_BYTES,
 		),
-		execGitCapped(["worktree", "list", "--porcelain", "-z"], directory, MAX_GIT_WORKTREE_BYTES),
+		readWorktreeOutput(directory),
 	]);
 	if (refs.truncated) throw new Error("Too many refs to list");
-	if (worktrees.truncated) throw new Error("Too many worktrees to list");
 	const named = parseRefs(refs.output);
 	if (head?.branch != null) {
 		for (const entry of named) {
@@ -272,5 +332,5 @@ export async function runGitRefs(directory: string): Promise<GitRefsSnapshot> {
 	} catch {
 		currentPath = currentWorktreePath(directory);
 	}
-	return { refs: named, worktrees: parseWorktrees(worktrees.output, currentPath), head };
+	return { refs: named, worktrees: parseWorktrees(worktrees.output, currentPath, worktrees.separator), head };
 }

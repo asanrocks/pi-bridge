@@ -16,6 +16,7 @@ const codingAgentSrc = fileURLToPath(new URL("../coding-agent/src/index.ts", imp
 const ISOLATED_TESTS = [
 	"test/suite/daemon-activations.test.ts", // HOME writes for project roots
 	"test/suite/git-stamp-extension.test.ts", // vi.mock("node:child_process")
+	"test/suite/history-verbs.test.ts", // PATH stub for old-git worktree fallback
 	"test/suite/web-clipboard.test.ts", // vi.stubGlobal + fake timers
 	"test/suite/worker-lifecycle.test.ts", // PI_* env writes
 	"web/**/*.test.{ts,tsx}", // document/localStorage stubs, render module mocks
