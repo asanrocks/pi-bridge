@@ -21,7 +21,9 @@
 //     losses and the dialog must not inflate the second into the first.
 //
 // `git clean -fd` deliberately omits `-x`: ignored files are not the reset's to
-// remove.
+// remove. Submodules are left out of both lists (`--ignore-submodules=all`):
+// `git reset --hard` updates the gitlink but never rewrites a submodule's
+// checkout, so counting one as a changed or lost path would overstate the reset.
 // ============================================================================
 
 import { isAbsolute } from "node:path";
@@ -221,8 +223,12 @@ export async function runGitResetPreview(directory: string, target: string): Pro
 	// ref that moves between the spawns cannot split the brief across commits.
 	const resolved = await resolveTarget(root, target);
 	const [status, changing] = await Promise.all([
-		execGitCapped(["status", "--porcelain=v1", "-z"], root, MAX_RESET_LIST_BYTES),
-		execGitCapped(["diff", "--name-status", "-z", "--no-relative", resolved], root, MAX_RESET_LIST_BYTES),
+		execGitCapped(["status", "--porcelain=v1", "-z", "--ignore-submodules=all"], root, MAX_RESET_LIST_BYTES),
+		execGitCapped(
+			["diff", "--name-status", "-z", "--no-relative", "--ignore-submodules=all", resolved],
+			root,
+			MAX_RESET_LIST_BYTES,
+		),
 	]);
 	// An unborn HEAD has no commits to lose; the reset still adopts `target`.
 	let leaving = 0;

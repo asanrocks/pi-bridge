@@ -6,7 +6,9 @@
 // on its own: a worktree that moved since the preview is refused, and the
 // refusal leaves HEAD alone.
 
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { WebSocket } from "ws";
@@ -236,6 +238,44 @@ describe("gitResetPreview / gitReset verbs", () => {
 			// The target holds the file, so the reset writes it back: the deletion
 			// in the worktree is dirt, not a lost file.
 			expect(reply.files).toEqual({ paths: ["a.txt"], changing: 1, updated: 0, removed: 0, restored: 1 });
+		});
+	});
+
+	it("ignores submodules in the changed and uncommitted lists", async () => {
+		await withConnection(async (clientWs, frames) => {
+			const bh = harnesses[0]!;
+			const { c2 } = await seedTwoCommits();
+			const sub = mkdtempSync(join(tmpdir(), "bridge-reset-sub-"));
+			try {
+				const subGit = (...args: string[]) => execFileSync("git", args, { cwd: sub }).toString().trim();
+				subGit("init", "-q", "-b", "main");
+				subGit("config", "user.email", "bridge@test");
+				subGit("config", "user.name", "Bridge Test");
+				writeFileSync(join(sub, "s.txt"), "s\n");
+				subGit("add", ".");
+				subGit("commit", "-q", "-m", "sub commit");
+				await bh.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "sub");
+				await bh.git("commit", "-q", "-m", "c3 with submodule");
+				// A dirty submodule checkout shows as modified in the parent status.
+				writeFileSync(join(bh.tempCwd, "sub", "s.txt"), "changed\n");
+
+				const reply = await call(clientWs, frames, "p8", {
+					verb: "gitResetPreview",
+					directory: bh.tempCwd,
+					target: c2,
+				});
+				expect(reply.ok).toBe(true);
+				// The submodule gitlink is added after c2 but left out; .gitmodules
+				// is an ordinary tracked file the reset removes.
+				expect(reply.files).toEqual({ paths: [".gitmodules"], changing: 1, updated: 0, removed: 1, restored: 0 });
+				expect(reply.uncommitted).toEqual({
+					staged: { paths: [], count: 0 },
+					unstaged: { paths: [], count: 0 },
+					untracked: { paths: [], count: 0 },
+				});
+			} finally {
+				rmSync(sub, { recursive: true, force: true });
+			}
 		});
 	});
 
