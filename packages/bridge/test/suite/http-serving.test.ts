@@ -5,17 +5,20 @@
 // embedded (single-file binary) map — which share the routing and differ only
 // in I/O.
 
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { WebSocket } from "ws";
 import { Daemon, type DaemonOptions } from "../../src/host/index.ts";
 
 interface Reply {
 	status: number | undefined;
 	contentType: string | undefined;
 	cacheControl: string | undefined;
+	location: string | undefined;
 	body: string;
 }
 
@@ -60,6 +63,7 @@ function request(port: number, path: string): Promise<Reply> {
 					status: res.statusCode,
 					contentType: res.headers["content-type"],
 					cacheControl: res.headers["cache-control"],
+					location: res.headers.location,
 					body,
 				});
 			});
@@ -84,6 +88,81 @@ const addressRoutes = (pid: string) => [
 ];
 
 describe("HTTP serving", () => {
+	it("mounts the embedded shell, assets, manifest and browser socket at the configured path", async () => {
+		const agentDir = makeTempDir("mount-agent");
+		mkdirSync(join(agentDir, "bridge"));
+		writeFileSync(join(agentDir, "bridge", "settings.json"), '{"basePath":"/tools/pi"}');
+		const port = await startDaemon({
+			port: 0,
+			agentDir,
+			workerModes: [],
+			webRoot: makeTempDir("mount-web"),
+			embeddedAssets: {
+				"index.html": readFileSync(new URL("../../web/index.html", import.meta.url)).toString("base64"),
+				"manifest.webmanifest": readFileSync(
+					new URL("../../web/public/manifest.webmanifest", import.meta.url),
+				).toString("base64"),
+				"assets/app.js": Buffer.from("app").toString("base64"),
+			},
+		});
+		expect(await request(port, "/tools/pi?x=1")).toMatchObject({ status: 308, location: "/tools/pi/?x=1" });
+		for (const path of ["/", "/tools/pi2/", "/assets/app.js", "/tools/pi/assets/missing.js"]) {
+			expect((await request(port, path)).status, path).toBe(404);
+		}
+		for (const route of [...addressRoutes("pi"), "/index.html"]) {
+			const shell = await request(port, `/tools/pi${route}`);
+			expect(shell.body, route).toContain('<base href="/tools/pi/">');
+			expect(shell.cacheControl).toBe("no-cache");
+		}
+		expect(await request(port, "/tools/pi/assets/app.js?v=2")).toMatchObject({
+			status: 200,
+			body: "app",
+			cacheControl: expect.stringContaining("immutable"),
+		});
+		const manifest = await request(port, "/tools/pi/manifest.webmanifest");
+		expect(JSON.parse(manifest.body)).toMatchObject({
+			id: "/tools/pi/",
+			start_url: "/tools/pi/",
+			scope: "/tools/pi/",
+			icons: expect.arrayContaining([expect.objectContaining({ src: "/tools/pi/icons/pi-192.png" })]),
+		});
+		const origin = `ws://127.0.0.1:${port}`;
+		const ws = new WebSocket(`${origin}/tools/pi/`);
+		try {
+			await once(ws, "open");
+		} finally {
+			ws.close();
+		}
+		for (const path of ["/", "/tools/pi2/", "/tools/pi/project"]) {
+			const rejected = new WebSocket(origin + path);
+			await expect(once(rejected, "open")).rejects.toThrow(/Unexpected server response/);
+		}
+	});
+
+	it("lets an explicit listener path override the file, including a return to root", async () => {
+		const agentDir = makeTempDir("override-agent");
+		mkdirSync(join(agentDir, "bridge"));
+		writeFileSync(join(agentDir, "bridge", "settings.json"), '{"basePath":"/other"}');
+		const webRoot = makeTempDir("override-web");
+		writeFileSync(join(webRoot, "index.html"), '<head><base href="/"></head>');
+		mkdirSync(join(webRoot, "assets"));
+		for (const basePath of ["/pi/", "/"]) {
+			const port = await startDaemon({ port: 0, agentDir, workerModes: [], webRoot, basePath });
+			expect((await request(port, `${basePath}p/a/b`)).body).toContain(`<base href="${basePath}">`);
+			expect((await request(port, `${basePath}assets/../../escape`)).status).toBe(403);
+		}
+	});
+
+	it("rejects invalid paths before binding instead of silently serving the root", async () => {
+		const agentDir = makeTempDir("invalid-agent");
+		mkdirSync(join(agentDir, "bridge"));
+		writeFileSync(join(agentDir, "bridge", "settings.json"), '{"basePath":42}');
+		await expect(startDaemon({ agentDir, workerModes: [] })).rejects.toThrow(/basePath in/);
+		for (const basePath of ["", "pi", "//host", "/a//b", "/./", "/a/..", "/%2f", "/a?b", "/a#b", '/a"b', "/a\\b"]) {
+			await expect(startDaemon({ agentDir, workerModes: [], basePath })).rejects.toThrow(/--base-path/);
+		}
+	});
+
 	it("serves the shell for addresses and files for resources from the disk web root", async () => {
 		const project = makeTempDir("disk-proj");
 		const webRoot = makeTempDir("disk-web");

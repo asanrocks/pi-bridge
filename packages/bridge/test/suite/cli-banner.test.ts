@@ -8,6 +8,11 @@ import { bannerLines } from "../../src/cli-banner.ts";
 const WEB = "http://localhost:33339";
 
 describe("startup banner", () => {
+	it("keeps a mount before the encoded Project and the auth fragment", () => {
+		const lines = bannerLines({ role: "daemon", projects: ["a #b"], web: `${WEB}/pi`, authPassword: "a&b" });
+		expect(lines).toContain(`Visit: ${WEB}/pi/a%20%23b/@latest#auth=a%26b`);
+	});
+
 	it("names the role, its Projects, and the scoped @latest address", () => {
 		const lines = bannerLines({
 			role: "worker (connected to unix:/home/hugh/.pi/bridge.sock)",

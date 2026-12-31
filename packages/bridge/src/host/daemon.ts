@@ -23,6 +23,7 @@ import { TrafficLogger } from "./logger.ts";
 import { setDaemonTitle } from "./process-title.ts";
 import { createQueuePublication, type QueuePublication } from "./queue-publication/index.ts";
 import { bindWorkerCommands } from "./session-commands.ts";
+import { resolveBasePath } from "./settings.ts";
 import { buildProjects } from "./storage/index.ts";
 import { createTextPolishProvider, TEXT_POLISH_IDENTITY_ENV, type TextPolishProvider } from "./text-polish.ts";
 import { Connection, type DaemonVerbs } from "./transport/index.ts";
@@ -63,6 +64,8 @@ const AUTH_TIMEOUT_MS = 30_000;
 export interface DaemonOptions {
 	agentDir?: string;
 	port?: number;
+	/** URL path for the browser app and socket. Overrides bridge/settings.json. */
+	basePath?: string;
 	webRoot?: string;
 	logPath?: string;
 	/** When set, browser sockets must answer the plaintext password challenge
@@ -116,6 +119,7 @@ export class Daemon {
 	/** The dial-in registration listener, when one was requested. */
 	private registrationSocket: DaemonSocket | null = null;
 	private port: number | undefined;
+	private basePath = "/";
 	private webRoot: string | undefined;
 	private assetSource!: AssetSource;
 	private staticRoots = new Set<string>();
@@ -154,6 +158,7 @@ export class Daemon {
 		this.port = options.port;
 		this.webRoot = options.webRoot;
 		this.agentDir = options.agentDir ?? getAgentDir();
+		this.basePath = resolveBasePath(this.agentDir, options.basePath);
 		this.authPasswordValue = options.authPassword ?? null;
 		this.devMode = options.dev ?? false;
 
@@ -377,12 +382,10 @@ export class Daemon {
 		return { port: addr.port, host: addr.address };
 	}
 
-	/** The browser base URL to show a human, or null before the listener binds.
-	 * The listener serves pages and Worker protocol upgrades on one port, so this
-	 * is also the address of the WebSocket surface. */
+	/** The banner appends a slash-led alias to this URL, also advertised by discovery. */
 	get webUrl(): string | null {
 		const addr = this.address;
-		return addr === null ? null : `http://localhost:${addr.port}`;
+		return addr === null ? null : `http://localhost:${addr.port}${this.basePath.slice(0, -1)}`;
 	}
 
 	/** The password browser sockets must present, or null when auth is off.
@@ -717,7 +720,11 @@ export class Daemon {
 			return;
 		}
 		res.writeHead(200, { "Content-Type": "text/html", "Cache-Control": "no-cache" });
-		res.end(shell.content);
+		res.end(
+			this.basePath === "/"
+				? shell.content
+				: shell.content.toString("utf8").replace('<base href="/">', `<base href="${this.basePath}">`),
+		);
 	}
 
 	/** Probe whether a port is available on :: by creating a temporary listener. */
@@ -734,8 +741,22 @@ export class Daemon {
 	}
 
 	private async startServer(): Promise<void> {
+		const prefix = this.basePath.slice(0, -1);
 		this.httpServer = createServer((req, res) => {
-			const path = req.url?.split("?")[0] || "/";
+			const url = req.url ?? "/";
+			const pathname = url.split("?", 1)[0] || "/";
+			if (pathname === prefix) {
+				res.writeHead(308, { Location: this.basePath + url.slice(pathname.length) });
+				res.end();
+				return;
+			}
+			if (!pathname.startsWith(this.basePath)) {
+				res.writeHead(404);
+				res.end("Not found");
+				return;
+			}
+			// Keep the address encoded. Only the browser decodes Project and stem segments.
+			const path = pathname.slice(prefix.length);
 			const first = path.split("/")[1] ?? "";
 
 			// Paths under the asset surface are resources: a miss is a 404, and
@@ -743,7 +764,7 @@ export class Daemon {
 			// check before any read (architecture.md §2, the security-boundary rule). Everything
 			// else is a client address — hand back the shell and let the SPA route
 			// it (architecture.md §2).
-			if (first === "" || !this.staticRoots.has(first)) {
+			if (path === "/index.html" || first === "" || !this.staticRoots.has(first)) {
 				this.serveShell(res);
 				return;
 			}
@@ -772,18 +793,20 @@ export class Daemon {
 			// and saves the refetch, and a real icon change ships under a new name.
 			if (path.startsWith("/assets/")) headers["Cache-Control"] = "public, max-age=31536000, immutable";
 			else if (path.startsWith("/icons/")) headers["Cache-Control"] = "public, max-age=86400";
-			else if (
-				path === "/index.html" ||
-				path === "/sw.js" ||
-				path === "/manifest.webmanifest" ||
-				path === "/favicon.svg"
-			)
+			else if (path === "/sw.js" || path === "/manifest.webmanifest" || path === "/favicon.svg")
 				headers["Cache-Control"] = "no-cache";
 			res.writeHead(200, headers);
-			res.end(read.content);
+			// The manifest's root-relative URLs include the app id, which resolves
+			// against the origin even when the manifest lives in a subdirectory.
+			if (prefix && path === "/manifest.webmanifest") {
+				const manifest = read.content.toString("utf8");
+				res.end(manifest.replace(/("(?:id|start_url|scope|src)"\s*:\s*")\//g, `$1${this.basePath}`));
+			} else {
+				res.end(read.content);
+			}
 		});
 
-		const wss = new WebSocketServer({ server: this.httpServer });
+		const wss = new WebSocketServer({ server: this.httpServer, path: this.basePath });
 		this.wss = wss;
 
 		wss.on("connection", (ws: WebSocket) => {

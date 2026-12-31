@@ -252,6 +252,11 @@ browser zoom menu remain the desktop paths.
 
 ### Launcher and Project home
 
+URLs here are relative to the deployment root. With a base path of `/pi`,
+the Latest button opens `/pi/@latest`. The browser keeps compose drafts,
+Project home model selections and sidebar folder expansion separate for
+each deployment, even when Project names coincide.
+
 The global launcher at `/` lists configured Projects with their working
 directories and, below them, the queue: every Inbox and Later Session, in the
 daemon's queue order (Inbox → Later, each group most recently placed first).

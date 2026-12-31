@@ -23,6 +23,13 @@ function error(argv: string[]): string {
 }
 
 describe("cli role model", () => {
+	it("leaves the base path to settings unless the daemon flag is present", () => {
+		expect(config([]).basePath).toBeUndefined();
+		expect(config(["--base-path=/tools/pi"]).basePath).toBe("/tools/pi");
+		expect(config(["--base-path", "/"]).basePath).toBe("/");
+		expect(error(["--base-path"])).toContain("--base-path needs a value");
+	});
+
 	it("defaults to auto on the discovery socket", () => {
 		const parsed = config([]);
 		expect(parsed.mode).toBe("auto");

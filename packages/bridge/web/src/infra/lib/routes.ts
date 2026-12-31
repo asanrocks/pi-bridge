@@ -25,6 +25,8 @@
 // writes a real one. Unknown or malformed aliases fall back to `/`.
 // ============================================================================
 
+import { BASE_PATH } from "./basePath.ts";
+
 /** Alias charset — a narrower shape than Project ids, which may be any
  * non-empty, non-relative segment that does not begin with `@`. */
 const ALIAS_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -37,7 +39,11 @@ export type Route =
 	| { kind: "session"; projectId: string; stem: string };
 
 export function parseRoute(pathname: string): Route {
-	const parts = pathname.split("/").filter((p) => p !== "");
+	if (!pathname.startsWith(BASE_PATH)) return { kind: "launcher" };
+	const parts = pathname
+		.slice(BASE_PATH.length)
+		.split("/")
+		.filter((p) => p !== "");
 	if (parts.length === 0) return { kind: "launcher" };
 	let segments: string[];
 	try {
@@ -75,22 +81,22 @@ function encodeSegment(segment: string): string {
 }
 
 export function launcherPath(): string {
-	return "/";
+	return BASE_PATH;
 }
 
 /** The alias URL keeps its literal sigil: `@` is a legal path character and
  * stays outside the encoded Project-id charset. */
 export function aliasPath(alias: string, projectId: string | null = null): string {
-	return projectId === null ? `/@${alias}` : `/${encodeSegment(projectId)}/@${alias}`;
+	return projectId === null ? `${BASE_PATH}@${alias}` : `${projectPath(projectId)}/@${alias}`;
 }
 
 export function projectPath(projectId: string): string {
-	return `/${encodeSegment(projectId)}`;
+	return BASE_PATH + encodeSegment(projectId);
 }
 
 export function sessionPath(projectId: string, stem: string): string {
 	const encoded = stem.split("/").map(encodeSegment).join("/");
-	return `/${encodeSegment(projectId)}/${encoded}`;
+	return `${projectPath(projectId)}/${encoded}`;
 }
 
 /** Write the address into the URL without a history entry (architecture.md §2). */

@@ -7,6 +7,7 @@
 // ============================================================================
 
 import { useCallback, useEffect, useState } from "react";
+import { storageKey } from "../../infra/lib/basePath.ts";
 import {
 	advanceReveal,
 	DEFAULT_FOLDER_STATE,
@@ -18,7 +19,7 @@ import {
 	toggleFolded,
 } from "./foldState.ts";
 
-const LS_FOLDERS_KEY = "pi-bridge:sidebar-folders";
+const LS_FOLDERS_KEY = storageKey("pi-bridge:sidebar-folders");
 
 export type { FolderReveal, FolderState } from "./foldState.ts";
 

@@ -16,6 +16,7 @@ import { describe, expect, it } from "vitest";
 const swSource = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../web/public/sw.js"), "utf8");
 
 interface FakeClient {
+	url: string;
 	focused: number;
 	messages: unknown[];
 	focus: () => Promise<void>;
@@ -29,10 +30,11 @@ interface ClickHarness {
 	clients: FakeClient[];
 }
 
-function loadClickHarness({ withClient }: { withClient: boolean }): ClickHarness {
+function loadClickHarness({ withClient, basePath = "/" }: { withClient: boolean; basePath?: string }): ClickHarness {
 	const listeners: Record<string, (event: unknown) => void> = {};
 	const openedWindows: string[] = [];
 	const client: FakeClient = {
+		url: `http://localhost:8080${basePath}proj/stem`,
 		focused: 0,
 		messages: [],
 		focus() {
@@ -45,6 +47,7 @@ function loadClickHarness({ withClient }: { withClient: boolean }): ClickHarness
 	};
 	const clients = withClient ? [client] : [];
 	const self = {
+		registration: { scope: `http://localhost:8080${basePath}` },
 		location: { origin: "http://localhost:8080" },
 		addEventListener: (type: string, fn: (event: unknown) => void) => {
 			listeners[type] = fn;
@@ -84,6 +87,15 @@ function loadClickHarness({ withClient }: { withClient: boolean }): ClickHarness
 }
 
 describe("sw notificationclick", () => {
+	it("ignores unrelated windows and opens the Session under the worker scope", async () => {
+		const h = loadClickHarness({ withClient: true, basePath: "/pi/" });
+		h.clients[0].url = "http://localhost:8080/pi2/project";
+		await h.click({ projectId: "a b", stem: "x/y z" });
+		expect(h.clients[0].focused).toBe(0);
+		expect(h.clients[0].messages).toEqual([]);
+		expect(h.openedWindows).toEqual(["/pi/a%20b/x/y%20z"]);
+	});
+
 	it("focuses an open client and hands it the Session address", async () => {
 		const h = loadClickHarness({ withClient: true });
 		await h.click({ projectId: "acme", stem: "work/review" });

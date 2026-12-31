@@ -162,6 +162,15 @@ pi-bridge --mode=worker       register this invocation's Projects, fail if no da
 pi-bridge --daemon <ws-url>   register with a remote daemon (worker role)
 ```
 
+To serve the app at `https://xyz.com/pi/`, start the Daemon with
+`pi-bridge --base-path /pi` or set `basePath` in
+[`bridge/settings.json`](#bridge-settings-and-model-visibility). Forward
+`/pi` and `/pi/…` unchanged through the reverse proxy, including WebSocket
+upgrades at `/pi/`. The Daemon redirects `/pi` to `/pi/` with HTTP 308,
+preserves the query and returns 404 for HTTP paths outside the mount.
+The banner and local discovery include the prefix. Joining an existing
+Daemon uses its listener settings.
+
 Browser authentication is optional: `--auth` generates a fresh random password
 per daemon start, and `--auth=<password>` uses the supplied one. The daemon
 challenges every browser WebSocket and creates the Connection only after the
@@ -1630,9 +1639,25 @@ lifetime (20s) rather than the five-second read lifetime.
 
 ### Bridge settings and model visibility
 
-The daemon reads `<agentDir>/bridge/settings.json` on each `getDaemonInfo`
-(ADR 15). It is a bridge-owned preferences file, separate from pi's
-`settings.json`, so bridge needs no pi setter. Its `visibleModels` field is an
+Bridge reads `<agentDir>/bridge/settings.json` (ADR 15), separate from pi's
+own settings. The default location is `~/.pi/agent/bridge/settings.json`.
+`--agent-dir` selects a different agent directory. A missing, unreadable
+or malformed file supplies no settings.
+
+```json
+{
+  "basePath": "/pi",
+  "visibleModels": ["deepseek/*"]
+}
+```
+
+The Daemon reads `basePath` once at startup. Restart it to apply changes.
+`--base-path` takes precedence, including an explicit `/` to serve at the
+default root. A path must begin with `/` and may have one trailing slash.
+Each segment must contain only ASCII letters, digits or `-._~`. Empty
+segments, `.` and `..` are invalid. An invalid value prevents startup.
+
+The Worker reads `visibleModels` on each `getDaemonInfo`. This field is an
 array of canonical `provider/modelId` minimatch patterns, matched
 case-insensitively against the full `provider/modelId` reference. `/` is a path
 separator, so `*` stays within a segment and `**` crosses them: `deepseek/*`
@@ -1720,8 +1745,13 @@ is generated into `dist/.bundle/` at bundle time and the bundle redirects the
 overwrites the compiled stubs: a later `npm run dev` keeps serving its fresh
 `dist/web` rather than a stale copy of the binary's bundle. `npm run dev`
 passes `--web-root dist/web` explicitly, and the daemon warns at startup when
-embedded assets shadow a disk build. The HTTP routing is identical for both
-sources; only the I/O differs. A request whose first path segment is a top-level entry
+embedded assets shadow a disk build. Both sources use the same HTTP routing.
+The Daemon strips the base path once without decoding the address. It sets
+the shell's `<base href>` and the manifest's root-relative URLs at request
+time, so one web build works at every mount. The browser WebSocket accepts
+upgrades only at the slash-terminated base path.
+
+A request whose first remaining path segment is a top-level entry
 of the asset surface (a build output name, plus vite's `assets/`) is a
 resource: a miss is a 404, and a traversal under the root is rejected by the
 source's containment check before any read. Every other path is a client

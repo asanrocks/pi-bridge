@@ -20,10 +20,11 @@
 
 import { useEffect, useRef } from "react";
 import { isAppReloadInFlight } from "../infra/lib/appUpgrade.ts";
+import { storageKey } from "../infra/lib/basePath.ts";
 import { getStore } from "../infra/state/index.ts";
 import { useStore } from "../infra/state/react.ts";
 
-const DRAFT_PREFIX = "pi-bridge:draft:";
+const DRAFT_PREFIX = storageKey("pi-bridge:draft:");
 
 /** The localStorage slot for the current address, or null when none. */
 function draftKey(state: {

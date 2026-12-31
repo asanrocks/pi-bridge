@@ -27,6 +27,7 @@ import type {
 	RpcReplyOutcomeFor,
 } from "../../../../src/model/index.ts";
 import { findNextModel } from "../../../../src/model/index.ts";
+import { storageKey } from "../../infra/lib/basePath.ts";
 import { browserMemoryOf, getStore } from "../../infra/state/index.ts";
 import { useStore } from "../../infra/state/react.ts";
 import { ComposeCard } from "./ComposeCard.tsx";
@@ -37,7 +38,7 @@ import { clampToSupportedLevels } from "./thinkingLevels.ts";
 import { useComposeCapabilities } from "./useComposeCapabilities.ts";
 import { useDictation } from "./useDictation.ts";
 
-const MODEL_KEY_PREFIX = "pi-bridge:home-model:";
+const MODEL_KEY_PREFIX = storageKey("pi-bridge:home-model:");
 
 /** The persisted pre-session choice for one Project: a model plus an optional
  * thinking level. */

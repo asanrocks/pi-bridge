@@ -38,7 +38,7 @@ import {
 import { commit, date, piCore, version } from "./version.ts";
 
 const USAGE = `Usage: pi-bridge [--mode=auto|daemon|worker] [--socket <path>] [--daemon <ws-url>]
-                 [--allow <[id=]dir>]... [--port <port>] [--web-root <dir>]
+                 [--allow <[id=]dir>]... [--port <port>] [--base-path <path>] [--web-root <dir>]
                  [--log <path>] [--auth[=<password>]] [--dev] [--agent-dir <dir>] [--no-process-title]
 
 Options:
@@ -47,11 +47,12 @@ Options:
   --daemon <ws-url>          Remote daemon to register with (implies worker mode)
   --allow <[id=]dir>         Project to serve (repeatable; worker role)
   --port <port>              Web listener port (daemon role)
+  --base-path <path>         Web URL prefix, e.g. /pi (overrides bridge/settings.json basePath, default /)
   --web-root <dir>           Serve web assets from a directory
   --log <path>               Record WebSocket traffic as JSONL
   --auth[=<password>]        Require a password on browser connections; generate one if omitted
   --dev                      Enable the browser console relay
-  --agent-dir <dir>          pi agent directory for the Worker role
+  --agent-dir <dir>          pi agent directory for bridge settings and the Worker
   --no-process-title         Keep the process title fixed instead of reporting role
                              and Session state (see PI_BRIDGE_PROCESS_TITLE)
   -v, --version              Print versions
@@ -196,6 +197,7 @@ async function startDaemon(config: CliConfig): Promise<void> {
 		dev: config.dev,
 		registrationSocketPath: config.socketPath,
 		...(config.port !== undefined ? { port: config.port } : {}),
+		...(config.basePath !== undefined ? { basePath: config.basePath } : {}),
 		...(config.webRoot !== undefined ? { webRoot: config.webRoot } : {}),
 		...(config.logPath !== undefined ? { logPath: config.logPath } : {}),
 		...(authPassword !== undefined ? { authPassword } : {}),

@@ -22,8 +22,9 @@
 
 import type { CacheEntryRecord, EntryCacheStore, SessionStatusHint } from "../../../../src/model/index.ts";
 import { decodeCacheRecords, InMemoryEntryCacheStore } from "../../../../src/model/index.ts";
+import { storageKey } from "../lib/basePath.ts";
 
-const DB_NAME = "pi-bridge-cache";
+const DB_NAME = storageKey("pi-bridge-cache");
 const ENTRIES_STORE = "entries";
 const SESSIONS_STORE = "sessions";
 /** Bump to invalidate every cached session (projection or format change). */
