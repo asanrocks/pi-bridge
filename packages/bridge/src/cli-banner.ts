@@ -49,5 +49,5 @@ export function bannerLines(info: BannerInput): string[] {
  * none yet) use the root form, which spans Projects. */
 function latestPath(projects: readonly string[]): string {
 	const only = projects.length === 1 ? projects[0] : undefined;
-	return only === undefined ? "/@latest" : `/${only}/@latest`;
+	return only === undefined ? "/@latest" : `/${encodeURIComponent(only)}/@latest`;
 }

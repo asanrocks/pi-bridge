@@ -77,7 +77,9 @@ The daemon enforces the important ownership rules at its boundaries:
   collection is in flight.
 - A durable `sessionId` cannot be claimed by two Project/stem addresses.
 
-The browser navigates by URL:
+The browser navigates by URL relative to the Daemon's configured base path.
+For example, with `basePath` set to `/pi`, the launcher is `/pi/` and the
+Session at `/pi/demo/work/review` has Project id `demo` and stem `work/review`.
 
 ```text
 /                              launcher and the global queue

@@ -24,8 +24,11 @@
 // clients.claim(): take control of the loading page immediately, so
 // navigator.serviceWorker.controller is set on first visit without a
 // reload — the page can then route notifications through this SW.
-const SHELL_CACHE = "pi-bridge-shell-v1";
-const SHELL_KEY = "/index.html";
+const BASE_PATH = new URL(self.registration.scope).pathname;
+// CacheStorage spans the origin. Match storageKey() in the page's upgrade path.
+const CACHE_PREFIX = BASE_PATH === "/" ? "pi-bridge-shell-v" : `${BASE_PATH}:pi-bridge-shell-v`;
+const SHELL_CACHE = `${CACHE_PREFIX}1`;
+const SHELL_KEY = `${BASE_PATH}index.html`;
 
 self.addEventListener("install", () => self.skipWaiting());
 
@@ -33,7 +36,10 @@ self.addEventListener("activate", (event) => {
 	event.waitUntil(
 		caches
 			.keys()
-			.then((names) => Promise.all(names.filter((name) => name !== SHELL_CACHE).map((name) => caches.delete(name))))
+			.then((names) => {
+				const old = names.filter((name) => name.startsWith(CACHE_PREFIX) && name !== SHELL_CACHE);
+				return Promise.all(old.map((name) => caches.delete(name)));
+			})
 			.then(() => self.clients.claim()),
 	);
 });
@@ -49,7 +55,7 @@ self.addEventListener("activate", (event) => {
 function sessionUrl(projectId, stem) {
 	if (typeof projectId !== "string" || typeof stem !== "string" || projectId === "" || stem === "") return null;
 	const path = stem.split("/").map(encodeURIComponent).join("/");
-	return `/${encodeURIComponent(projectId)}/${path}`;
+	return `${BASE_PATH}${encodeURIComponent(projectId)}/${path}`;
 }
 
 self.addEventListener("notificationclick", (event) => {
@@ -58,7 +64,7 @@ self.addEventListener("notificationclick", (event) => {
 	event.waitUntil(
 		(async () => {
 			const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-			const client = clients.find((c) => "focus" in c);
+			const client = clients.find((c) => "focus" in c && c.url.startsWith(self.registration.scope));
 			if (client) {
 				await client.focus();
 				client.postMessage({
@@ -80,7 +86,7 @@ self.addEventListener("notificationclick", (event) => {
 function fetchPolicy(request, deps) {
 	if (request.method !== "GET") return null;
 	const url = new URL(request.url);
-	if (url.origin !== self.location.origin) return null;
+	if (url.origin !== self.location.origin || !url.pathname.startsWith(BASE_PATH)) return null;
 
 	if (request.mode === "navigate") {
 		return deps.fetch(request).then((response) => {
@@ -101,7 +107,7 @@ function fetchPolicy(request, deps) {
 		);
 	}
 
-	if (url.pathname.startsWith("/assets/")) {
+	if (url.pathname.startsWith(`${BASE_PATH}assets/`)) {
 		return deps.caches.open(SHELL_CACHE).then((cache) =>
 			cache.match(request).then((hit) => {
 				if (hit) return hit;

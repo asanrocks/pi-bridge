@@ -1,5 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { BASE_PATH } from "../infra/lib/basePath.ts";
 import { initZoom, installZoomGestures } from "../infra/lib/zoom.ts";
 import { App } from "./App.tsx";
 import "./index.css";
@@ -26,5 +27,5 @@ installZoomGestures();
 // secure-context-only (localhost counts) and failure is non-fatal — the
 // document Notification() constructor remains the fallback.
 if ("serviceWorker" in navigator) {
-	navigator.serviceWorker.register("/sw.js").catch(() => {});
+	navigator.serviceWorker.register(`${BASE_PATH}sw.js`).catch(() => {});
 }

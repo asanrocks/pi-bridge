@@ -20,11 +20,12 @@
 // ============================================================================
 
 import type { BuildStamp } from "../../../../src/model/index.ts";
+import { appWorker, storageKey } from "./basePath.ts";
 
 let reloadInFlight = false;
 
 /** The Daemon build a boot reload was already attempted for. */
-const RELOAD_CLAIM_KEY = "pi-bridge:build-reload";
+const RELOAD_CLAIM_KEY = storageKey("pi-bridge:build-reload");
 
 /** The worker refresh is best-effort and bounded: a slow or offline update check
  * must not hold the reload the user asked for. */
@@ -73,7 +74,7 @@ export function clearReloadClaim(): void {
 }
 
 async function updateServiceWorker(): Promise<void> {
-	const registration = await navigator.serviceWorker?.getRegistration().catch(() => undefined);
+	const registration = await appWorker().catch(() => undefined);
 	if (registration === undefined) return;
 	await Promise.race([
 		registration.update().catch(() => undefined),
@@ -83,8 +84,9 @@ async function updateServiceWorker(): Promise<void> {
 
 async function clearCaches(): Promise<void> {
 	try {
+		const prefix = storageKey("pi-bridge-shell-v");
 		const names = await caches.keys();
-		await Promise.all(names.map((name) => caches.delete(name)));
+		await Promise.all(names.filter((name) => name.startsWith(prefix)).map((name) => caches.delete(name)));
 	} catch {
 		// No Cache API (or it refused): nothing of ours to clear.
 	}

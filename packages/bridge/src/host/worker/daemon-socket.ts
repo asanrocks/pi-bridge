@@ -151,7 +151,7 @@ export function webBaseUrlFromEndpoint(endpoint: string): string | null {
 		return null;
 	}
 	if (url.protocol !== "ws:" && url.protocol !== "wss:") return null;
-	return `${url.protocol === "wss:" ? "https:" : "http:"}//${url.host}`;
+	return `${url.protocol === "wss:" ? "https:" : "http:"}//${url.host}${url.pathname.replace(/\/$/, "")}`;
 }
 
 /** True when the path itself is a UNIX socket. `lstat` deliberately does not

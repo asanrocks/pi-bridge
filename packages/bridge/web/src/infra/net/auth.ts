@@ -1,13 +1,15 @@
 // ============================================================================
 // auth — the browser half of the optional daemon password handshake.
 //
-// The password is a plaintext bearer credential, remembered per origin in
+// The password is a plaintext bearer credential, remembered per deployment in
 // localStorage and sent on every WebSocket reconnect. A magic URL carries it in
 // the fragment (`#auth=<password>`), which browsers do not send to the server;
 // the fragment is removed with replaceState once captured.
 // ============================================================================
 
-const STORAGE_KEY = "pi-bridge:auth-password";
+import { storageKey } from "../lib/basePath.ts";
+
+const STORAGE_KEY = storageKey("pi-bridge:auth-password");
 
 /** Split an auth magic fragment out of a URL hash. Other hash parameters stay
  * in the returned `hash`; an empty result means no hash. */

@@ -177,7 +177,10 @@ describe("daemon socket probe", () => {
 	it("reports a live daemon and does not register anything", async () => {
 		const root = workdir();
 		const socketPath = testSocketPath(root, "live");
+		mkdirSync(join(root, "bridge"));
+		writeFileSync(join(root, "bridge", "settings.json"), '{"basePath":"/tools/pi/"}');
 		const daemon = await startDaemon(socketPath, root);
+		expect(daemon.webUrl).toBe(`http://localhost:${daemon.address?.port}/tools/pi`);
 
 		// The probe is the only reply a daemon sends a launcher, so it is where a
 		// joining Worker learns the address a browser should open.
@@ -191,7 +194,8 @@ describe("daemon socket probe", () => {
 
 	it("derives a remote daemon's browser address from its registration URL", () => {
 		expect(webBaseUrlFromEndpoint("ws://box:33334")).toBe("http://box:33334");
-		expect(webBaseUrlFromEndpoint("wss://box/bridge")).toBe("https://box");
+		expect(webBaseUrlFromEndpoint("wss://box/bridge")).toBe("https://box/bridge");
+		expect(webBaseUrlFromEndpoint("wss://box/tools/pi/?x=1")).toBe("https://box/tools/pi");
 		expect(webBaseUrlFromEndpoint("unix:/run/bridge.sock")).toBeNull();
 		expect(webBaseUrlFromEndpoint("http://box")).toBeNull();
 	});

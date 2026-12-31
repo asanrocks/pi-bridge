@@ -19,6 +19,7 @@
 //    the notice named, which is the whole point of a queue-wide notice.
 // ============================================================================
 
+import { appWorker, storageKey } from "./basePath.ts";
 import { notificationPermissionGranted } from "./notificationPermission.ts";
 
 /** The payload a click handler needs to open the Session. */
@@ -27,7 +28,7 @@ export interface NotificationAddress {
 	stem: string;
 }
 
-const TAG_PREFIX = "pi-bridge-turn-complete";
+const TAG_PREFIX = storageKey("pi-bridge-turn-complete");
 
 /** One tag per Session: simultaneous completions are separate notices, each
  * opening the Session it names. A single app-wide tag would make the last
@@ -51,8 +52,7 @@ export function closeUserNotification(): void {
 	activeNotifications.clear();
 	// SW-displayed notifications have no JS-side handle; close them by tag.
 	if (typeof navigator !== "undefined" && navigator.serviceWorker) {
-		navigator.serviceWorker
-			.getRegistration()
+		appWorker()
 			.then((reg) => reg?.getNotifications())
 			.then((list) => {
 				list?.forEach((n) => {
@@ -84,7 +84,7 @@ export async function notifyTurnCompletion({
 
 	// Only use the SW if one already controls the page — getRegistration()
 	// can wait on a registration that never finishes installing.
-	const swReg = navigator.serviceWorker?.controller ? await navigator.serviceWorker.getRegistration() : null;
+	const swReg = navigator.serviceWorker?.controller ? await appWorker() : null;
 	// Re-check after the async hop: a completion that arrived in the resume
 	// window (before the visibilitychange task) saw a stale hidden=true. The
 	// user is back and looking at the completed turn; a notification is noise.

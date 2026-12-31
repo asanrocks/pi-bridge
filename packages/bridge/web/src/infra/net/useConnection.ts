@@ -16,6 +16,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { BridgeClient } from "../../../../src/model/index.ts";
 import { claimBootReload, clearReloadClaim, reloadFromDaemon } from "../lib/appUpgrade.ts";
+import { BASE_PATH } from "../lib/basePath.ts";
 import { APP_BUILD } from "../lib/buildStamp.ts";
 import { parseRoute } from "../lib/routes.ts";
 import { type ConnectionState, getStore } from "../state/index.ts";
@@ -199,7 +200,7 @@ export function useConnection(): { retry: () => void; submitAuth: (password: str
 
 	const connect = useCallback(() => {
 		const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-		const wsUrl = `${protocol}//${window.location.host}`;
+		const wsUrl = `${protocol}//${window.location.host}${BASE_PATH}`;
 		const ws = new WebSocket(wsUrl);
 		wsRef.current = ws;
 

@@ -11,7 +11,9 @@
 // replace, never a correctness problem.
 // ============================================================================
 
-const LS_KEY = "pi-bridge:session-addresses";
+import { storageKey } from "../lib/basePath.ts";
+
+const LS_KEY = storageKey("pi-bridge:session-addresses");
 /** Bounded so a long-lived browser profile cannot grow this without limit. */
 const MAX_ENTRIES = 500;
 

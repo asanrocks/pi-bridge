@@ -63,6 +63,8 @@ export default defineConfig(({ mode }) => {
 	const stamp = readBuildStamp(root, { dev });
 
 	return {
+		// The Daemon supplies the deployment path in the shell's <base> element.
+		base: "./",
 		plugins: [tailwindcss(), react(), iconsPlugin(), devBuildMarkerPlugin(dev)],
 		resolve: {
 			alias: [

@@ -3,9 +3,9 @@
 //
 // One invocation takes one of three roles. The default (`auto`) joins a running
 // daemon as a Worker, or starts both in one process; the forced roles never
-// change their mind. Project configuration (`--allow`) and the agent directory
-// apply to the Worker half, the web listener (`--port`, `--web-root`, `--log`,
-// `--dev`) to the Daemon half.
+// change their mind. Project configuration (`--allow`) applies to the Worker,
+// listener options (`--port`, `--base-path`, `--web-root`, `--log`, `--dev`) to the
+// Daemon. Both read bridge settings from the agent directory.
 //
 // `--worker-serve` and `--worker-spawn` are deployment plumbing, not part of the
 // role model: the former is the entry a spawned child runs, the latter makes the
@@ -30,6 +30,7 @@ export interface CliConfig {
 	readonly remoteDaemon: string | null;
 	readonly allow: string[];
 	readonly port: number | undefined;
+	readonly basePath: string | undefined;
 	readonly webRoot: string | undefined;
 	readonly logPath: string | undefined;
 	readonly auth: AuthConfig | null;
@@ -84,6 +85,7 @@ export function parseCliArgs(argv: readonly string[], defaults: { socketPath: st
 	let socketExplicit = false;
 	let remoteDaemon: string | null = null;
 	let port: number | undefined;
+	let basePath: string | undefined;
 	let webRoot: string | undefined;
 	let logPath: string | undefined;
 	let auth: AuthConfig | null = null;
@@ -142,6 +144,13 @@ export function parseCliArgs(argv: readonly string[], defaults: { socketPath: st
 				const parsed = parsePort(raw);
 				if (typeof parsed !== "number") return { kind: "error", message: parsed.error };
 				port = parsed;
+				i++;
+				break;
+			}
+			case "--base-path": {
+				const value = nextValue(i, "--base-path");
+				if (typeof value !== "string") return { kind: "error", message: value.error };
+				basePath = value;
 				i++;
 				break;
 			}
@@ -227,6 +236,7 @@ export function parseCliArgs(argv: readonly string[], defaults: { socketPath: st
 			remoteDaemon,
 			allow,
 			port,
+			basePath,
 			webRoot,
 			logPath,
 			auth,

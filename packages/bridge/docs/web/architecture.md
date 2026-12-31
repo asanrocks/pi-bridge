@@ -1016,6 +1016,12 @@ the visible fields re-register on their own.
 
 ## Browser Persistence
 
+`storageKey` scopes the remembered password, drafts, Project preferences,
+address index, IndexedDB database, build reload marker and shell cache to
+the base path. Root deployments use the original names. This prevents key
+collisions between deployments sharing an origin. Browser permissions and
+access to storage still apply to the entire origin.
+
 `addressIndex.ts` stores a bounded localStorage map from
 `(projectId, stem)` to durable `sessionId`. The URL and Session list use the
 address, while the core/sync.md cache uses the durable id. A miss is harmless: the
@@ -1034,7 +1040,10 @@ performance only; the server Document remains authoritative.
 mobile) and the offline app shell. Its fetch handler serves navigations
 network-first — so a redeploy is picked up immediately, the shell being
 `no-cache` — falling back to the last cached shell when the daemon is down,
-and serves `/assets/*` cache-first (content-hashed, immutable). Everything
+and serves `assets/*` under its registration scope cache-first (content-hashed,
+immutable). Activation and upgrades clear only this deployment's shell
+caches. Notification clicks focus a window within the scope or open the
+Session under that base path. Everything
 else passes through untouched; the WebSocket RPC is not a fetch at all.
 Requests are discriminated by mode and URL, never by re-implementing the
 server's resource-vs-address path rule — the daemon stays the single
@@ -1047,10 +1056,10 @@ second visit onward — a first visit with the daemon down has no installed
 worker and no cached shell. The fetch policy is unit-tested by executing the
 shipped `sw.js` with stubbed `caches`/`fetch` (`test/suite/sw-fetch-policy.test.ts`).
 
-Installation metadata is part of the same asset surface. `public/manifest.webmanifest`
-is committed: `id` and `start_url` are `/` (the launch address is the launcher;
-routes are read at boot and written with `replaceState`, so an installed window
-has no browser history to lose), and `display` is `standalone`. The manifest
+Installation metadata is part of the same asset surface. The Daemon serves
+`public/manifest.webmanifest` with `id`, `start_url` and `scope` set to the
+slash-terminated base path and icon URLs under it. An installed window opens
+the launcher with `display` set to `standalone`. The manifest
 and `/favicon.svg` are served `no-cache` — a renamed app or a changed icon has
 to land on an already-installed client — while `/icons/*` are unhashed build
 output served with a day of `max-age`. The icons themselves are not committed:
@@ -1075,7 +1084,7 @@ Session's records and status hint, and the `prepared` step derives the
 contiguous prefix cursor and stages the candidate document from them (a
 cursor that does not validate means a full replace path).
 
-`draftPersistence.ts` persists only compose text, not edit drafts or image
+`useDraftGuard.ts` persists only compose text, not edit drafts or image
 payloads. An attached Session uses `s:<sessionId>`; the Project home uses
 `p:<projectId>`; the launcher has no draft scope. Restore sets the scope key
 before reading storage, and an imperative subscription writes changes to that
@@ -1085,7 +1094,13 @@ leaves the draft in memory.
 
 ## Browser Utilities and URL Model
 
-`routes.ts` defines the complete URL projection:
+The Daemon supplies the base path through the shell's `<base>` element.
+Vite emits relative asset URLs so a deep link loads the same resources as
+the launcher. `basePath.ts` reads the path from `document.baseURI` for the
+WebSocket, service worker registration and routing. For a mount at `/pi/`,
+the browser connects at `/pi/`, registers `/pi/sw.js` and opens the global
+alias at `/pi/@latest`. `routes.ts` strips the prefix before parsing and
+adds it once when writing the following routes.
 
 ```text
 /                         launcher

@@ -68,9 +68,11 @@ interface Worker {
 function loadWorker(
 	fetchImpl: (request: FakeRequest) => Promise<FakeResponse>,
 	cachesImpl: ReturnType<typeof makeCaches>,
+	basePath = "/",
 ): Worker {
 	const listeners: Record<string, (event: unknown) => void> = {};
 	const self = {
+		registration: { scope: ORIGIN + basePath },
 		location: { origin: "http://localhost:8080" },
 		addEventListener: (type: string, fn: (event: unknown) => void) => {
 			listeners[type] = fn;
@@ -122,6 +124,42 @@ const ORIGIN = "http://localhost:8080";
 // ---------------------------------------------------------------------------
 
 describe("sw fetch policy — navigations", () => {
+	it("keeps shell, asset and activation cleanup inside the deployment", async () => {
+		const deleted: string[] = [];
+		const opened: string[] = [];
+		const caches = makeCaches();
+		const scopedCaches = {
+			...caches,
+			open: (name?: string) => {
+				if (name) opened.push(name);
+				return caches.open();
+			},
+			keys: async () => [
+				"other",
+				"pi-bridge-shell-v1",
+				"/pi/:pi-bridge-shell-v0",
+				"/pi/:pi-bridge-shell-v1",
+				"/pi2/:pi-bridge-shell-v1",
+			],
+			delete: async (name: string) => deleted.push(name),
+		};
+		const worker = loadWorker(async () => makeResponse(true, "app"), scopedCaches, "/pi/");
+		const nav = { mode: "navigate" };
+		expect(fireFetch(worker, makeRequest("/pi2/a", nav))).toBeNull();
+		expect(fireFetch(worker, makeRequest("/assets/a.js"))).toBeNull();
+		await fireFetch(worker, makeRequest("/pi/p/a/b", nav));
+		await fireFetch(worker, makeRequest("/pi/assets/a.js"));
+		expect(caches.store.has("/pi/index.html")).toBe(true);
+		expect(caches.store.has(`${ORIGIN}/pi/assets/a.js`)).toBe(true);
+		expect(opened).toEqual(["/pi/:pi-bridge-shell-v1", "/pi/:pi-bridge-shell-v1"]);
+		await new Promise<void>((resolve, reject) =>
+			worker.listeners.activate({
+				waitUntil: (work: Promise<void>) => work.then(resolve, reject),
+			}),
+		);
+		expect(deleted).toEqual(["/pi/:pi-bridge-shell-v0"]);
+	});
+
 	it("serves from the network and caches the shell", async () => {
 		const caches = makeCaches();
 		let fetched = 0;
