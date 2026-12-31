@@ -34,6 +34,33 @@ export type InitialSyncFrame =
 	| { kind: "patch"; session: SessionRef; ops: PatchOp[] };
 
 // ---------------------------------------------------------------------------
+// Optional transport authentication (core/protocol.md §Optional authentication)
+//
+// These frames cross the socket before a Connection exists. They are not
+// `ServerMessage` members: BridgeClient sees only the protocol that starts
+// after `auth_ok`.
+// ---------------------------------------------------------------------------
+
+export interface AuthChallengeMessage {
+	kind: "auth_challenge";
+}
+
+export interface AuthResponseMessage {
+	kind: "auth_response";
+	password: string;
+}
+
+export interface AuthFailedMessage {
+	kind: "auth_failed";
+}
+
+export interface AuthOkMessage {
+	kind: "auth_ok";
+}
+
+export type AuthServerMessage = AuthChallengeMessage | AuthFailedMessage | AuthOkMessage;
+
+// ---------------------------------------------------------------------------
 // Wire protocol messages (core/protocol.md §Two channels on one WebSocket)
 // ---------------------------------------------------------------------------
 

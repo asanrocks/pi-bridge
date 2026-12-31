@@ -162,6 +162,16 @@ pi-bridge --mode=worker       register this invocation's Projects, fail if no da
 pi-bridge --daemon <ws-url>   register with a remote daemon (worker role)
 ```
 
+Browser authentication is optional: `--auth` generates a fresh random password
+per daemon start, and `--auth=<password>` uses the supplied one. The daemon
+challenges every browser WebSocket and creates the Connection only after the
+plaintext password matches ([core protocol](../core/protocol.md) §Optional
+authentication). The startup banner appends the password to the Visit URL as
+`#auth=<password>` so the client authenticates automatically; a client that
+connects without it is prompted and remembers an accepted password for later
+reconnects. Static assets remain public and the Worker registration socket is
+not gated.
+
 A socket file proves nothing by itself. The default launch probes it with a
 one-shot `ping` handshake and takes its role from the answer: a compatible
 reply means join as a Worker, a missing path means start a Daemon, and a socket
@@ -1594,11 +1604,12 @@ write.
 is the worktree, so both resolve `rev-parse --show-toplevel` first and every
 spawn runs there: a Project cwd inside a checkout resets the whole checkout,
 and the counts are whole-tree rather than scoped to the cwd like `gitDiff`'s.
-The preview runs `status --porcelain=v1 -z` for the three uncommitted
-populations (a path can be both staged and unstaged; an unmerged path counts
-once, on the worktree side; rename records consume their second NUL token),
-`diff --name-status -z --no-relative <target>` for the tracked paths the hard
-reset changes, split by status (`A` is a path the reset removes because only
+The preview runs `status --porcelain=v1 -z --ignore-submodules=all` for the
+three uncommitted populations (a path can be both staged and unstaged; an
+unmerged path counts once, on the worktree side; rename records consume their
+second NUL token),
+`diff --name-status -z --no-relative --ignore-submodules=all <target>` for the
+tracked paths the hard reset changes, split by status (`A` is a path the reset removes because only
 the worktree has it, `D` one it writes back because only the target has it,
 everything else a path it rewrites; rename records consume source and
 destination and count once), `rev-list --count <target>..HEAD` for the commits the branch
@@ -1610,10 +1621,12 @@ commit. The root list is capped (`MAX_RESET_ROOTS`) and over the cap the
 preview reports `unreachable: 0` rather than an overstated loss, because that
 number is what the dialog uses to say a commit is lost. Every list read is
 byte-capped and a truncated one is refused, so no count is a partial count.
-`gitReset` re-resolves the target, reads HEAD, and refuses when it differs from
-`expectedHead`; only then does it run `git reset --hard` and, if asked, `git
-clean -fd` (never `-x`) — both with the long write lifetime (20s) rather than
-the five-second read lifetime.
+Submodules are excluded from both lists: `git reset --hard` updates a gitlink
+but never rewrites a submodule's checkout, so listing one as changed or lost
+would overstate the reset. `gitReset` re-resolves the target, reads HEAD, and
+refuses when it differs from `expectedHead`; only then does it run `git reset
+--hard` and, if asked, `git clean -fd` (never `-x`) — both with the long write
+lifetime (20s) rather than the five-second read lifetime.
 
 ### Bridge settings and model visibility
 

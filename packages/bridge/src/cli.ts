@@ -14,11 +14,11 @@
 // exiting it disconnects other Workers' browsers while those Workers keep
 // running.
 
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CliConfig, parseCliArgs } from "./cli-args.ts";
+import { type AuthConfig, type CliConfig, parseCliArgs } from "./cli-args.ts";
 import { type BannerInput, bannerLines } from "./cli-banner.ts";
 import { type BuildMismatch, buildLabel } from "./core/index.ts";
 import { Daemon, type DaemonOptions } from "./host/index.ts";
@@ -39,7 +39,7 @@ import { commit, date, piCore, version } from "./version.ts";
 
 const USAGE = `Usage: pi-bridge [--mode=auto|daemon|worker] [--socket <path>] [--daemon <ws-url>]
                  [--allow <[id=]dir>]... [--port <port>] [--web-root <dir>]
-                 [--log <path>] [--dev] [--agent-dir <dir>] [--no-process-title]
+                 [--log <path>] [--auth[=<password>]] [--dev] [--agent-dir <dir>] [--no-process-title]
 
 Options:
   --mode=auto|daemon|worker  Role to take (default: auto)
@@ -49,6 +49,7 @@ Options:
   --port <port>              Web listener port (daemon role)
   --web-root <dir>           Serve web assets from a directory
   --log <path>               Record WebSocket traffic as JSONL
+  --auth[=<password>]        Require a password on browser connections; generate one if omitted
   --dev                      Enable the browser console relay
   --agent-dir <dir>          pi agent directory for the Worker role
   --no-process-title         Keep the process title fixed instead of reporting role
@@ -180,14 +181,24 @@ function workerModesFor(config: CliConfig): WorkerHostMode[] | undefined {
 	return config.mode === "daemon" ? [] : undefined;
 }
 
+/** The password a Daemon should require, or undefined when auth is off. A
+ * generated password is fresh per daemon start, so restarting invalidates the
+ * old magic URL and remembered client credentials. */
+function authPasswordFor(auth: AuthConfig | null): string | undefined {
+	if (auth === null) return undefined;
+	return auth.kind === "password" ? auth.password : randomBytes(16).toString("base64url");
+}
+
 async function startDaemon(config: CliConfig): Promise<void> {
 	const workerModes = workerModesFor(config);
+	const authPassword = authPasswordFor(config.auth);
 	const options: DaemonOptions = {
 		dev: config.dev,
 		registrationSocketPath: config.socketPath,
 		...(config.port !== undefined ? { port: config.port } : {}),
 		...(config.webRoot !== undefined ? { webRoot: config.webRoot } : {}),
 		...(config.logPath !== undefined ? { logPath: config.logPath } : {}),
+		...(authPassword !== undefined ? { authPassword } : {}),
 		...(config.allow.length > 0 ? { allow: config.allow } : {}),
 		...(config.agentDir !== undefined ? { agentDir: config.agentDir } : {}),
 		...(workerModes !== undefined ? { workerModes } : {}),
@@ -229,6 +240,7 @@ function reportDaemon(config: CliConfig, daemon: Daemon): void {
 		role: `${config.mode === "daemon" ? "daemon" : "daemon+worker"} (socket unix:${config.socketPath})`,
 		projects: daemon.projectIds,
 		web: daemon.webUrl,
+		...(daemon.authPassword !== null ? { authPassword: daemon.authPassword } : {}),
 		...(config.mode === "daemon"
 			? {}
 			: { note: "Note: this process hosts the shared daemon; exiting disconnects other Workers' browsers." }),

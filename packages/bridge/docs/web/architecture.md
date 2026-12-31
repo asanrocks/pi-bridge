@@ -404,7 +404,7 @@ to resolve the route at boot and after every reconnect.
 The state machine is:
 
 ```text
-connecting -> connected | init_failed | build_mismatch
+connecting -> connected | init_failed | build_mismatch | auth_required
 connected connection drop -> reconnecting -> unreachable
 ```
 
@@ -413,6 +413,16 @@ complete `getDaemonInfo` within 8 seconds, populate Projects, model metadata,
 development mode, and the queue, then open the route-driven address. Failure
 after the socket opens is `init_failed` and can be retried without replacing the
 socket.
+
+When the daemon runs with `--auth`, its first frame is an auth challenge rather
+than the queue snapshot. The client answers with the password from the magic
+URL fragment (`#auth=...`, captured at boot and removed with `replaceState`) or
+the remembered password in `localStorage`; only `auth_ok` starts the normal
+protocol, and `auth_failed` clears the remembered value and sets
+`auth_required` so `AuthDialog` can prompt. A submitted password is remembered
+only after `auth_ok`, so every reconnect authenticates automatically. The
+dialog is the only remedy in `auth_required`, and the connection does not
+auto-retry while it is waiting for the user.
 
 `getDaemonInfo` also carries the daemon's `build` stamp, checked before anything
 else the reply reports is applied — the browser half of

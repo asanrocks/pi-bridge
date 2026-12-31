@@ -91,6 +91,17 @@ export function connectionStatus(state: ConnectionState): ConnectionStatus | nul
 				actionLabel: "Retry now",
 				autoRetry: false,
 			};
+		case "auth_required":
+			return {
+				label: "Password required",
+				detail: state.failed ? "That password was rejected" : "Enter the daemon password to connect",
+				phase: "failed",
+				tone: "warn",
+				blink: false,
+				action: null,
+				actionLabel: null,
+				autoRetry: false,
+			};
 		case "build_mismatch":
 			// One state, one remedy: the Daemon serves the app, so a reload takes the
 			// copy it serves. `retried` is the stuck case — this document already

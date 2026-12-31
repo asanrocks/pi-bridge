@@ -39,6 +39,16 @@ describe("startup banner", () => {
 		expect(lines.at(-1)).toBe("Visit: unavailable (the daemon reported no web address)");
 	});
 
+	it("appends the auth password as a URL fragment", () => {
+		const lines = bannerLines({
+			role: "daemon (socket unix:/s.sock)",
+			projects: ["spiral"],
+			web: WEB,
+			authPassword: "a b&c",
+		});
+		expect(lines).toContain("Visit: http://localhost:33339/spiral/@latest#auth=a%20b%26c");
+	});
+
 	it("keeps a hint below the facts", () => {
 		const lines = bannerLines({
 			role: "daemon+worker (socket unix:/s.sock)",

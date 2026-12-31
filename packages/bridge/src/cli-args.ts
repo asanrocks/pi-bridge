@@ -15,6 +15,10 @@
 /** The role this invocation takes. `auto` decides from the discovery probe. */
 export type CliMode = "auto" | "daemon" | "worker";
 
+/** Browser password mode: `--auth` generates one per start; `--auth=<password>`
+ * uses the supplied value. */
+export type AuthConfig = { readonly kind: "generated" } | { readonly kind: "password"; readonly password: string };
+
 export interface CliConfig {
 	readonly mode: CliMode;
 	/** The local discovery socket (`--socket`). */
@@ -28,6 +32,7 @@ export interface CliConfig {
 	readonly port: number | undefined;
 	readonly webRoot: string | undefined;
 	readonly logPath: string | undefined;
+	readonly auth: AuthConfig | null;
 	readonly dev: boolean;
 	readonly agentDir: string | undefined;
 	/** Report role, Project, and phase in the process title (`htop`). Off via
@@ -81,6 +86,7 @@ export function parseCliArgs(argv: readonly string[], defaults: { socketPath: st
 	let port: number | undefined;
 	let webRoot: string | undefined;
 	let logPath: string | undefined;
+	let auth: AuthConfig | null = null;
 	let dev = false;
 	let agentDir: string | undefined;
 	let processTitle = true;
@@ -160,6 +166,17 @@ export function parseCliArgs(argv: readonly string[], defaults: { socketPath: st
 				i++;
 				break;
 			}
+			case "--auth": {
+				const value = args[i + 1];
+				if (value !== undefined && !value.startsWith("--")) {
+					if (value === "") return { kind: "error", message: "--auth password cannot be empty" };
+					auth = { kind: "password", password: value };
+					i++;
+				} else {
+					auth = { kind: "generated" };
+				}
+				break;
+			}
 			case "--dev":
 				dev = true;
 				break;
@@ -212,6 +229,7 @@ export function parseCliArgs(argv: readonly string[], defaults: { socketPath: st
 			port,
 			webRoot,
 			logPath,
+			auth,
 			dev,
 			agentDir,
 			processTitle,

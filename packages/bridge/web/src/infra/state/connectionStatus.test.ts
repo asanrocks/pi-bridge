@@ -23,6 +23,15 @@ describe("connectionStatus", () => {
 			autoRetry: true,
 		});
 	});
+
+	it("leaves the password prompt as the remedy in auth_required", () => {
+		expect(connectionStatus({ kind: "auth_required", failed: false })).toMatchObject({
+			label: "Password required",
+			action: null,
+			autoRetry: false,
+		});
+		expect(connectionStatus({ kind: "auth_required", failed: true })?.detail).toContain("rejected");
+	});
 });
 
 describe("build mismatch", () => {

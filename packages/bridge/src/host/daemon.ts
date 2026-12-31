@@ -58,12 +58,16 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 const DEFAULT_PORT_RANGE = { start: 33334, end: 33340 }; // [33334, 33340)
+const AUTH_TIMEOUT_MS = 30_000;
 
 export interface DaemonOptions {
 	agentDir?: string;
 	port?: number;
 	webRoot?: string;
 	logPath?: string;
+	/** When set, browser sockets must answer the plaintext password challenge
+	 * before a Connection is created. Omitted: no authentication. */
+	authPassword?: string;
 	dev?: boolean;
 	/** `--allow` entries: `<path>` or `<id>=<path>` (architecture.md §2). Defaults to
 	 * `[process.cwd()]`. Used by the in-process and spawn Worker modes; a
@@ -116,6 +120,7 @@ export class Daemon {
 	private assetSource!: AssetSource;
 	private staticRoots = new Set<string>();
 	private logger: TrafficLogger | null = null;
+	private authPasswordValue: string | null = null;
 	private devMode = false;
 	private agentDir: string = "";
 	/** Dictation credentials (device registration or SAMI minting). Created with
@@ -149,6 +154,7 @@ export class Daemon {
 		this.port = options.port;
 		this.webRoot = options.webRoot;
 		this.agentDir = options.agentDir ?? getAgentDir();
+		this.authPasswordValue = options.authPassword ?? null;
 		this.devMode = options.dev ?? false;
 
 		// The two publication owners are created before the first registration:
@@ -377,6 +383,12 @@ export class Daemon {
 	get webUrl(): string | null {
 		const addr = this.address;
 		return addr === null ? null : `http://localhost:${addr.port}`;
+	}
+
+	/** The password browser sockets must present, or null when auth is off.
+	 * The CLI reads it to append the magic-URL fragment to the startup banner. */
+	get authPassword(): string | null {
+		return this.authPasswordValue;
 	}
 
 	/** The Worker registrations this Daemon accepted (diagnostics). */
@@ -627,6 +639,75 @@ export class Daemon {
 
 	// ── Server ────────────────────────────────────────────────────────────
 
+	/** Gate one browser socket behind the optional plaintext password. The
+	 * Connection and its queue snapshot do not exist until `auth_ok`, so an
+	 * unauthenticated socket receives no protocol frames. A wrong password
+	 * keeps the socket open for another attempt. */
+	private authenticateSocket(ws: WebSocket, password: string): void {
+		let timer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+			ws.close();
+		}, AUTH_TIMEOUT_MS);
+		const send = (frame: object) => {
+			this.logger?.log("out", frame);
+			try {
+				ws.send(JSON.stringify(frame));
+			} catch {
+				// Socket already closed.
+			}
+		};
+		const onClose = () => {
+			if (timer !== null) clearTimeout(timer);
+			timer = null;
+		};
+		const onMessage = (data: unknown) => {
+			let frame: unknown;
+			try {
+				frame = JSON.parse(String(data));
+			} catch {
+				send({ kind: "auth_failed" });
+				return;
+			}
+			const kind = typeof frame === "object" && frame !== null ? (frame as { kind?: unknown }).kind : undefined;
+			if (kind !== "auth_response") {
+				send({ kind: "auth_failed" });
+				return;
+			}
+			const supplied = (frame as { password?: unknown }).password;
+			this.logger?.log("in", { kind: "auth_response", password: "[redacted]" });
+			if (typeof supplied !== "string" || supplied !== password) {
+				send({ kind: "auth_failed" });
+				return;
+			}
+			ws.off("message", onMessage);
+			ws.off("close", onClose);
+			if (timer !== null) clearTimeout(timer);
+			timer = null;
+			send({ kind: "auth_ok" });
+			this.acceptConnection(ws);
+		};
+		ws.on("message", onMessage);
+		ws.on("close", onClose);
+		send({ kind: "auth_challenge" });
+	}
+
+	/** Install the protocol Connection and its initial queue snapshot. */
+	private acceptConnection(ws: WebSocket): void {
+		const conn = new Connection(ws, this.daemonVerbs, this.logger, this.devMode);
+		this.connections.add(conn);
+		// The queue's ordered initialization (host/runtime.md §Queue publication): the Connection joins the
+		// broadcast set first, then receives the baseline synchronously, so no
+		// publication can land between the two and the client applies exactly
+		// the revision it was seeded with. History is queried, never seeded.
+		this.queue.sendSnapshot((frame) => conn.push(frame));
+
+		ws.on("close", () => {
+			// Disposing the Connection releases its observation, which is what
+			// ends its attachment (and lets the Activation idle out).
+			void conn.dispose();
+			this.connections.delete(conn);
+		});
+	}
+
 	/** Serve the shell: the client resolves the address (architecture.md §2). */
 	private serveShell(res: ServerResponse): void {
 		const shell = this.assetSource.read("/index.html");
@@ -706,20 +787,8 @@ export class Daemon {
 		this.wss = wss;
 
 		wss.on("connection", (ws: WebSocket) => {
-			const conn = new Connection(ws, this.daemonVerbs, this.logger, this.devMode);
-			this.connections.add(conn);
-			// The queue's ordered initialization (host/runtime.md §Queue publication): the Connection joins the
-			// broadcast set first, then receives the baseline synchronously, so no
-			// publication can land between the two and the client applies exactly
-			// the revision it was seeded with. History is queried, never seeded.
-			this.queue.sendSnapshot((frame) => conn.push(frame));
-
-			ws.on("close", () => {
-				// Disposing the Connection releases its observation, which is what
-				// ends its attachment (and lets the Activation idle out).
-				void conn.dispose();
-				this.connections.delete(conn);
-			});
+			if (this.authPasswordValue !== null) this.authenticateSocket(ws, this.authPasswordValue);
+			else this.acceptConnection(ws);
 		});
 
 		// When no explicit port, probe the default range for a semi-deterministic port.

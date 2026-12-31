@@ -36,6 +36,7 @@ import { useBranchSelect, useConnection, useRpc, useServiceWorkerSessionOpen } f
 import { StoreProvider, useStore, useViewModel } from "../infra/state/react.ts";
 import { PanelLayerProvider } from "../render/panelLayer.tsx";
 import styles from "./App.module.css";
+import { AuthDialog } from "./AuthDialog.tsx";
 import { useAppKeybindings } from "./keybindings.ts";
 import { SecureContextHint } from "./SecureContextHint.tsx";
 import { ToastBar } from "./ToastBar.tsx";
@@ -66,7 +67,7 @@ export function App() {
 // ---------------------------------------------------------------------------
 
 function AppInner() {
-	const { retry } = useConnection();
+	const { retry, submitAuth } = useConnection();
 	useDraftGuard();
 
 	const vm = useViewModel();
@@ -146,6 +147,7 @@ function AppInner() {
 		<div className={styles.root}>
 			<ToastBar />
 			<SecureContextHint />
+			<AuthDialog onSubmit={submitAuth} />
 			{/* TopBar */}
 			<TopBar
 				name={statusName}

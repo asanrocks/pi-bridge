@@ -19,6 +19,7 @@ import { claimBootReload, clearReloadClaim, reloadFromDaemon } from "../lib/appU
 import { APP_BUILD } from "../lib/buildStamp.ts";
 import { parseRoute } from "../lib/routes.ts";
 import { type ConnectionState, getStore } from "../state/index.ts";
+import { forgetRememberedPassword, readRememberedPassword, rememberPassword, takeAuthPasswordFromUrl } from "./auth.ts";
 import { type BuildMismatch, detectBuildMismatch } from "./buildMismatch.ts";
 import { createConnectionPipeline } from "./connectionPipeline.ts";
 import { backoff, WsTransport } from "./connectionTransport.ts";
@@ -39,7 +40,7 @@ const UNREACHABLE_THRESHOLD = 5;
 // window, treat it as init_failed rather than hanging in "connecting".
 const INIT_TIMEOUT_MS = 8000;
 
-export function useConnection(): { retry: () => void } {
+export function useConnection(): { retry: () => void; submitAuth: (password: string) => void } {
 	const clientRef = useRef<BridgeClient | null>(null);
 	const wsRef = useRef<WebSocket | null>(null);
 	const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -56,6 +57,12 @@ export function useConnection(): { retry: () => void } {
 	// Set when the daemon runs another build than this app. A mismatch is not a
 	// connection problem, so the socket closes deliberately and nothing retries.
 	const mismatchRef = useRef<BuildMismatch | null>(null);
+	// The socket currently awaiting an auth response, and the password submitted
+	// for it (remembered only after auth_ok). The magic-URL password is held
+	// separately until the first challenge consumes it.
+	const authSocketRef = useRef<WebSocket | null>(null);
+	const pendingAuthPasswordRef = useRef<string | null>(null);
+	const bootstrapAuthRef = useRef<string | null>(null);
 	// The connection's push gate: frames are held until the build check decides,
 	// then replayed. It lives with the socket that delivered them.
 	const gateRef = useRef<ReturnType<typeof createPushGate> | null>(null);
@@ -196,13 +203,22 @@ export function useConnection(): { retry: () => void } {
 		const ws = new WebSocket(wsUrl);
 		wsRef.current = ws;
 
-		// Per-connection teardown. Populated by onopen (the pipeline's cleanup
-		// lives there, where `client` is in scope); invoked by onclose so a
-		// dead/superseded socket never leaks its listener or strands a pending
+		// Per-connection teardown. Populated by startProtocol (the pipeline's
+		// cleanup lives there, where `client` is in scope); invoked by onclose so
+		// a dead/superseded socket never leaks its listener or strands a pending
 		// flush.
 		let connectionCleanup: (() => void) | null = null;
 
-		ws.onopen = () => {
+		const sendAuthResponse = (password: string) => {
+			pendingAuthPasswordRef.current = password;
+			try {
+				ws.send(JSON.stringify({ kind: "auth_response", password }));
+			} catch {
+				ws.close();
+			}
+		};
+
+		const startProtocol = (initialFrame?: string) => {
 			if (disposedRef.current || wsRef.current !== ws) {
 				ws.close();
 				return;
@@ -269,9 +285,80 @@ export function useConnection(): { retry: () => void } {
 			};
 			connectionCleanup = pipeline.cleanup;
 
+			// The first frame may have been the queue snapshot that arrived before
+			// the auth handshake decision; deliver it before init starts.
+			if (initialFrame !== undefined) transport.onMessage?.(initialFrame);
+
 			// Don't mark connected until the init RPC resolves — the WS being
 			// open is necessary, not sufficient.
 			void initDaemonInfo(client);
+		};
+
+		const onAuthMessage = (data: string) => {
+			let frame: unknown;
+			try {
+				frame = JSON.parse(data);
+			} catch {
+				failProtocol("malformed auth frame");
+				return;
+			}
+			const kind = typeof frame === "object" && frame !== null ? (frame as { kind?: unknown }).kind : undefined;
+			if (kind === "auth_ok") {
+				const accepted = pendingAuthPasswordRef.current;
+				if (accepted !== null) rememberPassword(accepted);
+				pendingAuthPasswordRef.current = null;
+				bootstrapAuthRef.current = null;
+				authSocketRef.current = null;
+				getStore().getState().setConnectionState({ kind: "connecting" });
+				startProtocol();
+				return;
+			}
+			if (kind === "auth_failed") {
+				bootstrapAuthRef.current = null;
+				pendingAuthPasswordRef.current = null;
+				forgetRememberedPassword();
+				getStore().getState().setConnectionState({ kind: "auth_required", failed: true });
+				return;
+			}
+			failProtocol("unexpected auth frame");
+		};
+
+		const handleChallenge = () => {
+			authSocketRef.current = ws;
+			const candidate = bootstrapAuthRef.current ?? readRememberedPassword();
+			if (candidate !== null) {
+				sendAuthResponse(candidate);
+				return;
+			}
+			pendingAuthPasswordRef.current = null;
+			getStore().getState().setConnectionState({ kind: "auth_required", failed: false });
+		};
+
+		ws.onopen = () => {
+			if (disposedRef.current || wsRef.current !== ws) {
+				ws.close();
+				return;
+			}
+			// The first frame distinguishes the optional auth challenge from the
+			// normal protocol, whose first frame is the queue snapshot.
+			ws.onmessage = (ev) => {
+				const raw = ev.data as string;
+				let frame: unknown;
+				try {
+					frame = JSON.parse(raw);
+				} catch {
+					// Not auth: hand it to BridgeClient, which owns malformed-frame policy.
+					startProtocol(raw);
+					return;
+				}
+				const kind = typeof frame === "object" && frame !== null ? (frame as { kind?: unknown }).kind : undefined;
+				if (kind === "auth_challenge") {
+					ws.onmessage = (authEv) => onAuthMessage(authEv.data as string);
+					handleChallenge();
+					return;
+				}
+				startProtocol(raw);
+			};
 		};
 
 		ws.onclose = () => {
@@ -279,6 +366,9 @@ export function useConnection(): { retry: () => void } {
 			// below skips reconnect.
 			connectionCleanup?.();
 			connectionCleanup = null;
+
+			if (authSocketRef.current === ws) authSocketRef.current = null;
+			if (wsRef.current === ws) pendingAuthPasswordRef.current = null;
 
 			// Disposed or superseded socket: no state writes, no reconnect. The
 			// per-connection refs below belong to the *current* socket, so they are
@@ -352,8 +442,41 @@ export function useConnection(): { retry: () => void } {
 		connect();
 	}, [connect, initDaemonInfo]);
 
+	// The auth dialog's submit: send the password on the socket waiting for it.
+	// The password is remembered only after the daemon answers auth_ok.
+	const submitAuth = useCallback((password: string) => {
+		const ws = authSocketRef.current;
+		if (ws === null || ws.readyState !== WebSocket.OPEN) return;
+		pendingAuthPasswordRef.current = password;
+		getStore().getState().setConnectionState({ kind: "auth_required", failed: false });
+		try {
+			ws.send(JSON.stringify({ kind: "auth_response", password }));
+		} catch {
+			ws.close();
+		}
+	}, []);
+
 	useEffect(() => {
 		disposedRef.current = false;
+		// A magic URL carries the password in the fragment; take it before the
+		// first socket connects and clean the address bar.
+		const urlPassword = takeAuthPasswordFromUrl();
+		if (urlPassword !== null) bootstrapAuthRef.current = urlPassword;
+		const onHashChange = () => {
+			const next = takeAuthPasswordFromUrl();
+			if (next === null) return;
+			bootstrapAuthRef.current = next;
+			const authWs = authSocketRef.current;
+			if (authWs === null || authWs.readyState !== WebSocket.OPEN) return;
+			pendingAuthPasswordRef.current = next;
+			getStore().getState().setConnectionState({ kind: "auth_required", failed: false });
+			try {
+				authWs.send(JSON.stringify({ kind: "auth_response", password: next }));
+			} catch {
+				authWs.close();
+			}
+		};
+		window.addEventListener("hashchange", onHashChange);
 		// The Session component is browser state, owned by the mounted app
 		// tree: this effect holds one ownership for the connection's lifetime
 		// and releases it on unmount (the last release closes the instance).
@@ -368,6 +491,7 @@ export function useConnection(): { retry: () => void } {
 		void sessionRestoreRoute(parseRoute(window.location.pathname));
 		connect();
 		return () => {
+			window.removeEventListener("hashchange", onHashChange);
 			disposedRef.current = true;
 			if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
 			wsRef.current?.close();
@@ -378,5 +502,5 @@ export function useConnection(): { retry: () => void } {
 		};
 	}, [connect]);
 
-	return { retry };
+	return { retry, submitAuth };
 }

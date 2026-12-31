@@ -26,6 +26,27 @@ arm, stripped lazy fields) and decodes IndexedDB rows with it. That keeps the
 projection derived from the entry declaration instead of hand-written beside it
 ([sync.md](sync.md) §Cache projection policy).
 
+## Optional authentication
+
+A Daemon started with `--auth` challenges every browser WebSocket before its
+`Connection` exists. The handshake is a small set of plaintext transport
+frames, outside `ServerMessage` and never seen by `BridgeClient`:
+
+1. The Daemon sends `{ kind: "auth_challenge" }` as the first frame.
+2. The client sends `{ kind: "auth_response", password }`. A mismatch answers
+   `{ kind: "auth_failed" }` and leaves the socket open for another attempt.
+3. A match answers `{ kind: "auth_ok" }`, then the ordinary protocol starts:
+   the Daemon creates the `Connection` and sends the queue snapshot.
+
+No protocol frame is admitted before `auth_ok`; an unauthenticated socket
+cannot reach a verb or receive Document state. The password is plaintext, not
+a cryptographic protocol: use HTTPS or a trusted tunnel outside localhost. The
+static web shell remains unauthenticated, and the Worker registration socket is
+not covered. The CLI prints a magic URL with the password in the fragment
+(`#auth=<password>`), which browsers do not send in HTTP requests; the client
+captures it and strips it with `replaceState`. The traffic log redacts the
+password in `auth_response`.
+
 ## Two channels on one WebSocket
 
 Every client-to-server frame is an `RpcRequest` with an opaque `id` and a

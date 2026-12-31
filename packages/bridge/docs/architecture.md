@@ -748,7 +748,11 @@ through direct callbacks, the wire protocol, and the browser store.
 
 The daemon starts pi runtimes; it does not attach to an already-running pi
 process by tailing its JSONL. It serves localhost; remote access uses SSH
-forwarding or a tunnel, with no bridge authentication layer.
+forwarding or a tunnel. Browser WebSockets can optionally be gated by the
+plaintext `--auth` password handshake ([core protocol](core/protocol.md)
+§Optional authentication); static assets stay public, the Worker registration
+socket is not gated, and outside localhost the tunnel or HTTPS still protects
+the password and session traffic.
 
 Steering is single-writer. There is no collaborative conflict resolution.
 The wire has no schema version or patch sequence number: WebSocket ordering

@@ -24,6 +24,9 @@ export interface BannerInput {
 	readonly projects: readonly string[];
 	/** The daemon's browser base URL, or null when unknown. */
 	readonly web: string | null;
+	/** Present when the daemon requires a password: appended to the Visit URL
+	 * as a fragment so it stays out of HTTP request logs. */
+	readonly authPassword?: string;
 	readonly note?: string;
 }
 
@@ -33,7 +36,9 @@ export function bannerLines(info: BannerInput): string[] {
 	lines.push(
 		info.web === null
 			? "Visit: unavailable (the daemon reported no web address)"
-			: `Visit: ${info.web}${latestPath(info.projects)}`,
+			: `Visit: ${info.web}${latestPath(info.projects)}${
+					info.authPassword === undefined ? "" : `#auth=${encodeURIComponent(info.authPassword)}`
+				}`,
 	);
 	if (info.note !== undefined) lines.push(info.note);
 	return lines;

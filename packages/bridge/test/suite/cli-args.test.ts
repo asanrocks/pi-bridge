@@ -73,6 +73,18 @@ describe("cli role model", () => {
 		expect(parsed.agentDir).toBe("/tmp/agent");
 	});
 
+	it("parses --auth as generated and an explicit password as supplied", () => {
+		expect(config([]).auth).toBeNull();
+		expect(config(["--auth"]).auth).toEqual({ kind: "generated" });
+		expect(config(["--auth", "secret"]).auth).toEqual({ kind: "password", password: "secret" });
+		expect(config(["--auth=secret"]).auth).toEqual({ kind: "password", password: "secret" });
+		// A following flag is not swallowed as the optional password.
+		const followed = config(["--auth", "--port", "33400"]);
+		expect(followed.auth).toEqual({ kind: "generated" });
+		expect(followed.port).toBe(33400);
+		expect(error(["--auth="])).toContain("cannot be empty");
+	});
+
 	it("marks an explicit --socket so the child role cannot bind the default", () => {
 		expect(config(["--socket", "/tmp/explicit.sock"]).socketExplicit).toBe(true);
 		expect(config([]).socketExplicit).toBe(false);

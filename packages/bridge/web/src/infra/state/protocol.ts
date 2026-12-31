@@ -35,7 +35,9 @@ import type { ClientStore } from "./store.ts";
 // the init RPC (getDaemonInfo + listActiveSessions) failed — distinct from
 // unreachable. `build_mismatch` = the daemon answers, but it runs another build
 // than the one this app was compiled with; it is not a connection problem, so
-// nothing retries.
+// nothing retries. `auth_required` = the daemon challenged for its optional
+// password and the client has none (or the remembered one was rejected); the
+// auth dialog owns the remedy, so nothing auto-retries until it is submitted.
 // ---------------------------------------------------------------------------
 
 export type ConnectionState =
@@ -44,6 +46,7 @@ export type ConnectionState =
 	| { kind: "reconnecting"; attempt: number }
 	| { kind: "unreachable"; attempt: number }
 	| { kind: "init_failed"; error: string }
+	| { kind: "auth_required"; failed: boolean }
 	/** `daemon` is null when the reply carried no build at all — a daemon older
 	 * than the field, which is the same verdict as another commit. `retried` says
 	 * this document already reloaded into that build and still disagrees, so the
